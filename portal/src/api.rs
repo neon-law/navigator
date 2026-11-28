@@ -28,6 +28,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use store::project_collaboration::CollaborationConnections;
 use store::relationship_logs::scoped as graph_logs;
 use uuid::Uuid;
 
@@ -542,6 +543,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/integrations/slack/lifecycle",
             post(crate::integrations_api::slack_lifecycle_door),
+        ),
+        (
+            "POST",
+            "/app/api/integrations/project-resources/quarantine",
+            post(crate::integrations_api::quarantine_project_resources_door),
         ),
         // Deliberately *not* under `/app/api/projects/`: the policy rule for
         // that prefix admits any authenticated caller up to five segments, so a
@@ -2363,11 +2369,18 @@ async fn read_project_handles_door(
     authed: AuthedSession,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    if !authed.0.role.is_admin_tier() {
-        match &authed.0.scope {
-            Some(SessionScope::Document(scope)) if scope.project_id == id => {}
-            _ => return Err(ApiError::NotFound),
+    match &authed.0.scope {
+        Some(SessionScope::Document(scope)) if scope.project_id == id => {}
+        None if authed.0.role == store::persons::Role::Owner => {}
+        None if authed.0.role == store::persons::Role::Admin => {
+            let firm = store::projects::find_by_id(&state.application_store, id)
+                .await
+                .map_err(|error| ApiError::Db(error.to_string()))?
+                .and_then(|project| project.firm_id)
+                .ok_or(ApiError::NotFound)?;
+            require_firm_administration(&state.application_store, &authed.0, firm).await?;
         }
+        _ => return Err(ApiError::NotFound),
     }
     let handles = store::project_surfaces::read_handles(&state.application_store, id)
         .await
@@ -2411,9 +2424,24 @@ async fn list_projects_door(
         .visible_projects(&state.application_store, authed.0.person_id, authed.0.role)
         .await
         .map_err(ApiError::Db)?;
+    let firms: std::collections::HashSet<_> = projects
+        .iter()
+        .filter_map(|project| project.firm_id)
+        .collect();
+    let firms: Vec<_> = firms.into_iter().collect();
+    let connections = CollaborationConnections::for_firms(&firms)
+        .await
+        .unwrap_or_default();
     let projects = projects
         .into_iter()
-        .map(|project| project_payload(authed.0.role, project))
+        .map(|mut project| {
+            project
+                .firm_id
+                .and_then(|firm| connections.get(&firm).copied())
+                .unwrap_or_default()
+                .redact(&mut project);
+            project_payload(authed.0.role, project)
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| ApiError::Db(error.to_string()))?;
     Ok((StatusCode::OK, Json(projects)).into_response())
@@ -2444,11 +2472,14 @@ async fn get_project_door(
     if !can_see(&state, &authed, id).await {
         return Err(ApiError::NotFound);
     }
-    let project = store::projects::find_by_id(&state.application_store, id)
+    let mut project = store::projects::find_by_id(&state.application_store, id)
         .await
         .ok()
         .flatten()
         .ok_or(ApiError::NotFound)?;
+    CollaborationConnections::for_firm(project.firm_id)
+        .await
+        .redact(&mut project);
     let remotes = if authed.0.role == store::persons::Role::Client {
         None
     } else {
@@ -4738,6 +4769,25 @@ async fn update_project(
     if let Some(firm_id) = input.firm_id {
         require_firm_administration(&state.application_store, &session, firm_id).await?;
     }
+    let slack_edit =
+        input.internal_slack_channel_url.is_some() || input.external_slack_channel_url.is_some();
+    let notion_edit =
+        input.private_notion_page_url.is_some() || input.shared_notion_page_url.is_some();
+    if slack_edit || notion_edit {
+        let project = store::projects::find_by_id(&state.application_store, id)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .ok_or(ApiError::NotFound)?;
+        let connections =
+            CollaborationConnections::for_firm(input.firm_id.or(project.firm_id)).await;
+        if (slack_edit && !connections.slack) || (notion_edit && !connections.notion) {
+            return Err(ApiError::Project(
+                store::projects::ProjectCommandError::Invalid(
+                    "The owning Firm must connect the provider before changing its Project links.",
+                ),
+            ));
+        }
+    }
     let drive_folder_check = match input.drive_folder_id.as_deref().map(str::trim) {
         Some(folder) if store::projects::is_valid_drive_folder_id(folder) => Some(
             store::project_surfaces::check_drive_folder_from_env(folder)
@@ -4746,7 +4796,10 @@ async fn update_project(
         ),
         _ => None,
     };
-    let updated = store::projects::update_project(&state.application_store, id, &input).await?;
+    let mut updated = store::projects::update_project(&state.application_store, id, &input).await?;
+    CollaborationConnections::for_firm(updated.firm_id)
+        .await
+        .redact(&mut updated);
     let mut response = Json(updated).into_response();
     if let Some(check) = drive_folder_check {
         response.headers_mut().insert(
@@ -4979,6 +5032,10 @@ async fn transition_matter(
         outcome = channel.outcome,
         "project channel followed the lifecycle move"
     );
+    let mut updated = updated;
+    CollaborationConnections::for_firm(updated.firm_id)
+        .await
+        .redact(&mut updated);
     Ok(Json(updated).into_response())
 }
 

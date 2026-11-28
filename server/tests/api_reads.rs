@@ -935,6 +935,199 @@ async fn check_two_brand_portal() {
     }
 }
 
+async fn project_with_collaboration_links(
+    db: &store::application_store::ApplicationStore,
+    fixture_project: Uuid,
+    brand: &str,
+    connected: bool,
+) -> (Uuid, Uuid) {
+    let (firm, admin) = store::test_support::seed_firm_with_new_brand(db, brand).await;
+    store::projects::update_project(
+        db,
+        fixture_project,
+        &store::projects::UpdateProjectCommand {
+            firm_id: Some(firm),
+            brand: Some(brand.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    store::projects::add_participation(db, fixture_project, admin, "lawyer")
+        .await
+        .unwrap();
+    if connected {
+        connect_collaboration_providers(db, firm, admin).await;
+    }
+    (firm, admin)
+}
+
+async fn connect_collaboration_providers(
+    db: &store::application_store::ApplicationStore,
+    firm: Uuid,
+    admin: Uuid,
+) {
+    use store::firm_secrets::{put, IntegrationProvider, IntegrationSecretKind, SecretPutRequest};
+
+    let kms = cloud::FakeKms::new(
+        "projects/fixture/locations/global/keyRings/runtime/cryptoKeys/integration",
+    );
+    for (provider, kind) in [
+        (
+            IntegrationProvider::Slack,
+            IntegrationSecretKind::SlackBotToken,
+        ),
+        (
+            IntegrationProvider::Notion,
+            IntegrationSecretKind::NotionToken,
+        ),
+    ] {
+        put(
+            db,
+            SecretPutRequest {
+                actor_role: Role::Admin,
+                actor_person_id: Some(admin),
+                firm_id: firm,
+                provider,
+                kind,
+                value: "synthetic-token",
+            },
+            &kms,
+        )
+        .await
+        .unwrap();
+    }
+}
+
+fn quarantine_slack_resources(project_code: &str, token: &str) -> Request<Body> {
+    Request::post("/app/api/integrations/project-resources/quarantine")
+        .header("authorization", token)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({"project_code": project_code, "provider": "slack"}).to_string(),
+        ))
+        .unwrap()
+}
+
+async fn assert_collaboration_coordinates(
+    fixture: &Fixture,
+    project_id: Uuid,
+    admin: Uuid,
+    connected: bool,
+) {
+    let path = format!("/app/api/projects/{project_id}");
+    let response = get(fixture, &path, Some(&bearer(admin, Role::Admin))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&response_text(response).await).unwrap();
+    for field in [
+        "internal_slack_channel_id",
+        "external_slack_channel_url",
+        "private_notion_page_url",
+        "shared_notion_page_url",
+    ] {
+        assert_eq!(body[field].is_string(), connected, "{field}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn collaboration_coordinates_are_firm_scoped_and_quarantine_is_audited() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let db = &fx.application_store;
+        let (disconnected, admin) =
+            project_with_collaboration_links(db, fx.project_id, "disconnected", false).await;
+        let other = store::test_support::seed_project(db, "Connected matter").await;
+        let (connected, other_admin) =
+            project_with_collaboration_links(db, other.id, "connected", true).await;
+        let pg = PostgresDb::application().await.unwrap();
+        sqlx::query(
+            "UPDATE project SET external_slack_channel_url=$1, shared_notion_page_url=$2,
+                internal_slack_channel_id=$3, private_notion_page_url=$4 WHERE id=ANY($5)",
+        )
+        .bind("https://slack.example/shared")
+        .bind("https://notion.example/shared")
+        .bind(INTERNAL_SLACK_ID)
+        .bind(PRIVATE_NOTION)
+        .bind(vec![fx.project_id, other.id])
+        .execute(pg.pool())
+        .await
+        .unwrap();
+
+        assert_collaboration_coordinates(&fx, fx.project_id, admin, false).await;
+        assert_collaboration_coordinates(&fx, other.id, other_admin, true).await;
+
+        let connected_handles = format!("/app/api/project-surfaces/{}", other.id);
+        let response = get(
+            &fx,
+            &connected_handles,
+            Some(&bearer(other_admin, Role::Admin)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response_text(response).await.contains(PRIVATE_NOTION));
+        let cross_firm = get(&fx, &connected_handles, Some(&bearer(admin, Role::Admin))).await;
+        assert_eq!(cross_firm.status(), StatusCode::NOT_FOUND);
+
+        let denied = fx
+            .app
+            .clone()
+            .oneshot(quarantine_slack_resources(
+                &fx.project_code,
+                &bearer(other_admin, Role::Admin),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+
+        for outcome in ["quarantined", "no_references"] {
+            let response = fx
+                .app
+                .clone()
+                .oneshot(quarantine_slack_resources(
+                    &fx.project_code,
+                    &bearer(admin, Role::Admin),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(response_text(response).await.contains(outcome));
+        }
+        let current = store::projects::find_by_id(db, fx.project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.firm_id, Some(disconnected));
+        assert!(current.internal_slack_channel_id.is_none());
+        assert!(current.external_slack_channel_url.is_none());
+        assert_eq!(
+            current.private_notion_page_url.as_deref(),
+            Some(PRIVATE_NOTION)
+        );
+        let unaffected = store::projects::find_by_id(db, other.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unaffected.firm_id, Some(connected));
+        assert_eq!(
+            unaffected.internal_slack_channel_id.as_deref(),
+            Some(INTERNAL_SLACK_ID)
+        );
+
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT actor_person_id, detail FROM relationship_log
+             WHERE project_id = $1 AND action = 'slack_references_quarantined'",
+        )
+        .bind(fx.project_id)
+        .fetch_all(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, admin);
+        assert!(!rows[0].1.contains(INTERNAL_SLACK_ID));
+    })
+    .await;
+}
+
 /// The Firm-private integration coordinates are the reason
 /// `/app/api/projects` serializes a narrower struct for a client caller.
 /// Navigator stores an address only, so a leaked private Notion URL or a
@@ -946,6 +1139,24 @@ async fn check_two_brand_portal() {
 async fn a_client_project_payload_redacts_the_firm_private_coordinates() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;
+        // Retain the default Brand host so the connected client can read its Project.
+        let db = &fx.application_store;
+        let firm = store::test_support::seed_firm_with_brand(db, "neon").await;
+        let admin = store::firms::memberships_for_firm(db, firm)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|membership| membership.is_dri)
+            .unwrap()
+            .person_id;
+        let pg = PostgresDb::application().await.unwrap();
+        sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
+            .bind(firm)
+            .bind(fx.project_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        connect_collaboration_providers(db, firm, admin).await;
 
         let client_view = project_json(&fx, Some(&fx.client)).await;
         for field in [

@@ -542,9 +542,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Filing-fee settlement admits Lawyer and denies Client and Clerk. The handler checks Project and Firm scope.
     // Time Entry Proposals, the claim packet and filing rules, and matter invoice verbs admit Lawyer and deny
     // Client and Clerk: 730 + 3 = 733.
+    // Project collaboration quarantine admits Admin and denies Lawyer and Client.
     assert_eq!(
         test_names.len(),
-        733,
+        734,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

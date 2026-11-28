@@ -1210,6 +1210,13 @@ test_client_clerk_and_ci_cannot_reach_firm_envelopes if {
 	not authz.allow with input as {"path": ["app", "api", "envelopes", "env"], "method": "GET", "session": session}
 }
 
+test_project_resource_quarantine_admits_admin_only if {
+    request := ["app", "api", "integrations", "project-resources", "quarantine"]
+    authz.allow with input as {"path": request, "method": "POST", "session": admin_session}
+    not authz.allow with input as {"path": request, "method": "POST", "session": lawyer_session}
+    not authz.allow with input as {"path": request, "method": "POST", "session": client_session}
+}
+
 test_lawyer_denied_integrations if {
 	not authz.allow with input as {"path": ["app", "api", "integrations", "notion", "ensure"], "method": "POST", "session": lawyer_session}
 	not authz.allow with input as {"path": ["app", "api", "integrations", "slack", "notify"], "method": "POST", "session": lawyer_session}
