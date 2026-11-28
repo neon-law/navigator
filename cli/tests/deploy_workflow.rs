@@ -346,13 +346,15 @@ fn a_prerelease_publishes_as_a_prerelease() {
     );
 }
 
-/// A landed version bump is the only publishing path. The nightly run
-/// exercises KIND using the version decision's integration-only branch.
+/// A landed version bump is the only publishing path. Nothing runs on a clock:
+/// KIND is exercised by a release cut or a `kind-ci/**` branch, which takes the
+/// version decision's integration-only branch.
 #[test]
 fn deploy_workflow_publishes_only_from_a_landed_version_bump() {
     assert!(
-        has_trigger("schedule"),
-        "nightly KIND verification is scheduled"
+        !has_trigger("schedule"),
+        "deploy.yml runs on no clock: KIND is verified when a release is cut or from a \
+         `kind-ci/**` branch"
     );
     let workflow: serde_yaml::Value =
         serde_yaml::from_str(&deploy_workflow()).expect("deploy.yml parses as YAML");
@@ -363,8 +365,8 @@ fn deploy_workflow_publishes_only_from_a_landed_version_bump() {
         .find(|step| step["id"].as_str() == Some("version"))
         .expect("release-version has a version decision");
     assert_eq!(
-        step["env"]["EVENT_NAME"].as_str(),
-        Some("${{ github.event_name }}")
+        step["env"]["REF_NAME"].as_str(),
+        Some("${{ github.ref_name }}")
     );
 
     let output_file = tempfile::NamedTempFile::new().expect("temporary workflow output");
@@ -376,21 +378,20 @@ fn deploy_workflow_publishes_only_from_a_landed_version_bump() {
                 .expect("version decision runs a script"),
         )
         .env_clear()
-        .env("EVENT_NAME", "schedule")
-        .env("REF_NAME", "main")
-        // The scheduled path uses Bash builtins only.
+        .env("REF_NAME", "kind-ci/topic")
+        // The branch-iteration path uses Bash builtins only.
         .env("PATH", "")
         .env("GITHUB_OUTPUT", output_file.path())
         .output()
-        .expect("run the scheduled version decision");
+        .expect("run the branch-iteration version decision");
     assert!(
         result.status.success(),
-        "scheduled integration stops before invoking the release checker: {result:?}"
+        "branch integration stops before invoking the release checker: {result:?}"
     );
     let output = std::fs::read_to_string(output_file.path()).expect("read version outputs");
     assert_eq!(
-        output, "tag=main\npublishable=false\nprerelease=false\n",
-        "the nightly job must report an integration-only run"
+        output, "tag=kind-ci/topic\npublishable=false\nprerelease=false\n",
+        "a `kind-ci/**` run must report an integration-only run"
     );
     assert!(
         !has_trigger("workflow_dispatch"),
@@ -1878,7 +1879,6 @@ fn only_the_bump_commit_publishes_an_unreleased_version() {
             .arg("-c")
             .arg(&script)
             .current_dir(&repo)
-            .env("EVENT_NAME", "push")
             .env("REF_NAME", "main")
             .env("CHECKER_READY", "true")
             .env("DUPLICATE", "false")

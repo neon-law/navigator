@@ -14,6 +14,10 @@ A release is a version-bump PR. Merging it to `main` makes `deploy.yml` build, g
 rolls through staging to production. A candidate `YY.M.D-rc.N` stays on staging until the next daily release. The bump
 commit holds the version, `Cargo.lock`, and action pins. A red browser gate merges in its own pull request first.
 
+The cut is where KIND gets verified. No nightly run does it: step 3 runs the browser suites on local KIND, and the
+bump's `deploy.yml` run proves the full KIND integration suite before it tags. Between releases, push a
+`kind-ci/<topic>` branch to verify on demand.
+
 1. **Branch.** Use an isolated worktree from current `origin/main`. Keep the tree clean.
 2. **Name it.** When the operator names no version, run:
 
