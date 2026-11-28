@@ -257,11 +257,7 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
             project_id: project.id, person_id: outsider, dri: DriRequest::Unchanged,
             actor: DriActor::System,
         }).await.unwrap();
-        let (status, outside) = billing_page(&app, &project.code, outsider, Role::Admin).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(outside.contains("Synthetic plan advice"));
-        assert!(!outside.contains("sample-case"));
-        assert!(!outside.contains("Legal plan claims"));
+        assert_eq!(billing_page(&app, &project.code, outsider, Role::Admin).await.0, StatusCode::NOT_FOUND);
         let second_id = Uuid::new_v4();
         assert_eq!(post(&make_event(second_id, work.clone())).await.0, StatusCode::UNPROCESSABLE_ENTITY);
         let mut second_work = work;
