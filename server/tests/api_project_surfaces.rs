@@ -8,7 +8,6 @@ use axum::{
 use http_body_util::BodyExt;
 use portal::SessionData;
 use serde_json::{json, Value};
-use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use store::{application_store::ApplicationStore, persons::Role, postgres::PostgresDb};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -22,7 +21,13 @@ const UNOWNED: &str = "scope-unowned";
 async fn admin_project_access_follows_current_firm_membership() {
     const CHILD: &str = "NAVIGATOR_ADMIN_PROJECT_SCOPE_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        store::test_support::with_postgres(check_firm_scope()).await;
+        let pg = PostgresDb::application().await.unwrap();
+        let current: String = sqlx::query_scalar("SELECT current_user::text")
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(current, std::env::var("NAVIGATOR_POSTGRES_USER").unwrap());
+        walk().await;
         return;
     }
 
@@ -38,27 +43,7 @@ async fn admin_project_access_follows_current_firm_membership() {
         .mount(&forge)
         .await;
 
-    let status = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "admin_project_access_follows_current_firm_membership",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .env("NAVIGATOR_FORGE_BACKEND", "github")
-        .env("NAVIGATOR_GCP_PROJECT_ID", "synthetic-test")
-        .env("NAVIGATOR_GIT_HOST", "forge.example.test")
-        .env("NAVIGATOR_GITHUB_ORG", "synthetic-firm")
-        .env("NAVIGATOR_GITHUB_TOKEN", "synthetic")
-        .env("NAVIGATOR_GITHUB_API_BASE", forge.uri())
-        .env_remove("NAVIGATOR_GITHUB_APP_ID")
-        .env_remove("NAVIGATOR_GITHUB_INSTALLATION_ID")
-        .env_remove("NAVIGATOR_GITHUB_APP_PRIVATE_KEY")
-        .env_remove("NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID")
-        .status()
-        .await
-        .unwrap();
-    assert!(status.success());
+    store::test_support::with_postgres(run_mounted_regression(CHILD, &forge)).await;
     let calls = forge.received_requests().await.unwrap();
     assert_eq!(
         calls.len(),
@@ -67,7 +52,9 @@ async fn admin_project_access_follows_current_firm_membership() {
     );
 }
 
-async fn connect_application_role(admin: &PostgresDb, login: &str) -> PostgresDb {
+async fn run_mounted_regression(child_marker: &str, forge: &MockServer) {
+    let admin = PostgresDb::application().await.unwrap();
+    let login = format!("navigator_app_test_{}", Uuid::now_v7().simple());
     let database: String = sqlx::query_scalar("SELECT current_database()")
         .fetch_one(admin.pool())
         .await
@@ -82,38 +69,45 @@ async fn connect_application_role(admin: &PostgresDb, login: &str) -> PostgresDb
     .execute(admin.pool())
     .await
     .unwrap();
-    let pg = PostgresDb::connect(
-        PgConnectOptions::new()
-            .host("127.0.0.1")
-            .port(store::test_support::postgres_test_port())
-            .database(&database)
-            .username(login)
-            .password("synthetic")
-            .ssl_mode(PgSslMode::Disable),
-    )
-    .await
-    .unwrap();
-    let current: String = sqlx::query_scalar("SELECT current_user::text")
-        .fetch_one(pg.pool())
-        .await
-        .unwrap();
-    assert_eq!(current, login);
-    pg
-}
 
-async fn check_firm_scope() {
-    let admin = PostgresDb::application().await.unwrap();
-    let login = format!("navigator_app_test_{}", Uuid::now_v7().simple());
-    let pg = connect_application_role(&admin, &login).await;
-    let result = tokio::spawn(PostgresDb::with_application_db(pg.clone(), walk())).await;
-    pg.pool().close().await;
+    // Dioxus renders in separate tasks, so the application login must be
+    // available through the process configuration as well as the route.
+    let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "admin_project_access_follows_current_firm_membership",
+            "--nocapture",
+        ])
+        .env(child_marker, "1")
+        .env("NAVIGATOR_POSTGRES_HOST", "127.0.0.1")
+        .env(
+            "NAVIGATOR_POSTGRES_PORT",
+            store::test_support::postgres_test_port().to_string(),
+        )
+        .env("NAVIGATOR_POSTGRES_DATABASE", database)
+        .env("NAVIGATOR_POSTGRES_USER", &login)
+        .env("NAVIGATOR_POSTGRES_PASSWORD", "synthetic")
+        .env("NAVIGATOR_POSTGRES_SSLMODE", "disable")
+        .env_remove("NAVIGATOR_POSTGRES_ROOT_CERT")
+        .env("NAVIGATOR_FORGE_BACKEND", "github")
+        .env("NAVIGATOR_GCP_PROJECT_ID", "synthetic-test")
+        .env("NAVIGATOR_GIT_HOST", "forge.example.test")
+        .env("NAVIGATOR_GITHUB_ORG", "synthetic-firm")
+        .env("NAVIGATOR_GITHUB_TOKEN", "synthetic")
+        .env("NAVIGATOR_GITHUB_API_BASE", forge.uri())
+        .env_remove("NAVIGATOR_GITHUB_APP_ID")
+        .env_remove("NAVIGATOR_GITHUB_INSTALLATION_ID")
+        .env_remove("NAVIGATOR_GITHUB_APP_PRIVATE_KEY")
+        .env_remove("NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID")
+        .status()
+        .await;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP OWNED BY {login}; DROP ROLE {login};"
     )))
     .execute(admin.pool())
     .await
     .unwrap();
-    result.unwrap().unwrap();
+    assert!(status.unwrap().success());
 }
 
 struct Projects {
