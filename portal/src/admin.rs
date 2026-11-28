@@ -4962,9 +4962,8 @@ async fn projects_update_lawyer_only(
     // retention `closed_at` is a transition with firm-policy semantics, handled
     // by dedicated lifecycle commands (navigator#770), not this general edit.
     // So `status` is neither posted by the form nor forwarded here. The form
-    // always sends `description`, the two Slack fields, the two Notion fields,
-    // the Drive folder, and the repository URL, so pass each as `Some` to keep
-    // the blank-clears behavior.
+    // sends descriptive fields and links for connected collaboration providers.
+    // A submitted blank clears the corresponding editable link.
     let Some(project) = store::projects::find_by_code(&application_store, &code)
         .await
         .ok()

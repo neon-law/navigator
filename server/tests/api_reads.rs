@@ -1009,6 +1009,26 @@ fn quarantine_slack_resources(project_code: &str, token: &str) -> Request<Body> 
         .unwrap()
 }
 
+async fn assert_collaboration_coordinates(
+    fixture: &Fixture,
+    project_id: Uuid,
+    admin: Uuid,
+    connected: bool,
+) {
+    let path = format!("/app/api/projects/{project_id}");
+    let response = get(fixture, &path, Some(&bearer(admin, Role::Admin))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&response_text(response).await).unwrap();
+    for field in [
+        "internal_slack_channel_id",
+        "external_slack_channel_url",
+        "private_notion_page_url",
+        "shared_notion_page_url",
+    ] {
+        assert_eq!(body[field].is_string(), connected, "{field}: {body}");
+    }
+}
+
 #[tokio::test]
 async fn collaboration_coordinates_are_firm_scoped_and_quarantine_is_audited() {
     store::test_support::with_postgres(async {
@@ -1033,25 +1053,8 @@ async fn collaboration_coordinates_are_firm_scoped_and_quarantine_is_audited() {
         .await
         .unwrap();
 
-        for (project_id, token, connected) in [
-            (fx.project_id, bearer(admin, Role::Admin), false),
-            (other.id, bearer(other_admin, Role::Admin), true),
-        ] {
-            let path = format!("/app/api/projects/{project_id}");
-            let response = get(&fx, &path, Some(&token)).await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let body: serde_json::Value =
-                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                    .unwrap();
-            for field in [
-                "internal_slack_channel_id",
-                "external_slack_channel_url",
-                "private_notion_page_url",
-                "shared_notion_page_url",
-            ] {
-                assert_eq!(body[field].is_string(), connected, "{field}: {body}");
-            }
-        }
+        assert_collaboration_coordinates(&fx, fx.project_id, admin, false).await;
+        assert_collaboration_coordinates(&fx, other.id, other_admin, true).await;
 
         let connected_handles = format!("/app/api/project-surfaces/{}", other.id);
         let response = get(
