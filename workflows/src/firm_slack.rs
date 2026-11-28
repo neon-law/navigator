@@ -263,6 +263,19 @@ impl SlackBot for FirmSlackBot {
         self.bot().await?.post_blocks(channel_id, blocks).await
     }
 
+    async fn post_blocks_with_receipt(
+        &self,
+        channel_id: &str,
+        text: &str,
+        blocks: &[serde_json::Value],
+        correlation_id: &str,
+    ) -> Result<SlackMessageReceipt, SlackBotError> {
+        self.bot()
+            .await?
+            .post_blocks_with_receipt(channel_id, text, blocks, correlation_id)
+            .await
+    }
+
     async fn message_receipt_by_correlation(
         &self,
         channel_id: &str,

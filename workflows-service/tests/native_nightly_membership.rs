@@ -100,6 +100,58 @@ impl SlackBot for RosterSlack {
     }
 }
 
+async fn seed_deadlines(source: &ApplicationStore, project_id: Uuid) {
+    for (category, authority, title) in [
+        ("court", "court_order", "Synthetic motion"),
+        ("internal", "internal", "Synthetic repository update"),
+    ] {
+        let row = store::project_deadlines::create(
+            source,
+            &store::project_deadlines::NewDeadline {
+                project_id,
+                title: Some(title.into()),
+                description: None,
+                due_at: "2026-11-30T16:00:00-08:00".into(),
+                due_on: None,
+                hearing: None,
+                effort_minutes: None,
+                authority_kind: authority.into(),
+                authority: title.into(),
+                source: "lawyer".into(),
+                source_document_id: None,
+                owner_person_id: None,
+                calendar_role: "firm".into(),
+                category: Some(category.into()),
+                internal_lead_days: None,
+                client_lead_days: None,
+                replay_key: None,
+            },
+        )
+        .await
+        .unwrap();
+        if category == "court" {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let confirm = concat!(
+                "UPDATE project_deadlines ",
+                "SET calendar_review_pending=false WHERE id=$1"
+            );
+            sqlx::query(confirm)
+                .bind(row.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+        }
+    }
+}
+
+fn assert_court_deadline_notice(message: &str) {
+    assert!(message.contains("Open deadlines: 1."));
+    assert!(message.contains("Synthetic motion"));
+    assert!(!message.contains("Synthetic repository update"));
+    let review_link = "/deadlines?review=court-dates|Review in Navigator";
+    assert!(message.contains(review_link));
+}
+
 #[tokio::test]
 async fn complete_native_roster_removes_only_stale_members_and_notices_mention_recorded_identities()
 {
@@ -165,11 +217,13 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
             (replay.invited, replay.removed, replay.already_members),
             (0, 0, 1)
         );
+        seed_deadlines(&source, project.id).await;
         for _ in 0..2 {
             assert!(slack::post_notice(
                 &source,
                 bot.as_ref(),
                 &RepositoryForge::None,
+                Some("https://example.test"),
                 "2026-11-21",
                 project.id
             )
@@ -187,6 +241,7 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
             .1
             .starts_with("<@U-RECORDED> The Nightly Project Update"));
         assert!(!posted[0].1.contains("U-STALE") && !posted[0].1.contains("U-OTHER"));
+        assert_court_deadline_notice(&posted[0].1);
         assert!(
             provider.looked_up.lock().unwrap().is_empty(),
             "recorded identity needs no email lookup"
@@ -238,6 +293,7 @@ async fn unmatched_and_empty_native_rosters_cannot_remove_channel_members_or_inv
             &source,
             bot.as_ref(),
             &RepositoryForge::None,
+            None,
             "2026-11-21",
             project.id
         )
