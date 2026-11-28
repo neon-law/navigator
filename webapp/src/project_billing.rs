@@ -1420,16 +1420,6 @@ pub(crate) async fn read_generate(
             .as_ref()
             .map_or(route.is_some(), |batch| batch.stripe_iolta),
     );
-    if pending
-        .as_ref()
-        .is_some_and(|batch| batch.stripe_invoice_id.is_some())
-    {
-        return Ok(GenerateInvoiceView {
-            note: Some("A Stripe draft is awaiting review and reconciliation.".to_string()),
-            ..GenerateInvoiceView::default()
-        });
-    }
-
     // A pending batch is the matter's open invoice intent: its frozen lines
     // and total are what the next raise sends, whatever was logged since —
     // new work composes the NEXT batch, never this one.
