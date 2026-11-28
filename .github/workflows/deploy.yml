@@ -101,8 +101,10 @@ name: deploy
 # version + run URL — the "identifiers and counts, never content" rule binds
 # here too. A missing webhook cannot turn one failed release into two failures.
 #
-# The nightly run builds and verifies main in KIND. Publishing and shipping
-# run only for release pushes. See docs/gitops.md "What detects a broken pipeline".
+# Nothing here runs on a clock. KIND verification happens when a release is
+# cut (the `cut-release` skill runs the browser suite locally, then this run
+# proves the bump) or on demand from a `kind-ci/**` branch. See docs/gitops.md
+# "What detects a broken pipeline".
 #
 # And running underneath every stage: every forward-path step opens with a
 # `./.github/actions/slack-progress` post to #navigator, so the channel watches
@@ -131,8 +133,8 @@ name: deploy
 
 # ONE WAY TO PUBLISH: land a version bump on `main`. Deliberately no second.
 #
-# A push to main can publish a version bump. Branch iterations and the nightly
-# schedule verify KIND through the same build and integration jobs.
+# A push to main can publish a version bump. `kind-ci/**` branch iterations
+# verify KIND through the same build and integration jobs.
 #
 # The distinction worth holding: "publish an image" and "deploy to a cluster"
 # are different powers. Publishing costs a registry push; deploying is what put
@@ -160,8 +162,6 @@ on:
       # shipping the edit untested. Not a second workflow — same deploy.yml,
       # just an extra trigger on the one job that needs pre-publish iteration.
       - "kind-ci/**"
-  schedule:
-    - cron: "17 8 * * *"
 
 permissions:
   contents: read
@@ -196,7 +196,7 @@ env:
 concurrency:
   # Main releases stay serialized while their tag decisions and publication run.
   # Nonpublishing kind-ci branches skip tag lookup and use a separate lane per ref.
-  group: ${{ startsWith(github.ref_name, 'kind-ci/') && format('deploy-kind-ci-{0}', github.ref) || github.event_name == 'schedule' && 'deploy-nightly-kind' || 'deploy-release' }}
+  group: ${{ startsWith(github.ref_name, 'kind-ci/') && format('deploy-kind-ci-{0}', github.ref) || 'deploy-release' }}
   cancel-in-progress: false
 
 jobs:
@@ -457,18 +457,17 @@ jobs:
         id: version
         env:
           REF_NAME: ${{ github.ref_name }}
-          EVENT_NAME: ${{ github.event_name }}
           CHECKER_READY: ${{ steps.checker.outputs.ready }}
           DUPLICATE: ${{ steps.dedup.outputs.duplicate }}
         run: |
           set -euo pipefail
-          if [ "${EVENT_NAME}" = "schedule" ] || [ "${REF_NAME}" != "main" ]; then
+          if [ "${REF_NAME}" != "main" ]; then
               {
                   echo "tag=${REF_NAME}"
                   echo "publishable=false"
                   echo "prerelease=false"
               } >> "$GITHUB_OUTPUT"
-              echo "${EVENT_NAME} on ${REF_NAME}: KIND integration"
+              echo "${REF_NAME}: KIND integration"
               exit 0
           fi
 
@@ -589,7 +588,6 @@ jobs:
     # set or every merge to `main` runs this matrix and still publishes nothing.
     if: >-
       needs.release-version.outputs.publishable == 'true'
-      || github.event_name == 'schedule'
       || startsWith(github.ref_name, 'kind-ci/')
       || (vars.DEPLOY_EXPECTED_REPOSITORY != '' && github.repository != vars.DEPLOY_EXPECTED_REPOSITORY)
     # Each leg uses the Blacksmith capacity declared below. Runner capacity and disk
@@ -854,7 +852,6 @@ jobs:
     needs: [release-version]
     if: >-
       needs.release-version.outputs.publishable == 'true'
-      || github.event_name == 'schedule'
       || startsWith(github.ref_name, 'kind-ci/')
       || (vars.DEPLOY_EXPECTED_REPOSITORY != '' && github.repository != vars.DEPLOY_EXPECTED_REPOSITORY)
     runs-on: ubuntu-24.04
@@ -888,7 +885,6 @@ jobs:
     # publisher coordinate is not a fork.
     if: >-
       needs.release-version.outputs.publishable == 'true'
-      || github.event_name == 'schedule'
       || startsWith(github.ref_name, 'kind-ci/')
       || (vars.DEPLOY_EXPECTED_REPOSITORY != '' && github.repository != vars.DEPLOY_EXPECTED_REPOSITORY)
     runs-on: ubuntu-24.04

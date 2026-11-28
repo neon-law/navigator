@@ -353,7 +353,7 @@ Obvious autobuild pushes unsigned commits, so the check blocked every armed auto
 | Workflow | Trigger | Job |
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | `pull_request` → `main` | Rust quality gate |
-| `.github/workflows/deploy.yml` | `main` or `kind-ci/**` push, 08:17 UTC daily | KIND and release verification |
+| `.github/workflows/deploy.yml` | `main` or `kind-ci/**` push | KIND and release verification |
 | `.github/workflows/release-cut.yml` | 09:00 UTC daily | open the scheduled version-bump PR (disabled) |
 | `.github/workflows/release-deploy.yml` | `workflow_dispatch` with a `tag` | ship staging, then production |
 
@@ -816,8 +816,9 @@ registry. [`cli/tests/zed_extension_dispatch.rs`](../cli/tests/zed_extension_dis
 
 ### What detects a broken pipeline
 
-The nightly `deploy.yml` run builds the current default branch and runs the KIND integration suite, including browser
-and accessibility checks. GitHub records the result. Tagging, publishing, and shipping require a release push to `main`.
+Nothing runs `deploy.yml` on a clock. KIND is verified when a release is cut: the `cut-release` skill runs the browser
+and accessibility suites against local KIND before the bump, and the bump's push to `main` runs the full KIND
+integration suite before tagging, publishing, and shipping.
 
 A `kind-ci/<topic>` push runs the same build and KIND integration jobs on demand. The release decision runs on every
 push to `main`. When `SLACK_WEBHOOK_URL` is configured, `notify-failure` reports failed pushes to `main`. `ci.yml`
