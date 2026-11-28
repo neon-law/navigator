@@ -4960,19 +4960,16 @@ async fn projects_update_lawyer_only(
     let Some(session) = session.filter(|session| is_lawyer_tier(Some(session))) else {
         return not_found_response();
     };
-    if session.role == store::persons::Role::Admin
-        && !store::projects::administrative_project(
+    let found = if session.role == store::persons::Role::Admin {
+        store::projects::administrative_project(
             session.role,
             session.person_id,
             store::projects::ProjectLookup::Code(&code),
         )
         .await
-        .ok()
-        .flatten()
-        .is_some()
-    {
-        return not_found_response();
-    }
+    } else {
+        store::projects::find_by_code(&application_store, &code).await
+    };
     // This edit form owns descriptive fields and resource links. The form renders no
     // status control:
     // changing a matter's lifecycle (open/closed/archived) and its coupled
@@ -4981,12 +4978,8 @@ async fn projects_update_lawyer_only(
     // So `status` is neither posted by the form nor forwarded here. The form
     // sends descriptive fields and links for connected collaboration providers.
     // A submitted blank clears the corresponding editable link.
-    let Some(project) = store::projects::find_by_code(&application_store, &code)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
+    let Ok(Some(project)) = found else {
+        return not_found_response();
     };
     let project_id = project.id;
     if !store::access::matter_viewer(
