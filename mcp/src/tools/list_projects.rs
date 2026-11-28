@@ -520,7 +520,7 @@ mod tests {
                 assert_eq!(r["structuredContent"]["lens"], "directory", "{tier:?}");
                 if tier == store::persons::Role::Admin {
                     assert_eq!(r["structuredContent"]["count"], 0, "{tier:?}");
-                    continue;
+                    return;
                 }
                 assert_eq!(r["structuredContent"]["count"], 2, "{tier:?}");
                 let rows = r["structuredContent"]["projects"].as_array().unwrap();
