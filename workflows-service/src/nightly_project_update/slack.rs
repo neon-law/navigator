@@ -34,6 +34,8 @@ pub struct SlackOutcome {
     pub notices_posted: usize,
     #[serde(default)]
     pub canvas_failures: usize,
+    #[serde(default)]
+    pub description_failed: bool,
 }
 
 /// The journaled result of the canvas step: what was done, never what it said.
@@ -43,6 +45,46 @@ pub enum CanvasStep {
     Skipped,
     Created,
     Edited,
+}
+
+/// Sync the Project description to its internal Slack channel.
+pub async fn sync_description(
+    application_store: &ApplicationStore,
+    slack: &dyn SlackBot,
+    project_id: Uuid,
+) -> Result<(), WorkflowStepError> {
+    let Some(project) = store::projects::find_by_id(application_store, project_id)
+        .await
+        .map_err(WorkflowStepError::retryable)?
+    else {
+        return Ok(());
+    };
+    let ("open", Some(channel_id)) = (project.status.as_str(), project.internal_slack_channel_id)
+    else {
+        return Ok(());
+    };
+    slack
+        .sync_channel_description(
+            &channel_id,
+            &description_excerpt(project.description.as_deref().unwrap_or_default()),
+        )
+        .await
+        .map_err(slack_error)
+}
+
+fn description_excerpt(description: &str) -> String {
+    const SLACK_LIMIT: usize = 250;
+    let one_line = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some((end, _)) = one_line.char_indices().nth(SLACK_LIMIT) else {
+        return one_line;
+    };
+    let excerpt = &one_line[..end];
+    let prefix = excerpt
+        .rsplit_once(' ')
+        .map_or(excerpt, |(prefix, _)| prefix);
+    let mut result: String = prefix.chars().take(SLACK_LIMIT - 1).collect();
+    result.push('…');
+    result
 }
 
 /// Upsert one open Project's internal channel canvas.
@@ -277,6 +319,26 @@ pub(crate) fn render_canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_description_fits_slack_and_preserves_word_boundaries() {
+        assert_eq!(description_excerpt("  "), "");
+        assert_eq!(
+            description_excerpt("Project scope.\n\nAnother paragraph."),
+            "Project scope. Another paragraph."
+        );
+        let word = "é".repeat(250);
+        assert_eq!(description_excerpt(&word), word);
+        assert_eq!(
+            description_excerpt(&format!("{word}é")),
+            format!("{}…", "é".repeat(249))
+        );
+        let long = format!("{} supplémentaire", "scope ".repeat(40).trim_end());
+        assert_eq!(
+            description_excerpt(&long),
+            format!("{}…", "scope ".repeat(40).trim_end())
+        );
+    }
 
     #[test]
     fn citations_cannot_inject_slack_mentions() {

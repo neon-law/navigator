@@ -262,7 +262,7 @@ fn open_matter_form(view: &ProjectNewView) -> Element {
             "Description",
             "description",
             echoed(q.description.as_ref()),
-            3,
+            7,
         )
         .help(DESCRIPTION_HELP),
         Field::person_picker(

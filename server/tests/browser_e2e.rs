@@ -1117,6 +1117,54 @@ async fn unverified_drive_shortcut_opens_the_working_folder_settings() {
 }
 
 #[tokio::test]
+async fn project_description_saved_from_edit_appears_on_the_lawyer_overview() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    let db = postgres_browser_store()
+        .await
+        .expect("require PostgreSQL fixture");
+    let lawyer = store::persons::find_by_email_ci(&db, "lawyer@neonlaw.com")
+        .await
+        .unwrap()
+        .expect("browser lawyer");
+    let project = seed_browser_project_on_firm(&db, None, "Synthetic Scope Review").await;
+    store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
+        .await
+        .unwrap();
+
+    login_as_lawyer(&browser).await;
+    let path = format!("/app/projects/{}", project.code);
+    let project_url = format!("{}{path}", base_url());
+    browser.goto(&format!("{project_url}/edit")).await.unwrap();
+    let description = "Organize the synthetic record.\n\nReview the draft with counsel.";
+    fill_text_field(&browser, "textarea[name='description']", description).await;
+    click_and_reach(
+        &browser,
+        &format!("form[action='{path}'] button[type='submit']"),
+        "/app/projects",
+        Duration::from_secs(20),
+    )
+    .await;
+    browser.goto(&project_url).await.unwrap();
+    wait_for_text(
+        &browser,
+        "Organize the synthetic record.",
+        Duration::from_secs(15),
+    )
+    .await;
+    let rendered = browser
+        .find(Locator::XPath(
+            "//main[@id='lawyer-project']/p[contains(., 'Organize the synthetic record.')]",
+        ))
+        .await
+        .unwrap();
+    let rendered_text = rendered.prop("textContent").await.unwrap().unwrap();
+    assert_eq!(rendered_text.replace("\r\n", "\n"), description);
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn project_show_opens_and_exits_the_client_preview() {
     let Some(browser) = new_client_or_skip().await else {
         return;

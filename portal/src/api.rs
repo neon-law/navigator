@@ -3198,6 +3198,7 @@ async fn project_status_door(
         "status": if project.status == "archived" { "archived" } else { lifecycle.label() },
         "history": history,
         "project_status": project.status,
+        "description": project.description,
         // Project creation is the opening timestamp; there is no separate opened_at column.
         "opened_at": project.inserted_at,
         "closed_at": project.closed_at,
@@ -4811,12 +4812,15 @@ pub(crate) async fn require_firm_administration(
 /// was `verified` or the check `skipped` for want of a provider.
 async fn update_project(
     State(state): State<ApiState>,
-    LawyerSession(session): LawyerSession,
+    lawyer: LawyerSession,
     Path(id): Path<Uuid>,
     JsonOrForm(input): JsonOrForm<store::projects::UpdateProjectCommand>,
 ) -> Result<Response, ApiError> {
+    if input.description.is_some() && !participates_as_firm(&state, &lawyer, id).await {
+        return Err(ApiError::NotFound);
+    }
     if let Some(firm_id) = input.firm_id {
-        require_firm_administration(&state.application_store, &session, firm_id).await?;
+        require_firm_administration(&state.application_store, &lawyer.0, firm_id).await?;
     }
     let slack_edit =
         input.internal_slack_channel_url.is_some() || input.external_slack_channel_url.is_some();

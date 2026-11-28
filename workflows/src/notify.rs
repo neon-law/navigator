@@ -250,6 +250,15 @@ pub trait SlackBot: Send + Sync {
         let _ = thread_ts;
         self.post_message(channel_id, text).await
     }
+    /// Converge the description of an active, private, unshared channel.
+    async fn sync_channel_description(
+        &self,
+        channel_id: &str,
+        description: &str,
+    ) -> Result<(), SlackBotError> {
+        let _ = (channel_id, description);
+        Err(SlackBotError::Api("channel_description_unsupported".into()))
+    }
     /// The id of the canvas attached to a channel, or `None` when it has none.
     /// Implementors without canvases report the capability as missing.
     async fn channel_canvas_id(&self, channel_id: &str) -> Result<Option<String>, SlackBotError> {
@@ -528,9 +537,35 @@ struct ChannelInfoResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // These flags come from Slack's conversation object.
 struct ChannelInfo {
     #[serde(default)]
+    is_private: bool,
+    #[serde(default)]
+    is_archived: bool,
+    #[serde(default)]
+    is_shared: bool,
+    #[serde(default)]
+    is_ext_shared: bool,
+    #[serde(default)]
+    is_pending_ext_shared: bool,
+    purpose: Option<ChannelPurpose>,
+    #[serde(default)]
     properties: Option<ChannelProperties>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChannelPurpose {
+    #[serde(default)]
+    value: String,
+    creator: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthTestResponse {
+    ok: bool,
+    error: Option<String>,
+    user_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -924,6 +959,66 @@ impl SlackBot for SlackBotClient {
             .map(|_| ())
     }
 
+    async fn sync_channel_description(
+        &self,
+        channel_id: &str,
+        description: &str,
+    ) -> Result<(), SlackBotError> {
+        let response: ChannelInfoResponse = self
+            .get("conversations.info", &json!({ "channel": channel_id }))
+            .await?;
+        if !response.ok {
+            return Err(api_error(response.error));
+        }
+        let channel = response.channel.ok_or(SlackBotError::IncompleteResponse)?;
+        if !channel.is_private
+            || channel.is_archived
+            || channel.is_shared
+            || channel.is_ext_shared
+            || channel.is_pending_ext_shared
+        {
+            return Err(SlackBotError::Api(
+                "channel_description_requires_private_channel".into(),
+            ));
+        }
+        let current = channel
+            .purpose
+            .as_ref()
+            .map_or("", |purpose| purpose.value.as_str());
+        if current == description {
+            return Ok(());
+        }
+        if description.is_empty() {
+            // A Project without a description leaves manually authored channel purposes in place.
+            let Some(creator) = channel
+                .purpose
+                .and_then(|purpose| purpose.creator)
+                .filter(|creator| !creator.is_empty())
+            else {
+                return Ok(());
+            };
+            let auth: AuthTestResponse = self.post("auth.test", &json!({})).await?;
+            if !auth.ok {
+                return Err(api_error(auth.error));
+            }
+            let bot_user = auth.user_id.ok_or(SlackBotError::IncompleteResponse)?;
+            if bot_user != creator {
+                return Ok(());
+            }
+        }
+        let response: InviteResponse = self
+            .post(
+                "conversations.setPurpose",
+                &json!({ "channel": channel_id, "purpose": description }),
+            )
+            .await?;
+        if response.ok {
+            Ok(())
+        } else {
+            Err(api_error(response.error))
+        }
+    }
+
     async fn channel_canvas_id(&self, channel_id: &str) -> Result<Option<String>, SlackBotError> {
         let response: ChannelInfoResponse = self
             .get("conversations.info", &json!({ "channel": channel_id }))
@@ -1060,6 +1155,7 @@ pub struct CapturingSlackBot {
     replies: Arc<Mutex<Vec<(String, String)>>>,
     canvases: Arc<Mutex<Vec<CapturedCanvas>>>,
     canvas_writes: Arc<Mutex<Vec<CanvasWrite>>>,
+    descriptions: Arc<Mutex<std::collections::HashMap<String, String>>>,
     canvas_error: Option<String>,
 }
 
@@ -1104,6 +1200,16 @@ impl CapturingSlackBot {
             .map(|canvas| canvas.markdown.clone())
     }
 
+    /// The last requested description for a channel.
+    #[must_use]
+    pub fn channel_description(&self, channel_id: &str) -> Option<String> {
+        self.descriptions
+            .lock()
+            .expect("Slack bot lock poisoned")
+            .get(channel_id)
+            .cloned()
+    }
+
     /// Every channel id a canvas call named, in order.
     #[must_use]
     pub fn canvas_channels(&self) -> Vec<String> {
@@ -1140,6 +1246,18 @@ impl CapturingSlackBot {
 
 #[async_trait]
 impl SlackBot for CapturingSlackBot {
+    async fn sync_channel_description(
+        &self,
+        channel_id: &str,
+        description: &str,
+    ) -> Result<(), SlackBotError> {
+        self.descriptions
+            .lock()
+            .expect("Slack bot lock poisoned")
+            .insert(channel_id.to_string(), description.to_string());
+        Ok(())
+    }
+
     async fn create_private_channel(&self, name: &str) -> Result<SlackChannel, SlackBotError> {
         let count = {
             let mut created = self.created.lock().expect("Slack bot lock poisoned");
@@ -1786,6 +1904,79 @@ mod tests {
         assert_eq!(
             upsert_channel_canvas(&bot, "CHAS", "# Body").await.unwrap(),
             CanvasWrite::Edited("F42".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn channel_description_updates_only_a_private_unshared_channel_with_a_different_purpose()
+    {
+        use serde_json::json;
+        use wiremock::matchers::{body_json, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        for (channel, is_private, is_ext_shared, purpose, creator) in [
+            ("C1", true, false, "Previous description", "U2"),
+            ("C2", true, false, "New description", "U1"),
+            ("C3", false, false, "Previous description", "U2"),
+            ("C4", true, true, "Previous description", "U2"),
+            ("C5", true, false, "Previous description", "U1"),
+            ("C6", true, false, "Manual description", "U2"),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/conversations.info"))
+                .and(query_param("channel", channel))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "ok": true,
+                    "channel": {
+                        "is_private": is_private, "is_ext_shared": is_ext_shared,
+                        "purpose": { "value": purpose, "creator": creator },
+                    },
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/auth.test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ok": true, "user_id": "U1"
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        for (channel, purpose) in [("C1", "New description"), ("C5", "")] {
+            Mock::given(method("POST"))
+                .and(path("/conversations.setPurpose"))
+                .and(body_json(json!({ "channel": channel, "purpose": purpose })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let bot = SlackBotClient::with_base_url("xoxb-test", server.uri());
+        for channel in ["C1", "C2"] {
+            bot.sync_channel_description(channel, "New description")
+                .await
+                .unwrap();
+        }
+        for channel in ["C3", "C4"] {
+            assert!(bot
+                .sync_channel_description(channel, "New description")
+                .await
+                .is_err());
+        }
+        bot.sync_channel_description("C5", "").await.unwrap();
+        bot.sync_channel_description("C6", "").await.unwrap();
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|request| request.url.path() == "/conversations.setPurpose")
+                .count(),
+            2
         );
     }
 

@@ -71,6 +71,11 @@ and source boundary. On the installation's Forgejo the repository is `<firm-slug
 enforced by [`store::projects::is_valid_code`](../../store/src/projects.rs) and the PostgreSQL constraints on
 `project.code`. No uppercase, no underscores, no other punctuation, and no spaces.
 
+The Project description is a short, client-safe scope summary of about 200 words. Edit it in the web app or with
+`navigator project set <code> --description "…"`. Read it on the lawyer Overview or with `navigator project status
+<code>`. The [Nightly Project Update](nightly-project-update.md) copies an excerpt to the internal Slack channel
+description and puts the full text in the channel canvas.
+
 The Project calendar uses an explicit IANA time zone when the lawyer sets one with `navigator project set --timezone`.
 Otherwise it uses the governing jurisdiction when that jurisdiction has a single identified zone, then the zone shared
 by the current case venues. The fallback is Eastern Time (`America/New_York`), including daylight saving time. Changing

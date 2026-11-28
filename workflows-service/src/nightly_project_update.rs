@@ -305,7 +305,15 @@ impl NightlyProjectUpdateReport {
                 self.canvases_created += o.canvases_created;
                 self.canvases_edited += o.canvases_edited;
                 self.notices_posted += o.notices_posted;
-                self.slack_failures += o.canvas_failures;
+                self.slack_failures += o.canvas_failures + usize::from(o.description_failed);
+                if o.description_failed {
+                    self.note_cause(
+                        Tag::Slack,
+                        "slack_channel_description_failed",
+                        1,
+                        "the internal channel description could not be synced",
+                    );
+                }
                 if o.canvas_failures > 0 {
                     self.note_cause(
                         Tag::Slack,

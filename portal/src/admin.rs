@@ -4957,27 +4957,22 @@ async fn projects_update_lawyer_only(
     Path(code): Path<String>,
     Form(input): Form<ProjectInput>,
 ) -> Response {
-    if !is_lawyer_tier(session.as_deref()) {
+    let Some(session) = session.filter(|session| is_lawyer_tier(Some(session))) else {
         return not_found_response();
-    }
-    let in_scope = match session.as_deref() {
-        Some(admin) if admin.role == store::persons::Role::Admin => {
-            store::projects::administrative_project(
-                admin.role,
-                admin.person_id,
-                store::projects::ProjectLookup::Code(&code),
-            )
-            .await
-            .ok()
-            .flatten()
-            .is_some()
-        }
-        _ => true,
     };
-    if !in_scope {
+    if session.role == store::persons::Role::Admin
+        && !store::projects::administrative_project(
+            session.role,
+            session.person_id,
+            store::projects::ProjectLookup::Code(&code),
+        )
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
         return not_found_response();
     }
-
     // This edit form owns descriptive fields and resource links. The form renders no
     // status control:
     // changing a matter's lifecycle (open/closed/archived) and its coupled
@@ -4994,6 +4989,19 @@ async fn projects_update_lawyer_only(
         return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
     };
     let project_id = project.id;
+    if !store::access::matter_viewer(
+        &application_store,
+        session.person_id,
+        session.role,
+        project_id,
+    )
+    .await
+    .ok()
+    .flatten()
+    .is_some_and(store::access::MatterViewer::is_firm_side)
+    {
+        return not_found_response();
+    }
     // ENG-477: each shared resource's own card carries a "Share a separate
     // resource with the client" toggle. An unchecked toggle forces the shared
     // column blank regardless of whatever text a lawyer left in that (hidden)

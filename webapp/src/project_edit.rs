@@ -369,7 +369,9 @@ pub(crate) const ENTITY_HELP: &str =
      solo client. Create the entity first if it isn't listed.";
 
 /// The help line under the scope-narrative textarea.
-pub(crate) const DESCRIPTION_HELP: &str = "This project's scope narrative.";
+pub(crate) const DESCRIPTION_HELP: &str =
+    "Summarize the project in about 200 words. Clients can access this description. A preview \
+     appears in the internal Slack channel description after the nightly update.";
 
 /// The help line under the private Slack channel field.
 pub(crate) const INTERNAL_SLACK_HELP: &str =
@@ -521,7 +523,7 @@ fn edit_body(view: &ProjectEditView) -> Element {
         )
         .required()
         .help(ENTITY_HELP),
-        Field::textarea("Description", "description", view.description.clone(), 3)
+        Field::textarea("Description", "description", view.description.clone(), 7)
             .help(DESCRIPTION_HELP),
     ];
     // Derived from whether the stored shared value exists, never from a

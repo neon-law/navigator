@@ -201,6 +201,8 @@ pub struct LawyerDetailView {
     pub id: String,
     pub code: String,
     pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
     pub status: String,
     /// Which house brand's storefront this matter was opened through
     /// (`store::projects::Project::brand`) — `"neon"` or
@@ -958,6 +960,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         .into(),
         code: project.code,
         name: project.name,
+        description: project.description,
         brand: project.brand,
         entity_name,
         opened_at: project.inserted_at,
@@ -1204,6 +1207,9 @@ pub fn LawyerProjectDetail() -> Element {
                             if view.missing_offboarding_letter {
                                 span { class: "matter-flag", "Missing offboarding letter" }
                             }
+                        }
+                        if let Some(description) = view.description.as_deref().filter(|text| !text.trim().is_empty()) {
+                            p { style: "white-space: pre-wrap; overflow-wrap: anywhere", "{description}" }
                         }
                         {matter_fact_grid(&view)}
                         crate::sections::page::CustomPagePanels { tabs: view.page_tabs.clone() }

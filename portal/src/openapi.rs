@@ -2802,7 +2802,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/projects/{id}/status": {
           "get": {
             "summary": "Read live matter lifecycle and onboarding evidence",
-            "description": "Lawyer-tier, firm-side participation required for every tier. Returns the workbench lifecycle label, current project_status, opened_at (Project creation), closed_at, ordered history, source_state, firm_integrations (the owning Firm's Google Calendar and Google Drive switches, both false without a Firm), onboarding presence and document visibility, recorded DocuSign envelope and signer status, and missing onboarding work; a missing Drive folder is listed only when the Firm has Drive on. Execution is verified from a completed onboarding Signature or a reviewed, manually imported retainer.",
+            "description": "Lawyer-tier, firm-side participation required for every tier. Returns the Project description, workbench lifecycle label, current project_status, opened_at (Project creation), closed_at, ordered history, source_state, firm_integrations (the owning Firm's Google Calendar and Google Drive switches, both false without a Firm), onboarding presence and document visibility, recorded DocuSign envelope and signer status, and missing onboarding work; a missing Drive folder is listed only when the Firm has Drive on. Execution is verified from a completed onboarding Signature or a reviewed, manually imported retainer.",
             "parameters": [
               { "name": "id", "in": "path", "required": true,
                 "schema": { "type": "string", "format": "uuid" } }
@@ -7165,8 +7165,9 @@ fn canonical_document(base: &str) -> Value {
               "brand":       { "type": "string",
                                "description": "Set only together with `firm_id`, and only to a brand that Firm wears." },
               "description": { "type": "string",
-                               "description": "Omit to leave unchanged; a blank string clears it. A JSON `null` \
-                                               is accepted but treated as omission; send \"\" to clear." },
+                               "description": "A client-safe scope summary. Editing requires firm-side Project participation. \
+                                               Send an empty string to clear it. Leave it out or send JSON `null` \
+                                               to preserve the current value." },
               "repository_url": { "type": "string",
                                "description": "The matter's source repository, as a whole URL on any forge. Omit to leave \
                                                unchanged; a blank string clears it. A value must be an http(s) URL naming a \

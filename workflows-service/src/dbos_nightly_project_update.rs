@@ -371,7 +371,7 @@ fn register_tag(dbos: &DBOS, context: Context, tag: Tag) -> dbos::Result<TagWork
                                 .map_err(|_| dbos::Error::Application(NightlyError::Step))
                             }
                         })
-                        .await?;
+                        .await;
                         let (canvases_created, canvases_edited, canvas_failures) = match canvas {
                             Ok(crate::nightly_project_update::slack::CanvasStep::Created) => {
                                 (1, 0, 0)
@@ -384,12 +384,42 @@ fn register_tag(dbos: &DBOS, context: Context, tag: Tag) -> dbos::Result<TagWork
                             }
                             Err(_) => (0, 0, 1),
                         };
+                        let description_failed =
+                            if dbos::patch::<NightlyError>("slack-channel-description").await? {
+                                dbos::step_with(
+                                    "sync-channel-description",
+                                    StepOptions {
+                                        max_attempts: MESSAGE_ATTEMPTS,
+                                        ..StepOptions::default()
+                                    },
+                                    move || {
+                                        let context = context.clone();
+                                        async move {
+                                            let slack = project_bot(&context, project_id).await?;
+                                            nightly::slack::sync_description(
+                                                &context.application_store,
+                                                slack.as_ref(),
+                                                project_id,
+                                            )
+                                            .await
+                                            .map_err(
+                                                |_| dbos::Error::Application(NightlyError::Step),
+                                            )
+                                        }
+                                    },
+                                )
+                                .await
+                                .is_err()
+                            } else {
+                                false
+                            };
                         Ok(TagOutcome::Slack(
                             crate::nightly_project_update::slack::SlackOutcome {
                                 canvases_created,
                                 canvases_edited,
-                                notices_posted: usize::from(posted),
+                                notices_posted: usize::from(posted?),
                                 canvas_failures,
+                                description_failed,
                             },
                         ))
                     }
