@@ -513,7 +513,6 @@ struct MetaPermission {
 
 #[derive(Deserialize)]
 struct MetaPages {
-    #[serde(default)]
     data: Vec<MetaPage>,
     paging: Option<MetaPaging>,
 }
@@ -533,7 +532,7 @@ struct MetaCursors {
 struct MetaPage {
     id: String,
     name: Option<String>,
-    access_token: String,
+    access_token: Option<String>,
     instagram_business_account: Option<InstagramAccount>,
 }
 
@@ -755,7 +754,10 @@ async fn exchange_and_discover(
         }
         let identities = discover_selected_meta(&http, endpoints, &token, page_id, instagram_id)
             .await
-            .map_err(|message| redirect_error(back, message))?;
+            .map_err(|message| {
+                tracing::warn!(reason = message, "grouped Meta account discovery failed");
+                redirect_error(back, message)
+            })?;
         return Ok((token, scopes, identities));
     }
     let identities = match discover_identities(&http, provider, endpoints, &token).await {
@@ -1244,6 +1246,10 @@ async fn discover_selected_meta(
             .ok_or("Meta returned invalid Page pagination")?;
         after = Some(cursor);
     };
+    let access_token = page
+        .access_token
+        .filter(|token| !token.trim().is_empty())
+        .ok_or("Meta did not grant access to the selected Facebook Page")?;
     let instagram = page
         .instagram_business_account
         .filter(|account| account.id == instagram_id)
@@ -1253,13 +1259,13 @@ async fn discover_selected_meta(
             provider: Provider::Facebook,
             account_id: page.id,
             display_name: page.name,
-            access_token: page.access_token.clone(),
+            access_token: access_token.clone(),
         },
         ConnectedIdentity {
             provider: Provider::Instagram,
             account_id: instagram.id,
             display_name: instagram.username,
-            access_token: page.access_token,
+            access_token,
         },
     ])
 }
@@ -1331,23 +1337,27 @@ async fn discover_identities(
             Ok(pages
                 .data
                 .into_iter()
-                .filter_map(|page| match provider {
-                    Provider::Facebook => Some(ConnectedIdentity {
-                        provider,
-                        account_id: page.id,
-                        display_name: page.name,
-                        access_token: page.access_token,
-                    }),
-                    Provider::Instagram => {
-                        page.instagram_business_account
-                            .map(|account| ConnectedIdentity {
-                                provider,
-                                account_id: account.id,
-                                display_name: account.username,
-                                access_token: page.access_token,
-                            })
+                .filter_map(|page| {
+                    let access_token =
+                        page.access_token.filter(|token| !token.trim().is_empty())?;
+                    match provider {
+                        Provider::Facebook => Some(ConnectedIdentity {
+                            provider,
+                            account_id: page.id,
+                            display_name: page.name,
+                            access_token,
+                        }),
+                        Provider::Instagram => {
+                            page.instagram_business_account
+                                .map(|account| ConnectedIdentity {
+                                    provider,
+                                    account_id: account.id,
+                                    display_name: account.username,
+                                    access_token,
+                                })
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 })
                 .collect())
         }

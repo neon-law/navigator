@@ -237,6 +237,12 @@ async fn grouped_meta_discovery_reports_safe_distinct_failures() {
         ),
         (
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [], "paging": {"next": "https://other.example/unused"}
+            })),
+            "Meta returned invalid Page pagination",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "data": [{"id": "selected-page", "access_token": "private-page-token",
                           "instagram_business_account": {"id": "other-instagram"}}]
             })),
@@ -285,6 +291,37 @@ async fn grouped_meta_discovery_reports_safe_distinct_failures() {
 }
 
 #[tokio::test]
+async fn grouped_meta_discovery_rejects_a_selected_page_without_credentials() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/me/accounts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "selected-page",
+                      "instagram_business_account": {"id": "selected-instagram"}}]
+        })))
+        .mount(&server)
+        .await;
+    let token = TokenResponse {
+        access_token: "synthetic-token".into(),
+        refresh_token: None,
+        expires_in: None,
+        scope: None,
+    };
+    let result = super::discover_selected_meta(
+        &reqwest::Client::new(),
+        &endpoints(&server),
+        &token,
+        "selected-page",
+        "selected-instagram",
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err("Meta did not grant access to the selected Facebook Page")
+    ));
+}
+
+#[tokio::test]
 async fn grouped_meta_discovery_verifies_the_selected_pair_after_pagination() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -293,7 +330,7 @@ async fn grouped_meta_discovery_verifies_the_selected_pair_after_pagination() {
             !request.url.query_pairs().any(|(key, _)| key == "after")
         })
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": [],
+            "data": [{"id": "other-page"}],
             "paging": {
                 "next": "https://other.example/unused",
                 "cursors": {"after": "synthetic-cursor"}
@@ -340,6 +377,53 @@ async fn grouped_meta_discovery_verifies_the_selected_pair_after_pagination() {
         &identities[1],
         "selected-instagram"
     ));
+    store::test_support::with_required_postgres(async {
+        use store::social_accounts::{connected_account, SocialProvider};
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let brand = "meta-example";
+        let (_, admin_id) = store::test_support::seed_firm_with_new_brand(&db, brand).await;
+        let admin = store::persons::find_by_id(&db, admin_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut state = crate::test_support::app_state(db).await;
+        state.runtime_kms = std::sync::Arc::new(cloud::FakeKms::new("synthetic-kms-version"));
+        let count = super::persist_identities(super::PersistIdentities {
+            state: &state,
+            person: &admin,
+            brand_key: brand,
+            provider: Provider::Facebook,
+            scopes: &[],
+            expires_at: None,
+            refresh_token: None,
+            identities,
+            back: "/app/admin/brands",
+        })
+        .await
+        .unwrap();
+        assert_eq!(count, 2);
+
+        for (provider, selected) in [
+            (SocialProvider::Facebook, "selected-page"),
+            (SocialProvider::Instagram, "selected-instagram"),
+        ] {
+            let saved = connected_account(&state.application_store, brand, provider, selected)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.provider_account_id, selected);
+        }
+        assert!(connected_account(
+            &state.application_store,
+            brand,
+            SocialProvider::Facebook,
+            "other-page"
+        )
+        .await
+        .unwrap()
+        .is_none());
+    })
+    .await;
 }
 
 #[tokio::test]
