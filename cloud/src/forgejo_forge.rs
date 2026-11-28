@@ -767,7 +767,6 @@ mod tests {
         ForgejoForge::new(&server.uri(), firm, "synthetic-token").unwrap()
     }
 
-    #[cfg(feature = "forge-sync")]
     #[tokio::test]
     async fn backup_inventory_requires_explicit_emptiness_from_the_verified_repository() {
         let server = MockServer::start().await;
@@ -806,6 +805,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "forge-sync")]
     #[tokio::test]
     async fn scoped_git_access_is_bound_to_the_project_without_an_account_lookup() {
         let server = MockServer::start().await;
