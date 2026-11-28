@@ -80,8 +80,8 @@ pub const SCENARIOS: &[Scenario] = &[
         status: 200,
         present: &[
             "Fixture Ledgerwood Freight — Invoice Matrix",
-            "Status: AUTHORISED",
-            "Status: PAID",
+            "Status: Due",
+            "Status: Paid",
             "$1,200.00",
             "$800.00",
             "$2,000.00",
