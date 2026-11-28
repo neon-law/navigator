@@ -1044,7 +1044,12 @@ async fn collaboration_coordinates_are_firm_scoped_and_quarantine_is_audited() {
         }
 
         let connected_handles = format!("/app/api/project-surfaces/{}", other.id);
-        let response = get(&fx, &connected_handles, Some(&bearer(other_admin, Role::Admin))).await;
+        let response = get(
+            &fx,
+            &connected_handles,
+            Some(&bearer(other_admin, Role::Admin)),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response_text(response).await.contains(PRIVATE_NOTION));
         let cross_firm = get(&fx, &connected_handles, Some(&bearer(admin, Role::Admin))).await;
