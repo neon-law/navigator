@@ -47,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use crate::components::resource_mark::{ResourceMark, ResourceMarkGlyph};
 use crate::components::{Choice, Field, FormCard, Heading};
 use crate::people::ViewerRole;
+use crate::project_resources::CollaborationIntegrations;
 
 /// The form's `?error=` flash, set by the update handler's
 /// redirect-on-failure.
@@ -98,9 +99,7 @@ pub struct ProjectEditView {
     #[serde(default)]
     pub google_drive: bool,
     #[serde(default)]
-    pub slack: bool,
-    #[serde(default)]
-    pub notion: bool,
+    pub collaboration: CollaborationIntegrations,
     /// The Project's source repository as a whole URL, on any forge. Blank when
     /// the matter records none, which is a legitimate state.
     pub repository_url: String,
@@ -211,6 +210,19 @@ async fn owner_brand_options(
     Ok(options)
 }
 
+#[cfg(feature = "server")]
+async fn project_edit_integrations(
+    project: &mut store::projects::Project,
+) -> crate::project_resources::FirmIntegrations {
+    let integrations = crate::project_resources::firm_integrations(project.firm_id).await;
+    store::project_collaboration::CollaborationConnections {
+        slack: integrations.collaboration.slack,
+        notion: integrations.collaboration.notion,
+    }
+    .redact(project);
+    integrations
+}
+
 /// Load the "edit project" form for the `{id}` in the request path.
 #[server]
 pub async fn get_project_edit_form() -> Result<ProjectEditView, ServerFnError> {
@@ -299,12 +311,7 @@ pub async fn get_project_edit_form() -> Result<ProjectEditView, ServerFnError> {
         Vec::new()
     };
 
-    let integrations = crate::project_resources::firm_integrations(project.firm_id).await;
-    store::project_collaboration::CollaborationConnections {
-        slack: integrations.slack,
-        notion: integrations.notion,
-    }
-    .redact(&mut project);
+    let integrations = project_edit_integrations(&mut project).await;
 
     Ok(ProjectEditView {
         firm_name: crate::app_chrome::firm_name_from_context().await,
@@ -322,8 +329,7 @@ pub async fn get_project_edit_form() -> Result<ProjectEditView, ServerFnError> {
         shared_notion_page_url: project.shared_notion_page_url.unwrap_or_default(),
         drive_folder_id: project.drive_folder_id.unwrap_or_default(),
         google_drive: integrations.drive,
-        slack: integrations.slack,
-        notion: integrations.notion,
+        collaboration: integrations.collaboration,
         repository_url: project.repository_url.unwrap_or_default(),
         csrf_token,
         error,
@@ -591,8 +597,8 @@ fn edit_body(view: &ProjectEditView) -> Element {
                 if let Some(id) = &view.entity_id {
                     a { class: "nav-link", href: "/app/admin/entities/{id}/edit", "Edit linked entity" }
                 }
-                if view.slack { {slack_card} }
-                if view.notion { {notion_card} }
+                if view.collaboration.slack { {slack_card} }
+                if view.collaboration.notion { {notion_card} }
                 if view.google_drive {
                     {drive_card(&view.drive_folder_id, &view.project_code)}
                 }
@@ -672,7 +678,7 @@ pub fn LawyerProjectEdit() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{edit_body, EntityOption, ProjectEditView};
+    use super::{edit_body, CollaborationIntegrations, EntityOption, ProjectEditView};
     use crate::people::ViewerRole;
 
     fn view() -> ProjectEditView {
@@ -697,8 +703,10 @@ mod tests {
             shared_notion_page_url: String::new(),
             drive_folder_id: "1SyntheticFolderId".to_string(),
             google_drive: true,
-            slack: true,
-            notion: true,
+            collaboration: CollaborationIntegrations {
+                slack: true,
+                notion: true,
+            },
             // Deliberately on a self-hosted forge whose path resembles neither
             // the matter name nor a Project code: the field renders a stored
             // value and composes nothing.

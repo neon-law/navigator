@@ -999,6 +999,16 @@ async fn connect_collaboration_providers(
     }
 }
 
+fn quarantine_slack_resources(project_code: &str, token: &str) -> Request<Body> {
+    Request::post("/app/api/integrations/project-resources/quarantine")
+        .header("authorization", token)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({"project_code": project_code, "provider": "slack"}).to_string(),
+        ))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn collaboration_coordinates_are_firm_scoped_and_quarantine_is_audited() {
     store::test_support::with_postgres(async {
@@ -1055,22 +1065,13 @@ async fn collaboration_coordinates_are_firm_scoped_and_quarantine_is_audited() {
         let cross_firm = get(&fx, &connected_handles, Some(&bearer(admin, Role::Admin))).await;
         assert_eq!(cross_firm.status(), StatusCode::NOT_FOUND);
 
-        let request = |token: &str| {
-            Request::post("/app/api/integrations/project-resources/quarantine")
-                .header("authorization", token)
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "project_code": fx.project_code, "provider": "slack",
-                    })
-                    .to_string(),
-                ))
-                .unwrap()
-        };
         let denied = fx
             .app
             .clone()
-            .oneshot(request(&bearer(other_admin, Role::Admin)))
+            .oneshot(quarantine_slack_resources(
+                &fx.project_code,
+                &bearer(other_admin, Role::Admin),
+            ))
             .await
             .unwrap();
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
@@ -1079,7 +1080,10 @@ async fn collaboration_coordinates_are_firm_scoped_and_quarantine_is_audited() {
             let response = fx
                 .app
                 .clone()
-                .oneshot(request(&bearer(admin, Role::Admin)))
+                .oneshot(quarantine_slack_resources(
+                    &fx.project_code,
+                    &bearer(admin, Role::Admin),
+                ))
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);

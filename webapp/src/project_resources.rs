@@ -206,6 +206,11 @@ pub struct ProjectResourceLinks {
 pub struct FirmIntegrations {
     pub drive: bool,
     pub calendar: bool,
+    pub collaboration: CollaborationIntegrations,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollaborationIntegrations {
     pub slack: bool,
     pub notion: bool,
 }
@@ -214,12 +219,12 @@ impl ProjectResourceLinks {
     /// Hide coordinates for providers the owning Firm has disconnected.
     #[must_use]
     pub fn for_firm(mut self, firm: FirmIntegrations) -> Self {
-        if !firm.slack {
+        if !firm.collaboration.slack {
             self.private_slack_channel_url = None;
             self.private_slack_channel_id = None;
             self.shared_slack_channel_url = None;
         }
-        if !firm.notion {
+        if !firm.collaboration.notion {
             self.private_notion_page_url = None;
             self.shared_notion_page_url = None;
         }
@@ -409,8 +414,8 @@ pub fn ProjectResourcesPanel(view: ProjectResourcesView) -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        visible_resources, Audience, FirmIntegrations, ProjectResourceLinks, ProjectResourcesPanel,
-        ProjectResourcesView, ResourceKind,
+        visible_resources, Audience, CollaborationIntegrations, FirmIntegrations,
+        ProjectResourceLinks, ProjectResourcesPanel, ProjectResourcesView, ResourceKind,
     };
     use crate::people::ViewerRole;
     use dioxus::prelude::*;
@@ -649,8 +654,10 @@ mod tests {
         let all = names(FirmIntegrations {
             drive: true,
             calendar: true,
-            slack: true,
-            notion: true,
+            collaboration: CollaborationIntegrations {
+                slack: true,
+                notion: true,
+            },
         });
         let off = names(FirmIntegrations::default());
         for kind in [
@@ -733,8 +740,10 @@ pub async fn firm_integrations(firm_id: Option<uuid::Uuid>) -> FirmIntegrations 
     let collaboration =
         store::project_collaboration::CollaborationConnections::for_firm(Some(firm_id)).await;
     FirmIntegrations {
-        slack: collaboration.slack,
-        notion: collaboration.notion,
+        collaboration: CollaborationIntegrations {
+            slack: collaboration.slack,
+            notion: collaboration.notion,
+        },
         drive: store::firms::google_drive(firm_id).await.unwrap_or(false),
         calendar: matches!(store::firms::calendar_owner(firm_id).await, Ok(Some(_))),
     }
