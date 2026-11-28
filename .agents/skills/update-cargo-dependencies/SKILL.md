@@ -24,5 +24,4 @@ Follow the [Rust dependency rules](../../../docs/rust-programming.md#dependencie
    `cargo check --locked --manifest-path images/postgres/tests/dbos/Cargo.toml` for the standalone graph. Run focused
    tests for affected integrations, including the PostgreSQL smoke test when DBOS changes. Re-run the relevant checks
    after splitting out an incompatible update. Report each deferred dependency, its available version, and its blocker.
-5. When the run requests a PR, use [create-pr](../create-pr/SKILL.md) and include the lockfiles checked, actual version
-   changes, relevant Dependabot PRs, and verification results.
+5. Use [create-pr](../create-pr/SKILL.md) when a PR is requested. List lockfiles, version changes, and checks.
