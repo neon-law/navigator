@@ -2646,33 +2646,13 @@ async fn forgejo_backup_disposition(
             if project
                 .repository_url
                 .as_deref()
-                .is_some_and(|url| github_project_origin(url, &project.code)) =>
+                .is_some_and(github_project_origin) =>
         {
             "github_source"
         }
         Ok(None) => "missing_repository",
         Err(_) => "unavailable",
     }
-}
-
-fn github_project_origin(raw: &str, code: &str) -> bool {
-    let Ok(url) = url::Url::parse(raw) else {
-        return false;
-    };
-    url.scheme() == "https"
-        && url.host_str() == Some("github.com")
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url.port().is_none()
-        && url.path_segments().is_some_and(|mut parts| {
-            parts.next().is_some_and(|owner| !owner.is_empty())
-                && parts
-                    .next()
-                    .is_some_and(|repo| repo.strip_suffix(".git").unwrap_or(repo) == code)
-                && parts.next().is_none()
-        })
 }
 
 async fn read_forge_parity(

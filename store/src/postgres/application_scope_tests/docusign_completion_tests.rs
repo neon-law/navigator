@@ -192,13 +192,13 @@ async fn the_polling_cursor_is_per_firm_account_and_never_moves_back() {
 
 #[tokio::test]
 async fn connect_receipt_does_not_advance_the_poll_cursor_and_notices_are_throttled() {
+    use crate::docusign_completion as journal;
+
     crate::test_support::with_required_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
         let firm = self::firm(&pg).await;
         let account = Uuid::new_v4();
         let now = chrono::Utc::now();
-        use crate::docusign_completion as journal;
-
         journal::mark_connect_received(&pg, firm, account)
             .await
             .unwrap();

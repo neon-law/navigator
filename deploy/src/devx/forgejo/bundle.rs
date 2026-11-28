@@ -911,7 +911,7 @@ mod tests {
         .into_iter()
         .collect();
 
-        let (counts, gaps) = coverage::report(&storage, firm, projects, objects, now).await;
+        let (counts, gaps) = coverage::report(&storage, firm, &projects, &objects, now).await;
         assert!(gaps);
         for outcome in [
             "verified",

@@ -39,7 +39,7 @@ pub(super) enum Disposition {
 
 fn canonical_id(raw: &str) -> Option<Uuid> {
     let id: Uuid = raw.parse().ok()?;
-    (raw == id.to_string()).then_some(id)
+    (raw == id.hyphenated().encode_lower(&mut Uuid::encode_buffer())).then_some(id)
 }
 
 pub(super) fn project_key(key: &str) -> Option<(Uuid, Uuid)> {
@@ -90,7 +90,7 @@ pub(in crate::devx) fn verify_backups(host: &str, firm: Uuid) -> Result<()> {
             .archive_objects_for_verifier(&format!("forgejo/{firm}/"))
             .await
             .map_err(|_| anyhow::anyhow!("read Git bundle archive inventory"))?;
-        let (summary, gaps) = report(&storage, firm, projects, objects, Utc::now()).await;
+        let (summary, gaps) = report(&storage, firm, &projects, &objects, Utc::now()).await;
         println!("{}", serde_json::to_string_pretty(&summary)?);
         ensure!(!gaps, "Forgejo backup coverage requires attention");
         Ok(())
@@ -143,8 +143,8 @@ async fn inventory(host: &str, firm: Uuid) -> Result<BTreeMap<Uuid, Disposition>
 pub(super) async fn report(
     storage: &dyn StorageService,
     firm: Uuid,
-    projects: BTreeMap<Uuid, Disposition>,
-    objects: Vec<ArchiveObject>,
+    projects: &BTreeMap<Uuid, Disposition>,
+    objects: &[ArchiveObject],
     now: DateTime<Utc>,
 ) -> (BTreeMap<&'static str, usize>, bool) {
     let objects: HashMap<_, _> = objects.iter().map(|obj| (obj.key.as_str(), obj)).collect();
@@ -168,7 +168,7 @@ pub(super) async fn report(
 
     let mut counts = BTreeMap::new();
     let mut gaps = false;
-    for (project, disposition) in &projects {
+    for (project, disposition) in projects {
         let outcome = match disposition {
             Disposition::BundleRequired => match latest.get(project) {
                 Some(receipt) => verify_candidate(storage, receipt, &objects, now).await,
