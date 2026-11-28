@@ -224,7 +224,8 @@ pub async fn require_policy(
             if let Some(session) = session {
                 use store::persons::Role;
                 let role = session.role;
-                let scope_page = session.scope.is_none() && matches!(role, Role::Admin | Role::Client);
+                let scope_page =
+                    session.scope.is_none() && matches!(role, Role::Admin | Role::Client);
                 req.extensions_mut().insert(session);
                 if scope_page && !crate::wants_json(&path) {
                     if !crate::client_portal::admits_page(&mut req).await? {

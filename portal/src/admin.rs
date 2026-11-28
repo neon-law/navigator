@@ -9,7 +9,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use axum::extract::{DefaultBodyLimit, Extension, FromRef, Multipart, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -79,7 +79,7 @@ const APP_PROJECTS_PATH: &str = "/app/projects";
 
 use serde::Deserialize;
 
-use crate::auth::{AuthConfig, require_auth};
+use crate::auth::{require_auth, AuthConfig};
 use crate::signature::SignatureProvider;
 
 /// Per-router state for the admin sub-tree. Wraps the store handle plus
@@ -4332,7 +4332,7 @@ async fn projects_create_lawyer_only(
     {
         Ok(created) => {
             use store::project_folder_reconcile::{
-                FolderOutcome, FolderReconcileReport, reconcile_from_env,
+                reconcile_from_env, FolderOutcome, FolderReconcileReport,
             };
             match Box::pin(reconcile_from_env(&state.application_store, created.id)).await {
                 Ok(Some(FolderReconcileReport {
@@ -4960,19 +4960,21 @@ async fn projects_update_lawyer_only(
     if !is_lawyer_tier(session.as_deref()) {
         return not_found_response();
     }
-    if let Some(admin) = session
-        .as_deref()
-        .filter(|session| session.role == store::persons::Role::Admin)
-        && store::projects::administrative_project(
-            admin.role,
-            admin.person_id,
-            store::projects::ProjectLookup::Code(&code),
-        )
-        .await
-        .ok()
-        .flatten()
-        .is_none()
-    {
+    let in_scope = match session.as_deref() {
+        Some(admin) if admin.role == store::persons::Role::Admin => {
+            store::projects::administrative_project(
+                admin.role,
+                admin.person_id,
+                store::projects::ProjectLookup::Code(&code),
+            )
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+        }
+        _ => true,
+    };
+    if !in_scope {
         return not_found_response();
     }
 
@@ -5246,9 +5248,9 @@ async fn projects_csv(
 #[cfg(test)]
 mod tests {
     use super::{
-        ProjectInput, TestimonialForm, admin_gated_message, bootstrap_company_from_lookup,
-        can_submit_testimonial, encode_query_value, is_admin, is_blog_mp4, mp4_display_dimensions,
-        open_matter_form_error, participation_people, project_participation_access,
+        admin_gated_message, bootstrap_company_from_lookup, can_submit_testimonial,
+        encode_query_value, is_admin, is_blog_mp4, mp4_display_dimensions, open_matter_form_error,
+        participation_people, project_participation_access, ProjectInput, TestimonialForm,
     };
     use crate::session::SessionData;
     use store::persons::Role;
