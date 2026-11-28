@@ -179,5 +179,10 @@ navigator validate
 
 When `navigator` is not on `PATH`, run the same check through the CLI crate: `cargo run -p cli --quiet -- validate`.
 
-PostgreSQL is the application storage authority. Use [`postgres`](.agents/skills/postgres/SKILL.md) and the [disposable
-test fixture](docs/test-database.md).
+PostgreSQL is the application storage authority. Boot runs the disposable fixture on `127.0.0.1:25432` and login shells
+export `NAVIGATOR_TEST_POSTGRES_PORT`. Use [`postgres`](.agents/skills/postgres/SKILL.md) and the [disposable test
+fixture](docs/test-database.md). A non-login shell exports the port before a PostgreSQL-backed test:
+
+```bash
+export NAVIGATOR_TEST_POSTGRES_PORT=25432
+```
