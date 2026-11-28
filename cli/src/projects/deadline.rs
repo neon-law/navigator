@@ -7,9 +7,13 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
+use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
+use comfy_table::{presets::UTF8_FULL, Cell, ContentArrangement, Table};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::deadline_brief::{self, Deadline, DeadlineBatch, Project, INVENTORY_PATH};
 use crate::{
     projects::{ics, manifest, surfaces},
     remote,
@@ -90,45 +94,380 @@ pub(super) fn finish(result: Result<Value>) -> ExitCode {
     }
 }
 
-pub async fn list(host: Option<&str>, project: Option<&str>) -> ExitCode {
-    finish(
-        async {
-            let (base, token, id) = coordinates(host, project).await?;
-            let mut rows = call(
-                reqwest::Client::new()
-                    .get(format!("{base}/app/api/projects/{id}/deadlines"))
-                    .bearer_auth(token),
-                "list",
-            )
-            .await?;
-            group_trial_series(&mut rows);
-            Ok(rows)
-        }
-        .await,
-    )
+/// Options for `navigator project deadline list` — the flat, due-sorted row
+/// view across every visible open matter the stored hosts expose.
+pub struct ListOptions {
+    /// Read only this stored host. The default reads every stored session.
+    pub host: Option<String>,
+    /// Explicit all-stored-hosts read (the default set), kept so the flag
+    /// means the same thing across the deadline verbs.
+    pub all_hosts: bool,
+    /// Narrow to one Project code; absent reads every visible open matter,
+    /// with the checkout manifest as the fallback single Project.
+    pub project: Option<String>,
+    /// Include only deadlines due before the end of this lawyer-local date.
+    pub due_by: Option<String>,
+    /// Include only deadlines due before the end of the current local date.
+    pub today: bool,
+    /// Include only deadlines whose due instant is before the as-of instant.
+    pub overdue: bool,
+    /// Deadline statuses to include; defaults to open.
+    pub status: Vec<String>,
+    /// IANA time zone for local-date semantics; defaults to TZ, the system
+    /// time zone, or UTC.
+    pub timezone: Option<String>,
+    /// Print rows and coverage as JSON instead of a table.
+    pub as_json: bool,
 }
 
-fn group_trial_series(rows: &mut Value) {
-    let Some(rows) = rows.as_array_mut() else {
-        return;
+/// The filters as instants: statuses named exactly, and the exclusive upper
+/// due bound the viewer's flags describe.
+#[derive(Clone, Debug)]
+struct ListFilter {
+    statuses: Vec<String>,
+    due_to: Option<DateTime<Utc>>,
+}
+
+/// The same predicate the server applies, re-evaluated on every row the
+/// batch returns. With a server that ignores the filter parameters (a
+/// version-skewed deployment) this pass alone keeps the output correct.
+fn selected(row: &Deadline, filter: &ListFilter) -> bool {
+    if !filter.statuses.iter().any(|status| status == &row.status) {
+        return false;
+    }
+    let Some(due) = deadline_brief::due_utc(row) else {
+        return false;
     };
-    let mut series = std::collections::BTreeMap::<String, Vec<Value>>::new();
-    for row in rows.iter() {
-        if let Some(id) = row["hearing"]["appearance"]["day"]["series_id"].as_str() {
-            series.entry(id.to_owned()).or_default().push(row.clone());
+    filter.due_to.is_none_or(|to| due < to)
+}
+
+/// End of a local date as a UTC instant: the next midnight in `zone`.
+fn end_of_local_date(date: NaiveDate, zone: Tz) -> Option<DateTime<Utc>> {
+    match (date + chrono::Duration::days(1))
+        .and_hms_opt(0, 0, 0)?
+        .and_local_timezone(zone)
+    {
+        chrono::LocalResult::Single(at) | chrono::LocalResult::Ambiguous(at, _) => {
+            Some(at.with_timezone(&Utc))
+        }
+        chrono::LocalResult::None => None,
+    }
+}
+
+/// The exclusive upper due bound for the batch request: the tightest of the
+/// end-of-local-date bounds (`--due-by`, `--today`) and the as-of instant
+/// (`--overdue`), all in the viewer's zone.
+fn due_upper_bound(
+    due_by: Option<NaiveDate>,
+    today: bool,
+    overdue: bool,
+    now: DateTime<Utc>,
+    zone: Tz,
+) -> Result<Option<DateTime<Utc>>> {
+    let mut bound = due_by
+        .map(|date| {
+            end_of_local_date(date, zone)
+                .ok_or_else(|| anyhow!("`{date}` has no midnight in {zone}"))
+        })
+        .transpose()?;
+    if today {
+        let today_end = end_of_local_date(now.with_timezone(&zone).date_naive(), zone)
+            .ok_or_else(|| anyhow!("today has no midnight in {zone}"))?;
+        bound = bound.map_or(Some(today_end), |seen| Some(seen.min(today_end)));
+    }
+    if overdue {
+        bound = bound.map_or(Some(now), |seen| Some(seen.min(now)));
+    }
+    Ok(bound)
+}
+
+/// One flat output row: the four table columns plus the instant and id that
+/// order them.
+#[derive(Clone, Debug)]
+struct ListRow {
+    project_code: String,
+    due_at: String,
+    due: DateTime<Utc>,
+    id: Uuid,
+    due_local: String,
+    category: String,
+    title: String,
+    status: String,
+}
+
+/// Flatten one host's grouped batch through the client-side filter pass,
+/// sorted by due instant then id, and count the Projects with no matching
+/// rows.
+fn collect_rows(
+    grouped: &[(Project, Vec<Deadline>)],
+    filter: &ListFilter,
+    zone: Tz,
+) -> (Vec<ListRow>, usize) {
+    let mut rows = Vec::new();
+    let mut no_match = 0usize;
+    for (project, deadlines) in grouped {
+        let matching = deadlines
+            .iter()
+            .filter(|row| selected(row, filter))
+            .collect::<Vec<_>>();
+        if matching.is_empty() {
+            no_match += 1;
+        }
+        rows.extend(matching.into_iter().map(|row| {
+            ListRow {
+                project_code: project.code.clone(),
+                due_at: row.due_at.clone(),
+                due: deadline_brief::due_utc(row).unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+                id: row.id,
+                due_local: deadline_brief::format_due(row, zone),
+                category: row
+                    .category
+                    .clone()
+                    .unwrap_or_else(|| "uncategorized".into()),
+                title: row
+                    .title
+                    .clone()
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| "Deadline".into()),
+                status: row.status.clone(),
+            }
+        }));
+    }
+    rows.sort_by(|a, b| (a.due, a.id).cmp(&(b.due, b.id)));
+    (rows, no_match)
+}
+
+fn render_list_table(rows: &[ListRow]) -> String {
+    let mut table = Table::new();
+    table
+        .load_style(UTF8_FULL)
+        .set_content_arrangement(ContentArrangement::Dynamic);
+    table.set_header(["Project", "Due (local)", "Category", "Title"]);
+    for row in rows {
+        table.add_row([
+            Cell::new(&row.project_code),
+            Cell::new(&row.due_local),
+            Cell::new(&row.category),
+            Cell::new(&row.title),
+        ]);
+    }
+    table.to_string()
+}
+
+fn list_row_value(row: &ListRow) -> Value {
+    json!({
+        "project_code": row.project_code,
+        "due_at": row.due_at,
+        "due_local": row.due_local,
+        "category": row.category,
+        "title": row.title,
+        "status": row.status,
+    })
+}
+
+/// Read one stored host's batch and group its rows under their Projects.
+/// The inventory guard inside `partition_batch` rejects any deadline whose
+/// Project is outside the returned inventory.
+async fn read_host_batch(
+    host: &str,
+    filter: &ListFilter,
+    zone: Tz,
+) -> Result<Vec<(Project, Vec<Deadline>)>> {
+    let (base, token) = remote::resolve(Some(host))?;
+    let mut query: Vec<(&str, String)> = vec![
+        ("include_deadlines", "true".into()),
+        ("deadline_schedule_timezone", zone.name().into()),
+    ];
+    for status in &filter.statuses {
+        query.push(("status", status.clone()));
+    }
+    if let Some(to) = filter.due_to {
+        query.push(("due_to", to.to_rfc3339()));
+    }
+    let response = reqwest::Client::new()
+        .get(format!("{base}{INVENTORY_PATH}"))
+        .query(&query)
+        .timeout(Duration::from_secs(30))
+        .bearer_auth(token)
+        .send()
+        .await?;
+    let status = response.status();
+    let body = response.text().await?;
+    if !status.is_success() {
+        return Err(anyhow!(
+            "HTTP {status}: {}",
+            body.trim().chars().take(200).collect::<String>()
+        ));
+    }
+    let batch: DeadlineBatch =
+        serde_json::from_str(&body).context("parse Navigator read response")?;
+    Ok(deadline_brief::partition_batch(batch)?)
+}
+
+/// The stored hosts the lawyer is signed in to.
+fn stored_hosts() -> Result<Vec<String>> {
+    let credentials = crate::credentials::load(&crate::credentials::default_credentials_path())?;
+    anyhow::ensure!(
+        !credentials.hosts.is_empty(),
+        "no stored Navigator sessions"
+    );
+    Ok(credentials.hosts.into_keys().collect())
+}
+
+/// List deadlines across every visible open matter and exit 0 on a complete
+/// read (even with zero rows), 1 when any host could not be read.
+pub async fn list(options: ListOptions) -> ExitCode {
+    match cross_matter_list(options).await {
+        Ok(complete) if complete => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::from(1),
+        Err(error) => {
+            eprintln!("navigator project deadline list: {error:#}");
+            ExitCode::FAILURE
         }
     }
-    rows.retain_mut(|row| {
-        let Some(id) = row["hearing"]["appearance"]["day"]["series_id"].as_str() else {
-            return true;
-        };
-        let Some(mut days) = series.remove(id) else {
-            return false;
-        };
-        days.sort_by_key(|day| day["hearing"]["appearance"]["day"]["number"].as_u64());
-        row["trial_days"] = json!(days);
-        true
-    });
+}
+
+async fn cross_matter_list(options: ListOptions) -> Result<bool> {
+    let ListOptions {
+        host,
+        all_hosts: _,
+        project,
+        due_by,
+        today,
+        overdue,
+        status,
+        timezone,
+        as_json,
+    } = options;
+    let due_by = due_by
+        .map(|value| {
+            NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                .with_context(|| format!("--due-by must be YYYY-MM-DD, got `{value}`"))
+        })
+        .transpose()?;
+    let zone = deadline_brief::local_zone(timezone.as_deref())?;
+    let now = Utc::now();
+    let statuses = if status.is_empty() {
+        vec!["open".to_owned()]
+    } else {
+        status
+    };
+    let filter = ListFilter {
+        due_to: due_upper_bound(due_by, today, overdue, now, zone)?,
+        statuses,
+    };
+    // --project wins over the checkout manifest; with neither the list spans
+    // every visible open matter and no per-Project route is ever called.
+    let project =
+        project.or_else(|| manifest::read(Path::new(".")).and_then(|local| local.project.clone()));
+
+    let hosts = match host {
+        Some(host) => vec![host],
+        None => stored_hosts()?,
+    };
+    let mut host_results = Vec::new();
+    for host in &hosts {
+        host_results.push((host.clone(), read_host_batch(host, &filter, zone).await));
+    }
+    let (text, complete) = cross_matter_report(
+        hosts.len(),
+        host_results,
+        &filter,
+        zone,
+        project.as_deref(),
+        as_json,
+    )?;
+    println!("{text}");
+    Ok(complete)
+}
+
+/// Narrow, merge, and render one cross-matter read: the narrowed table or
+/// rows object plus whether every host was read. A failed host is named in
+/// the report and keeps `complete` false — never a silent all-clear.
+fn cross_matter_report(
+    hosts_expected: usize,
+    host_results: Vec<(String, Result<Vec<(Project, Vec<Deadline>)>>)>,
+    filter: &ListFilter,
+    zone: Tz,
+    project: Option<&str>,
+    as_json: bool,
+) -> Result<(String, bool)> {
+    let mut host_results = host_results;
+    // Narrow each readable host to the named Project, then insist the code
+    // named something somewhere.
+    if let Some(code) = project {
+        for (_, result) in &mut host_results {
+            if let Ok(grouped) = result {
+                grouped.retain(|(row, _)| row.code == code);
+            }
+        }
+        anyhow::ensure!(
+            host_results
+                .iter()
+                .any(|(_, result)| matches!(result, Ok(grouped) if !grouped.is_empty())),
+            "no visible open Project has code `{code}`"
+        );
+    }
+
+    let mut rows = Vec::new();
+    let mut projects_read = 0usize;
+    let mut no_match_projects = 0usize;
+    let mut project_codes_read = Vec::new();
+    let mut host_values = Vec::new();
+    let mut failed_hosts = Vec::new();
+    for (host, result) in host_results {
+        match result {
+            Ok(grouped) => {
+                projects_read += grouped.len();
+                project_codes_read.extend(grouped.iter().map(|(project, _)| project.code.clone()));
+                let (host_rows, no_match) = collect_rows(&grouped, filter, zone);
+                no_match_projects += no_match;
+                if as_json {
+                    host_values.push(json!({
+                        "host": host,
+                        "rows": host_rows.iter().map(list_row_value).collect::<Vec<_>>(),
+                    }));
+                }
+                rows.extend(host_rows);
+            }
+            Err(error) => failed_hosts.push((host, format!("{error:#}"))),
+        }
+    }
+
+    let complete = failed_hosts.is_empty();
+    let text = if as_json {
+        json!({
+            "complete": complete,
+            "coverage": {
+                "hosts_expected": hosts_expected,
+                "hosts_read": host_values.len(),
+                "projects_read": projects_read,
+                "projects_with_no_matching_deadlines": no_match_projects,
+                "project_codes_read": project_codes_read,
+            },
+            "failed_hosts": failed_hosts
+                .iter()
+                .map(|(host, error)| json!({"host": host, "error": error}))
+                .collect::<Vec<_>>(),
+            "hosts": host_values,
+        })
+        .to_string()
+    } else {
+        let mut lines = vec![format!(
+            "Coverage: {projects_read} Projects read across {}/{} hosts; {no_match_projects} with no matching deadlines.",
+            hosts_expected - failed_hosts.len(),
+            hosts_expected
+        )];
+        for (host, error) in &failed_hosts {
+            lines.push(format!("  FAILED {host}: {error}"));
+        }
+        if complete && rows.is_empty() {
+            lines.push("No deadlines match the selected filters.".into());
+        }
+        lines.push(render_list_table(&rows));
+        lines.join("\n")
+    };
+    Ok((text, complete))
 }
 
 /// Print the Project's Deadlines as one RFC 5545 `VCALENDAR`. Nothing is
@@ -909,18 +1248,39 @@ mod tests {
     async fn list_and_ics_read_the_project_rows_and_refuse_a_failed_read() {
         let (server, _login, door) = matter().await;
         let host = server.uri();
-        let host = Some(host.as_str());
-        assert_eq!(super::list(host, Some(CODE)).await, ExitCode::FAILURE);
-        assert_eq!(super::list(host, None).await, ExitCode::FAILURE);
+        // `list` reads the cross-matter batch: an unreadable batch is named
+        // and exits 1, never an all-clear.
+        let mut narrowed = options(Some(host.clone()), false);
+        narrowed.project = Some(CODE.into());
+        assert_eq!(super::list(narrowed).await, ExitCode::from(1));
+        let id = Uuid::new_v4();
+        answer(
+            &server,
+            "GET",
+            deadline_brief::INVENTORY_PATH,
+            200,
+            json!({
+                "projects": [{"id": id, "code": CODE, "name": "Synthetic", "status": "open"}],
+                "deadlines": [{"id": Uuid::new_v4(), "project_id": id,
+                    "due_at": "2026-11-02T17:00:00-08:00", "status": "open"}],
+            }),
+        )
+        .await;
+        let mut narrowed = options(Some(host.clone()), false);
+        narrowed.project = Some(CODE.into());
+        assert_eq!(super::list(narrowed).await, ExitCode::SUCCESS);
+        // `ics` still reads the one Project's rows through its own door.
         let rows = json!([{
             "id": "deadline-1", "due_at": "2026-11-02T17:00:00-08:00",
             "updated_at": "2026-10-26T00:00:00Z", "status": "open", "title": "Response",
             "category": null, "client_lead_days": null,
         }]);
         answer(&server, "GET", &door, 200, rows).await;
-        assert_eq!(super::list(host, Some(CODE)).await, ExitCode::SUCCESS);
-        assert_eq!(super::ics(host, Some(CODE)).await, ExitCode::SUCCESS);
-        assert_eq!(super::ics(host, Some("absent")).await, ExitCode::FAILURE);
+        assert_eq!(super::ics(Some(&host), Some(CODE)).await, ExitCode::SUCCESS);
+        assert_eq!(
+            super::ics(Some(&host), Some("absent")).await,
+            ExitCode::FAILURE
+        );
     }
 
     #[tokio::test]
@@ -1259,5 +1619,394 @@ mod tests {
         assert_eq!(super::category_field(None).unwrap(), None);
         let error = super::category_field(Some("nonsense")).unwrap_err();
         assert!(error.to_string().starts_with("--category must be one of "));
+    }
+
+    // ---- cross-matter `list` ----
+
+    use super::{cross_matter_report, due_upper_bound, list, selected, ListFilter, ListOptions};
+    use crate::projects::{deadline_brief, test_login};
+    use chrono::{DateTime, Utc};
+
+    fn list_project(code: &str) -> deadline_brief::Project {
+        deadline_brief::Project {
+            id: Uuid::new_v4(),
+            code: code.into(),
+            name: format!("Synthetic {code}"),
+            status: "open".into(),
+        }
+    }
+
+    fn list_deadline(due_at: &str, status: &str) -> deadline_brief::Deadline {
+        deadline_brief::Deadline {
+            id: Uuid::new_v4(),
+            project_id: Uuid::nil(),
+            due_at: due_at.into(),
+            due_on: None,
+            status: status.into(),
+            title: Some("Synthetic filing".into()),
+            description: None,
+            authority: String::new(),
+            authority_kind: "internal".into(),
+            source: "lawyer".into(),
+            source_document_id: None,
+            owner_person_id: None,
+            calendar_role: "firm".into(),
+            category: Some("court".into()),
+            hearing: None,
+            replay_key: None,
+            effort_minutes: 0,
+            scheduling_policy: model::project_deadlines::SchedulingPolicy::default(),
+        }
+    }
+
+    fn pacific_cutoff() -> deadline_brief::Deadline {
+        let mut row = list_deadline("2028-07-13T06:59:00Z", "open");
+        row.due_on = Some(model::project_deadlines::DueOn {
+            date: "2028-07-12".parse().unwrap(),
+            timezone: chrono_tz::America::Los_Angeles,
+            cutoff: Some("23:59:00".parse().unwrap()),
+        });
+        row
+    }
+
+    fn open_filter(due_to: Option<DateTime<Utc>>) -> ListFilter {
+        ListFilter {
+            statuses: vec!["open".into()],
+            due_to,
+        }
+    }
+
+    fn options(host: Option<String>, as_json: bool) -> ListOptions {
+        ListOptions {
+            host,
+            all_hosts: false,
+            project: None,
+            due_by: None,
+            today: false,
+            overdue: false,
+            status: vec!["open".into()],
+            timezone: Some("UTC".into()),
+            as_json,
+        }
+    }
+
+    async fn inventory_site(body: serde_json::Value) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(deadline_brief::INVENTORY_PATH))
+            .and(wiremock::matchers::query_param("include_deadlines", "true"))
+            .and(header("authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[test]
+    fn a_today_filter_keeps_a_still_open_pacific_cutoff_after_eastern_midnight() {
+        let row = pacific_cutoff();
+        let zone = chrono_tz::America::New_York;
+        let midnight = "2028-07-13T04:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        // Eastern midnight: the Pacific civil deadline (due 06:59Z) is still
+        // inside the end of the Eastern viewer's local day.
+        let bound = due_upper_bound(None, true, false, midnight, zone).unwrap();
+        assert_eq!(bound, Some("2028-07-14T04:00:00Z".parse().unwrap()));
+        assert!(selected(&row, &open_filter(bound)));
+
+        // The same row is outside a `--due-by` of its civil date for an
+        // Eastern viewer, whose 12 July ended hours earlier.
+        let eastern = due_upper_bound(
+            Some("2028-07-12".parse().unwrap()),
+            false,
+            false,
+            midnight,
+            zone,
+        )
+        .unwrap();
+        assert_eq!(eastern, Some("2028-07-13T04:00:00Z".parse().unwrap()));
+        assert!(!selected(&row, &open_filter(eastern)));
+
+        // For a Pacific viewer the civil date keeps the row in scope.
+        let pacific = due_upper_bound(
+            Some("2028-07-12".parse().unwrap()),
+            false,
+            false,
+            midnight,
+            chrono_tz::America::Los_Angeles,
+        )
+        .unwrap();
+        assert!(selected(&row, &open_filter(pacific)));
+    }
+
+    #[test]
+    fn overdue_and_due_by_bounds_compare_instants_not_strings() {
+        let now: DateTime<Utc> = "2028-05-02T12:00:00Z".parse().unwrap();
+        let zone = chrono_tz::UTC;
+        let overdue = due_upper_bound(None, false, true, now, zone).unwrap();
+        assert_eq!(overdue, Some(now));
+        assert!(selected(
+            &list_deadline("2028-05-01T00:00:00+14:00", "open"),
+            &open_filter(overdue)
+        ));
+        assert!(!selected(
+            &list_deadline("2028-05-02T12:00:00Z", "open"),
+            &open_filter(overdue)
+        ));
+        // The window is exclusive at the upper bound.
+        let end_of_first =
+            due_upper_bound(Some("2028-05-01".parse().unwrap()), false, false, now, zone).unwrap();
+        assert!(selected(
+            &list_deadline("2028-05-01T23:59:59Z", "open"),
+            &open_filter(end_of_first)
+        ));
+        assert!(!selected(
+            &list_deadline("2028-05-02T00:00:00Z", "open"),
+            &open_filter(end_of_first)
+        ));
+        // A cancelled row falls outside the open default even inside the window.
+        assert!(!selected(
+            &list_deadline("2028-05-01T12:00:00Z", "cancelled"),
+            &open_filter(end_of_first)
+        ));
+    }
+
+    #[test]
+    fn the_json_report_carries_rows_coverage_and_failed_hosts() {
+        let here = list_project("synthetic-here");
+        let mut early = list_deadline("2028-05-01T12:00:00Z", "open");
+        early.id = Uuid::now_v7();
+        let mut late = list_deadline("2028-05-03T12:00:00Z", "open");
+        late.id = Uuid::now_v7();
+        let quiet = list_project("synthetic-quiet");
+        let filter = open_filter(None);
+        let (text, complete) = cross_matter_report(
+            2,
+            vec![
+                (
+                    "https://one.example".into(),
+                    Ok(vec![
+                        (here.clone(), vec![late.clone(), early.clone()]),
+                        (quiet.clone(), Vec::new()),
+                    ]),
+                ),
+                (
+                    "https://two.example".into(),
+                    Err(anyhow::anyhow!("session expired")),
+                ),
+            ],
+            &filter,
+            chrono_tz::UTC,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(!complete);
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["complete"], false);
+        assert_eq!(report["coverage"]["hosts_expected"], 2);
+        assert_eq!(report["coverage"]["hosts_read"], 1);
+        assert_eq!(report["coverage"]["projects_read"], 2);
+        assert_eq!(report["coverage"]["projects_with_no_matching_deadlines"], 1);
+        assert_eq!(
+            report["failed_hosts"][0],
+            serde_json::json!({"host": "https://two.example", "error": "session expired"})
+        );
+        let rows = report["hosts"][0]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        // Sorted by due instant, not by the order the host returned.
+        assert_eq!(rows[0]["project_code"], "synthetic-here");
+        assert_eq!(rows[0]["due_at"], "2028-05-01T12:00:00Z");
+        assert_eq!(rows[0]["due_local"], "2028-05-01 12:00 +00:00");
+        assert_eq!(rows[0]["category"], "court");
+        assert_eq!(rows[0]["title"], "Synthetic filing");
+        assert_eq!(rows[0]["status"], "open");
+        assert_eq!(rows[1]["due_at"], "2028-05-03T12:00:00Z");
+    }
+
+    #[test]
+    fn the_table_names_failed_hosts_and_counts_projects_with_no_matches() {
+        let here = list_project("synthetic-here");
+        let row = list_deadline("2028-05-01T12:00:00Z", "open");
+        let (text, complete) = cross_matter_report(
+            2,
+            vec![
+                ("https://one.example".into(), Ok(vec![(here, vec![row])])),
+                (
+                    "https://two.example".into(),
+                    Err(anyhow::anyhow!("HTTP 503 Service Unavailable")),
+                ),
+            ],
+            &open_filter(None),
+            chrono_tz::UTC,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!complete);
+        for expected in [
+            "Coverage: 1 Projects read across 1/2 hosts; 0 with no matching deadlines.",
+            "  FAILED https://two.example: HTTP 503 Service Unavailable",
+            "│ Project", // the comfy-table header made it through
+        ] {
+            assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
+        }
+        assert!(text.contains("Due (local)"));
+        assert!(text.contains("Category"));
+        assert!(text.contains("Title"));
+    }
+
+    #[tokio::test]
+    async fn list_reads_every_stored_host_and_sorts_rows_across_matters() {
+        let (alpha, beta) = (Uuid::new_v4(), Uuid::new_v4());
+        let first = inventory_site(serde_json::json!({
+            "projects": [{"id": alpha, "code": "synthetic-alpha", "name": "Alpha", "status": "open"}],
+            "deadlines": [{"id": Uuid::new_v4(), "project_id": alpha, "due_at": "2028-05-03T12:00:00Z", "status": "open"}],
+        }))
+        .await;
+        let second = inventory_site(serde_json::json!({
+            "projects": [{"id": beta, "code": "synthetic-beta", "name": "Beta", "status": "open"}],
+            "deadlines": [{"id": Uuid::new_v4(), "project_id": beta, "due_at": "2028-05-01T12:00:00Z", "status": "open"}],
+        }))
+        .await;
+        let _login = test_login::signed_in(&first.uri()).await;
+        let path = crate::credentials::default_credentials_path();
+        let mut credentials = crate::credentials::load(&path).unwrap();
+        credentials.set(
+            second.uri(),
+            crate::credentials::HostCredential {
+                token: "test-token".to_owned(),
+                person_email: Some("lawyer@example.test".into()),
+                role: Some("lawyer".into()),
+                expires_at: i64::MAX,
+            },
+        );
+        crate::credentials::save(&path, &credentials).unwrap();
+
+        // Both hosts are read by default: two calls (text and JSON), two hosts each.
+        for as_json in [false, true] {
+            assert!(super::cross_matter_list(options(None, as_json))
+                .await
+                .unwrap());
+        }
+        let requests = first.received_requests().await.unwrap().len()
+            + second.received_requests().await.unwrap().len();
+        assert_eq!(requests, 4);
+
+        // --host narrows to one stored host.
+        assert!(super::cross_matter_list(options(Some(second.uri()), true))
+            .await
+            .unwrap());
+        let requests = first.received_requests().await.unwrap().len()
+            + second.received_requests().await.unwrap().len();
+        assert_eq!(requests, 5);
+    }
+
+    #[tokio::test]
+    async fn a_project_filter_narrows_and_an_unknown_code_is_refused() {
+        let (alpha, beta) = (Uuid::new_v4(), Uuid::new_v4());
+        let server = inventory_site(serde_json::json!({
+            "projects": [
+                {"id": alpha, "code": "synthetic-alpha", "name": "Alpha", "status": "open"},
+                {"id": beta, "code": "synthetic-beta", "name": "Beta", "status": "open"},
+            ],
+            "deadlines": [
+                {"id": Uuid::new_v4(), "project_id": alpha, "due_at": "2028-05-03T12:00:00Z", "status": "open"},
+                {"id": Uuid::new_v4(), "project_id": beta, "due_at": "2028-05-01T12:00:00Z", "status": "open"},
+            ],
+        }))
+        .await;
+        let _login = test_login::signed_in(&server.uri()).await;
+        let mut narrowed = options(Some(server.uri()), true);
+        narrowed.project = Some("synthetic-alpha".into());
+        assert!(super::cross_matter_list(narrowed).await.unwrap());
+        let mut absent = options(Some(server.uri()), true);
+        absent.project = Some("synthetic-absent".into());
+        let error = super::cross_matter_list(absent).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("no visible open Project has code `synthetic-absent`"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_host_cannot_report_an_all_clear() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(deadline_brief::INVENTORY_PATH))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let login = test_login::signed_in(&server.uri()).await;
+        for as_json in [false, true] {
+            assert_eq!(
+                list(options(Some(server.uri()), as_json)).await,
+                std::process::ExitCode::from(1)
+            );
+        }
+        drop(login);
+        // A complete read with zero rows still exits 0.
+        let quiet = inventory_site(serde_json::json!({"projects": [], "deadlines": []})).await;
+        let _login = test_login::signed_in(&quiet.uri()).await;
+        assert_eq!(
+            list(options(Some(quiet.uri()), false)).await,
+            std::process::ExitCode::SUCCESS
+        );
+    }
+
+    #[tokio::test]
+    async fn the_client_pass_filters_when_the_server_ignores_the_parameters() {
+        // The skew site answers every batch with rows of every status and
+        // window, as a version-skewed server that ignores filter parameters
+        // would.
+        let (alpha, beta) = (Uuid::new_v4(), Uuid::new_v4());
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(deadline_brief::INVENTORY_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "projects": [
+                    {"id": alpha, "code": "synthetic-alpha", "name": "Alpha", "status": "open"},
+                    {"id": beta, "code": "synthetic-beta", "name": "Beta", "status": "open"},
+                ],
+                "deadlines": [
+                    {"id": Uuid::new_v4(), "project_id": alpha, "due_at": "2028-05-01T12:00:00Z", "status": "open"},
+                    {"id": Uuid::new_v4(), "project_id": alpha, "due_at": "2028-05-02T12:00:00Z", "status": "complete"},
+                    {"id": Uuid::new_v4(), "project_id": beta, "due_at": "2028-05-09T12:00:00Z", "status": "open"},
+                ],
+            })))
+            .mount(&server)
+            .await;
+        let _login = test_login::signed_in(&server.uri()).await;
+        let mut windowed = options(Some(server.uri()), true);
+        windowed.due_by = Some("2028-05-03".into());
+        assert!(super::cross_matter_list(windowed).await.unwrap());
+        let requests = server.received_requests().await.unwrap();
+        let asked = requests[0].url.query().unwrap().to_string();
+        // The window and status were sent for the server's benefit…
+        assert!(asked.contains("due_to="));
+        assert!(asked.contains("status=open"));
+        // …and the client-side pass alone produced the correctly filtered rows.
+        let batch: deadline_brief::DeadlineBatch = serde_json::from_value(serde_json::json!({
+            "projects": [
+                {"id": alpha, "code": "synthetic-alpha", "name": "Alpha", "status": "open"},
+                {"id": beta, "code": "synthetic-beta", "name": "Beta", "status": "open"},
+            ],
+            "deadlines": [
+                {"id": Uuid::new_v4(), "project_id": alpha, "due_at": "2028-05-01T12:00:00Z", "status": "open"},
+                {"id": Uuid::new_v4(), "project_id": alpha, "due_at": "2028-05-02T12:00:00Z", "status": "complete"},
+                {"id": Uuid::new_v4(), "project_id": beta, "due_at": "2028-05-09T12:00:00Z", "status": "open"},
+            ],
+        }))
+        .unwrap();
+        let grouped = deadline_brief::partition_batch(batch).unwrap();
+        let (rows, no_match) = super::collect_rows(
+            &grouped,
+            &ListFilter {
+                statuses: vec!["open".into()],
+                due_to: Some("2028-05-04T00:00:00Z".parse().unwrap()),
+            },
+            chrono_tz::UTC,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].due_at, "2028-05-01T12:00:00Z");
+        assert_eq!(no_match, 1);
     }
 }
