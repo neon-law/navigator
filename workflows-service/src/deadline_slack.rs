@@ -572,13 +572,17 @@ mod tests {
     fn deadline_slack_skips_internal_and_discovery_dates_but_keeps_hearings() {
         let mut deadline = deadline();
         let now = at("2026-12-07T16:00:00Z");
-        for category in ["internal", "tickler", "discovery", "deposition", "trial_day"] {
+        for (category, expected) in [
+            ("internal", None),
+            ("tickler", None),
+            ("discovery", None),
+            ("deposition", None),
+            ("trial_day", None),
+            ("court", Some(Stage::DueToday)),
+            ("hearing", Some(Stage::DueToday)),
+        ] {
             deadline.category = Some(category.into());
-            assert_eq!(stage(&deadline, now), None, "{category}");
-        }
-        for category in ["court", "hearing"] {
-            deadline.category = Some(category.into());
-            assert_eq!(stage(&deadline, now), Some(Stage::DueToday), "{category}");
+            assert_eq!(stage(&deadline, now), expected, "{category}");
         }
     }
 
@@ -706,7 +710,8 @@ mod tests {
             let slack = Arc::new(workflows::CapturingSlackBot::new());
             delivery.bots = Arc::new(SharedSlackBot(slack.clone()));
             delivery.send(&request).await.unwrap();
-            assert!(slack.posted_messages().is_empty(), "court review is pending");
+            let posted = slack.posted_messages();
+            assert!(posted.is_empty(), "court review is pending");
 
             let pg = store::postgres::PostgresDb::application().await.unwrap();
             sqlx::query("UPDATE project_deadlines SET calendar_review_pending=false WHERE id=$1")
