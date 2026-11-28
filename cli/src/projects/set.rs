@@ -21,7 +21,7 @@ const KEYS: [&str; 6] = [
 
 /// The coordinates `navigator project set` writes onto the live Project row
 /// as well as, or instead of, `navigator.yaml`.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LiveFields<'a> {
     /// `--calendar`: written to `project.calendar_id` and the live row.
     pub calendar_id: Option<&'a str>,
@@ -93,6 +93,32 @@ async fn set(request: SetRequest<'_>) -> Result<Vec<String>> {
 }
 
 pub(super) async fn set_at(dir: &Path, request: SetRequest<'_>) -> Result<Vec<String>> {
+    if !request.from_live
+        && !request.apply_legal_plan
+        && request.firm.is_none()
+        && request.brand.is_none()
+        && request.supplied == [None; 4]
+        && request.live_fields.description.is_some()
+        && request.live_fields
+            == (LiveFields {
+                description: request.live_fields.description,
+                ..LiveFields::default()
+            })
+    {
+        let local = manifest::read(dir).unwrap_or_default();
+        let (host, project) =
+            manifest_target(&local, request.host_override, request.project_override)?;
+        if !request.dry_run {
+            let patch = live_patch(request.live_fields, None)?;
+            patch_live_row(host, project, &patch, None).await?;
+        }
+        return Ok(vec!["live Project description".into()]);
+    }
+    // Scaffold and sync also await this path. Keep the manifest and its update state off their stacks.
+    Box::pin(set_coordinates(dir, request)).await
+}
+
+async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<String>> {
     let SetRequest {
         host_override,
         project_override,
@@ -111,20 +137,6 @@ pub(super) async fn set_at(dir: &Path, request: SetRequest<'_>) -> Result<Vec<St
     let drive_folder = drive_folder_id(live_fields.drive_folder_id)?;
     let live_fields = live_fields.with_drive_folder(drive_folder.as_deref());
     let live_patch = live_patch(live_fields, private_slack_channel)?;
-    if !from_live
-        && !apply_legal_plan
-        && firm.is_none()
-        && supplied.iter().all(Option::is_none)
-        && live_fields.description.is_some()
-        && live_patch.len() == 1
-    {
-        let local = manifest::read(dir).unwrap_or_default();
-        let (host, project) = manifest_target(&local, host_override, project_override)?;
-        if !dry_run {
-            patch_live_row(host, project, &live_patch, None).await?;
-        }
-        return Ok(vec!["live Project description".into()]);
-    }
     let path = dir.join(manifest::FILE);
     let contents = std::fs::read_to_string(&path).context("read navigator.yaml")?;
     let parsed = manifest::parse(&contents).map_err(|error| anyhow!(error))?;
