@@ -6232,7 +6232,6 @@ CREATE TABLE matter_invoice (
 );
 CREATE INDEX matter_invoice_project ON matter_invoice (project_id, issued_on, id);
 CREATE INDEX matter_invoice_external ON matter_invoice (external_id) WHERE external_id IS NOT NULL;
-CREATE UNIQUE INDEX matter_invoice_stripe_identity ON matter_invoice (stripe_account_id, external_id) WHERE source = 'stripe' AND stripe_account_id IS NOT NULL AND external_id IS NOT NULL;
 
 CREATE TABLE matter_invoice_payment (
     id UUID PRIMARY KEY,
@@ -6399,3 +6398,9 @@ CREATE UNIQUE INDEX purchase_one_stripe_subscription ON purchase (person_id)
 ALTER TABLE docusign_completion_cursor ALTER COLUMN checked_through DROP NOT NULL;
 ALTER TABLE docusign_completion_cursor ADD COLUMN last_connect_received_at TIMESTAMPTZ;
 ALTER TABLE docusign_completion_cursor ADD COLUMN last_connect_notice_at TIMESTAMPTZ;
+
+-- Migration: 20261128181000_stripe_invoice_account_identity.sql
+-- One Stripe invoice can be attributed to only one matter on its account.
+CREATE UNIQUE INDEX matter_invoice_stripe_identity
+    ON matter_invoice (stripe_account_id, external_id)
+    WHERE source = 'stripe' AND stripe_account_id IS NOT NULL AND external_id IS NOT NULL;
