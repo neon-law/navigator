@@ -1188,7 +1188,7 @@ async fn project_show_opens_and_exits_the_client_preview() {
 }
 
 #[tokio::test]
-async fn staff_billing_opens_matter_finances_and_preserves_the_sidebar() {
+async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
     let Some(c) = new_client_or_skip().await else {
         return;
     };
@@ -1196,17 +1196,19 @@ async fn staff_billing_opens_matter_finances_and_preserves_the_sidebar() {
     c.goto(&format!("{}/app/portal", base_url())).await.unwrap();
     wait_for_text(&c, "Billing dashboard", Duration::from_secs(20)).await;
     assert!(c
-        .find(Locator::Css("form[method='post'] input[name='staff_home']"))
+        .find(Locator::Css(
+            "form[method='post'] input[name='billing_dashboard']"
+        ))
         .await
         .is_ok());
     scroll_and_js_click(
         &c,
-        ".staff-billing-matters a[href='/app/projects/sample-litigation/finances']",
+        ".billing-dashboard-matters a[href='/app/projects/sample-litigation/finances']",
     )
     .await;
     wait_url_ends(&c, "/app/projects/sample-litigation/finances").await;
     assert!(c
-        .find(Locator::Css(".staff-billing-nav a[href='/app/portal']"))
+        .find(Locator::Css(".billing-dashboard-nav a[href='/app/portal']"))
         .await
         .is_ok());
     c.close().await.unwrap();

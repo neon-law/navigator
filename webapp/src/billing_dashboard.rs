@@ -1,4 +1,4 @@
-//! Staff billing landing and shared Finances navigation.
+//! Firm billing landing and shared Finances navigation.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,7 @@ struct RecentEntry {
 }
 
 #[server]
-#[allow(clippy::too_many_lines)] // Scope and load the staff billing view in one place.
+#[allow(clippy::too_many_lines)] // Scope and load the firm billing view in one place.
 pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use chrono::Datelike;
@@ -177,9 +177,9 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
 }
 
 #[component]
-pub fn StaffBillingNav(matter: Option<String>) -> Element {
+pub fn BillingNavigation(matter: Option<String>) -> Element {
     rsx! {
-        nav { class: "staff-billing-nav", aria_label: "Staff workspace",
+        nav { class: "billing-dashboard-nav", aria_label: "Firm workspace",
             a { href: PATH, aria_current: matter.is_none().then_some("page"), "Billing dashboard" }
             if let Some(ref matter) = matter { span { aria_current: "page", "{matter} · Finances" } }
             a { href: "/app/projects", "Projects" }
@@ -190,7 +190,7 @@ pub fn StaffBillingNav(matter: Option<String>) -> Element {
 }
 
 #[component]
-pub fn StaffBilling() -> Element {
+pub fn BillingDashboard() -> Element {
     let result = use_server_future(dashboard)?;
     let result = result.read();
     match &*result {
@@ -209,22 +209,22 @@ fn dashboard_body(view: &Dashboard) -> Element {
     rsx! {
         document::Title { "Billing dashboard" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        div { class: "staff-billing-shell nav-theme",
-            StaffBillingNav { matter: None }
-            main { class: "staff-billing-main",
+        div { class: "billing-dashboard-shell nav-theme",
+            BillingNavigation { matter: None }
+            main { class: "billing-dashboard-main",
                 h1 { "Billing dashboard" }
                 if view.clerk {
                     p { "Open Projects to work on your assigned matters." }
                 } else {
-                    form { class: "staff-billing-period", method: "get", action: PATH,
+                    form { class: "billing-dashboard-period", method: "get", action: PATH,
                         label { "From" input { class: "nav-input", name: "start", r#type: "date", value: "{view.start}", required: true } }
                         label { "Through" input { class: "nav-input", name: "end", r#type: "date", value: "{view.end}", required: true } }
                         button { class: "nav-btn nav-btn--secondary", "Apply dates" }
                     }
-                    dl { class: "staff-billing-metrics",
+                    dl { class: "billing-dashboard-metrics",
                         div { dt { "Today" } dd { a { href: "{entry}?day={view.day}", "{view.today_minutes / 60}h {view.today_minutes % 60}m" } } }
                         div { dt { "This week" } dd { "{view.week_minutes / 60}h {view.week_minutes % 60}m" } }
-                        div { dt { "Selected period" } dd { a { href: "#staff-billing-recent", "{view.minutes / 60}h {view.minutes % 60}m recorded" } } }
+                        div { dt { "Selected period" } dd { a { href: "#billing-dashboard-recent", "{view.minutes / 60}h {view.minutes % 60}m recorded" } } }
                         div { dt { "Unbilled time" } dd { "{format_usd(view.work_in_progress)}" } }
                         div { dt { "Outstanding invoices" } dd { "{format_usd(view.outstanding)}" } }
                     }
@@ -235,9 +235,9 @@ fn dashboard_body(view: &Dashboard) -> Element {
                     if let Some(flash) = &view.flash { p { role: "status", "{flash}" } }
                     if !view.projects.is_empty() {
                         h2 { "Quick entry" }
-                        form { class: "staff-billing-period", method: "post", action: entry,
+                        form { class: "billing-dashboard-period", method: "post", action: entry,
                             input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
-                            input { r#type: "hidden", name: "staff_home", value: "true" }
+                            input { r#type: "hidden", name: "billing_dashboard", value: "true" }
                             label { "Matter"
                                 select { class: "nav-input", name: "project", required: true,
                                     option { value: "", "Choose a matter" }
@@ -254,7 +254,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
                         }
                     }
                     a { class: "nav-link", href: "{entry}?day={view.day}", "Review daily entries" }
-                    section { id: "staff-billing-recent",
+                    section { id: "billing-dashboard-recent",
                         h2 { "Recent entries in this period" }
                         if view.recent.is_empty() { p { "No time is recorded in this period." } }
                         for item in &view.recent {
@@ -266,7 +266,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
                     }
                     h2 { "Matters" }
                     if view.projects.is_empty() { p { "You have no matters available for billing." } }
-                    ul { class: "staff-billing-matters",
+                    ul { class: "billing-dashboard-matters",
                         for matter in &view.projects {
                             li {
                                 a { class: "nav-link", href: "/app/projects/{matter.code}/finances", "{matter.name}" }
@@ -285,7 +285,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn staff_dashboard_hides_billing_controls_for_clerks_and_links_matter_finances() {
+    fn billing_dashboard_hides_billing_controls_for_clerks_and_links_matter_finances() {
         let day = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let mut view = Dashboard {
             clerk: false,

@@ -1204,7 +1204,7 @@ route_allow if {
     is_clerk(input.session)
 }
 
-# The staff dashboard admits supervised clerks without granting billing writes.
+# The billing dashboard admits supervised clerks without granting billing writes.
 route_allow if {
     input.path == ["app", "portal"]
     input.method == "GET"

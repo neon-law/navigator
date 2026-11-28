@@ -1242,7 +1242,7 @@ pub fn post_login_landing(role: Role, return_to: &str) -> String {
     if role == Role::Client {
         crate::dioxus_app::PROJECTS_PATH.to_string()
     } else {
-        webapp::staff_billing::PATH.to_string()
+        webapp::billing_dashboard::PATH.to_string()
     }
 }
 

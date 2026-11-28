@@ -189,7 +189,7 @@ pub fn team_home_body(view: &TeamHomeView) -> Element {
                     "Your team together with Neon Law Navigator."
                 }
                 if role != ViewerRole::Client {
-                    a { class: "nav-link", href: crate::staff_billing::PATH, "Open billing dashboard" }
+                    a { class: "nav-link", href: crate::billing_dashboard::PATH, "Open billing dashboard" }
                 }
             }
             nav { class: "team-home__cards", "aria-label": "Team destinations",

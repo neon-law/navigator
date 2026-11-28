@@ -1850,9 +1850,9 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
-    let staff_billing = dioxus_app::csrf_page_router(
-        webapp::staff_billing::PATH,
-        webapp::staff_billing::StaffBilling,
+    let billing_dashboard = dioxus_app::csrf_page_router(
+        webapp::billing_dashboard::PATH,
+        webapp::billing_dashboard::BillingDashboard,
         state.application_store.clone(),
         state.sessions.clone(),
         state.policy.clone(),
@@ -2327,7 +2327,7 @@ pub fn bootstrap_with_forgejo_oidc(
         // at `/app/lawyer/notations/{id}/clauses`.
         dioxus_clause_editor,
         dioxus_app_team,
-        staff_billing,
+        billing_dashboard,
         dioxus_app_brands,
         dioxus_app_brands_edit,
         dioxus_app_owner,

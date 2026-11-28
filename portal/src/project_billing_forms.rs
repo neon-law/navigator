@@ -351,7 +351,7 @@ pub(crate) async fn set_matter_rate(
 
 #[derive(Deserialize)]
 pub(crate) struct DailyBillingForm {
-    staff_home: Option<bool>,
+    billing_dashboard: Option<bool>,
     project: String,
     description: String,
     hours: Option<String>,
@@ -425,10 +425,10 @@ pub(crate) async fn daily_billing(
     let Some(project) = projects.into_iter().find(|p| p.code == form.project) else {
         return not_found_response();
     };
-    let path = if form.staff_home == Some(true) {
+    let path = if form.billing_dashboard == Some(true) {
         format!(
             "{}?end={}",
-            webapp::staff_billing::PATH,
+            webapp::billing_dashboard::PATH,
             Utc::now().date_naive()
         )
     } else {

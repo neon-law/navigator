@@ -1135,9 +1135,9 @@ pub fn LawyerProjectDetail() -> Element {
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
-        div { class: if view.active_tab == MatterTab::Billing { "staff-billing-shell" } else { "" },
+        div { class: if view.active_tab == MatterTab::Billing { "billing-dashboard-shell" } else { "" },
             if view.active_tab == MatterTab::Billing {
-                crate::staff_billing::StaffBillingNav { matter: Some(view.name.clone()) }
+                crate::billing_dashboard::BillingNavigation { matter: Some(view.name.clone()) }
             }
         main { id: "lawyer-project", class: "nav-theme lawyer-detail",
             header { class: "page-header",
