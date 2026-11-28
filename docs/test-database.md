@@ -89,5 +89,6 @@ cargo nextest run -p webapp --features server
 
 ## CI
 
-The Rust coverage job provisions PostgreSQL and sets `NAVIGATOR_TEST_POSTGRES_PORT`. The KIND gate exercises the browser
-and accessibility suites. Marking a draft pull request ready starts the Rust suite.
+The Rust coverage job provisions PostgreSQL and sets `NAVIGATOR_TEST_POSTGRES_PORT`. `dev browser-e2e` passes that
+variable through, and uses `25432` when it is unset. The KIND gate exercises the browser and accessibility suites.
+Marking a draft pull request ready starts the Rust suite.

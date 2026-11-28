@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
 # Idempotent Cloud Agent bootstrap for the Neon Law Navigator workspace.
 #
-# Default loop: the zero-infrastructure Rust build / test / lint / CLI path
-# (each test opens its own embedded, memory-backed SurrealDB). This script
-# also installs Docker CE, kind v0.32.0, and helm so a task that needs the
-# KIND dependency tier can run `hudson dev up` after `.cursor/start.sh`
-# has started dockerd. Cluster creation stays opt-in — do not start KIND here.
+# PostgreSQL is the storage authority. `.cursor/start.sh` runs the disposable
+# test server from the pinned `navigator/postgres` image. This script installs
+# Docker so that container can start, plus the Rust toolchain. It does not
+# install kind or helm, and it does not create a cluster.
 set -euo pipefail
-
-if [ "${NAVIGATOR_CLOUD_DIND:-}" = 1 ]; then
-  echo "cloud agent: Docker-in-Docker / KIND tools requested"
-fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
@@ -26,12 +21,9 @@ cd "$repo_root"
 #        far heavier on RAM (see .github/workflows/ci.yml).
 #      * kubectl — `cli::devx::ship` tests render manifests with
 #        `kubectl kustomize`; without it those tests fail with ENOENT.
-#      * Docker CE + fuse-overlayfs + iptables-legacy — nested containers on
-#        a Cloud Agent (Cursor's "complex Docker" recipe). Pin matches
+#      * Docker CE + fuse-overlayfs + iptables-legacy — the disposable
+#        PostgreSQL fixture is a container. Pin matches
 #        https://cursor.com/docs/cloud-agent/setup#running-docker.
-#      * kind v0.32.0 + helm — the `dev up` tool gate in
-#        `deploy/src/devx/orchestrate.rs`; kind version is the pin in
-#        `.github/workflows/deploy.yml`.
 #    Idempotent: apt is a no-op when the packages are current, binaries install
 #    only when absent, and the whole step is skipped without passwordless sudo
 #    (a base image that already ships these).
@@ -83,19 +75,8 @@ if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
 EOF
   sudo groupadd -f docker
   sudo usermod -aG docker ubuntu
-  if ! command -v kind >/dev/null 2>&1 || ! kind version 2>/dev/null | grep -q 'v0.32.0'; then
-    curl -fsSLo /tmp/kind "https://kind.sigs.k8s.io/dl/v0.32.0/kind-linux-amd64"
-    sudo install -m 0755 /tmp/kind /usr/local/bin/kind
-    rm -f /tmp/kind
-  fi
-  if ! command -v helm >/dev/null 2>&1; then
-    curl -fsSL "https://get.helm.sh/helm-v3.17.3-linux-amd64.tar.gz" \
-      | tar -xz -C /tmp linux-amd64/helm
-    sudo install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm
-    rm -rf /tmp/linux-amd64
-  fi
 else
-  echo "warning: passwordless sudo unavailable; skipping system package setup (libssl-dev, lld, kubectl, docker, kind, helm)" >&2
+  echo "warning: passwordless sudo unavailable; skipping system package setup (libssl-dev, lld, kubectl, docker)" >&2
 fi
 
 # 1. Materialize the pinned toolchain. rust-toolchain.toml selects the channel
@@ -106,9 +87,8 @@ rustc --version
 cargo --version
 
 # Same flags as .github/workflows/ci.yml and the Cloud Agent note in AGENTS.md.
-# Debuginfo and unstripped symbols exhaust RAM and disk on this workspace
-# (surrealdb-core alone is a ~590 MB rlib). Login shells pick these up from
-# profile.d; this process exports them for the build below.
+# Debuginfo and unstripped symbols exhaust RAM and disk on this workspace.
+# Login shells pick these up from profile.d; this process exports them for the build below.
 if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
   sudo tee /etc/profile.d/navigator-cargo.sh >/dev/null <<'EOF'
 export CARGO_PROFILE_DEV_DEBUG=0

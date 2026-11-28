@@ -17,7 +17,7 @@
 //!    database the host `web` actually reads), and
 //! 5. run `browser_e2e`, `accessibility_e2e`, and `notation_preview_layout` through Nextest's `ci` profile with the CI env
 //!    (`CHROME_BINARY` / `WEBDRIVER_URL` / `NAV_BASE_URL` /
-//!    `NAV_REQUIRE_HARNESS=1`) so a "harness
+//!    `NAV_REQUIRE_HARNESS=1` / `NAVIGATOR_TEST_POSTGRES_PORT`) so a "harness
 //!    unreachable" self-skip panics instead of passing green.
 //!
 //! The KIND Rauthy client registers the worktree's loopback redirect
@@ -53,6 +53,11 @@ const AXE_WCAG_TAGS: [&str; 4] = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 /// schemes. `the_axe_suite_carries_the_component_policy` pins all three.
 const AXE_POLICY_SUITE: &str = "accessibility_e2e";
 
+/// Loopback port of the disposable PostgreSQL fixture in `docs/test-database.md`.
+/// CI's integration job passes a published port instead; an explicit
+/// `NAVIGATOR_TEST_POSTGRES_PORT` always wins.
+const DISPOSABLE_POSTGRES_PORT: &str = "25432";
+
 /// The suites selected by the CI `integration` gate.
 const SUITES: [&str; 3] = [
     "browser_e2e",
@@ -86,7 +91,14 @@ pub fn run_browser_e2e(base_url: Option<&str>) -> Result<()> {
     e2e::grant_lawyer_at()?;
 
     let stack = std::env::var("RUST_MIN_STACK").ok();
-    let env = cargo_test_env(&cft.chrome, &webdriver_url, &base_url, stack.as_deref());
+    let postgres_port = postgres_test_port_env();
+    let env = cargo_test_env(
+        &cft.chrome,
+        &webdriver_url,
+        &base_url,
+        stack.as_deref(),
+        &postgres_port,
+    );
     eprintln!(
         "=== axe policy ({AXE_POLICY_SUITE}): {}; text over no declared background fails; \
          /design audited in light and dark ===",
@@ -146,17 +158,27 @@ fn resolve_base_url(explicit: Option<&str>, port_env: Option<&str>) -> Result<St
 /// deploy.yml `integration` step. `CHROME_BINARY` pins the driver to
 /// the resolved build; `NAV_REQUIRE_HARNESS=1` turns a self-skip into a
 /// hard failure. Pure.
+fn postgres_test_port_env() -> String {
+    std::env::var("NAVIGATOR_TEST_POSTGRES_PORT")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DISPOSABLE_POSTGRES_PORT.to_string())
+}
+
 fn cargo_test_env(
     chrome: &Path,
     webdriver_url: &str,
     base_url: &str,
     stack: Option<&str>,
+    postgres_port: &str,
 ) -> Vec<(&'static str, String)> {
     vec![
         ("CHROME_BINARY", chrome.display().to_string()),
         ("WEBDRIVER_URL", webdriver_url.to_string()),
         ("NAV_BASE_URL", base_url.to_string()),
         ("NAV_REQUIRE_HARNESS", "1".to_string()),
+        ("NAVIGATOR_TEST_POSTGRES_PORT", postgres_port.to_string()),
         // Match the release gate's stack budget for the practice preview fixture.
         ("RUST_MIN_STACK", stack.unwrap_or("33554432").to_string()),
     ]
@@ -375,6 +397,7 @@ mod tests {
             "http://127.0.0.1:9611",
             "http://localhost:3091",
             None,
+            "25432",
         );
         let get = |k: &str| {
             env.iter()
@@ -385,13 +408,18 @@ mod tests {
         assert_eq!(get("WEBDRIVER_URL"), Some("http://127.0.0.1:9611"));
         assert_eq!(get("NAV_BASE_URL"), Some("http://localhost:3091"));
         assert_eq!(get("NAV_REQUIRE_HARNESS"), Some("1"));
+        assert_eq!(get("NAVIGATOR_TEST_POSTGRES_PORT"), Some("25432"));
         assert_eq!(get("RUST_MIN_STACK"), Some("33554432"));
         let overridden = cargo_test_env(
             Path::new("/cache/chrome"),
             "http://127.0.0.1:9611",
             "http://localhost:3091",
             Some("67108864"),
+            "25433",
         );
+        assert!(overridden
+            .iter()
+            .any(|(key, value)| *key == "NAVIGATOR_TEST_POSTGRES_PORT" && value == "25433"));
         assert!(overridden
             .iter()
             .any(|(key, value)| *key == "RUST_MIN_STACK" && value == "67108864"));
