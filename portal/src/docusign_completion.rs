@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use store::{
     docusign_completion::{self as journal, Outcome, Receipt},
     postgres::PostgresDb,
@@ -40,19 +40,6 @@ pub(crate) async fn webhook(
     if payload.data.account_id != Some(account) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    if !payload.is_completed() {
-        if payload.reports_progress() {
-            let envelope = payload
-                .data
-                .envelope_id
-                .parse()
-                .map_err(|_| StatusCode::BAD_REQUEST)?;
-            observe_progress(&state, firm, account, envelope)
-                .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        }
-        return progress(&state, firm, payload, &body).await;
-    }
     let envelope = payload
         .data
         .envelope_id
@@ -61,10 +48,22 @@ pub(crate) async fn webhook(
     let db = PostgresDb::from_env()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    journal::enqueue(&db, firm, account, &[envelope])
+    if payload.is_completed() {
+        journal::enqueue(&db, firm, account, &[envelope])
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    } else {
+        if payload.reports_progress() {
+            observe_progress(&state, firm, account, envelope)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        }
+        progress(&state, firm, payload, &body).await?;
+    }
+    journal::mark_connect_received(&db, firm, account)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(StatusCode::ACCEPTED)
+    Ok(StatusCode::OK)
 }
 
 async fn observe_progress(
@@ -118,14 +117,14 @@ async fn progress(
     firm: Uuid,
     payload: ConnectPayload,
     body: &[u8],
-) -> Result<StatusCode, StatusCode> {
+) -> Result<(), StatusCode> {
     let db = &state.application_store;
     let unavailable = |_| StatusCode::SERVICE_UNAVAILABLE;
     let Some(signature) = signatures::by_provider(db, DocuSign, &payload.data.envelope_id)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     else {
-        return Ok(StatusCode::OK);
+        return Ok(());
     };
     let notation = store::notations::find_by_id(db, signature.notation_id)
         .await
@@ -140,6 +139,7 @@ async fn progress(
     }
     crate::esignature_webhook::process_known(state, payload, body)
         .await
+        .map(|_| ())
         .map_err(unavailable)
 }
 
@@ -194,7 +194,42 @@ async fn poll_accounts(state: &AppState, db: &PostgresDb) {
         if poll_account(db, firm.id, &provider).await.is_err() {
             tracing::warn!(firm_id = %firm.id, "DocuSign completion poll failed");
         }
+        if let Some(channel) = provider.connect_ops_channel_id.as_deref() {
+            if notify_connect_health(state, db, firm.id, &provider, channel)
+                .await
+                .is_err()
+            {
+                tracing::warn!(firm_id = %firm.id, "DocuSign Connect health or operations notice failed");
+            }
+        }
     }
+}
+
+async fn notify_connect_health(
+    state: &AppState,
+    db: &PostgresDb,
+    firm: Uuid,
+    provider: &DocuSignSignatureProvider,
+    channel: &str,
+) -> anyhow::Result<()> {
+    let health = provider.connect_health(Utc::now()).await?;
+    let message = match (health.active, health.recent_failures) {
+        (Some(true), 0) if health.require_acknowledgement && health.logging_enabled => return Ok(()),
+        (Some(true), 0) => "DocuSign Connect requires acknowledgement and logging for delivery monitoring.",
+        (Some(true), _) => "DocuSign Connect reports delivery failures. Check the Connect failure log and reconcile missed completions.",
+        _ => "DocuSign Connect is inactive or its configured subscription could not be found. Check the Firm's Connect settings.",
+    };
+    if journal::claim_connect_notice(db, firm, provider.account_id().parse()?).await? {
+        let bot = workflows::firm_slack::firm_bot(
+            &state.application_store,
+            firm,
+            state.runtime_kms.as_ref(),
+            None,
+        )
+        .await?;
+        workflows::SlackBot::post_message(&bot, channel, message).await?;
+    }
+    Ok(())
 }
 
 async fn poll_account(
@@ -211,10 +246,23 @@ async fn poll_account(
     // missed poll resumes from the last slice whose IDs were journaled.
     let from = cursor - Duration::minutes(10);
     let through = (cursor + Duration::days(1)).min(now);
-    let ids = provider.completed_envelopes(from, through).await?;
-    journal::enqueue(db, firm, account, &ids).await?;
+    queue_window(db, firm, provider, from, through).await?;
     journal::checkpoint(db, firm, account, through).await?;
     Ok(())
+}
+
+/// Journal a complete requested window before its caller returns or checkpoints it.
+pub(crate) async fn queue_window(
+    db: &PostgresDb,
+    firm: Uuid,
+    provider: &DocuSignSignatureProvider,
+    from: DateTime<Utc>,
+    through: DateTime<Utc>,
+) -> anyhow::Result<(usize, u64)> {
+    let account = provider.account_id().parse()?;
+    let ids = provider.completed_envelopes(from, through).await?;
+    let added = journal::enqueue(db, firm, account, &ids).await?;
+    Ok((ids.len(), added))
 }
 
 async fn drain(state: &AppState, db: &PostgresDb) -> anyhow::Result<()> {
@@ -565,6 +613,64 @@ async fn onboarding_notation(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn docusign_recovery_requeues_three_missed_completions_once() {
+        use super::{journal, queue_window, DocuSignSignatureProvider, PostgresDb, Utc};
+        use wiremock::{
+            matchers::{method, path, query_param},
+            Mock, MockServer, ResponseTemplate,
+        };
+
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm, _) =
+                store::test_support::seed_firm_with_new_brand(&db, "docusign-example").await;
+            let pg = PostgresDb::application().await.unwrap();
+            let server = MockServer::start().await;
+            let account = Uuid::new_v4();
+            let provider = DocuSignSignatureProvider::new(
+                server.uri(),
+                account.to_string(),
+                "synthetic-token",
+                "signer@example.test",
+                "Example Signer",
+            );
+            let through = Utc::now();
+            let from = through - chrono::Duration::days(2);
+            let envelopes: Vec<_> = (0..3)
+                .map(|_| {
+                    serde_json::json!({
+                        "envelopeId": Uuid::new_v4(), "status": "completed"
+                    })
+                })
+                .collect();
+            Mock::given(method("GET"))
+                .and(path(format!("/v2.1/accounts/{account}/envelopes")))
+                .and(query_param("from_date", from.to_rfc3339()))
+                .and(query_param("to_date", through.to_rfc3339()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "envelopes": envelopes
+                })))
+                .expect(2)
+                .mount(&server)
+                .await;
+            assert_eq!(
+                queue_window(&pg, firm, &provider, from, through)
+                    .await
+                    .unwrap(),
+                (3, 3)
+            );
+            assert_eq!(
+                queue_window(&pg, firm, &provider, from, through)
+                    .await
+                    .unwrap(),
+                (3, 0)
+            );
+            assert_eq!(journal::cursor(&pg, firm, account).await.unwrap(), None);
+        })
+        .await;
+    }
+
     use super::match_project;
     use uuid::Uuid;
 

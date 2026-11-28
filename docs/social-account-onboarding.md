@@ -20,6 +20,10 @@ listed below. Navigator verifies the selected Page and its linked Instagram acco
 A missing permission or mismatched link leaves the attempted pair unconnected. Usable existing connections are reused.
 Threads uses its own Connect action, app configuration, token exchange, and grants.
 
+If Meta consent succeeds but discovery fails, the Brand page distinguishes Page lookup failures, malformed pagination, a
+missing selected Page, missing access to that Page, and an Instagram link mismatch. Check the accounts selected during
+consent and reconnect. Run `hudson site blog preflight` to verify both saved destinations.
+
 The Connect POST finishes on a visible authorization handoff page before opening the provider. If automatic navigation
 does not complete, use **Continue to provider** or **Cancel and return to Brand**. No cross-origin form permission is
 required. Deployment app keys remain separate from Brand connections.

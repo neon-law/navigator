@@ -450,3 +450,23 @@ The worker files the signed PDF and the Certificate of Completion with the verif
 engagement document, Navigator links the completion to the onboarding Notation and marks the engagement official after
 filing. Other matched agreements are filed privately without making the engagement official. A notice goes to the
 Project's private Slack channel after filing. A scheduled account poll recovers missed callbacks using a durable cursor.
+
+### Connect health and recovery
+
+In DocuSign, enable the subscription, logging, **Require Acknowledgement**, and JSON Send Individual Messages with HMAC.
+Grant the connection's API user DocuSign account administrator access for [Connect log
+reads](https://developers.docusign.com/docs/esign-rest-api/reference/connect/connectevents/listfailures/). Set
+`connect_configuration_id` to the numeric ID of this subscription in the encrypted Firm connection. Set
+`connect_ops_channel_id` to the Firm's private Slack operations channel ID and invite its Navigator bot. The worker
+checks health during its account poll and attempts at most one operations notice per hour while a configuration or
+delivery problem persists.
+
+Use `navigator site docusign health --host <host> --firm <firm-id>` from an administrator session. The report shows
+whether the configured subscription is active, whether logging and acknowledgement are enabled, the count in DocuSign's
+failure log for that subscription over the last 24 hours, and the last verified callback acknowledged by Navigator for
+this account. An unknown last callback is displayed as null.
+
+To recover missed completions, run `navigator site docusign reconcile --host <host> --firm <firm-id> --from <utc>` with
+`--through <utc>`. Use RFC 3339 timestamps for a window of up to 31 days. The report gives provider hits and the count
+newly queued. The worker uses the same Project matching and review queue as the scheduled scan. An identical rerun
+queues zero existing receipts and does not affect the scheduled scan's checkpoint.

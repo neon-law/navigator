@@ -1225,6 +1225,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "GET",
+            "/app/api/firms/{id}/docusign/health",
+            get(firm_envelope_api::connect_health),
+        ),
+        (
+            "POST",
+            "/app/api/firms/{id}/docusign/reconcile",
+            post(firm_envelope_api::reconcile_completions),
+        ),
+        (
+            "GET",
             "/app/api/envelopes/{envelope_id}",
             get(firm_envelope_api::read),
         ),
@@ -2545,6 +2555,8 @@ async fn repository_remotes(
 #[derive(Deserialize)]
 struct ForgeParityPage {
     after: Option<Uuid>,
+    #[serde(default)]
+    backup_inventory: bool,
 }
 
 async fn firm_forgejo_parity_door(
@@ -2574,6 +2586,20 @@ async fn firm_forgejo_parity_door(
     let next = (projects.len() > max_projects).then(|| projects[max_projects - 1].id);
     projects.truncate(max_projects);
     let forgejo = connect_project_mirror(&state, firm).await;
+    if page.backup_inventory {
+        let rows = stream::iter(projects)
+            .map(|project| {
+                let forgejo = &forgejo;
+                async move {
+                    let disposition = forgejo_backup_disposition(forgejo, &project).await;
+                    serde_json::json!({"project_id": project.id, "disposition": disposition})
+                }
+            })
+            .buffered(max_projects)
+            .collect::<Vec<_>>()
+            .await;
+        return Ok(Json(serde_json::json!({"projects": rows, "next": next})).into_response());
+    }
     let github = cloud::forge::GitHubForge::from_env().ok();
     let enrolled = std::env::var("NAVIGATOR_MAINTENANCE_GITHUB_MIRRORS")
         .ok()
@@ -2603,6 +2629,30 @@ async fn firm_forgejo_parity_door(
         .collect::<Vec<_>>()
         .await;
     Ok(Json(serde_json::json!({"projects": rows, "next": next})).into_response())
+}
+
+async fn forgejo_backup_disposition(
+    forgejo: &Result<cloud::ForgejoForge, MirrorIssue>,
+    project: &store::postgres::projects::FirmProjectSource,
+) -> &'static str {
+    let Ok(forgejo) = forgejo else {
+        return "unavailable";
+    };
+    match forgejo.repository_is_empty(&project.code).await {
+        Ok(Some(true)) => "empty",
+        Ok(Some(false)) => "bundle_required",
+        Ok(None) if project.repository_url.is_none() => "unprovisioned",
+        Ok(None)
+            if project
+                .repository_url
+                .as_deref()
+                .is_some_and(github_project_origin) =>
+        {
+            "github_source"
+        }
+        Ok(None) => "missing_repository",
+        Err(_) => "unavailable",
+    }
 }
 
 async fn read_forge_parity(

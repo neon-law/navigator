@@ -1366,10 +1366,11 @@ fn canonical_document(base: &str) -> Value {
           "get": {
             "operationId": "readFirmForgejoParity",
             "summary": "Compare live Project repository main revisions for a Firm",
-            "description": "Read-only. An interactive administrator with Firm integration access receives a bounded page of Project repository statuses, including Projects without local checkouts. The response contains projects and a nullable next cursor. Forgejo-only Projects report their verified Forgejo main.",
+            "description": "Read-only. An interactive administrator with Firm integration access receives a bounded page of Project repository statuses, including Projects without local checkouts. The response contains projects and a nullable next cursor. Forgejo-only Projects report their verified Forgejo main. Backup inventory mode returns Project identifiers and backup dispositions instead of revision comparisons.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
-              { "name": "after", "in": "query", "schema": { "type": "string", "format": "uuid" } }
+              { "name": "after", "in": "query", "schema": { "type": "string", "format": "uuid" } },
+              { "name": "backup_inventory", "in": "query", "schema": { "type": "boolean", "default": false } }
             ],
             "responses": {
               "200": { "description": "Project statuses and the next inventory cursor", "content": { "application/json": { "schema": { "type": "object" } } } },
@@ -4535,6 +4536,64 @@ fn canonical_document(base: &str) -> Value {
               "500": { "description": "The marker could not be cleared (database error)", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } }
+            }
+          }
+        },
+        "/app/api/firms/{id}/docusign/health": {
+          "get": {
+            "operationId": "readFirmDocuSignConnectHealth",
+            "summary": "Read Connect delivery health for a Firm",
+            "description": "A Firm administrator can read the configured subscription's active state, acknowledgement and logging settings, its 24-hour failure count, and the time of the last acknowledged callback for the account.",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": {
+              "200": { "description": "Connect health report", "content": { "application/json": { "schema": {
+                "type": "object",
+                "required": ["checked_at", "active", "require_acknowledgement", "logging_enabled", "recent_failures", "last_received_at"],
+                "properties": {
+                  "checked_at": { "type": "string", "format": "date-time" },
+                  "active": { "type": ["boolean", "null"] },
+                  "require_acknowledgement": { "type": "boolean" },
+                  "logging_enabled": { "type": "boolean" },
+                  "recent_failures": { "type": "integer", "minimum": 0 },
+                  "last_received_at": { "type": ["string", "null"], "format": "date-time" }
+                }
+              } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Interactive administrator session required" },
+              "404": { "description": "Firm unavailable to this caller" },
+              "503": { "description": "DocuSign connection or health data unavailable" }
+            }
+          }
+        },
+        "/app/api/firms/{id}/docusign/reconcile": {
+          "post": {
+            "operationId": "reconcileFirmDocuSignCompletions",
+            "summary": "Queue missed envelope completions for a Firm",
+            "description": "A Firm administrator supplies an ordered UTC window of at most 31 days, ending no later than now. Existing journal receipts are reused.",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["from", "through"],
+              "properties": {
+                "from": { "type": "string", "format": "date-time" },
+                "through": { "type": "string", "format": "date-time" }
+              }
+            } } } },
+            "responses": {
+              "202": { "description": "Recovery journal accepted the window", "content": { "application/json": { "schema": {
+                "type": "object", "required": ["listed", "queued"],
+                "properties": {
+                  "listed": { "type": "integer", "minimum": 0 },
+                  "queued": { "type": "integer", "minimum": 0 }
+                }
+              } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Interactive administrator session required" },
+              "404": { "description": "Firm unavailable to this caller" },
+              "409": { "description": "The DocuSign account is shared by multiple Firms" },
+              "422": { "description": "Invalid date window" },
+              "503": { "description": "DocuSign connection or completion list unavailable" }
             }
           }
         },

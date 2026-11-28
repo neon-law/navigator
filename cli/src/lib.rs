@@ -56,6 +56,7 @@ pub mod lsp_download;
 pub mod mail;
 
 pub use commands::{concise_help, parse_asset_kind, HostOpt};
+pub mod docusign;
 pub mod firm_admin;
 pub mod firm_forgejo;
 pub mod forms_render;

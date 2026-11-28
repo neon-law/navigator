@@ -1691,6 +1691,8 @@ pub struct DocuSignSignatureProvider {
     token: TokenSource,
     signer_email: String,
     signer_name: String,
+    pub(crate) connect_configuration_id: Option<u64>,
+    pub(crate) connect_ops_channel_id: Option<String>,
 }
 
 impl DocuSignSignatureProvider {
@@ -1738,6 +1740,8 @@ impl DocuSignSignatureProvider {
             token: TokenSource::Static(access_token.into()),
             signer_email: signer_email.into(),
             signer_name: signer_name.into(),
+            connect_configuration_id: None,
+            connect_ops_channel_id: None,
         }
     }
 
@@ -1762,6 +1766,8 @@ impl DocuSignSignatureProvider {
             },
             signer_email: signer_email.into(),
             signer_name: signer_name.into(),
+            connect_configuration_id: None,
+            connect_ops_channel_id: None,
         }
     }
 
@@ -2072,9 +2078,107 @@ struct RecipientViewResponse {
     url: String,
 }
 
+async fn connect_report<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+) -> Result<T, SignatureError> {
+    request
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| SignatureError::Unreachable)?
+        .error_for_status()
+        .map_err(|_| SignatureError::Provider("DocuSign refused the Connect health read".into()))?
+        .json()
+        .await
+        .map_err(|_| {
+            SignatureError::Provider("DocuSign returned an invalid Connect health response".into())
+        })
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ConnectHealth {
+    pub active: Option<bool>,
+    pub require_acknowledgement: bool,
+    pub logging_enabled: bool,
+    pub recent_failures: usize,
+}
+
 impl DocuSignSignatureProvider {
     pub(crate) fn account_id(&self) -> &str {
         &self.account_id
+    }
+
+    pub(crate) async fn connect_health(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ConnectHealth, SignatureError> {
+        #[derive(Deserialize)]
+        struct Configurations {
+            #[serde(default)]
+            configurations: Vec<Configuration>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Configuration {
+            connect_id: String,
+            allow_envelope_publish: Option<String>,
+            requires_acknowledgement: Option<String>,
+            enable_log: Option<String>,
+        }
+
+        #[derive(Deserialize)]
+        struct Failures {
+            #[serde(default)]
+            failures: Vec<Failure>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Failure {
+            connect_id: String,
+        }
+
+        let id = self
+            .connect_configuration_id
+            .ok_or_else(|| {
+                SignatureError::Connection(
+                    "set connect_configuration_id on the Firm connection".into(),
+                )
+            })?
+            .to_string();
+        let path = format!("v2.1/accounts/{}/connect", self.account_id);
+        let token = self.bearer_token().await?;
+        let configurations = self.http.get(self.request_url(&path)?).bearer_auth(&token);
+        let failures = self
+            .http
+            .get(self.request_url(&format!("{path}/failures"))?)
+            .bearer_auth(&token)
+            .query(&[
+                ("from_date", (now - chrono::Duration::days(1)).to_rfc3339()),
+                ("to_date", now.to_rfc3339()),
+            ]);
+        let (configs, failures) = tokio::try_join!(
+            connect_report::<Configurations>(configurations),
+            connect_report::<Failures>(failures),
+        )?;
+        let selected = configs
+            .configurations
+            .iter()
+            .find(|config| config.connect_id == id);
+        Ok(ConnectHealth {
+            active: selected
+                .and_then(|config| config.allow_envelope_publish.as_deref()?.parse().ok()),
+            require_acknowledgement: selected
+                .is_some_and(|config| config.requires_acknowledgement.as_deref() == Some("true")),
+            logging_enabled: selected
+                .is_some_and(|config| config.enable_log.as_deref() == Some("true")),
+            recent_failures: failures
+                .failures
+                .iter()
+                .filter(|failure| failure.connect_id == id)
+                .count(),
+        })
     }
 
     /// List a bounded time slice, following DocuSign pagination on this
@@ -2114,6 +2218,7 @@ impl DocuSignSignatureProvider {
             let page: Page = self
                 .http
                 .get(url.clone())
+                .timeout(std::time::Duration::from_secs(10))
                 .bearer_auth(&token)
                 .send()
                 .await
@@ -2730,6 +2835,46 @@ mod tests {
             .unwrap(),
             SignatureProviderKind::DocuSign
         );
+    }
+
+    #[tokio::test]
+    async fn connect_health_counts_only_failures_for_the_selected_configuration() {
+        use wiremock::{
+            matchers::{method, path, query_param},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let mut provider = docusign(server.uri());
+        provider.connect_configuration_id = Some(42);
+        let account = provider.account_id();
+        Mock::given(method("GET"))
+            .and(path(format!("/v2.1/accounts/{account}/connect")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "configurations": [
+                    {"connectId": "41", "allowEnvelopePublish": "true"},
+                    {"connectId": "42", "allowEnvelopePublish": "false"}
+                ]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let now = chrono::Utc::now();
+        Mock::given(method("GET"))
+            .and(path(format!("/v2.1/accounts/{account}/connect/failures")))
+            .and(query_param("to_date", now.to_rfc3339()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "failures": [
+                    {"connectId": "42"}, {"connectId": "42"}, {"connectId": "42"},
+                    {"connectId": "41", "subject": "example-envelope"}
+                ]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let health = provider.connect_health(now).await.unwrap();
+        assert_eq!(health.active, Some(false));
+        assert_eq!(health.recent_failures, 3);
     }
 
     #[tokio::test]

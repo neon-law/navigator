@@ -59,6 +59,7 @@ fn the_lean_navigator_names_only_its_own_verbs() {
             "authorities",
             "brand",
             "document",
+            "docusign",
             "firm",
             "import",
             "login",

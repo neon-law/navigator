@@ -996,7 +996,12 @@ fn dispatch_with_dns_provider(
             mirror,
             object,
             receipt,
-        })) => forgejo::bundle::archive(&mirror, &object, &receipt),
+            publish_receipt,
+        })) => forgejo::bundle::archive(&mirror, &object, &receipt, publish_receipt),
+        crate::Command::Ops(crate::OpsCmd::Forgejo(crate::ForgejoPolicyCmd::VerifyBackups {
+            host,
+            firm,
+        })) => forgejo::bundle::verify_backups(&host, firm),
         crate::Command::Ops(crate::OpsCmd::Forgejo(crate::ForgejoPolicyCmd::BackfillClosed {
             host,
             receipts,

@@ -2586,3 +2586,31 @@ ci_matter_content_denied if {
     input.path[4] == "forgejo-parity"
     input.session.source == "ci"
 }
+
+
+# Firm-wide DocuSign operations require an interactive administrator.
+firm_docusign_path if {
+    count(input.path) == 6
+    array.slice(input.path, 0, 3) == ["app", "api", "firms"]
+    input.path[4] == "docusign"
+    input.path[5] in {"health", "reconcile"}
+}
+
+route_allow if {
+    firm_docusign_path
+    input.method == "GET"
+    input.path[5] == "health"
+    is_admin(input.session)
+}
+
+route_allow if {
+    firm_docusign_path
+    input.method == "POST"
+    input.path[5] == "reconcile"
+    is_admin(input.session)
+}
+
+ci_matter_content_denied if {
+    firm_docusign_path
+    input.session.source == "ci"
+}

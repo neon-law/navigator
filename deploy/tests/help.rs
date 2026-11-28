@@ -955,6 +955,7 @@ fn forgejo_policy_help_requires_explicit_targets_and_names_the_guarded_actions()
             "schedule-open",
             "setup",
             "ssh-keys",
+            "verify-backups",
             "help"
         ]
     );
@@ -985,6 +986,8 @@ fn forgejo_policy_help_requires_explicit_targets_and_names_the_guarded_actions()
             "missing {required}: {bundle}"
         );
     }
+    let verification = help(&["ops", "forgejo", "verify-backups", "--help"]);
+    assert!(unwrapped(&verification).contains("--host <HOST> --firm <FIRM>"));
     let setup = help(&["ops", "forgejo", "setup", "--help"]);
     for required in [
         "<REPOSITORY>",

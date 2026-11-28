@@ -6393,3 +6393,8 @@ ALTER TABLE purchase ADD CONSTRAINT purchase_stripe_activation CHECK (stripe_acc
 -- A Client cannot open monthly and yearly Stripe checkout concurrently.
 CREATE UNIQUE INDEX purchase_one_stripe_subscription ON purchase (person_id)
     WHERE stripe_account_id IS NOT NULL AND cadence <> 'once' AND renewal_cancelled_at IS NULL AND state <> 'expired';
+
+-- Migration: 20261128180000_add_docusign_connect_health.sql
+ALTER TABLE docusign_completion_cursor ALTER COLUMN checked_through DROP NOT NULL;
+ALTER TABLE docusign_completion_cursor ADD COLUMN last_connect_received_at TIMESTAMPTZ;
+ALTER TABLE docusign_completion_cursor ADD COLUMN last_connect_notice_at TIMESTAMPTZ;

@@ -28,6 +28,8 @@ struct Connection {
     signer_email: String,
     signer_name: String,
     connect_hmac_key: Option<String>,
+    connect_configuration_id: Option<u64>,
+    connect_ops_channel_id: Option<String>,
 }
 
 impl Connection {
@@ -61,7 +63,7 @@ impl Connection {
         } else {
             "https://account.docusign.com"
         };
-        Ok(DocuSignSignatureProvider::with_jwt_auth(
+        let mut provider = DocuSignSignatureProvider::with_jwt_auth(
             url.to_string(),
             self.account_id.to_string(),
             DocuSignJwtAuth::new(
@@ -72,7 +74,10 @@ impl Connection {
             ),
             self.signer_email,
             self.signer_name,
-        ))
+        );
+        provider.connect_configuration_id = self.connect_configuration_id;
+        provider.connect_ops_channel_id = self.connect_ops_channel_id;
+        Ok(provider)
     }
 }
 
@@ -259,6 +264,8 @@ mod tests {
             signer_email: "signer@example.com".into(),
             signer_name: "Example Signer".into(),
             connect_hmac_key: None,
+            connect_configuration_id: None,
+            connect_ops_channel_id: None,
         }
     }
 

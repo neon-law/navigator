@@ -458,6 +458,8 @@ pub enum EnvelopeCmd {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // parsed once per process
 pub enum SiteCmd {
+    /// Monitor and recover a Firm’s `DocuSign` Connect deliveries.
+    Docusign(crate::docusign::DocuSignCmd),
     /// Administer an authorized Firm using the Navigator session.
     Firm {
         #[command(subcommand)]
@@ -691,6 +693,7 @@ fn run() -> ExitCode {
 fn run_site(action: SiteCmd) -> ExitCode {
     let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
     match action {
+        SiteCmd::Docusign(command) => runtime().block_on(crate::docusign::run(command)),
         SiteCmd::Firm { action } => runtime().block_on(crate::firm_admin::run_firm(action)),
         SiteCmd::Brand { action } => runtime().block_on(crate::firm_admin::run_brand(action)),
         SiteCmd::Person { action } => runtime().block_on(crate::person::run(action)),
