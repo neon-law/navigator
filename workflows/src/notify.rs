@@ -202,6 +202,19 @@ pub trait SlackBot: Send + Sync {
         self.post_message_with_receipt(channel_id, &cloud::blocks_to_fallback_text(blocks), None)
             .await
     }
+    /// Send interactive blocks with the same correlation and text fallback as a plain notice.
+    async fn post_blocks_with_receipt(
+        &self,
+        channel_id: &str,
+        text: &str,
+        blocks: &[serde_json::Value],
+        correlation_id: &str,
+    ) -> Result<SlackMessageReceipt, SlackBotError> {
+        let _ = blocks;
+        self.post_message_with_receipt(channel_id, text, Some(correlation_id))
+            .await
+    }
+
     /// Look up a correlated notice without sending it again. Absence is not
     /// proof of non-delivery; callers retain an unknown result.
     async fn message_receipt_by_correlation(
@@ -757,6 +770,24 @@ impl SlackBot for SlackBotClient {
         let fallback = cloud::blocks_to_fallback_text(blocks);
         let text = cloud::outbound_slack_text(&fallback, self.from_staging);
         self.chat_post(channel_id, &text, None, None, blocks).await
+    }
+
+    async fn post_blocks_with_receipt(
+        &self,
+        channel_id: &str,
+        text: &str,
+        blocks: &[serde_json::Value],
+        correlation_id: &str,
+    ) -> Result<SlackMessageReceipt, SlackBotError> {
+        if self.from_staging {
+            let mut blocks = blocks.to_vec();
+            blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":cloud::SLACK_STAGING_MARK}]}));
+            return self
+                .chat_post(channel_id, text, Some(correlation_id), None, &blocks)
+                .await;
+        }
+        self.chat_post(channel_id, text, Some(correlation_id), None, blocks)
+            .await
     }
 
     async fn message_receipt_by_correlation(
@@ -2666,11 +2697,9 @@ mod tests {
         assert!(matches!(err, EmailError::Transport(_)));
     }
 
-    /// The Web API client posts the blocks themselves, with the fallback text
-    /// derived from them — Slack renders blocks only when a top-level `text`
-    /// accompanies them.
+    /// A correlated Block Kit message keeps its plain-text fallback and receipt.
     #[tokio::test]
-    async fn post_blocks_posts_the_block_kit_payload() {
+    async fn post_blocks_preserves_fallback_and_correlation() {
         use wiremock::matchers::{body_partial_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -2683,7 +2712,8 @@ mod tests {
             .and(path("/chat.postMessage"))
             .and(body_partial_json(serde_json::json!({
                 "channel": "synthetic-channel",
-                "text": "Push to sample-project\n*qvrpxyq* — amend the filing",
+                "text": "Review in Navigator",
+                "client_msg_id": "corr-123",
                 "blocks": blocks
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -2695,9 +2725,15 @@ mod tests {
 
         let bot = SlackBotClient::with_base_url("synthetic-token", server.uri());
         let receipt = bot
-            .post_blocks("synthetic-channel", blocks.as_array().unwrap())
+            .post_blocks_with_receipt(
+                "synthetic-channel",
+                "Review in Navigator",
+                blocks.as_array().unwrap(),
+                "corr-123",
+            )
             .await
             .unwrap();
+        assert_eq!(receipt.correlation_id.as_deref(), Some("corr-123"));
         assert_eq!(receipt.timestamp, "1773000000.000100");
         assert_eq!(receipt.channel_id, "synthetic-channel");
     }

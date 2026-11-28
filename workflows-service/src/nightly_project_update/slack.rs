@@ -88,6 +88,7 @@ pub async fn post_notice(
     application_store: &ApplicationStore,
     slack: &dyn SlackBot,
     forge: &RepositoryForge,
+    portal_origin: Option<&str>,
     ran_on: &str,
     project_id: Uuid,
 ) -> Result<bool, WorkflowStepError> {
@@ -122,9 +123,7 @@ pub async fn post_notice(
         .map_err(WorkflowStepError::retryable)?;
     let open: Vec<_> = deadlines
         .iter()
-        .filter(|row| {
-            !row.calendar_review_pending && row.status == store::project_deadlines::STATUS_OPEN
-        })
+        .filter(|row| crate::deadline_slack::eligible(row))
         .collect();
     if !open.is_empty() {
         let _ = write!(text, "\nOpen deadlines: {}.", open.len());
@@ -133,8 +132,9 @@ pub async fn post_notice(
     for deadline in open.iter().take(20) {
         let _ = write!(
             text,
-            "\nDeadline ({}): {} — {}: {}",
+            "\nDeadline ({}) — {}: {} — {}: {}",
             deadline.calendar_role,
+            slack_plain_text(deadline.title.as_deref().unwrap_or("Court date")),
             deadline.due_on.as_ref().map_or_else(
                 || deadline.due_at.clone(),
                 store::project_deadlines::DueOn::display_date
@@ -147,16 +147,21 @@ pub async fn post_notice(
         text.push_str("\nShowing the first 20 open deadlines; use navigator project deadline list for all records.");
     }
     let correlation = format!("nightly-project-update-{ran_on}-{project_id}");
-    if slack
-        .message_receipt_by_correlation(channel_id, &correlation)
-        .await
-        .map_err(slack_error)?
-        .is_none()
-    {
-        slack
-            .post_message_with_receipt(channel_id, &text, Some(&correlation))
+    if open.is_empty() {
+        crate::firm_slack::post_once(slack, channel_id, &correlation, &text)
             .await
             .map_err(slack_error)?;
+    } else {
+        crate::deadline_slack::post_review_notice(
+            slack,
+            channel_id,
+            &correlation,
+            &text,
+            portal_origin,
+            &project.code,
+        )
+        .await
+        .map_err(slack_error)?;
     }
     Ok(true)
 }

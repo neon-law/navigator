@@ -16,6 +16,7 @@ use store::project_deadlines::{self, Deadline, STATUS_OPEN};
 use store::projects::{self, Project};
 use uuid::Uuid;
 use workflows::dbos_engine::ScheduleStarter;
+use workflows::SlackBot;
 
 use crate::firm_slack::{post_once, ProjectSlackBots};
 use crate::nightly_project_update::slack::{matter_link, slack_plain_text};
@@ -201,7 +202,7 @@ async fn candidates(
         .map_err(|_| ReminderError::Roster)?;
     let mut zones = BTreeMap::new();
     let mut reminders = Vec::new();
-    for deadline in deadlines {
+    for deadline in deadlines.into_iter().filter(eligible) {
         let Some(project) = projects.get(&deadline.project_id) else {
             continue;
         };
@@ -230,8 +231,24 @@ async fn candidates(
     Ok(reminders)
 }
 
+pub(crate) fn eligible(deadline: &Deadline) -> bool {
+    deadline.status == STATUS_OPEN
+        && !deadline.calendar_review_pending
+        && match deadline.category.as_deref() {
+            Some("court" | "hearing") => true,
+            None => {
+                deadline.calendar_role == "hearing"
+                    || matches!(
+                        deadline.authority_kind.as_str(),
+                        "court_order" | "court_rule" | "case_law" | "statute"
+                    )
+            }
+            _ => false,
+        }
+}
+
 fn stage(deadline: &Deadline, now: DateTime<Utc>, timezone: &impl TimeZone) -> Option<Stage> {
-    if deadline.status != STATUS_OPEN || deadline.calendar_review_pending {
+    if !eligible(deadline) {
         return None;
     }
     let due = due_instant(deadline)?.with_timezone(timezone);
@@ -307,7 +324,7 @@ impl Delivery {
         else {
             return Ok(());
         };
-        if deadline.calendar_sequence != request.revision {
+        if deadline.calendar_sequence != request.revision || !eligible(&deadline) {
             return Ok(());
         }
         let timezone = match &deadline.due_on {
@@ -336,9 +353,16 @@ impl Delivery {
             &mentions,
             &link,
         );
-        post_once(slack.as_ref(), channel, &request.key(), &post)
-            .await
-            .map_err(|_| ReminderError::Delivery)
+        post_review_notice(
+            slack.as_ref(),
+            channel,
+            &request.key(),
+            &post,
+            self.portal_origin.as_deref(),
+            &project.code,
+        )
+        .await
+        .map_err(|_| ReminderError::Delivery)
     }
 
     async fn mentions(
@@ -394,6 +418,70 @@ impl Delivery {
         }
         Ok(mentions)
     }
+}
+
+pub(crate) async fn post_review_notice(
+    slack: &dyn SlackBot,
+    channel: &str,
+    correlation: &str,
+    text: &str,
+    origin: Option<&str>,
+    code: &str,
+) -> Result<(), workflows::SlackBotError> {
+    let Some(url) = review_url(origin, code) else {
+        return post_once(slack, channel, correlation, text).await;
+    };
+    if slack
+        .message_receipt_by_correlation(channel, correlation)
+        .await?
+        .is_none()
+    {
+        let blocks = review_blocks(text, &url);
+        let fallback = format!("{text}\n<{url}|Review in Navigator>");
+        slack
+            .post_blocks_with_receipt(channel, &fallback, &blocks, correlation)
+            .await?;
+    }
+    Ok(())
+}
+
+fn review_url(origin: Option<&str>, code: &str) -> Option<String> {
+    let mut url = url::Url::parse(origin?).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return None;
+    }
+    url.path_segments_mut()
+        .ok()?
+        .clear()
+        .extend(["app", "projects", code, "deadlines"]);
+    url.set_query(Some("review=court-dates"));
+    url.set_fragment(None);
+    Some(url.into())
+}
+
+fn review_blocks(mut text: &str, url: &str) -> Vec<serde_json::Value> {
+    use serde_json::json;
+
+    // Prefer digest line boundaries and respect Slack's section limit.
+    let mut blocks = Vec::new();
+    while !text.is_empty() {
+        let limit = text.floor_char_boundary(3_000);
+        let end = if limit == text.len() {
+            limit
+        } else {
+            text[..limit].rfind('\n').map_or(limit, |index| index + 1)
+        };
+        let section = text[..end].trim_end();
+        if !section.is_empty() {
+            blocks.push(json!({"type":"section","text":{"type":"mrkdwn","text":section}}));
+        }
+        text = &text[end..];
+    }
+    blocks.push(json!({"type":"actions","elements":[{
+        "type":"button","action_id":"review_court_dates",
+        "text":{"type":"plain_text","text":"Review in Navigator"},"url":url
+    }]}));
+    blocks
 }
 
 fn message(
@@ -478,6 +566,20 @@ mod tests {
 
     fn at(utc: &str) -> DateTime<Utc> {
         utc.parse().unwrap()
+    }
+
+    #[test]
+    fn deadline_slack_skips_internal_and_discovery_dates_but_keeps_hearings() {
+        let mut deadline = deadline();
+        let now = at("2026-12-07T16:00:00Z");
+        for category in ["internal", "tickler", "discovery", "deposition", "trial_day"] {
+            deadline.category = Some(category.into());
+            assert_eq!(stage(&deadline, now), None, "{category}");
+        }
+        for category in ["court", "hearing"] {
+            deadline.category = Some(category.into());
+            assert_eq!(stage(&deadline, now), Some(Stage::DueToday), "{category}");
+        }
     }
 
     #[test]
@@ -567,19 +669,19 @@ mod tests {
                 &db,
                 &project_deadlines::NewDeadline {
                     project_id: project.id,
-                    title: Some("Review draft".into()),
+                    title: Some("File motion".into()),
                     description: None,
                     due_at: (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
                     due_on: None,
                     hearing: None,
                     effort_minutes: None,
-                    authority_kind: "internal".into(),
-                    authority: "Firm review target".into(),
+                    authority_kind: "court_order".into(),
+                    authority: "Scheduling order".into(),
                     source: "lawyer".into(),
                     source_document_id: None,
                     owner_person_id: Some(lawyer_id),
                     calendar_role: "firm".into(),
-                    category: Some("internal".into()),
+                    category: Some("court".into()),
                     internal_lead_days: None,
                     client_lead_days: None,
                     replay_key: None,
@@ -604,13 +706,25 @@ mod tests {
             let slack = Arc::new(workflows::CapturingSlackBot::new());
             delivery.bots = Arc::new(SharedSlackBot(slack.clone()));
             delivery.send(&request).await.unwrap();
+            assert!(slack.posted_messages().is_empty(), "court review is pending");
+
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query("UPDATE project_deadlines SET calendar_review_pending=false WHERE id=$1")
+                .bind(deadline.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            delivery.send(&request).await.unwrap();
             delivery.send(&request).await.unwrap();
             let posted = slack.posted_messages();
             assert_eq!(posted.len(), 1);
             assert_eq!(posted[0].0, "CPRIVATE");
             assert!(posted[0]
                 .1
-                .starts_with("<@ULAWYER> *Overdue* — Review draft"));
+                .starts_with("<@ULAWYER> *Overdue* — File motion"));
+            assert!(posted[0]
+                .1
+                .contains("/deadlines?review=court-dates|Review in Navigator"));
 
             let cancelled = project_deadlines::cancel(&delivery.store, project.id, deadline.id)
                 .await
@@ -625,6 +739,26 @@ mod tests {
             assert_eq!(slack.posted_messages(), posted);
         })
         .await;
+    }
+
+    #[test]
+    fn review_notice_has_a_button_and_splits_long_digests() {
+        let text = format!("{}\n{}", "a".repeat(1800), "b".repeat(1800));
+        let url = review_url(Some("https://example.test/"), "example").unwrap();
+        assert_eq!(
+            url,
+            "https://example.test/app/projects/example/deadlines?review=court-dates"
+        );
+        assert!(review_url(None, "example").is_none());
+        assert!(review_url(Some("invalid-origin"), "example").is_none());
+        let blocks = review_blocks(&text, &url);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[2]["elements"][0]["type"], "button");
+        assert_eq!(blocks[2]["elements"][0]["url"], url);
+        assert_eq!(
+            blocks[2]["elements"][0]["text"]["text"],
+            "Review in Navigator"
+        );
     }
 
     #[test]
