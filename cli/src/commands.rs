@@ -458,7 +458,7 @@ pub enum EnvelopeCmd {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // parsed once per process
 pub enum SiteCmd {
-    /// Monitor and recover a Firm’s DocuSign Connect deliveries.
+    /// Monitor and recover a Firm’s `DocuSign` Connect deliveries.
     Docusign(crate::docusign::DocuSignCmd),
     /// Administer an authorized Firm using the Navigator session.
     Firm {

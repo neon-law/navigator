@@ -1340,24 +1340,20 @@ async fn discover_identities(
                 .filter_map(|page| {
                     let access_token =
                         page.access_token.filter(|token| !token.trim().is_empty())?;
-                    match provider {
-                        Provider::Facebook => Some(ConnectedIdentity {
-                            provider,
-                            account_id: page.id,
-                            display_name: page.name,
-                            access_token,
-                        }),
+                    let (account_id, display_name) = match provider {
+                        Provider::Facebook => (page.id, page.name),
                         Provider::Instagram => {
-                            page.instagram_business_account
-                                .map(|account| ConnectedIdentity {
-                                    provider,
-                                    account_id: account.id,
-                                    display_name: account.username,
-                                    access_token,
-                                })
+                            let account = page.instagram_business_account?;
+                            (account.id, account.username)
                         }
-                        _ => None,
-                    }
+                        _ => return None,
+                    };
+                    Some(ConnectedIdentity {
+                        provider,
+                        account_id,
+                        display_name,
+                        access_token,
+                    })
                 })
                 .collect())
         }
