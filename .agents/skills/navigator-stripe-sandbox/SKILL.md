@@ -11,6 +11,6 @@ sandbox secrets. Run the provider test when Stripe integration verification is i
 ```
 
 The launcher uses the current gcloud identity to fetch the latest `STRIPE_NEVADA_APP_KEY` and `STRIPE_OPERATING_APP_KEY`
-versions. The identity needs Secret Manager Secret Accessor on both secrets. The launcher passes the keys directly to
-the selected test binary. The test creates and cleans up synthetic Stripe billing objects and verifies that the two
-accounts are distinct. Navigator Firm settings manage the web application's credentials.
+versions. Grant `roles/secretmanager.secretAccessor` on both secrets. The launcher passes the keys directly to the test
+binary. The test creates and cleans up synthetic Stripe billing objects and verifies that the two accounts are distinct.
+Navigator Firm settings manage the web application's credentials.
