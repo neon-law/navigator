@@ -311,6 +311,17 @@ impl SlackBot for FirmSlackBot {
             .await
     }
 
+    async fn sync_channel_description(
+        &self,
+        channel_id: &str,
+        description: &str,
+    ) -> Result<(), SlackBotError> {
+        self.bot()
+            .await?
+            .sync_channel_description(channel_id, description)
+            .await
+    }
+
     async fn channel_canvas_id(&self, channel_id: &str) -> Result<Option<String>, SlackBotError> {
         self.bot().await?.channel_canvas_id(channel_id).await
     }

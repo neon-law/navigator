@@ -144,11 +144,21 @@ impl Fixture {
     }
 
     async fn post(&self, path: &str, lawyer: Uuid, body: serde_json::Value) -> Response {
+        self.write("POST", path, lawyer, body).await
+    }
+
+    async fn write(
+        &self,
+        method: &str,
+        path: &str,
+        lawyer: Uuid,
+        body: serde_json::Value,
+    ) -> Response {
         let mut session = portal::session::SessionData::fresh("synthetic", Role::Lawyer);
         session.person_id = Some(lawyer);
         let token = SessionStore::new(portal::test_support::TEST_SESSION_KEY).encode(&session);
         let request = Request::builder()
-            .method("POST")
+            .method(method)
             .uri(path)
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json")
@@ -223,6 +233,40 @@ async fn postgres_lifecycle_read_retains_owner_inventory_and_source_state() {
     .unwrap();
     let rows = json(fx.get(path, Some(Role::Owner), None).await).await;
     assert_eq!(rows[0]["source_state"], "unknown");
+}
+
+#[tokio::test]
+async fn project_description_update_requires_participation_and_reads_back_on_status() {
+    let Some(fx) = Fixture::new(None).await else {
+        return;
+    };
+    let path = format!("/app/api/projects/{}", fx.project);
+    let description = "Synthetic scope.\n\nSecond paragraph.";
+    let body = serde_json::json!({ "description": description });
+    assert_eq!(
+        fx.write("PATCH", &path, fx.lawyer, body.clone())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    fx.participate().await;
+    assert_eq!(
+        fx.write("PATCH", &path, fx.lawyer, body).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(fx.status().await["description"], description);
+    assert_eq!(
+        fx.write(
+            "PATCH",
+            &path,
+            fx.lawyer,
+            serde_json::json!({ "description": "" })
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert!(fx.status().await["description"].is_null());
 }
 
 #[tokio::test]

@@ -1084,7 +1084,7 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: LegalPlanCmd,
     },
-    /// Read the live Project lifecycle and onboarding evidence.
+    /// Read the live Project description, lifecycle, and onboarding evidence.
     Status {
         /// Project code. Defaults to project.name in navigator.yaml.
         project_code: Option<String>,
@@ -1161,8 +1161,7 @@ pub enum ProjectsCmd {
     /// lineage) onto the canonical onboarding path, so `navigator project
     /// onboard` opens the notation it was drafted for.
     MigrateLetter {},
-    /// Fill Project coordinates from the live matter or explicit values, and set
-    /// the live Project's calendar and client booking link.
+    /// Update Project coordinates and live settings.
     Set {
         /// Project code. Defaults to `project.name` in the current manifest.
         project_code: Option<String>,
@@ -1207,6 +1206,9 @@ pub enum ProjectsCmd {
         /// live Project only and shown to the client; an empty value clears it.
         #[arg(long, value_name = "URL")]
         booking_url: Option<String>,
+        /// Project description shown in Navigator and synced to its internal Slack channel. Pass an empty value to clear it.
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
         /// Project calendar time zone, e.g. `America/Los_Angeles`. An empty value clears the override.
         #[arg(long, value_name = "IANA_ZONE")]
         timezone: Option<String>,
@@ -3543,6 +3545,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             private_notion_page,
             calendar,
             booking_url,
+            description,
             timezone,
             jurisdiction,
             drive_folder,
@@ -3566,6 +3569,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     calendar_id: calendar.as_deref(),
                     drive_folder_id: drive_folder.as_deref(),
                     booking_url: booking_url.as_deref(),
+                    description: description.as_deref(),
                     timezone: timezone.as_deref(),
                     jurisdiction: jurisdiction.as_deref(),
                 },

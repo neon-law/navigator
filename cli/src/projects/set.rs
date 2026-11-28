@@ -21,7 +21,7 @@ const KEYS: [&str; 6] = [
 
 /// The coordinates `navigator project set` writes onto the live Project row
 /// as well as, or instead of, `navigator.yaml`.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LiveFields<'a> {
     /// `--calendar`: written to `project.calendar_id` and the live row.
     pub calendar_id: Option<&'a str>,
@@ -30,6 +30,8 @@ pub struct LiveFields<'a> {
     /// `--booking-url`: written to the live row only. The client lens reads
     /// it from there; the repository has no use for it.
     pub booking_url: Option<&'a str>,
+    /// `--description`: saved on the live Project.
+    pub description: Option<&'a str>,
     pub timezone: Option<&'a str>,
     /// `--jurisdiction`: written to the live row only. The onboarding Clause
     /// binding (`project.onboarding_jurisdiction`) reads the live value at
@@ -91,6 +93,32 @@ async fn set(request: SetRequest<'_>) -> Result<Vec<String>> {
 }
 
 pub(super) async fn set_at(dir: &Path, request: SetRequest<'_>) -> Result<Vec<String>> {
+    if !request.from_live
+        && !request.apply_legal_plan
+        && request.firm.is_none()
+        && request.brand.is_none()
+        && request.supplied == [None; 4]
+        && request.live_fields.description.is_some()
+        && request.live_fields
+            == (LiveFields {
+                description: request.live_fields.description,
+                ..LiveFields::default()
+            })
+    {
+        let local = manifest::read(dir).unwrap_or_default();
+        let (host, project) =
+            manifest_target(&local, request.host_override, request.project_override)?;
+        if !request.dry_run {
+            let patch = live_patch(request.live_fields, None)?;
+            patch_live_row(host, project, &patch, None).await?;
+        }
+        return Ok(vec!["live Project description".into()]);
+    }
+    // Scaffold and sync also await this path. Keep the manifest and its update state off their stacks.
+    Box::pin(set_coordinates(dir, request)).await
+}
+
+async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<String>> {
     let SetRequest {
         host_override,
         project_override,
@@ -563,6 +591,9 @@ fn live_patch(
     private_slack_channel: Option<&str>,
 ) -> Result<serde_json::Map<String, serde_json::Value>> {
     let mut patch = serde_json::Map::new();
+    if let Some(description) = fields.description.map(str::trim) {
+        patch.insert("description".into(), description.into());
+    }
     if let Some(url) = private_slack_channel
         .map(str::trim)
         .filter(|url| !manifest::is_not_provisioned(url))
@@ -695,6 +726,7 @@ mod tests {
                 calendar_id: Some(" c_0123@group.calendar.example.com "),
                 drive_folder_id: Some(" 1QaBcD_2-efG "),
                 booking_url: Some("https://calendar.app.google/synthetic"),
+                description: Some(" Synthetic scope.\n\nSecond paragraph. "),
                 ..LiveFields::default()
             },
             None,
@@ -702,6 +734,10 @@ mod tests {
         .unwrap();
         assert_eq!(patch["calendar_id"], "c_0123@group.calendar.example.com");
         assert_eq!(patch["drive_folder_id"], "1QaBcD_2-efG");
+        assert_eq!(
+            patch["description"],
+            "Synthetic scope.\n\nSecond paragraph."
+        );
         assert_eq!(
             patch["booking_url"],
             "https://calendar.app.google/synthetic"
@@ -1092,6 +1128,7 @@ mod tests {
                 booking_url: Some("https://calendar.example.com/book"),
                 jurisdiction: Some("NV"),
                 timezone: Some("America/Denver"),
+                ..LiveFields::default()
             },
             ..request(&host)
         };
@@ -1103,6 +1140,36 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(!written.contains("calendar_id"), "{written}");
         assert!(written.contains("  drive_folder_id: 1QaBcD_2-efGhIjKlMnOpQrStUv\n"));
+    }
+
+    #[tokio::test]
+    async fn project_description_can_be_updated_and_cleared_without_a_checkout() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": CODE}])).await;
+        let host = server.uri();
+        let dir = tempfile::tempdir().unwrap();
+        for description in ["Synthetic scope.\n\nSecond paragraph.", ""] {
+            Mock::given(method("PATCH"))
+                .and(path(format!("/app/api/projects/{id}")))
+                .and(body_json(json!({ "description": description })))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let fields = SetRequest {
+                project_override: Some(CODE),
+                live_fields: LiveFields {
+                    description: Some(description),
+                    ..LiveFields::default()
+                },
+                ..request(&host)
+            };
+            assert_eq!(
+                outcome(dir.path(), fields).await.unwrap(),
+                "live Project description"
+            );
+        }
+        assert!(!dir.path().join(super::manifest::FILE).exists());
     }
 
     #[tokio::test]

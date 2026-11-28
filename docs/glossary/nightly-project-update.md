@@ -72,8 +72,11 @@ reconciliation targets the internal channel.
 `/app/projects/{code}/portal/`, and basic handles (code, status, repository URL when recorded). A later run edits the
 same canvas. Post a daily notice with the recorded repository's latest default-branch commit date and a commits link,
 plus up to 20 open stored Deadlines, quoting `due_at`, calendar role, and authority. A missing or unavailable forge is
-reported in the notice. Canvas failure does not suppress the notice. Repository and deadline content stays inside the
-journaled step; its result carries counts only. Never read or write the customer channel.
+reported in the notice. Canvas failure does not suppress the notice. The DBOS child also syncs an excerpt of up to 250
+characters to the private channel description. Clearing the Navigator description clears a channel description written
+by the bot on the next run. A Project with a blank description preserves a manually written channel description. The
+canvas carries the full text. The workflow journals outcomes. Description, repository, and deadline content stays inside
+the steps that use it. The bot needs `groups:write` or `groups:write.topic` to set the channel description.
 
 `repository` — create or adopt the private repository and record its URL. Read `navigator.yaml` `version:` against the
 running Navigator release. The recorded URL selects the forge, with the deployment default used before a URL is

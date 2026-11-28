@@ -118,6 +118,15 @@ impl SlackBot for AcceptInviteThenHold {
             .message_receipt_by_correlation(channel, correlation)
             .await
     }
+    async fn sync_channel_description(
+        &self,
+        channel: &str,
+        description: &str,
+    ) -> Result<(), SlackBotError> {
+        self.inner
+            .sync_channel_description(channel, description)
+            .await
+    }
     async fn channel_canvas_id(&self, channel: &str) -> Result<Option<String>, SlackBotError> {
         self.inner.channel_canvas_id(channel).await
     }
@@ -290,7 +299,21 @@ async fn registered_nightly_parent_resumes_the_same_date_and_deduplicates_notice
 async fn registered_slack_child_reuses_receipt_after_acceptance_before_checkpoint() {
     let Some(db) = database().await else { return };
     let application_store = store::application_store::ApplicationStore::uninitialized();
-    let _project_id = seed_project(&application_store).await;
+    let project_id = seed_project(&application_store).await;
+    let description = format!(
+        "{}Full scope stays on the canvas.",
+        "Synthetic matter. ".repeat(20)
+    );
+    store::projects::update_project(
+        &application_store,
+        project_id,
+        &store::projects::UpdateProjectCommand {
+            description: Some(description.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("save the synthetic Project description");
     let slack = Arc::new(AcceptInviteThenHold::holding_project_notices());
     let context = Context::new(
         application_store,
@@ -358,6 +381,17 @@ async fn registered_slack_child_reuses_receipt_after_acceptance_before_checkpoin
     .expect("recovered Nightly parent succeeds");
     restarted.shutdown().await;
     assert_eq!(result.notices_posted, 1);
+    let excerpt = slack
+        .inner
+        .channel_description("C0123456789")
+        .expect("synced channel description");
+    assert!(excerpt.chars().count() <= 250);
+    assert!(description.starts_with(excerpt.strip_suffix('…').unwrap()));
+    assert!(slack
+        .inner
+        .canvas_markdown("C0123456789")
+        .unwrap()
+        .contains(&description));
     let messages = slack.inner.posted_messages();
     assert_eq!(messages.len(), 3, "start, Project, and completion notices");
     assert_eq!(

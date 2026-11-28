@@ -199,6 +199,9 @@ fn print_status(value: &serde_json::Value) {
     ] {
         println!("{field}: {}", value[field].as_str().unwrap_or("none"));
     }
+    if let Some(description) = value["description"].as_str() {
+        println!("Description: {description}");
+    }
     println!("{}\n{}", ownership_line(value), integrations_line(value));
     match value["drive_folder_id"].as_str() {
         Some(id) => println!("drive folder: https://drive.google.com/drive/folders/{id}"),
