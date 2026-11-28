@@ -154,9 +154,7 @@ pub struct AnnotationRow {
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct InvoiceRow {
     pub ledger_id: String,
-    pub can_link: bool,
-    pub can_refresh: bool,
-    pub can_send: bool,
+    pub stripe_account_bound: bool,
     /// The Stripe dashboard link for a Stripe invoice.
     #[serde(default)]
     pub stripe_url: Option<String>,
@@ -486,7 +484,10 @@ pub fn BillingTab(
                 .map(move |entry| (entry.to_string(), claim.id))
         })
         .collect();
-    let linkable_invoices: Vec<_> = invoices.iter().filter(|row| row.can_link).collect();
+    let linkable_invoices: Vec<_> = invoices
+        .iter()
+        .filter(|row| row.source == "stripe" && matches!(row.status.as_str(), "sent" | "paid"))
+        .collect();
     let error_shown = error.is_some();
     let rate_error = error.as_deref().is_some_and(|message| {
         message.contains("hourly rate") || message.contains("rate for this matter")
@@ -892,14 +893,14 @@ pub fn BillingTab(
                                         }
                                         td { "{row.amount}" }
                                         td { "{row.paid}"
-                                            if row.can_send {
+                                            if row.stripe_account_bound && row.status == "draft" {
                                                 form { method: "post", action: "/app/projects/{code}/invoices/send",
                                                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                                                     input { r#type: "hidden", name: "invoice", value: "{row.ledger_id}" }
                                                     button { class: "nav-btn nav-btn--primary", "Send reviewed draft" }
                                                 }
                                             }
-                                            if row.can_refresh {
+                                            if row.stripe_account_bound {
                                                 form { method: "post", action: "/app/projects/{code}/invoices/reconcile",
                                                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                                                     input { r#type: "hidden", name: "invoice", value: "{row.ledger_id}" }
@@ -1284,17 +1285,8 @@ pub(crate) async fn ledger_invoice_rows(
     Ok(invoices
         .iter()
         .map(|row| InvoiceRow {
-            can_send: row.source == store::matter_invoices::Source::Stripe
-                && row.status == store::matter_invoices::Status::Draft
-                && row.stripe_account_id.is_some(),
             ledger_id: row.id.to_string(),
-            can_refresh: row.source == store::matter_invoices::Source::Stripe
-                && row.stripe_account_id.is_some(),
-            can_link: row.source == store::matter_invoices::Source::Stripe
-                && matches!(
-                    row.status,
-                    store::matter_invoices::Status::Sent | store::matter_invoices::Status::Paid
-                ),
+            stripe_account_bound: row.source == Source::Stripe && row.stripe_account_id.is_some(),
             stripe_url: row
                 .external_id
                 .as_ref()
