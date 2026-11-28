@@ -1130,11 +1130,13 @@ async fn a_client_project_payload_redacts_the_firm_private_coordinates() {
         // Retain the default Brand host so the connected client can read its Project.
         let db = &fx.application_store;
         let firm = store::test_support::seed_firm_with_brand(db, "neon").await;
-        let admin = store::firms::find_by_id(db, firm)
+        let admin = store::firms::memberships_for_firm(db, firm)
             .await
             .unwrap()
+            .into_iter()
+            .find(|membership| membership.is_dri)
             .unwrap()
-            .admin_dri_person_id;
+            .person_id;
         let pg = PostgresDb::application().await.unwrap();
         sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
             .bind(firm)
