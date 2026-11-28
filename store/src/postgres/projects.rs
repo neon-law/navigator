@@ -4,7 +4,9 @@
 //! authority. These operations use the supplied PostgreSQL pool exclusively.
 
 use super::PostgresDb;
-use crate::projects::{NewProject, Project};
+use crate::firm_capability::FirmCapability;
+use crate::persons::Role;
+use crate::projects::{MatterDirectoryEntry, NewProject, Project, ProjectLookup};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use sqlx::{Postgres, QueryBuilder, Row};
 use uuid::Uuid;
@@ -158,24 +160,99 @@ pub async fn find_by_name_on(pg: &PostgresDb, name: &str) -> Result<Option<Proje
 pub(crate) async fn participating_projects_on(
     pg: &PostgresDb,
     person: Uuid,
+    role: Role,
     lens: crate::access::ProjectLens,
     code: Option<&str>,
 ) -> Result<Vec<Project>, ProjectError> {
-    sqlx::query(
-        r#"SELECT (project).* FROM project_list
-           WHERE person_id = $1 AND (is_client_dri OR participation = ANY($2)) = $3
-             AND ($4::text IS NULL OR (project).code = $4)
-           ORDER BY (project).name COLLATE "C", (project).id"#,
-    )
-    .bind(person)
-    .bind(crate::projects::PARTICIPATION_CLIENT_SIDE)
-    .bind(lens == crate::access::ProjectLens::Client)
-    .bind(code)
-    .fetch_all(pg.pool())
-    .await?
-    .iter()
-    .map(row)
-    .collect()
+    let mut query = QueryBuilder::new(
+        "SELECT (project_list.project).* FROM project_list WHERE project_list.person_id = ",
+    );
+    query
+        .push_bind(person)
+        .push(" AND (is_client_dri OR project_list.participation = ANY(")
+        .push_bind(crate::projects::PARTICIPATION_CLIENT_SIDE)
+        .push(")) = ")
+        .push_bind(lens == crate::access::ProjectLens::Client);
+    if let Some(code) = code {
+        query
+            .push(" AND (project_list.project).code = ")
+            .push_bind(code);
+    }
+    if role == Role::Admin {
+        FirmCapability::constrain_admin_projects(
+            &mut query,
+            Some(person),
+            "(project_list.project).firm_id",
+        );
+    }
+    query.push(r#" ORDER BY (project_list.project).name COLLATE "C", (project_list.project).id"#);
+    query
+        .build()
+        .fetch_all(pg.pool())
+        .await?
+        .iter()
+        .map(row)
+        .collect()
+}
+
+pub(crate) async fn administrative_projects_on(
+    pg: &PostgresDb,
+    role: Role,
+    person_id: Option<Uuid>,
+    lookup: Option<ProjectLookup<'_>>,
+) -> Result<Vec<Project>, ProjectError> {
+    let mut query = QueryBuilder::new("SELECT project.* FROM project WHERE TRUE");
+    if let Some(lookup) = lookup {
+        match lookup {
+            ProjectLookup::Id(id) => query.push(" AND project.id = ").push_bind(id),
+            ProjectLookup::Code(code) => query.push(" AND project.code = ").push_bind(code),
+        };
+    }
+    if role == Role::Admin {
+        FirmCapability::constrain_admin_projects(&mut query, person_id, "project.firm_id");
+    }
+    query.push(" ORDER BY project.name, project.id");
+    query
+        .build()
+        .fetch_all(pg.pool())
+        .await?
+        .iter()
+        .map(row)
+        .collect()
+}
+
+pub(crate) async fn matter_directory_on(
+    pg: &PostgresDb,
+    role: Role,
+    person_id: Option<Uuid>,
+) -> Result<Vec<MatterDirectoryEntry>, ProjectError> {
+    let mut query = QueryBuilder::new(
+        r#"SELECT project.code, project.name, project.status, project.brand,
+             ARRAY(SELECT person.name FROM person_project_role
+                   JOIN person ON person.id = person_project_role.person_id
+                   WHERE project_id = project.id AND is_lawyer_dri
+                   ORDER BY person.name COLLATE "C") AS lawyer_dris
+           FROM project WHERE TRUE"#,
+    );
+    if role == Role::Admin {
+        FirmCapability::constrain_admin_projects(&mut query, person_id, "project.firm_id");
+    }
+    query.push(" ORDER BY project.name, project.id");
+    query
+        .build()
+        .fetch_all(pg.pool())
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(MatterDirectoryEntry {
+                code: row.try_get("code")?,
+                name: row.try_get("name")?,
+                status: row.try_get("status")?,
+                brand: row.try_get("brand")?,
+                lawyer_dris: row.try_get("lawyer_dris")?,
+            })
+        })
+        .collect()
 }
 
 /// All Projects in the existing stable directory order.

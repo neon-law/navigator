@@ -395,8 +395,7 @@ async fn dispatch_tool(
                 ..
             } = caller
             {
-                link_person_project::require_admin_scope(application_store, *identity, arguments)
-                    .await?;
+                link_person_project::require_admin_scope(*identity, arguments).await?;
             }
             link_person_project::call(application_store, arguments).await
         }
@@ -553,6 +552,7 @@ impl Caller {
                 if identity.role.is_admin_tier() {
                     ReadScope::Directory {
                         role: identity.role,
+                        person_id: identity.person_id,
                     }
                 } else {
                     ReadScope::Membership {
@@ -597,7 +597,7 @@ pub enum ReadScope {
     /// directory read re-checks the tier itself, and that check is only
     /// worth anything if it is asked with the tier the caller actually
     /// holds.
-    Directory { role: Role },
+    Directory { role: Role, person_id: uuid::Uuid },
     /// Lawyer, Clerk, or Client: membership. Scoped by the participation
     /// ledger through [`store::access::visible_projects`], which is the
     /// same predicate `/app/projects` renders from — a lawyer sees the
@@ -1255,10 +1255,13 @@ mod tests {
             for role in [Role::Owner, Role::Admin] {
                 let application_store = crate::test_fixtures::handle();
                 let email = crate::test_fixtures::email();
-                seed_at(&application_store, &email, role).await;
+                let person = seed_at(&application_store, &email, role).await;
                 assert_eq!(
                     scope_for(&application_store, Some(&Principal::new(&email))).await,
-                    ReadScope::Directory { role },
+                    ReadScope::Directory {
+                        role,
+                        person_id: person.id
+                    },
                     "{role:?} is oversight, not membership"
                 );
             }
@@ -1329,8 +1332,16 @@ mod tests {
     #[test]
     fn only_the_firm_side_reads_the_people_directory() {
         assert!(ReadScope::Deployment.reads_firm_directory());
-        assert!(ReadScope::Directory { role: Role::Owner }.reads_firm_directory());
-        assert!(ReadScope::Directory { role: Role::Admin }.reads_firm_directory());
+        assert!(ReadScope::Directory {
+            role: Role::Owner,
+            person_id: uuid::Uuid::nil()
+        }
+        .reads_firm_directory());
+        assert!(ReadScope::Directory {
+            role: Role::Admin,
+            person_id: uuid::Uuid::nil()
+        }
+        .reads_firm_directory());
         assert!(!ReadScope::Unlinked.reads_firm_directory());
         for (role, expected) in [
             (Role::Lawyer, true),

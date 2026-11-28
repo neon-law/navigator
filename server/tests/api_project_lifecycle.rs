@@ -187,7 +187,7 @@ async fn postgres_lifecycle_refuses_unenrolled_notation_history() {
         return;
     };
     assert_eq!(
-        fx.get("/app/api/project-lifecycle", Some(Role::Admin), None)
+        fx.get("/app/api/project-lifecycle", Some(Role::Owner), None)
             .await
             .status(),
         StatusCode::INTERNAL_SERVER_ERROR
@@ -195,7 +195,7 @@ async fn postgres_lifecycle_refuses_unenrolled_notation_history() {
 }
 
 #[tokio::test]
-async fn postgres_lifecycle_read_retains_admin_admission_and_source_state() {
+async fn postgres_lifecycle_read_retains_owner_inventory_and_source_state() {
     let Some(fx) = Fixture::new(None).await else {
         return;
     };
@@ -210,7 +210,7 @@ async fn postgres_lifecycle_read_retains_admin_admission_and_source_state() {
             StatusCode::FORBIDDEN
         );
     }
-    let rows = json(fx.get(path, Some(Role::Admin), None).await).await;
+    let rows = json(fx.get(path, Some(Role::Owner), None).await).await;
     assert_eq!(rows[0]["status"], "open");
     assert_eq!(rows[0]["lifecycle"], "pitch");
     assert_eq!(rows[0]["source_state"], "not_enabled");
@@ -221,7 +221,7 @@ async fn postgres_lifecycle_read_retains_admin_admission_and_source_state() {
     .execute(fx.pg.pool())
     .await
     .unwrap();
-    let rows = json(fx.get(path, Some(Role::Admin), None).await).await;
+    let rows = json(fx.get(path, Some(Role::Owner), None).await).await;
     assert_eq!(rows[0]["source_state"], "unknown");
 }
 
@@ -269,7 +269,7 @@ async fn postgres_status_requires_participation_and_verified_execution() {
     assert_eq!(status["status"], "active");
     assert_eq!(status["onboarding"]["execution_verified"], true);
     let rows = json(
-        fx.get("/app/api/project-lifecycle", Some(Role::Admin), None)
+        fx.get("/app/api/project-lifecycle", Some(Role::Owner), None)
             .await,
     )
     .await;
@@ -367,7 +367,7 @@ async fn lawyer_verifies_the_exported_dropbox_retainer_on_its_project() {
     assert_eq!(status["onboarding"]["status"], "official");
     assert_eq!(status["onboarding"]["execution_verified"], true);
     let rows = json(
-        fx.get("/app/api/project-lifecycle", Some(Role::Admin), None)
+        fx.get("/app/api/project-lifecycle", Some(Role::Owner), None)
             .await,
     )
     .await;

@@ -1,11 +1,8 @@
 //! The Owner/Admin matter directory at `/app/admin/projects` (ENG-221).
 //!
-//! Oversight, not membership. Owner and Admin are not invited to matters —
-//! they hold no `person_project_roles` row, because a membership row is what
-//! grants access to what a matter *contains*. This page is the other question:
-//! which matters exist, and who is accountable for each. It renders exactly
-//! `store::projects::matter_directory`'s fields — code, name, status, brand,
-//! and the person on the matter's `is_lawyer_dri` row — and nothing else.
+//! Owner sees the deployment's Projects. Admin sees Projects in the Firms
+//! where they hold Admin membership. The directory renders the oversight
+//! projection from `store::projects::matter_directory_for`.
 //!
 //! A matter nobody has taken accountability for is the case the page exists to
 //! surface, so an absent DRI renders as its own emphasized cell rather than as

@@ -52,7 +52,6 @@ struct Args {
 
 /// An authenticated Admin may assign participants to matters in the Firms they administer.
 pub(super) async fn require_admin_scope(
-    application_store: &store::application_store::ApplicationStore,
     identity: super::Identity,
     arguments: &Value,
 ) -> Result<(), ToolError> {
@@ -60,21 +59,14 @@ pub(super) async fn require_admin_scope(
         return Ok(());
     }
     let args: Args = super::decode_args(arguments)?;
-    let project = store::projects::find_by_id(application_store, args.project_id)
-        .await
-        .map_err(|error| ToolError::Database(error.to_string()))?
-        .ok_or_else(|| ToolError::NotFound("project".into()))?;
-    if !store::projects::can_administer_project(
-        application_store,
-        Some(identity.person_id),
+    store::projects::administrative_project(
         identity.role,
-        &project,
+        Some(identity.person_id),
+        store::projects::ProjectLookup::Id(args.project_id),
     )
     .await
     .map_err(|error| ToolError::Database(error.to_string()))?
-    {
-        return Err(ToolError::NotFound("project".into()));
-    }
+    .ok_or_else(|| ToolError::NotFound("project".into()))?;
     Ok(())
 }
 

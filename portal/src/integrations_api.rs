@@ -234,11 +234,15 @@ async fn one_target(
     code: &str,
 ) -> Result<store::projects::Project, ApiError> {
     let person = authed.0.person_id.ok_or(ApiError::NotFound)?;
-    let project =
-        store::access::visible_firm_project_by_code(&state.application_store, person, code)
-            .await
-            .map_err(ApiError::Db)?
-            .ok_or(ApiError::NotFound)?;
+    let project = store::access::visible_firm_project_by_code(
+        &state.application_store,
+        person,
+        authed.0.role,
+        code,
+    )
+    .await
+    .map_err(ApiError::Db)?
+    .ok_or(ApiError::NotFound)?;
     authorize_project(state, authed, project).await
 }
 

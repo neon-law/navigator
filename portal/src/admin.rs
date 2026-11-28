@@ -9,7 +9,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use axum::extract::{DefaultBodyLimit, Extension, FromRef, Multipart, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -79,7 +79,7 @@ const APP_PROJECTS_PATH: &str = "/app/projects";
 
 use serde::Deserialize;
 
-use crate::auth::{require_auth, AuthConfig};
+use crate::auth::{AuthConfig, require_auth};
 use crate::signature::SignatureProvider;
 
 /// Per-router state for the admin sub-tree. Wraps the store handle plus
@@ -1027,11 +1027,17 @@ async fn project_testimonial_save(
     let Some(person_id) = session.person_id else {
         return not_found_response();
     };
-    let Some(project) = store::projects::find_by_code(&application_store, &code)
+    let project = if session.role == store::persons::Role::Admin {
+        store::projects::administrative_project(
+            session.role,
+            session.person_id,
+            store::projects::ProjectLookup::Code(&code),
+        )
         .await
-        .ok()
-        .flatten()
-    else {
+    } else {
+        store::projects::find_by_code(&application_store, &code).await
+    };
+    let Some(project) = project.ok().flatten() else {
         return not_found_response();
     };
     let participation =
@@ -1273,10 +1279,14 @@ async fn admin_matter_project(
         return None;
     }
     let person_id = session.person_id?;
-    let project = store::projects::find_by_code(application_store, code)
-        .await
-        .ok()
-        .flatten()?;
+    let project = store::projects::administrative_project(
+        session.role,
+        session.person_id,
+        store::projects::ProjectLookup::Code(code),
+    )
+    .await
+    .ok()
+    .flatten()?;
     store::projects::participation_for_person(application_store, person_id, project.id)
         .await
         .ok()
@@ -4322,7 +4332,7 @@ async fn projects_create_lawyer_only(
     {
         Ok(created) => {
             use store::project_folder_reconcile::{
-                reconcile_from_env, FolderOutcome, FolderReconcileReport,
+                FolderOutcome, FolderReconcileReport, reconcile_from_env,
             };
             match Box::pin(reconcile_from_env(&state.application_store, created.id)).await {
                 Ok(Some(FolderReconcileReport {
@@ -4386,9 +4396,7 @@ fn refuse_dri(
         E::TierMismatch => {
             "Only a firm-side lawyer can be the lawyer DRI, and only a client can be the client DRI."
         }
-        E::NotPermitted | E::ActorUnknown => {
-            "You may not change this matter's accountability."
-        }
+        E::NotPermitted | E::ActorUnknown => "You may not change this matter's accountability.",
         E::LawyerDriRequired => {
             "This matter always has a lawyer DRI. Designate another lawyer before removing this one."
         }
@@ -4421,7 +4429,6 @@ fn dri_actor(session: Option<&SessionData>) -> store::participation::DriActor {
 /// side from the workbench (`webapp::lawyer_project_detail`), which shows only
 /// the people already on that matter and so needs no directory read.
 async fn project_participation_access(
-    application_store: &store::application_store::ApplicationStore,
     session: Option<&SessionData>,
     project_id: Uuid,
 ) -> Result<(), Response> {
@@ -4435,21 +4442,14 @@ async fn project_participation_access(
         tracing::error!(%error, %project_id, "project participation: scope lookup failed");
         (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
     };
-    let project = store::projects::find_by_id(application_store, project_id)
-        .await
-        .map_err(project_error)?
-        .ok_or_else(not_found_response)?;
-    if !store::projects::can_administer_project(
-        application_store,
-        session.person_id,
+    store::projects::administrative_project(
         session.role,
-        &project,
+        session.person_id,
+        store::projects::ProjectLookup::Id(project_id),
     )
     .await
     .map_err(project_error)?
-    {
-        return Err(not_found_response());
-    }
+    .ok_or_else(not_found_response)?;
     Ok(())
 }
 
@@ -4536,7 +4536,7 @@ async fn project_participation_create(
     let Some(id) = store::projects::id_for_code(&application_store, &project_code).await else {
         return not_found_response();
     };
-    if let Err(response) = project_participation_access(&application_store, session, id).await {
+    if let Err(response) = project_participation_access(session, id).await {
         return response;
     }
     let people = match participation_people(&application_store).await {
@@ -4602,7 +4602,7 @@ async fn project_participation_update(
     let Some(id) = store::projects::id_for_code(&application_store, &project_code).await else {
         return not_found_response();
     };
-    if let Err(response) = project_participation_access(&application_store, session, id).await {
+    if let Err(response) = project_participation_access(session, id).await {
         return response;
     }
     let people = match participation_people(&application_store).await {
@@ -4672,7 +4672,7 @@ async fn project_participation_delete(
     let Some(id) = store::projects::id_for_code(&application_store, &project_code).await else {
         return not_found_response();
     };
-    if let Err(response) = project_participation_access(&application_store, session, id).await {
+    if let Err(response) = project_participation_access(session, id).await {
         return response;
     }
     // Route the removal through the shared command (#355) — it owns the
@@ -4906,10 +4906,14 @@ async fn projects_update_brand(
     if !session.role.is_admin_tier() || session.viewing_as_dri.is_some() {
         return Err(ApiError::Forbidden);
     }
-    let project = store::projects::find_by_code(&application_store, &code)
-        .await
-        .map_err(|error| ApiError::Db(error.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let project = store::projects::administrative_project(
+        session.role,
+        session.person_id,
+        store::projects::ProjectLookup::Code(&code),
+    )
+    .await
+    .map_err(|error| ApiError::Db(error.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     let firm_id = project.firm_id.ok_or(ApiError::NotFound)?;
     crate::api::require_firm_administration(&application_store, &session, firm_id).await?;
     if !store::access::matter_viewer(
@@ -4956,6 +4960,22 @@ async fn projects_update_lawyer_only(
     if !is_lawyer_tier(session.as_deref()) {
         return not_found_response();
     }
+    if let Some(admin) = session
+        .as_deref()
+        .filter(|session| session.role == store::persons::Role::Admin)
+        && store::projects::administrative_project(
+            admin.role,
+            admin.person_id,
+            store::projects::ProjectLookup::Code(&code),
+        )
+        .await
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return not_found_response();
+    }
+
     // This edit form owns descriptive fields and resource links. The form renders no
     // status control:
     // changing a matter's lifecycle (open/closed/archived) and its coupled
@@ -4972,9 +4992,6 @@ async fn projects_update_lawyer_only(
         return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
     };
     let project_id = project.id;
-    if !admin_project_in_scope(&application_store, session.as_deref(), project_id).await {
-        return not_found_response();
-    }
     // ENG-477: each shared resource's own card carries a "Share a separate
     // resource with the client" toggle. An unchecked toggle forces the shared
     // column blank regardless of whatever text a lawyer left in that (hidden)
@@ -5229,9 +5246,9 @@ async fn projects_csv(
 #[cfg(test)]
 mod tests {
     use super::{
-        admin_gated_message, bootstrap_company_from_lookup, can_submit_testimonial,
-        encode_query_value, is_admin, is_blog_mp4, mp4_display_dimensions, open_matter_form_error,
-        participation_people, project_participation_access, ProjectInput, TestimonialForm,
+        ProjectInput, TestimonialForm, admin_gated_message, bootstrap_company_from_lookup,
+        can_submit_testimonial, encode_query_value, is_admin, is_blog_mp4, mp4_display_dimensions,
+        open_matter_form_error, participation_people, project_participation_access,
     };
     use crate::session::SessionData;
     use store::persons::Role;
@@ -5470,12 +5487,10 @@ mod tests {
 
     #[tokio::test]
     async fn project_participation_access_returns_internal_on_project_lookup_failure() {
-        let application_store = store::test_support::uninitialized_store();
         let session = SessionData::fresh("admin@example.com", Role::Admin);
-        let response =
-            project_participation_access(&application_store, Some(&session), Uuid::now_v7())
-                .await
-                .unwrap_err();
+        let response = project_participation_access(Some(&session), Uuid::now_v7())
+            .await
+            .unwrap_err();
         assert_eq!(
             response.status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR

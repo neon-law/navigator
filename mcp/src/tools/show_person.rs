@@ -455,9 +455,11 @@ mod tests {
                 },
                 ReadScope::Directory {
                     role: store::persons::Role::Owner,
+                    person_id: uuid::Uuid::nil(),
                 },
                 ReadScope::Directory {
                     role: store::persons::Role::Admin,
+                    person_id: uuid::Uuid::nil(),
                 },
             ];
             for scope in &scopes {

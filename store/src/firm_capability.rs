@@ -29,9 +29,9 @@ use uuid::Uuid;
 
 /// One Firm-scoped capability an actor may exercise against a target Firm.
 ///
-/// [`Self::ViewDirectory`]
-/// gates [`crate::firms::visible_person_ids`] and
-/// [`crate::projects::matter_directory_for`]; [`Self::ManageMembership`]
+/// [`Self::ViewDirectory`] gates [`crate::firms::visible_person_ids`].
+/// [`Self::OverseeProjects`] scopes the Project inventory and matter directory.
+/// [`Self::ManageMembership`]
 /// gates [`crate::firms::add_membership`] and
 /// [`crate::firms::ensure_membership`]. [`Self::ManageAdminDri`] gates
 /// [`crate::firms::appoint_admin_dri`] (ENG-499): it admits no membership
@@ -43,8 +43,10 @@ use uuid::Uuid;
 /// catalog and social accounts. Both admit only that Firm's Admin DRI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirmCapability {
-    /// Read the Firm's scoped people and matter directories.
+    /// Read the Firm detail and people directory.
     ViewDirectory,
+    /// Oversee Projects owned by a Firm where the actor holds Admin membership.
+    OverseeProjects,
     /// Record and read scoped Relationship Log observations as a Firm member.
     AccessRelationshipObservations,
     /// Read and post the Firm-owned accounting journal.
@@ -129,7 +131,8 @@ impl FirmCapability {
             | Self::FirmEnvelopes => {
                 matches!(membership, FirmMembership::Admin | FirmMembership::Lawyer)
             }
-            Self::ManageJournal
+            Self::OverseeProjects
+            | Self::ManageJournal
             | Self::ManageMembership
             | Self::ManageIntegrationSecrets
             | Self::ViewIntegrationSecretMetadata
@@ -149,6 +152,32 @@ impl FirmCapability {
         }
     }
 
+    /// Append the membership rule for an Admin Project read to the query that
+    /// fetches the records, so a fresh membership controls each statement.
+    pub(crate) fn constrain_admin_projects(
+        query: &mut sqlx::QueryBuilder<sqlx::Postgres>,
+        person_id: Option<Uuid>,
+        project_firm_column: &'static str,
+    ) {
+        let memberships = [
+            FirmMembership::Admin,
+            FirmMembership::Lawyer,
+            FirmMembership::Clerk,
+        ]
+        .into_iter()
+        .filter(|tier| Self::OverseeProjects.admits(*tier))
+        .map(FirmMembership::as_str)
+        .collect::<Vec<_>>();
+        query
+            .push(" AND EXISTS (SELECT 1 FROM person_firm_role WHERE firm_id = ")
+            .push(project_firm_column)
+            .push(" AND person_firm_role.person_id = ")
+            .push_bind(person_id)
+            .push(" AND membership = ANY(")
+            .push_bind(memberships)
+            .push("))");
+    }
+
     /// A stable, mechanism-only name for telemetry (ENG-464) — never a
     /// `Debug` derive, so a variant rename does not silently change what a
     /// dashboard or alert already matches on.
@@ -156,6 +185,7 @@ impl FirmCapability {
     fn telemetry_name(self) -> &'static str {
         match self {
             Self::ViewDirectory => "view_directory",
+            Self::OverseeProjects => "oversee_projects",
             Self::AccessRelationshipObservations => "access_relationship_observations",
             Self::ManageJournal => "manage_journal",
             Self::ManageMembership => "manage_membership",
@@ -315,6 +345,9 @@ async fn resolve_inner(
             "relationship_observations_require_lawyer",
         ));
     }
+    if capability == FirmCapability::OverseeProjects && actor_role != Role::Admin {
+        return Ok((FirmCapabilityDecision::Forbidden, "not_admin_tier"));
+    }
     if capability == FirmCapability::ViewCommunications && actor_role != Role::Admin {
         return Ok((
             FirmCapabilityDecision::Forbidden,
@@ -396,6 +429,9 @@ pub async fn allowed_firm_ids(
     }
     if capability == FirmCapability::AccessRelationshipObservations && !actor_role.is_lawyer_tier()
     {
+        return Ok(Vec::new());
+    }
+    if capability == FirmCapability::OverseeProjects && actor_role != Role::Admin {
         return Ok(Vec::new());
     }
     if capability == FirmCapability::ViewCommunications && actor_role != Role::Admin {

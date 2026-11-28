@@ -112,10 +112,17 @@ pub async fn matter_viewer_kind() -> Result<MatterViewerKind, ServerFnError> {
         ViewerRole::Client => store::persons::Role::Client,
     };
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let Some(project) = store::projects::find_by_code(&application_store, &code)
+    let project = if store_role.is_admin_tier() {
+        store::projects::administrative_project(
+            store_role,
+            person_id,
+            store::projects::ProjectLookup::Code(&code),
+        )
         .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-    else {
+    } else {
+        store::projects::find_by_code(&application_store, &code).await
+    };
+    let Some(project) = project.map_err(|e| ServerFnError::new(e.to_string()))? else {
         commit_not_found();
         return Ok(MatterViewerKind::None);
     };
@@ -132,16 +139,7 @@ pub async fn matter_viewer_kind() -> Result<MatterViewerKind, ServerFnError> {
         // itself applies before it ever queries: a session naming no linked
         // person is not an identified admin to hand a page to, whatever its
         // tier claims.
-        None if person_id.is_some()
-            && store::projects::can_administer_project(
-                &application_store,
-                person_id,
-                store_role,
-                &project,
-            )
-            .await
-            .map_err(ServerFnError::new)? =>
-        {
+        None if person_id.is_some() && store_role.is_admin_tier() => {
             MatterViewerKind::AdminUnassigned
         }
         None => {

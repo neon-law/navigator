@@ -568,9 +568,54 @@ pub async fn has_firm_participation(
     )
 }
 
+/// An exact Project coordinate for an administrative lookup.
+#[derive(Clone, Copy)]
+pub enum ProjectLookup<'a> {
+    Id(Uuid),
+    Code(&'a str),
+}
+
+/// Owner inventory spans the deployment. Admin inventory follows current Firm membership.
+pub async fn administrative_projects(
+    role: Role,
+    person_id: Option<Uuid>,
+) -> Result<Vec<Project>, ProjectStoreError> {
+    if !role.is_admin_tier() {
+        return Ok(Vec::new());
+    }
+    let pg = authority().await?;
+    Box::pin(crate::postgres::projects::administrative_projects_on(
+        &pg, role, person_id, None,
+    ))
+    .await
+    .map_err(ProjectStoreError::from)
+}
+
+/// Resolve an administrative Project by UUID or code within the actor's scope.
+pub async fn administrative_project(
+    role: Role,
+    person_id: Option<Uuid>,
+    lookup: ProjectLookup<'_>,
+) -> Result<Option<Project>, ProjectStoreError> {
+    if !role.is_admin_tier() {
+        return Ok(None);
+    }
+    let pg = authority().await?;
+    Ok(
+        Box::pin(crate::postgres::projects::administrative_projects_on(
+            &pg,
+            role,
+            person_id,
+            Some(lookup),
+        ))
+        .await?
+        .pop(),
+    )
+}
+
 /// Whether an Owner or Firm Admin may oversee this Project without participation.
 pub async fn can_administer_project(
-    application_store: &ApplicationStore,
+    _application_store: &ApplicationStore,
     person_id: Option<Uuid>,
     role: Role,
     project: &Project,
@@ -578,45 +623,35 @@ pub async fn can_administer_project(
     if role != Role::Admin {
         return Ok(role.is_owner());
     }
-    let firm_id = match project.firm_id {
-        Some(firm_id) => Some(firm_id),
-        None => crate::firms::firm_id_for_brand_key(application_store, &project.brand).await?,
-    };
-    let Some(firm_id) = firm_id else {
-        return Ok(true);
-    };
-    let decision = crate::firm_capability::FirmCapability::ManageMembership
-        .resolve(application_store, role, person_id, firm_id)
-        .await?;
-    Ok(decision.is_allowed())
+    Ok(
+        administrative_project(role, person_id, ProjectLookup::Id(project.id))
+            .await?
+            .is_some(),
+    )
 }
 
-/// Legacy firm-side command access follows Project participation and allows
-/// oversight by the Owner or an Admin of the owning Firm.
+/// Legacy firm-side command access allows administrative oversight and Lawyer participation.
 pub async fn can_access_as_lawyer(
     application_store: &ApplicationStore,
     person_id: Option<Uuid>,
     role: Role,
     project_id: Uuid,
 ) -> Result<bool, ProjectStoreError> {
-    if !role.is_lawyer_tier() {
-        return Ok(false);
+    match role {
+        Role::Owner => Ok(true),
+        Role::Admin => Ok(
+            administrative_project(role, person_id, ProjectLookup::Id(project_id))
+                .await?
+                .is_some(),
+        ),
+        Role::Lawyer => match person_id {
+            Some(person_id) => {
+                has_firm_participation(application_store, person_id, project_id).await
+            }
+            None => Ok(false),
+        },
+        Role::Clerk | Role::Client => Ok(false),
     }
-    if role.is_owner() {
-        return Ok(true);
-    }
-    if role == Role::Admin {
-        let Some(project) = find_by_id(application_store, project_id).await? else {
-            return Ok(false);
-        };
-        if can_administer_project(application_store, person_id, role, &project).await? {
-            return Ok(true);
-        }
-    }
-    let Some(person_id) = person_id else {
-        return Ok(false);
-    };
-    has_firm_participation(application_store, person_id, project_id).await
 }
 
 /// Whether a person may read a Project through the client lens.
@@ -666,97 +701,23 @@ pub struct MatterDirectoryEntry {
     pub lawyer_dris: Vec<String>,
 }
 
-/// The Owner/Admin directory over every matter.
-///
-/// The third shape beside the two predicates above, and neither of them:
-/// [`can_access_as_lawyer`] short-circuits the admin tier to full
-/// access to a matter, and `store::access` requires a participation row of
-/// every tier and denies without one. This one is oversight rather than
-/// membership — see that a matter exists and who owns it, without seeing what
-/// is in it — so it returns the projection instead of a bool, and Owner and
-/// Admin reach it holding no `person_project_roles` row at all.
-///
-/// Admin tier only. A `lawyer` caller gets an empty directory, the same
-/// answer they get from every other firm-wide read they are not entitled to;
-/// the tier is checked before the read runs, so a `lawyer` call touches
-/// nothing.
-pub async fn matter_directory(
-    application_store: &ApplicationStore,
+/// The matter oversight projection for the Owner or a Project's Firm Admin.
+pub async fn matter_directory_for(
+    _application_store: &ApplicationStore,
     role: Role,
+    viewer_person_id: Option<Uuid>,
 ) -> Result<Vec<MatterDirectoryEntry>, ProjectStoreError> {
     if !role.is_admin_tier() {
         return Ok(Vec::new());
     }
-    let projects = all(application_store).await?;
-    if projects.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let dris_by_project = dri_names_by_project(application_store, DriSide::Lawyer).await?;
-    Ok(projects
-        .into_iter()
-        .map(|project| MatterDirectoryEntry {
-            // A matter with no flagged row reads as unassigned rather than
-            // an error.
-            lawyer_dris: dris_by_project
-                .get(&project.id)
-                .cloned()
-                .unwrap_or_default(),
-            code: project.code,
-            name: project.name,
-            status: project.status,
-            brand: project.brand,
-        })
-        .collect())
-}
-
-/// Owner sees every matter. Admin sees only matters owned by a firm they
-/// belong to. An Admin with no `person_firm_role` row gets an empty
-/// directory rather than the deployment-wide listing.
-///
-/// Routes through [`crate::firm_capability::allowed_firm_ids`] with
-/// [`crate::firm_capability::FirmCapability::ViewDirectory`] (ENG-463) rather
-/// than deriving its own membership set, so this stays in step with every
-/// other Firm-scoped directory read.
-pub async fn matter_directory_for(
-    application_store: &ApplicationStore,
-    role: Role,
-    viewer_person_id: Option<Uuid>,
-) -> Result<Vec<MatterDirectoryEntry>, ProjectStoreError> {
-    let entries = matter_directory(application_store, role).await?;
-    if role == Role::Owner {
-        return Ok(entries);
-    }
-    if role != Role::Admin {
-        return Ok(entries);
-    }
-    let Some(person_id) = viewer_person_id else {
-        return Ok(Vec::new());
-    };
-    let firm_ids = crate::firm_capability::allowed_firm_ids(
-        application_store,
-        Role::Admin,
-        Some(person_id),
-        crate::firm_capability::FirmCapability::ViewDirectory,
-    )
-    .await?;
-    if firm_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let owned: std::collections::BTreeSet<_> = all(application_store)
-        .await?
-        .into_iter()
-        .filter(|project| {
-            project
-                .firm_id
-                .is_some_and(|firm_id| firm_ids.contains(&firm_id))
-        })
-        .map(|project| project.code)
-        .collect();
-    Ok(entries
-        .into_iter()
-        .filter(|entry| owned.contains(&entry.code))
-        .collect())
+    let pg = authority().await?;
+    Box::pin(crate::postgres::projects::matter_directory_on(
+        &pg,
+        role,
+        viewer_person_id,
+    ))
+    .await
+    .map_err(ProjectStoreError::from)
 }
 
 /// Every project's names on one DRI side, keyed by project id, for every
@@ -3423,12 +3384,22 @@ async fn open_matter_with_id(
     }
     let firm_id = resolve_open_firm(application_store, input).await?;
 
-    // Validate every reference before opening. The project and both
-    // participations commit in the explicit SurrealDB transaction below;
-    // transaction conflicts retry with jitter. `lock_person` remains the
-    // accepted narrowing.
-    let attester_participation =
-        participation_for_role(validate_open_references(application_store, input).await?);
+    let attester_role = validate_open_references(application_store, input).await?;
+    if attester_role == Role::Admin
+        && !crate::firm_capability::FirmCapability::OverseeProjects
+            .resolve(
+                application_store,
+                attester_role,
+                Some(input.acting_person_id),
+                firm_id,
+            )
+            .await
+            .map_err(|error| OpenMatterError::Db(error.to_string()))?
+            .is_allowed()
+    {
+        return Err(OpenMatterError::NotFound("firm"));
+    }
+    let attester_participation = participation_for_role(attester_role);
     // Conflict check, before any write. The relationship graph is advisory to
     // clear but authoritative to block: a confident adverse link to a current
     // client hard-stops the open, and no attestation overrides it (a waiver is

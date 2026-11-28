@@ -18,8 +18,8 @@ another formation is an explicit choice. Moving a draft into its own self-serve 
 answers, and original intake link. The owner files with Nevada and can request attorney help separately.
 
 Opening a firm matter requires an attesting attorney on the lawyer tier (`owner`, `admin`, or `lawyer`) to serve as its
-lawyer DRI. The shared opening command checks that tier before it writes the Project or its participation rows. Any such
-attorney may be the lawyer DRI on any [Firm](firm.md) or [Brand](brand.md) in the deployment.
+lawyer DRI. The shared opening command checks that tier before writing the Project or its participation rows. An Admin
+opening a Project also needs Admin membership on its owning [Firm](firm.md).
 
 Lifecycle status changes move through the shared transition command (`store::projects::transition_project_with_reason`):
 the REST door is `POST /app/api/projects/{id}/lifecycle`, which the CLI's `project close` calls, and the `close_project`

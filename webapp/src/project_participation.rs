@@ -194,12 +194,6 @@ async fn load(
     .unwrap_or_default();
 
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let Some(project) = store::projects::find_by_code(&application_store, project_code)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-    else {
-        return Ok(hidden(role).await);
-    };
     let person_id = dioxus_fullstack_core::FullstackContext::extract::<
         axum::Extension<crate::portal_project_list::PersonId>,
         _,
@@ -213,12 +207,16 @@ async fn load(
     } else {
         store::persons::Role::Admin
     };
-    if !store::projects::can_administer_project(&application_store, person_id, admin_role, &project)
-        .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?
-    {
+    let Some(project) = store::projects::administrative_project(
+        admin_role,
+        person_id,
+        store::projects::ProjectLookup::Code(project_code),
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?
+    else {
         return Ok(hidden(role).await);
-    }
+    };
 
     let project_id = project.id;
 

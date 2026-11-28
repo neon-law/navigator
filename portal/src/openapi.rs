@@ -2428,23 +2428,19 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/project-repositories": {
           "get": {
-            "summary": "Reconcile every matter against the repository it records (admin)",
+            "summary": "Reconcile Project repository coordinates (admin)",
             "description":
-              "Reports where a Project row and its `repository_url` disagree, across every matter \
-               in the deployment. A Project code is its repository name, so a row whose recorded \
+              "Reports where a Project row and its `repository_url` disagree. A Project code is its repository name, so a row whose recorded \
                URL names a different repository is drift provable from the row alone — no checkout \
                and no configuration required. Findings carry a `severity` of `warn` or `fail`; the \
                report's `reconciled` is false when any finding is a `fail`. Where the deployment \
                has a configured forge pair, a row recorded outside it is reported as a `warn` and \
                `compared_against_deployment_forge` is true; where it has none that comparison is \
-               skipped and the flag is false. `project_codes` lists every live Project code, sorted, \
+               skipped and the flag is false. `project_codes` lists every Project code in scope, sorted, \
                including the ones with no finding — the repository-side reconciliation (`navigator \
                projects drift`) reads it to ask whether a checkout's declared code names a live row \
-               at all, which the finding set alone cannot answer. Authorization: admin-tier only \
-               (`owner`/`admin`) — \
-               unlike every other matter read here, this deliberately reads all rows rather than \
-               the caller's participation-scoped lens, so `lawyer`, `clerk`, and `client` are \
-               rejected.",
+               at all, which the finding set alone cannot answer. Owner can reconcile the whole deployment. Admin can reconcile Projects \
+               owned by Firms where they currently hold Admin membership.",
             "responses": {
               "200": { "description": "The reconciliation report", "content": { "application/json": { "schema": { "type": "object" } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": {
@@ -2461,9 +2457,9 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/project-private-terms-reconciliation": {
           "get": {
-            "summary": "Reconcile every matter's private-terms records (admin)",
+            "summary": "Reconcile Project private-terms records (admin)",
             "description":
-              "Names every matter whose `GET /app/api/projects/{id}/private-terms` response would be refused: \
+              "Names each Project in scope whose `GET /app/api/projects/{id}/private-terms` response would be refused: \
                a dangling participation or referenced-person id, a missing client or referenced Entity, or Entity \
                identifier data that is malformed — a non-object `metadata`, or a `metadata.ein` present but not \
                `NN-NNNNNNN`. The report runs the same checks the private-terms read refuses on (`store::private_terms`) \
@@ -2472,8 +2468,8 @@ fn canonical_document(base: &str) -> Value {
                `project.client`, `reference:entity`) or malformed `field` path — so a repair can be attributed from an \
                admin workstation without server logs. Healthy matters are omitted, and no name, mailbox, phone, or EIN \
                crosses this door: a dangling id is the most the reconciliation needs. Fail-closed is unchanged — the \
-               private-terms read still refuses 409/422, and this door never repairs. Authorization: admin-tier only \
-               (`owner`/`admin`) — the deployment-wide read is the point, not a precaution.",
+               private-terms read still refuses 409/422. Owner sees deployment-wide findings. Admin sees findings for \
+               Projects owned by Firms where they currently hold Admin membership.",
             "responses": {
               "200": { "description": "The reconciliation report — one entry per matter with a finding, empty on a clean deployment", "content": { "application/json": { "schema": { "type": "object" } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": {
@@ -2518,12 +2514,11 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/project-lifecycle": {
           "get": {
-            "summary": "Read every matter's lifecycle fields (admin)",
+            "summary": "Read Project lifecycle fields (admin)",
               "description":
               "Returns one minimal row per matter with its `code`, `status`, `closed_at`, `closure_reason`, `lifecycle`, and \
-               derived `source_state`. This is a deployment-wide oversight read, not a \
-               participation-scoped matter read, and returns no matter content — no repository \
-               URL, no Drive folder id. Authorization: admin-tier only (`owner`/`admin`).",
+               derived `source_state`. Owner sees deployment-wide rows. Admin sees Projects owned by Firms where they \
+               currently hold Admin membership. The response omits the repository URL and Drive folder id.",
             "responses": {
               "200": { "description": "The lifecycle rows", "content": { "application/json": {
                 "schema": { "type": "array", "items": { "type": "object", "required": ["code", "status", "lifecycle", "brand", "firm_id", "closed_at", "closure_reason", "source_state"], "properties": {
@@ -2563,7 +2558,7 @@ fn canonical_document(base: &str) -> Value {
             "responses": {
               "200": { "description": "The Project's nonsecret coordinates", "content": { "application/json": { "schema": { "type": "object" } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
-              "404": { "description": "No matter with that id or the session is not scoped to it", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No Project with that id in scope. Admin needs current Admin membership on the owning Firm.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "500": { "description": "The Project coordinates could not be read", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
             }
           },
@@ -2583,7 +2578,7 @@ fn canonical_document(base: &str) -> Value {
                Project and continue. \
                Matter-open runs this pass best-effort; this door is the \
                admin retry for a failed or legacy Project. Project participation is never copied \
-               onto the forge. Authorization: admin-tier only (`owner`/`admin`).",
+               onto the forge. Owner has deployment-wide access. Admin needs current Admin membership on the owning Firm.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
