@@ -941,8 +941,6 @@ async fn project_with_collaboration_links(
     brand: &str,
     connected: bool,
 ) -> (Uuid, Uuid) {
-    use store::firm_secrets::{put, IntegrationProvider, IntegrationSecretKind, SecretPutRequest};
-
     let (firm, admin) = store::test_support::seed_firm_with_new_brand(db, brand).await;
     store::projects::update_project(
         db,
@@ -959,36 +957,46 @@ async fn project_with_collaboration_links(
         .await
         .unwrap();
     if connected {
-        let kms = cloud::FakeKms::new(
-            "projects/fixture/locations/global/keyRings/runtime/cryptoKeys/integration",
-        );
-        for (provider, kind) in [
-            (
-                IntegrationProvider::Slack,
-                IntegrationSecretKind::SlackBotToken,
-            ),
-            (
-                IntegrationProvider::Notion,
-                IntegrationSecretKind::NotionToken,
-            ),
-        ] {
-            put(
-                db,
-                SecretPutRequest {
-                    actor_role: Role::Owner,
-                    actor_person_id: Some(admin),
-                    firm_id: firm,
-                    provider,
-                    kind,
-                    value: "synthetic-token",
-                },
-                &kms,
-            )
-            .await
-            .unwrap();
-        }
+        connect_collaboration_providers(db, firm, admin).await;
     }
     (firm, admin)
+}
+
+async fn connect_collaboration_providers(
+    db: &store::application_store::ApplicationStore,
+    firm: Uuid,
+    admin: Uuid,
+) {
+    use store::firm_secrets::{put, IntegrationProvider, IntegrationSecretKind, SecretPutRequest};
+
+    let kms = cloud::FakeKms::new(
+        "projects/fixture/locations/global/keyRings/runtime/cryptoKeys/integration",
+    );
+    for (provider, kind) in [
+        (
+            IntegrationProvider::Slack,
+            IntegrationSecretKind::SlackBotToken,
+        ),
+        (
+            IntegrationProvider::Notion,
+            IntegrationSecretKind::NotionToken,
+        ),
+    ] {
+        put(
+            db,
+            SecretPutRequest {
+                actor_role: Role::Admin,
+                actor_person_id: Some(admin),
+                firm_id: firm,
+                provider,
+                kind,
+                value: "synthetic-token",
+            },
+            &kms,
+        )
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1122,16 +1130,11 @@ async fn a_client_project_payload_redacts_the_firm_private_coordinates() {
         // Retain the default Brand host so the connected client can read its Project.
         let db = &fx.application_store;
         let firm = store::test_support::seed_firm_with_brand(db, "neon").await;
-        let actor = store::persons::create(
-            db,
-            &store::persons::NewPerson::with_role(
-                "Synthetic owner",
-                "owner-two@example.com",
-                Role::Owner,
-            ),
-        )
-        .await
-        .unwrap();
+        let admin = store::firms::find_by_id(db, firm)
+            .await
+            .unwrap()
+            .unwrap()
+            .admin_dri_person_id;
         let pg = PostgresDb::application().await.unwrap();
         sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
             .bind(firm)
@@ -1139,37 +1142,7 @@ async fn a_client_project_payload_redacts_the_firm_private_coordinates() {
             .execute(pg.pool())
             .await
             .unwrap();
-        let kms = cloud::FakeKms::new(
-            "projects/fixture/locations/global/keyRings/runtime/cryptoKeys/integration",
-        );
-        use store::firm_secrets::{
-            put, IntegrationProvider, IntegrationSecretKind, SecretPutRequest,
-        };
-        for (provider, kind) in [
-            (
-                IntegrationProvider::Slack,
-                IntegrationSecretKind::SlackBotToken,
-            ),
-            (
-                IntegrationProvider::Notion,
-                IntegrationSecretKind::NotionToken,
-            ),
-        ] {
-            put(
-                db,
-                SecretPutRequest {
-                    actor_role: Role::Owner,
-                    actor_person_id: Some(actor.id),
-                    firm_id: firm,
-                    provider,
-                    kind,
-                    value: "synthetic-token",
-                },
-                &kms,
-            )
-            .await
-            .unwrap();
-        }
+        connect_collaboration_providers(db, firm, admin).await;
 
         let client_view = project_json(&fx, Some(&fx.client)).await;
         for field in [
