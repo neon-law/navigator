@@ -70,6 +70,7 @@ struct CreateRepository<'a> {
 
 #[derive(Deserialize)]
 struct RepositoryBody {
+    empty: Option<bool>,
     archived: Option<bool>,
     html_url: Option<String>,
     name: Option<String>,
@@ -347,13 +348,13 @@ impl ForgejoForge {
     }
 
     /// Verify the forge's description of a repository before adopting it.
-    async fn verified(
+    async fn verified_with_empty(
         &self,
         project_code: &str,
         response: reqwest::Response,
         action: &'static str,
         active_only: bool,
-    ) -> Result<ForgeRepository, ForgeError> {
+    ) -> Result<(ForgeRepository, Option<bool>), ForgeError> {
         let body = response
             .json::<RepositoryBody>()
             .await
@@ -372,14 +373,14 @@ impl ForgejoForge {
         if body.private != Some(true) {
             return Err(ForgeError::NotPrivate { name });
         }
-        Ok(ForgeRepository { url, name })
+        Ok((ForgeRepository { url, name }, body.empty))
     }
 
-    pub async fn lookup(
+    async fn lookup_with_empty(
         &self,
         project_code: &str,
         active_only: bool,
-    ) -> Result<Option<ForgeRepository>, ForgeError> {
+    ) -> Result<Option<(ForgeRepository, Option<bool>)>, ForgeError> {
         let action = "finding repository";
         let response = self
             .request(self.http.get(self.repo_url(project_code)?))
@@ -389,9 +390,37 @@ impl ForgejoForge {
             Ok(response) if response.status().as_u16() == 404 => return Ok(None),
             other => Self::checked(other, action)?,
         };
-        self.verified(project_code, response, action, active_only)
+        self.verified_with_empty(project_code, response, action, active_only)
             .await
             .map(Some)
+    }
+
+    pub async fn lookup(
+        &self,
+        project_code: &str,
+        active_only: bool,
+    ) -> Result<Option<ForgeRepository>, ForgeError> {
+        Ok(self
+            .lookup_with_empty(project_code, active_only)
+            .await?
+            .map(|(repo, _)| repo))
+    }
+
+    /// Inspect a private Project repository, including an archived one. A
+    /// missing default branch alone cannot prove that a repository is empty.
+    pub async fn repository_is_empty(
+        &self,
+        project_code: &str,
+    ) -> Result<Option<bool>, ForgeError> {
+        let Some((repo, empty)) = self.lookup_with_empty(project_code, false).await? else {
+            return Ok(None);
+        };
+        if !self.verify_repository_url(project_code, &repo.url) {
+            return Err(ForgeError::ForeignRepository { name: repo.name });
+        }
+        empty.map(Some).ok_or(ForgeError::Unsupported(
+            "Forgejo omitted repository emptiness",
+        ))
     }
 
     async fn branch(&self, project_code: &str) -> Result<Option<BranchCommit>, ForgeError> {
@@ -585,7 +614,10 @@ impl ForgeService for ForgejoForge {
                 });
         }
         let response = Self::checked(created, action)?;
-        let repository = self.verified(project_code, response, action, false).await?;
+        let repository = self
+            .verified_with_empty(project_code, response, action, false)
+            .await
+            .map(|(repo, _)| repo)?;
         tracing::info!(
             project_code,
             outcome = "created",
@@ -736,6 +768,44 @@ mod tests {
     }
 
     #[cfg(feature = "forge-sync")]
+    #[tokio::test]
+    async fn backup_inventory_requires_explicit_emptiness_from_the_verified_repository() {
+        let server = MockServer::start().await;
+        let forge = forge(&server, "firm-a");
+        for (code, empty) in [
+            ("empty-project", Some(true)),
+            ("project-with-refs", Some(false)),
+            ("unknown-project", None),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/repos/firm-a/{code}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "html_url": format!("{}/firm-a/{code}", server.uri()),
+                    "name": code, "owner": {"login":"firm-a"}, "private": true,
+                    "archived": true, "empty": empty,
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        assert_eq!(
+            forge.repository_is_empty("empty-project").await.unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            forge
+                .repository_is_empty("project-with-refs")
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        assert!(forge.repository_is_empty("unknown-project").await.is_err());
+        assert_eq!(
+            forge.repository_is_empty("absent-project").await.unwrap(),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn scoped_git_access_is_bound_to_the_project_without_an_account_lookup() {
         let server = MockServer::start().await;

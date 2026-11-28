@@ -5,6 +5,10 @@
 //! stable mirror; this command never fetches or changes a live forge. Only refs
 //! already present in that mirror are covered, including explicitly fetched PR refs.
 
+mod coverage;
+
+pub(in crate::devx) use coverage::verify_backups;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -54,18 +58,48 @@ pub(in crate::devx) fn run(mirror: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::devx) fn archive(mirror: &Path, object: &str, receipt_path: &Path) -> Result<()> {
+pub(in crate::devx) fn archive(
+    mirror: &Path,
+    object: &str,
+    receipt_path: &Path,
+    publish_receipt: bool,
+) -> Result<()> {
+    use cloud::StorageService as _;
+    if publish_receipt {
+        ensure!(
+            coverage::project_key(object).is_some(),
+            "use a Firm and Project Git bundle object key"
+        );
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let storage = runtime.block_on(archive_storage())?;
-    runtime.block_on(archive_with_storage(
-        mirror,
-        object,
-        receipt_path,
-        &storage,
-        &storage,
-    ))
+    runtime.block_on(async {
+        if publish_receipt {
+            ensure!(
+                storage.retention_locked().await.is_ok_and(|locked| locked),
+                "Git bundle archive bucket must have locked retention"
+            );
+        }
+        let receipt = if publish_receipt && receipt_path.exists() {
+            let receipt: BundleReceipt = serde_json::from_slice(&std::fs::read(receipt_path)?)?;
+            ensure!(
+                receipt.object == object,
+                "receipt does not name the requested bundle"
+            );
+            let temp = tempfile::tempdir()?;
+            verify_receipt(&receipt, &storage, temp.path()).await?;
+            receipt
+        } else {
+            ensure!(!receipt_path.exists(), "receipt destination already exists");
+            archive_with_storage(mirror, object, receipt_path, &storage, &storage).await?
+        };
+        if publish_receipt {
+            coverage::publish(&storage, &receipt).await?;
+        }
+        Ok(())
+    })
 }
 
 async fn archive_with_storage(
@@ -74,7 +108,7 @@ async fn archive_with_storage(
     receipt_path: &Path,
     writer: &dyn cloud::StorageService,
     reader: &dyn cloud::StorageService,
-) -> Result<()> {
+) -> Result<BundleReceipt> {
     let mirror = mirror.canonicalize().context("open local mirror")?;
     let temp = tempfile::tempdir().context("create private archive workspace")?;
     let bundle_path = temp.path().join("repository.bundle");
@@ -134,7 +168,7 @@ async fn archive_with_storage(
     };
     write_receipt(receipt_path, &receipt)?;
     println!("Git bundle archive created and read-back restore verified. Receipt written.");
-    Ok(())
+    Ok(receipt)
 }
 
 #[derive(Deserialize)]
@@ -297,7 +331,9 @@ async fn backfill_one(
         }
         restore_with_storage(&receipt, &scratch.path().join("restored"), storage).await
     } else {
-        archive_with_storage(&mirror, &key, &receipt, storage, storage).await
+        archive_with_storage(&mirror, &key, &receipt, storage, storage)
+            .await
+            .map(|_| ())
     };
     if result.is_ok() {
         "verified"
@@ -376,8 +412,26 @@ async fn restore_with_storage(
         &std::fs::read(receipt_path).context("read private bundle receipt")?,
     )
     .context("parse bundle receipt")?;
-    ensure!(receipt.format == 1, "unsupported bundle receipt format");
     ensure!(!output.exists(), "restore destination already exists");
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .context("open restore directory")?;
+    let temp = tempfile::tempdir_in(&parent).context("create private restore workspace")?;
+    let restored = verify_receipt(&receipt, reader, temp.path()).await?;
+    publish_mirror_no_clobber(&restored, output)?;
+    println!("Git bundle restored and verified from the receipt's exact generation.");
+    Ok(())
+}
+
+async fn verify_receipt(
+    receipt: &BundleReceipt,
+    reader: &dyn cloud::StorageService,
+    scratch: &Path,
+) -> Result<std::path::PathBuf> {
+    ensure!(receipt.format == 1, "unsupported bundle receipt format");
     let expected_generation = receipt.generation;
     let read = reader
         .get_generation(&receipt.object, expected_generation)
@@ -397,17 +451,7 @@ async fn restore_with_storage(
     );
     let refs = format!("{}\n", receipt.refs).into_bytes();
     let head = format!("{}\n", receipt.head).into_bytes();
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .canonicalize()
-        .context("open restore directory")?;
-    let temp = tempfile::tempdir_in(&parent).context("create private restore workspace")?;
-    let restored = verify_bundle_bytes(&read.object.bytes, temp.path(), &refs, &head)?;
-    publish_mirror_no_clobber(&restored, output)?;
-    println!("Git bundle restored and verified from the receipt's exact generation.");
-    Ok(())
+    verify_bundle_bytes(&read.object.bytes, scratch, &refs, &head)
 }
 
 async fn archive_storage() -> Result<cloud::GcsStorage> {
@@ -692,7 +736,7 @@ mod tests {
 
     #[derive(Default)]
     struct MemoryStorage {
-        bytes: Mutex<Option<Vec<u8>>>,
+        bytes: Mutex<std::collections::HashMap<String, Vec<u8>>>,
         corrupt_read: bool,
     }
 
@@ -717,7 +761,8 @@ mod tests {
                     key: key.into(),
                     message: "lock poisoned".into(),
                 })?
-                .clone()
+                .get(key)
+                .cloned()
                 .ok_or_else(|| cloud::StorageError::NotFound(key.into()))?;
             Ok(cloud::StoredObject {
                 key: key.into(),
@@ -745,13 +790,13 @@ mod tests {
                 key: key.into(),
                 message: "lock poisoned".into(),
             })?;
-            if slot.is_some() {
+            if slot.contains_key(key) {
                 return Err(cloud::StorageError::Gcs {
                     key: key.into(),
                     message: "precondition failed".into(),
                 });
             }
-            *slot = Some(bytes.to_vec());
+            slot.insert(key.to_owned(), bytes.to_vec());
             Ok(cloud::ImmutableObject {
                 generation: 23,
                 size_bytes: bytes.len() as u64,
@@ -805,6 +850,81 @@ mod tests {
             ],
         )?;
         Ok(mirror)
+    }
+
+    #[tokio::test]
+    async fn firm_coverage_restores_fresh_generations_and_reports_inventory_gaps() -> Result<()> {
+        use chrono::{TimeDelta, Utc};
+        use cloud::{gcs::ArchiveObject, StorageService};
+        use coverage::Disposition;
+        use uuid::Uuid;
+
+        let work = tempfile::tempdir()?;
+        let mirror = synthetic_mirror(work.path())?;
+        let storage = MemoryStorage::default();
+        let firm = Uuid::new_v4();
+        let fresh = Uuid::new_v4();
+        let stale = Uuid::new_v4();
+        let wrong_generation = Uuid::new_v4();
+        let unexpected = Uuid::new_v4();
+        let now = Utc::now();
+        let mut objects = Vec::new();
+        for project in [fresh, stale, wrong_generation, unexpected] {
+            let key = format!("forgejo/{firm}/{project}/{}.bundle", Uuid::new_v4());
+            let receipt_path = work.path().join(project.to_string());
+            let receipt =
+                archive_with_storage(&mirror, &key, &receipt_path, &storage, &storage).await?;
+            coverage::publish(&storage, &receipt).await?;
+            coverage::publish(&storage, &receipt).await?;
+            assert!(storage
+                .put_immutable(&key, b"replacement", BUNDLE_CONTENT_TYPE)
+                .await
+                .is_err());
+            assert!(storage.delete(&key).await.is_err());
+            objects.push(ArchiveObject {
+                key: format!("{key}.receipt.json"),
+                generation: 23,
+                created_at: now,
+            });
+            objects.push(ArchiveObject {
+                key,
+                generation: if project == wrong_generation {
+                    24
+                } else {
+                    receipt.generation
+                },
+                created_at: if project == stale {
+                    now - TimeDelta::hours(27)
+                } else {
+                    now
+                },
+            });
+        }
+        let projects = [
+            (fresh, Disposition::BundleRequired),
+            (stale, Disposition::BundleRequired),
+            (wrong_generation, Disposition::BundleRequired),
+            (Uuid::new_v4(), Disposition::BundleRequired),
+            (Uuid::new_v4(), Disposition::Empty),
+            (Uuid::new_v4(), Disposition::GithubSource),
+        ]
+        .into_iter()
+        .collect();
+
+        let (counts, gaps) = coverage::report(&storage, firm, projects, objects, now).await;
+        assert!(gaps);
+        for outcome in [
+            "verified",
+            "stale_bundle",
+            "invalid_receipt",
+            "missing_bundle",
+            "empty",
+            "github_source",
+            "unexpected_receipt",
+        ] {
+            assert_eq!(counts.get(outcome), Some(&1), "{outcome}");
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -872,7 +992,7 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_dir(receipts.path()).unwrap().count(), 0);
-        assert!(storage.bytes.lock().unwrap().is_none());
+        assert!(storage.bytes.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -975,7 +1095,7 @@ mod tests {
             refusal(work.path().to_path_buf()).await,
             "restore destination already exists"
         );
-        assert!(storage.bytes.lock().unwrap().is_none());
+        assert!(storage.bytes.lock().unwrap().is_empty());
         Ok(())
     }
 
@@ -985,7 +1105,7 @@ mod tests {
         let mirror = synthetic_mirror(work.path())?;
         let receipt = work.path().join("archive.receipt");
         let storage = MemoryStorage {
-            bytes: Mutex::new(None),
+            bytes: Mutex::default(),
             corrupt_read: true,
         };
         assert!(
@@ -995,7 +1115,7 @@ mod tests {
         );
         assert!(!receipt.exists());
         assert!(
-            storage.bytes.lock().expect("lock").is_some(),
+            !storage.bytes.lock().expect("lock").is_empty(),
             "an immutable failed read-back may leave an orphan object"
         );
         Ok(())

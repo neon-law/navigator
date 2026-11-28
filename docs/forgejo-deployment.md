@@ -479,6 +479,24 @@ encryption key, fleet coverage, or Forgejo metadata/LFS recovery; the bucket's l
 Restore currently uses atomic no-replace directory rename on Linux and macOS; other targets fail explicitly rather than
 risk replacing an existing path.
 
+### Firm backup coverage
+
+Publish the verification receipt with `hudson ops forgejo archive <mirror> <key> <local-receipt> --publish-receipt`. Use
+the object key `forgejo/<firm-id>/<project-id>/<capture-id>.bundle` with a new UUID for each capture. The command writes
+the immutable companion `<key>.receipt.json` after restore verification. If publication fails after the local receipt is
+saved, retry with the same arguments and receipt to resume publication.
+
+Run `hudson ops forgejo verify-backups --host <host> --firm <firm-id>` with a Firm administrator's Navigator session and
+GCS reader credentials. The command uses the Firm's authorized Project inventory, including closed Projects, and checks
+the latest receipt for each nonempty Forgejo repository. It reads the exact bundle and receipt generations from the
+locked bucket, checks the size and digest, and restores all captured refs and the default branch in a disposable local
+mirror. GCS bundle creation time determines the 26-hour freshness limit.
+
+The output contains counts. Missing, stale, invalid, and failed verification results exit nonzero, as do recent receipts
+outside the Project inventory. Empty repositories, Projects without a provisioned repository, and Projects whose
+recorded source is GitHub and have no visible Forgejo repository each get an explicit disposition. The DBOS recovery
+schedule owns recurring capture. This command is the read-only coverage check.
+
 ## Evidence
 
 [`forgejo-postgres.yml`](../.github/workflows/forgejo-postgres.yml) renders both GKE overlays and runs `hudson dev

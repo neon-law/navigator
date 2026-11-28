@@ -242,7 +242,72 @@ enum GcsCredentials {
     GcloudCli,
 }
 
+/// Immutable object coordinates and creation time reported by GCS to an archive verifier.
+pub struct ArchiveObject {
+    pub key: String,
+    pub generation: u64,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
 impl GcsStorage {
+    async fn objects(&self, prefix: &str) -> Result<Vec<Object>, StorageError> {
+        // Page through every object under `prefix` (GCS caps a page at ~1000,
+        // and a busy day's telemetry can exceed that).
+        let mut out = Vec::new();
+        let mut page_token: Option<String> = None;
+        loop {
+            let resp = self
+                .client
+                .list_objects(&ListObjectsRequest {
+                    bucket: (*self.bucket).clone(),
+                    prefix: Some(prefix.to_string()),
+                    page_token: page_token.clone(),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| StorageError::Gcs {
+                    key: prefix.to_string(),
+                    message: e.to_string(),
+                })?;
+            if let Some(items) = resp.items {
+                out.extend(items);
+            }
+            match resp.next_page_token {
+                Some(t) if !t.is_empty() => page_token = Some(t),
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Enumerate archive objects with trusted storage creation times and generation tokens.
+    pub async fn archive_objects_for_verifier(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<ArchiveObject>, StorageError> {
+        self.objects(prefix)
+            .await?
+            .into_iter()
+            .map(|object| {
+                let metadata_error =
+                    || StorageError::Unsupported("archive verifier object metadata is invalid");
+                let generation = u64::try_from(object.generation)
+                    .ok()
+                    .filter(|generation| *generation > 0)
+                    .ok_or_else(metadata_error)?;
+                let time = object.time_created.ok_or_else(metadata_error)?;
+                let created_at =
+                    chrono::DateTime::from_timestamp(time.unix_timestamp(), time.nanosecond())
+                        .ok_or_else(metadata_error)?;
+                Ok(ArchiveObject {
+                    key: object.name,
+                    generation,
+                    created_at,
+                })
+            })
+            .collect()
+    }
+
     /// Reader/control-plane operation. Never call from a create-only writer.
     /// Returns bucket metadata for independent project/UBLA/retention verification.
     pub async fn archive_policy_for_verifier(&self) -> Result<serde_json::Value, StorageError> {
@@ -782,36 +847,15 @@ impl StorageService for GcsStorage {
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<crate::ObjectListing>, StorageError> {
-        // Page through every object under `prefix` (GCS caps a page at ~1000,
-        // and a busy day's telemetry can exceed that).
-        let mut out = Vec::new();
-        let mut page_token: Option<String> = None;
-        loop {
-            let resp = self
-                .client
-                .list_objects(&ListObjectsRequest {
-                    bucket: (*self.bucket).clone(),
-                    prefix: Some(prefix.to_string()),
-                    page_token: page_token.clone(),
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| StorageError::Gcs {
-                    key: prefix.to_string(),
-                    message: e.to_string(),
-                })?;
-            if let Some(items) = resp.items {
-                out.extend(items.into_iter().map(|o| crate::ObjectListing {
-                    key: o.name,
-                    size_bytes: u64::try_from(o.size).unwrap_or(0),
-                }));
-            }
-            match resp.next_page_token {
-                Some(t) if !t.is_empty() => page_token = Some(t),
-                _ => break,
-            }
-        }
-        Ok(out)
+        Ok(self
+            .objects(prefix)
+            .await?
+            .into_iter()
+            .map(|object| crate::ObjectListing {
+                key: object.name,
+                size_bytes: u64::try_from(object.size).unwrap_or(0),
+            })
+            .collect())
     }
 
     async fn signed_url(&self, key: &str, expires_in: Duration) -> Result<String, StorageError> {

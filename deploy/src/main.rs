@@ -2362,6 +2362,16 @@ A queued job has no log yet; a running job's log appears when it finishes."
         object: String,
         /// New private receipt path; existing files are never replaced.
         receipt: std::path::PathBuf,
+        /// Publish the receipt beside the bundle for Firm backup verification.
+        #[arg(long)]
+        publish_receipt: bool,
+    },
+    /// Verify fresh, restore-tested Git backups across one Firm's Project inventory.
+    VerifyBackups {
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        firm: uuid::Uuid,
     },
     /// Export already-archived GitHub Project repositories to verified private bundles.
     BackfillClosed {
