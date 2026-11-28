@@ -2381,6 +2381,26 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/integrations/project-resources/quarantine": {
+          "post": {
+            "summary": "Quarantine stale Project collaboration references",
+            "description": "Atomically detaches the selected provider's references and records the actor on the Project's Relationship Log. Scoped to one Project and its owning Firm. Admin tier and use_integrations required.",
+            "requestBody": { "required": true, "content": { "application/json": {
+              "schema": { "type": "object", "required": ["project_code", "provider"], "additionalProperties": false,
+                "properties": { "project_code": { "type": "string" },
+                  "provider": { "type": "string", "enum": ["slack", "notion"] } }
+              }
+            } } },
+            "responses": {
+              "200": { "description": "Outcome is quarantined or no_references", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/IntegrationReport" }
+              } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Administrative session required" },
+              "404": { "description": "Project is outside the caller's Firm scope or does not exist" }
+            }
+          }
+        },
         "/app/api/integrations/slack/lifecycle": {
           "post": {
             "summary": "Keep each Project's private Slack channel archived when closed and active when open (admin)",
@@ -2536,7 +2556,7 @@ fn canonical_document(base: &str) -> Value {
           "get": {
             "summary": "Read nonsecret Project coordinates for manifest fill and gate",
             "description":
-              "Read-only. Returns the Project code, repository URL, DRI email sets, and stored private Slack/Notion URLs. Owner/Admin may read a Project; a CI document session may read only its bound Project. Other sessions are refused so Firm-private coordinates do not become a directory surface.",
+              "Read-only. Returns Project code, repository URL, DRI email sets, and private Slack and Notion URLs for connected providers. Owners and administrators of the owning Firm may read these coordinates. CI document sessions may read only their bound Project.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],

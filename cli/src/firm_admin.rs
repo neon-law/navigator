@@ -30,6 +30,10 @@ struct Firm {
 /// One administrative action against a deployment.
 pub enum Action<'a> {
     List,
+    QuarantineProjectResource {
+        project: &'a str,
+        provider: CollaborationProvider,
+    },
     Rename {
         slug: &'a str,
         name: &'a str,
@@ -100,7 +104,7 @@ impl Site {
         path: &str,
         body: &serde_json::Value,
         doing: &str,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let response = self
             .http
             .request(method, format!("{}{path}", self.base))
@@ -112,11 +116,11 @@ impl Site {
             .await
             .with_context(|| doing.to_string())?;
         let status = response.status();
+        let body = response.text().await.with_context(|| doing.to_string())?;
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
             bail!("{doing} refused: {}", refusal(status, &body));
         }
-        Ok(())
+        Ok(body)
     }
 }
 
@@ -145,6 +149,24 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
     let empty = serde_json::json!({});
     match action {
         Action::List => Ok(listing(&site.firms().await?)),
+        Action::QuarantineProjectResource { project, provider } => {
+            let body = serde_json::json!({ "project_code": project, "provider": provider });
+            let report = site
+                .send(
+                    Method::POST,
+                    "/app/api/integrations/project-resources/quarantine",
+                    &body,
+                    "quarantine Project resource",
+                )
+                .await?;
+            let report: serde_json::Value =
+                serde_json::from_str(&report).context("read quarantine outcome")?;
+            match report["results"][0]["outcome"].as_str() {
+                Some("quarantined") => Ok(format!("{project}: references quarantined")),
+                Some("no_references") => Ok(format!("{project}: no recorded references")),
+                _ => bail!("quarantine did not return a recognized outcome"),
+            }
+        }
         Action::Rename { slug, name } => {
             let firm = site.firm(slug).await?;
             let body = serde_json::json!({ "name": name });
@@ -228,6 +250,33 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn quarantine_posts_one_project_and_reads_the_outcome() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/integrations/project-resources/quarantine"))
+            .and(body_json(
+                json!({"project_code":"sample-litigation","provider":"notion"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [{"outcome": "quarantined"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = run_at(
+            &server.uri(),
+            "token",
+            Action::QuarantineProjectResource {
+                project: "sample-litigation",
+                provider: super::CollaborationProvider::Notion,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "sample-litigation: references quarantined");
+    }
 
     const SOURCE: &str = "0192f0a0-0000-7000-8000-000000000001";
     const TARGET: &str = "0192f0a0-0000-7000-8000-000000000002";
@@ -382,11 +431,28 @@ mod tests {
 
 use crate::{firm_forgejo, HostOpt};
 use clap::Subcommand;
+
+#[derive(Clone, Copy, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollaborationProvider {
+    Slack,
+    Notion,
+}
+
 #[derive(Subcommand)]
 pub enum SiteFirmCmd {
     /// Manage Firm integration credentials.
     #[command(subcommand)]
     Secret(secret::Command),
+    /// Detach a Project's stale collaboration references and record the action.
+    QuarantineProjectResource {
+        /// The Project's exact code.
+        project: String,
+        /// The provider whose references should be detached.
+        provider: CollaborationProvider,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Create or reconcile the Firm's Forgejo organization.
     ///
     /// The deployment's provisioning identity creates the private
@@ -478,6 +544,20 @@ pub enum SiteBrandCmd {
 pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
     match action {
         SiteFirmCmd::Secret(command) => command.run().await,
+        SiteFirmCmd::QuarantineProjectResource {
+            project,
+            provider,
+            host,
+        } => {
+            run(
+                host.host.as_deref(),
+                Action::QuarantineProjectResource {
+                    project: &project,
+                    provider,
+                },
+            )
+            .await
+        }
         SiteFirmCmd::ProvisionForgejo { slug, host } => {
             firm_forgejo::provision(host.host.as_deref(), &slug).await
         }

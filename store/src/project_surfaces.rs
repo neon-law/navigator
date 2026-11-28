@@ -223,10 +223,13 @@ pub async fn read_handles(
     application_store: &ApplicationStore,
     project_id: Uuid,
 ) -> Result<ProjectHandles, SurfaceError> {
-    let project = projects::find_by_id(application_store, project_id)
+    let mut project = projects::find_by_id(application_store, project_id)
         .await
         .map_err(|error| SurfaceError::Db(error.to_string()))?
         .ok_or(SurfaceError::NotFound)?;
+    crate::project_collaboration::CollaborationConnections::for_firm(project.firm_id)
+        .await
+        .redact(&mut project);
     let participations = projects::participations_for_project(application_store, project_id)
         .await
         .map_err(|error| SurfaceError::Db(error.to_string()))?;

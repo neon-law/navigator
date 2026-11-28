@@ -4988,6 +4988,8 @@ async fn projects_update_lawyer_only(
             Ok(drive_folder_id) => drive_folder_id,
             Err(response) => return response,
         };
+    let connections =
+        store::project_collaboration::CollaborationConnections::for_firm(project.firm_id).await;
     let share_external_slack = input.share_external_slack_channel.as_deref() == Some("1");
     let share_shared_notion = input.share_shared_notion_page.as_deref() == Some("1");
     let command = store::projects::UpdateProjectCommand {
@@ -4999,15 +5001,17 @@ async fn projects_update_lawyer_only(
         firm_id: None,
         brand: None,
         description: Some(input.description),
-        internal_slack_channel_url: Some(input.internal_slack_channel_url),
-        external_slack_channel_url: Some(if share_external_slack {
+        internal_slack_channel_url: connections
+            .slack
+            .then_some(input.internal_slack_channel_url),
+        external_slack_channel_url: connections.slack.then_some(if share_external_slack {
             input.external_slack_channel_url
         } else {
             String::new()
         }),
         repository_url: Some(input.repository_url),
-        private_notion_page_url: Some(input.private_notion_page_url),
-        shared_notion_page_url: Some(if share_shared_notion {
+        private_notion_page_url: connections.notion.then_some(input.private_notion_page_url),
+        shared_notion_page_url: connections.notion.then_some(if share_shared_notion {
             input.shared_notion_page_url
         } else {
             String::new()

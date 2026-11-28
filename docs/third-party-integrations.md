@@ -239,6 +239,19 @@ Normal staging requires real non-production SendGrid and DocuSign demo configura
 matching attachment row described in [`provider-environment-parity.md`](provider-environment-parity.md). Only the
 explicit `NAVIGATOR_CI_HARNESS=1` staging test surface may use in-process fakes; production rejects that flag.
 
+## Stale Slack and Notion references
+
+Project links require an active connection on the owning Firm. An authorized Firm administrator can detach stale
+references with this command.
+
+```bash
+navigator site firm quarantine-project-resource <project-code> <slack|notion> --host <host>
+```
+
+The command changes one Project and one provider. It records the actor in the Project's Relationship Log without copying
+provider coordinates into the entry. It leaves remote channels and pages untouched. A repeat reports that no references
+remain.
+
 ## Current integrations
 
 | Service | Purpose | Kind | Env prefix |

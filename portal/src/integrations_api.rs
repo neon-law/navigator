@@ -273,6 +273,39 @@ async fn authorize_project(
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QuarantineProjectResource {
+    project_code: String,
+    provider: store::project_collaboration::Provider,
+}
+
+/// Detach stale coordinates without calling Slack or Notion.
+pub(crate) async fn quarantine_project_resources_door(
+    State(state): State<ApiState>,
+    authed: AdminSession,
+    Json(request): Json<QuarantineProjectResource>,
+) -> Result<Response, ApiError> {
+    if authed.0.viewing_as_dri.is_some() || authed.0.scope.is_some() {
+        return Err(ApiError::Forbidden);
+    }
+    let actor = authed.0.person_id.ok_or(ApiError::NotFound)?;
+    let project = one_target(&state, &authed, &request.project_code).await?;
+    let firm = project.firm_id.ok_or(ApiError::NotFound)?;
+    let quarantined =
+        store::project_collaboration::quarantine(project.id, firm, actor, request.provider)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+    Ok(report_one(ProjectOutcome::plain(
+        project.code,
+        if quarantined {
+            "quarantined"
+        } else {
+            "no_references"
+        },
+    )))
+}
+
 /// `POST /app/api/integrations/notion/ensure` — create or adopt each
 /// selected Project's Firm-private page and record its address.
 pub(crate) async fn notion_ensure_door(

@@ -201,18 +201,28 @@ pub struct ProjectResourceLinks {
     pub booking_url: Option<String>,
 }
 
-/// The Google integrations a matter's Firm has switched on in Firm settings.
+/// The resource integrations enabled for the Project's owning Firm.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FirmIntegrations {
     pub drive: bool,
     pub calendar: bool,
+    pub slack: bool,
+    pub notion: bool,
 }
 
 impl ProjectResourceLinks {
-    /// Drop the Drive and Calendar coordinates of an integration the Firm has off,
-    /// so a stale folder or calendar id never renders a link.
+    /// Hide coordinates for providers the owning Firm has disconnected.
     #[must_use]
     pub fn for_firm(mut self, firm: FirmIntegrations) -> Self {
+        if !firm.slack {
+            self.private_slack_channel_url = None;
+            self.private_slack_channel_id = None;
+            self.shared_slack_channel_url = None;
+        }
+        if !firm.notion {
+            self.private_notion_page_url = None;
+            self.shared_notion_page_url = None;
+        }
         if !firm.drive {
             self.drive_folder_id = None;
             self.client_submissions_folder_id = None;
@@ -639,9 +649,15 @@ mod tests {
         let all = names(FirmIntegrations {
             drive: true,
             calendar: true,
+            slack: true,
+            notion: true,
         });
         let off = names(FirmIntegrations::default());
         for kind in [
+            ResourceKind::PrivateSlackChannel,
+            ResourceKind::PrivateNotionPage,
+            ResourceKind::SharedSlackChannel,
+            ResourceKind::SharedNotionPage,
             ResourceKind::PrivateDriveFolder,
             ResourceKind::ProjectCalendar,
             ResourceKind::BookingLink,
@@ -649,7 +665,17 @@ mod tests {
             assert!(all.contains(&kind), "{kind:?}");
             assert!(!off.contains(&kind), "{kind:?}");
         }
-        assert!(off.contains(&ResourceKind::PrivateSlackChannel));
+        for role in [ViewerRole::Lawyer, ViewerRole::Clerk, ViewerRole::Client] {
+            let resources =
+                visible_resources(&every_link().for_firm(FirmIntegrations::default()), role);
+            assert!(resources.iter().all(|resource| !matches!(
+                resource.kind,
+                ResourceKind::PrivateSlackChannel
+                    | ResourceKind::SharedSlackChannel
+                    | ResourceKind::PrivateNotionPage
+                    | ResourceKind::SharedNotionPage
+            )));
+        }
     }
 
     #[test]
@@ -698,13 +724,17 @@ mod tests {
     }
 }
 
-/// Read which Google integrations the matter's Firm has on. An unreadable setting counts as off.
+/// Read the owning Firm’s settings. An unreadable setting counts as off.
 #[cfg(feature = "server")]
 pub async fn firm_integrations(firm_id: Option<uuid::Uuid>) -> FirmIntegrations {
     let Some(firm_id) = firm_id else {
         return FirmIntegrations::default();
     };
+    let collaboration =
+        store::project_collaboration::CollaborationConnections::for_firm(Some(firm_id)).await;
     FirmIntegrations {
+        slack: collaboration.slack,
+        notion: collaboration.notion,
         drive: store::firms::google_drive(firm_id).await.unwrap_or(false),
         calendar: matches!(store::firms::calendar_owner(firm_id).await, Ok(Some(_))),
     }
