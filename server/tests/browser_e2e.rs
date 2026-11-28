@@ -1788,7 +1788,7 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
             text.dispatchEvent(new Event('input', {bubbles: true})); \
             text.dispatchEvent(new Event('change', {bubbles: true})); \
           } else { \
-            const select = document.querySelector('select[name=\"value\"]'); \
+            const select = document.querySelector('select[name=\"id\"]'); \
             if (select) { \
               const options = Array.from(select.options).filter(\
                 o => o.value && !o.disabled); \
@@ -1796,8 +1796,8 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
               select.value = chosen.value; \
               select.dispatchEvent(new Event('input', {bubbles: true})); \
               select.dispatchEvent(new Event('change', {bubbles: true})); \
-              rendered = chosen.value; \
-              raw = chosen.value; \
+              rendered = chosen.textContent.split(' <')[0].trim(); \
+              raw = rendered; \
             } else { \
               throw new Error('no answer control found for this step'); \
             } \
@@ -1807,8 +1807,9 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
         return {rendered, raw};";
 
     // What actually lands in the rendered retainer per step — the literal
-    // `answers[i]` for a text/textarea control, the picked candidate's id
-    // for a `<select>`, or the choice label for a radio (see the script
+    // `answers[i]` for a text/textarea control, the picked candidate's name
+    // for a `<select>` (the picker posts `id`; the server stores the
+    // resolved name), or the choice label for a radio (see the script
     // above). `journal_values` is the raw stored answer, which only differs
     // from `submitted` for a radio question (the choice key, not its
     // label).
@@ -6791,15 +6792,15 @@ async fn lawyer_walks_the_basic_will_through_the_matter_workflow() {
             text.dispatchEvent(new Event('input', {bubbles: true})); \
             text.dispatchEvent(new Event('change', {bubbles: true})); \
           } else { \
-            const select = document.querySelector('select[name=\"value\"]'); \
+            const select = document.querySelector('select[name=\"id\"]'); \
             if (!select) throw new Error('no answer control found for this step'); \
             const options = Array.from(select.options).filter(o => o.value && !o.disabled); \
             const chosen = options[0]; \
             select.value = chosen.value; \
             select.dispatchEvent(new Event('input', {bubbles: true})); \
             select.dispatchEvent(new Event('change', {bubbles: true})); \
-            rendered = chosen.value; \
-            raw = chosen.value; \
+            rendered = chosen.textContent.split(' <')[0].trim(); \
+            raw = rendered; \
           } \
         } \
         document.querySelector('form.admin-form').submit(); \
