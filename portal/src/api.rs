@@ -1225,6 +1225,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "GET",
+            "/app/api/firms/{id}/docusign/health",
+            get(firm_envelope_api::connect_health),
+        ),
+        (
+            "POST",
+            "/app/api/firms/{id}/docusign/reconcile",
+            post(firm_envelope_api::reconcile_completions),
+        ),
+        (
+            "GET",
             "/app/api/envelopes/{envelope_id}",
             get(firm_envelope_api::read),
         ),

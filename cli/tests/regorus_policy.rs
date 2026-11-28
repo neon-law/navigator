@@ -543,9 +543,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Time Entry Proposals, the claim packet and filing rules, and matter invoice verbs admit Lawyer and deny
     // Client and Clerk: 730 + 3 = 733.
     // Project collaboration quarantine admits Admin and denies Lawyer and Client.
+    // Firm DocuSign operations add one table-driven admission check.
     assert_eq!(
         test_names.len(),
-        734,
+        735,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

@@ -21,6 +21,124 @@ use serde_json::json;
 use store::firm_capability::FirmCapability;
 use uuid::Uuid;
 
+async fn administration_provider(
+    state: &ApiState,
+    session: &crate::SessionData,
+    firm: Uuid,
+) -> Result<DocuSignSignatureProvider, ApiError> {
+    use crate::signature::SignatureError;
+    if session.scope.is_some() || session.source == crate::session::SessionSource::Ci {
+        return Err(ApiError::Forbidden);
+    }
+    super::require_firm_administration(&state.application_store, session, firm).await?;
+    state
+        .signature_provider
+        .for_firm(&state.application_store, firm)
+        .await
+        .map_err(ApiError::SignatureUnavailable)?
+        .ok_or_else(|| {
+            ApiError::SignatureUnavailable(SignatureError::Connection(
+                "the Firm has no connection".into(),
+            ))
+        })
+}
+
+pub(super) async fn connect_health(
+    State(state): State<ApiState>,
+    super::AdminSession(session): super::AdminSession,
+    Path(firm): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    use crate::signature_adoption::internal;
+    use store::{docusign_completion as journal, postgres::PostgresDb};
+
+    let provider = administration_provider(&state, &session, firm).await?;
+    let account = provider.account_id().parse().map_err(internal)?;
+    let pg = PostgresDb::application().await.map_err(internal)?;
+    let now = chrono::Utc::now();
+    let health = provider
+        .connect_health(now)
+        .await
+        .map_err(ApiError::SignatureUnavailable)?;
+    let received = journal::last_connect_received(&pg, firm, account)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "checked_at": now,
+        "active": health.active,
+        "require_acknowledgement": health.require_acknowledgement,
+        "logging_enabled": health.logging_enabled,
+        "recent_failures": health.recent_failures,
+        "last_received_at": received,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct CompletionWindow {
+    from: chrono::DateTime<chrono::Utc>,
+    through: chrono::DateTime<chrono::Utc>,
+}
+
+impl CompletionWindow {
+    fn valid(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.from < self.through
+            && self.through <= now
+            && self.through - self.from <= chrono::Duration::days(31)
+    }
+}
+
+pub(super) async fn reconcile_completions(
+    State(state): State<ApiState>,
+    super::AdminSession(session): super::AdminSession,
+    Path(firm): Path<Uuid>,
+    Json(window): Json<CompletionWindow>,
+) -> Result<Response, ApiError> {
+    use crate::signature_adoption::internal;
+    use store::postgres::PostgresDb;
+
+    let provider = administration_provider(&state, &session, firm).await?;
+    if !window.valid(chrono::Utc::now()) {
+        return Ok(refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_window",
+            "Supply an ordered UTC date range of at most 31 days ending at or before now.",
+        ));
+    }
+    if !crate::docusign_completion::unique_account(
+        &state.application_store,
+        state.signature_provider.as_ref(),
+        firm,
+        provider.account_id(),
+    )
+    .await
+    .map_err(internal)?
+    {
+        return Ok(refusal(
+            StatusCode::CONFLICT,
+            "shared_docusign_account",
+            "Connect this DocuSign account to a single Firm before reconciling.",
+        ));
+    }
+    let pg = PostgresDb::application().await.map_err(internal)?;
+    let (listed, queued) = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        crate::docusign_completion::queue_window(&pg, firm, &provider, window.from, window.through),
+    )
+    .await
+    .map_err(|_| ApiError::SignatureUnavailable(crate::signature::SignatureError::Unreachable))?
+    .map_err(
+        |error| match error.downcast::<crate::signature::SignatureError>() {
+            Ok(provider) => ApiError::SignatureUnavailable(provider),
+            Err(error) => internal(error),
+        },
+    )?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"listed": listed, "queued": queued})),
+    )
+        .into_response())
+}
+
 /// DocuSign's limit on `voidedReason`.
 const VOID_REASON_MAX: usize = 200;
 

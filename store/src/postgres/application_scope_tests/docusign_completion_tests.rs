@@ -81,8 +81,8 @@ async fn a_receipt_has_one_worker_and_review_stays_inside_its_firm() {
         let [first, second] = envelopes;
 
         // A repeated poll adds nothing; another Firm's receipt is its own row.
-        enqueue(&pg, firm, account, &envelopes).await.unwrap();
-        enqueue(&pg, firm, account, &envelopes).await.unwrap();
+        assert_eq!(enqueue(&pg, firm, account, &envelopes).await.unwrap(), 2);
+        assert_eq!(enqueue(&pg, firm, account, &envelopes).await.unwrap(), 0);
         enqueue(&pg, other_firm, account, &[first]).await.unwrap();
 
         // Three workers each hold a different receipt; a fourth finds none.
@@ -186,6 +186,46 @@ async fn the_polling_cursor_is_per_firm_account_and_never_moves_back() {
 
         assert_eq!(cursor(&pg, other_firm, account).await.unwrap(), None);
         assert_eq!(cursor(&pg, firm, Uuid::new_v4()).await.unwrap(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn connect_receipt_does_not_advance_the_poll_cursor_and_notices_are_throttled() {
+    crate::test_support::with_required_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let firm = self::firm(&pg).await;
+        let account = Uuid::new_v4();
+        let now = chrono::Utc::now();
+        use crate::docusign_completion as journal;
+
+        journal::mark_connect_received(&pg, firm, account)
+            .await
+            .unwrap();
+        assert!(journal::last_connect_received(&pg, firm, account)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(journal::cursor(&pg, firm, account).await.unwrap(), None);
+        assert_eq!(
+            journal::last_connect_received(&pg, firm, Uuid::new_v4())
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(journal::claim_connect_notice(&pg, firm, account)
+            .await
+            .unwrap());
+        assert!(!journal::claim_connect_notice(&pg, firm, account)
+            .await
+            .unwrap());
+
+        journal::checkpoint(&pg, firm, account, now).await.unwrap();
+        assert!(journal::cursor(&pg, firm, account).await.unwrap().is_some());
+        assert!(journal::last_connect_received(&pg, firm, account)
+            .await
+            .unwrap()
+            .is_some());
     })
     .await;
 }

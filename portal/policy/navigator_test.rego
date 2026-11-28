@@ -3793,3 +3793,13 @@ test_firm_forgejo_parity_admits_unscoped_administrators if {
     ci := object.union(admin_session, {"source": "ci"})
     not authz.allow with input as {"path": path, "method": "GET", "session": ci}
 }
+
+test_firm_docusign_operations_require_an_interactive_administrator if {
+    ci := object.union(admin_session, {"source": "ci"})
+    every action, method in {"health": "GET", "reconcile": "POST"} {
+        path := ["app", "api", "firms", "sample", "docusign", action]
+        authz.allow with input as {"path": path, "method": method, "session": admin_session}
+        not authz.allow with input as {"path": path, "method": method, "session": lawyer_session}
+        not authz.allow with input as {"path": path, "method": method, "session": ci}
+    }
+}

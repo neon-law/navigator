@@ -18,8 +18,8 @@ pub async fn enqueue(
     firm: Uuid,
     account: Uuid,
     envelopes: &[Uuid],
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+) -> Result<u64, sqlx::Error> {
+    let inserted = sqlx::query(
         "INSERT INTO docusign_completion (firm_id, account_id, envelope_id) \
          SELECT $1, $2, unnest($3::uuid[]) ON CONFLICT DO NOTHING",
     )
@@ -28,7 +28,7 @@ pub async fn enqueue(
     .bind(envelopes)
     .execute(db.pool())
     .await?;
-    Ok(())
+    Ok(inserted.rows_affected())
 }
 
 pub async fn claim(tx: &mut Transaction<'_, Postgres>) -> Result<Option<Receipt>, sqlx::Error> {
@@ -90,13 +90,14 @@ pub async fn cursor(
     firm: Uuid,
     account: Uuid,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    sqlx::query_scalar(
+    sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
         "SELECT checked_through FROM docusign_completion_cursor WHERE firm_id = $1 AND account_id = $2",
     )
     .bind(firm)
     .bind(account)
     .fetch_optional(db.pool())
     .await
+    .map(Option::flatten)
 }
 
 pub async fn checkpoint(
@@ -116,6 +117,59 @@ pub async fn checkpoint(
     .execute(db.pool())
     .await?;
     Ok(())
+}
+
+/// Record a verified callback independently of the account recovery watermark.
+pub async fn mark_connect_received(
+    db: &PostgresDb,
+    firm: Uuid,
+    account: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO docusign_completion_cursor (firm_id, account_id, last_connect_received_at)
+         VALUES ($1, $2, now()) ON CONFLICT (firm_id, account_id) DO UPDATE SET
+         last_connect_received_at = greatest(docusign_completion_cursor.last_connect_received_at, excluded.last_connect_received_at)",
+    )
+    .bind(firm)
+    .bind(account)
+    .execute(db.pool())
+    .await?;
+    Ok(())
+}
+
+pub async fn last_connect_received(
+    db: &PostgresDb,
+    firm: Uuid,
+    account: Uuid,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "SELECT last_connect_received_at FROM docusign_completion_cursor WHERE firm_id = $1 AND account_id = $2",
+    )
+    .bind(firm)
+    .bind(account)
+    .fetch_optional(db.pool())
+    .await
+    .map(Option::flatten)
+}
+
+/// At most one worker attempts an operations notice per account per hour.
+pub async fn claim_connect_notice(
+    db: &PostgresDb,
+    firm: Uuid,
+    account: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let claimed = sqlx::query(
+        "INSERT INTO docusign_completion_cursor (firm_id, account_id, last_connect_notice_at)
+         VALUES ($1, $2, now()) ON CONFLICT (firm_id, account_id) DO UPDATE SET
+         last_connect_notice_at = excluded.last_connect_notice_at
+         WHERE docusign_completion_cursor.last_connect_notice_at IS NULL
+            OR docusign_completion_cursor.last_connect_notice_at <= now() - interval '1 hour'",
+    )
+    .bind(firm)
+    .bind(account)
+    .execute(db.pool())
+    .await?;
+    Ok(claimed.rows_affected() == 1)
 }
 
 /// Review data contains only provider IDs and the reason matching stopped.
