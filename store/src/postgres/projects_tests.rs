@@ -126,7 +126,7 @@ async fn visible_project_lists_and_code_lookups_respect_participation_side() {
     let db = crate::application_store::ApplicationStore::uninitialized();
     super::tenancy::with_test_authority(pg.clone(), true, async {
         for (role, expected) in [
-            (Role::Admin, ["visible-a", "visible-b"]),
+            (Role::Lawyer, ["visible-a", "visible-b"]),
             (Role::Client, ["client-only", "client-dri"]),
         ] {
             let list = visible_projects(&db, Some(viewer), role).await.unwrap();
@@ -142,9 +142,10 @@ async fn visible_project_lists_and_code_lookups_respect_participation_side() {
             "unrelated",
             "absent",
         ] {
-            let project = visible_firm_project_by_code(&db, viewer, code)
-                .await
-                .unwrap();
+            let project =
+                visible_firm_project_by_code(&db, viewer, crate::persons::Role::Lawyer, code)
+                    .await
+                    .unwrap();
             assert_eq!(
                 project.as_ref().map(|p| p.code.as_str()),
                 (code == "visible-a").then_some(code)
@@ -159,10 +160,15 @@ async fn visible_project_lists_and_code_lookups_respect_participation_side() {
             .await
             .unwrap()
             .is_empty());
-        assert!(visible_firm_project_by_code(&db, viewer, "visible-a")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(visible_firm_project_by_code(
+            &db,
+            viewer,
+            crate::persons::Role::Lawyer,
+            "visible-a"
+        )
+        .await
+        .unwrap()
+        .is_none());
     })
     .await;
 }

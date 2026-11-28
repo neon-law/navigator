@@ -181,12 +181,29 @@ async fn a_lawyer_lists_the_matter_they_are_on_and_not_the_one_they_are_not() {
 }
 
 #[tokio::test]
-async fn owner_and_admin_list_every_matter_through_the_directory_lens() {
+async fn directory_lists_all_projects_for_owners_and_only_their_firm_for_admins() {
     for role in [Role::Owner, Role::Admin] {
         store::test_support::with_postgres(async {
             let (app, application_store) = build_app().await;
-            let assigned = seed_matter(&application_store, "Matter A").await;
-            seed_matter(&application_store, "Matter B").await;
+            let firm = store::firms::firm_id_for_brand_key(&application_store, "neon")
+                .await
+                .unwrap()
+                .unwrap();
+            let assigned = store::test_support::seed_project_on_firm(
+                &application_store,
+                Some(firm),
+                "Matter A",
+            )
+            .await
+            .id;
+            let (other_firm, _) =
+                store::test_support::seed_firm_with_new_brand(&application_store, "other").await;
+            store::test_support::seed_project_on_firm(
+                &application_store,
+                Some(other_firm),
+                "Matter B",
+            )
+            .await;
             // A lawyer accountable for one matter, so the directory has a DRI
             // to report and an unassigned matter to report as such.
             let (_, dri_id) = cli_bearer(&application_store, "dri@neonlaw.com", Role::Lawyer).await;
@@ -198,13 +215,27 @@ async fn owner_and_admin_list_every_matter_through_the_directory_lens() {
             )
             .await;
             // The oversight caller holds no participation row at all.
-            let (bearer, _) = cli_bearer(&application_store, "overseer@neonlaw.com", role).await;
+            let (bearer, overseer) =
+                cli_bearer(&application_store, "overseer@neonlaw.com", role).await;
+            if role == Role::Admin {
+                store::test_support::grant_project_firm_admin(
+                    &application_store,
+                    assigned,
+                    overseer,
+                )
+                .await;
+            }
 
             let content = list_projects(&app, &bearer).await;
             assert_eq!(content["lens"], "directory", "{role:?}: {content}");
             let mut listed = names(&content);
             listed.sort();
-            assert_eq!(listed, vec!["Matter A", "Matter B"], "{role:?}");
+            let expected = if role == Role::Owner {
+                vec!["Matter A", "Matter B"]
+            } else {
+                vec!["Matter A"]
+            };
+            assert_eq!(listed, expected, "{role:?}");
 
             let rows = content["projects"].as_array().unwrap();
             let a = rows.iter().find(|p| p["name"] == "Matter A").unwrap();
@@ -213,8 +244,10 @@ async fn owner_and_admin_list_every_matter_through_the_directory_lens() {
             // Oversight is not membership: the lens carries no handle a
             // contents read could take.
             assert!(a["id"].is_null(), "{role:?}: no id on the directory lens");
-            let b = rows.iter().find(|p| p["name"] == "Matter B").unwrap();
-            assert_eq!(b["lawyer_dris"].as_array().unwrap().len(), 0, "{role:?}");
+            if role == Role::Owner {
+                let b = rows.iter().find(|p| p["name"] == "Matter B").unwrap();
+                assert_eq!(b["lawyer_dris"].as_array().unwrap().len(), 0, "{role:?}");
+            }
         })
         .await;
     }

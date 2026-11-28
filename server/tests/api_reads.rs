@@ -73,6 +73,7 @@ struct TierBearers {
 async fn seed_tier_bearers(
     application_store: &store::application_store::ApplicationStore,
     project_id: Uuid,
+    firm_id: Uuid,
 ) -> TierBearers {
     let mut seeded = Vec::new();
     for (name, email, role, seated) in [
@@ -92,6 +93,17 @@ async fn seed_tier_bearers(
         )
         .await
         .unwrap();
+        if role == Role::Admin {
+            let pg = PostgresDb::application().await.unwrap();
+            sqlx::query(
+                "INSERT INTO person_firm_role(firm_id,person_id,membership) VALUES ($1,$2,'admin')",
+            )
+            .bind(firm_id)
+            .bind(person.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        }
         if seated {
             store::projects::add_participation(application_store, project_id, person.id, "lawyer")
                 .await
@@ -199,6 +211,13 @@ async fn build_fixture() -> Fixture {
     let application_store = store::application_store::ApplicationStore::uninitialized();
     let pg = PostgresDb::application().await.unwrap();
     let entity_id = seed_fixture_entity_and_brand(&pg).await;
+    let firm_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO firm(name,slug,status)
+         VALUES ('Fixture Firm','fixture-firm','active') RETURNING id",
+    )
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
     let project = store::projects::create(
         &application_store,
         &store::projects::NewProject {
@@ -206,6 +225,7 @@ async fn build_fixture() -> Fixture {
             name: "Matter".into(),
             status: "open".into(),
             entity_id,
+            firm_id: Some(firm_id),
             ..Default::default()
         },
     )
@@ -258,7 +278,7 @@ async fn build_fixture() -> Fixture {
     )
     .await
     .unwrap();
-    let tiers = seed_tier_bearers(&application_store, project.id).await;
+    let tiers = seed_tier_bearers(&application_store, project.id, firm_id).await;
 
     let notation_id =
         seed_matter_content(&application_store, project.id, entity_id, client.id).await;

@@ -150,6 +150,13 @@ impl ClientPortal<'_> {
         role: Role,
         project_id: Uuid,
     ) -> Result<bool, String> {
+        if role == Role::Admin {
+            return Ok(matter_viewer(db, person, role, project_id)
+                .await?
+                .is_some_and(|viewer| {
+                    matches!(viewer, MatterViewer::Client | MatterViewer::ClientDri)
+                }));
+        }
         if role != Role::Client {
             return can_see_project_as_client(db, person, project_id).await;
         }
@@ -179,6 +186,19 @@ pub async fn matter_viewer(
     let Some(pid) = person_id else {
         return Ok(None);
     };
+
+    if role == Role::Admin
+        && projects::administrative_project(
+            role,
+            person_id,
+            projects::ProjectLookup::Id(project_id),
+        )
+        .await
+        .map_err(|error| project_lookup_failed(&error))?
+        .is_none()
+    {
+        return Ok(None);
+    }
 
     // A Clerk is not a narrower Lawyer: the matter must also name at least one
     // currently licensed lawyer among its lawyer DRIs, a different query.
@@ -282,7 +302,14 @@ pub async fn visible_projects_as_client(
     let Some(pid) = person_id else {
         return Ok(Vec::new());
     };
-    visible_projects_matching(application_store, pid, ProjectLens::Client, None).await
+    visible_projects_matching(
+        application_store,
+        pid,
+        Role::Client,
+        ProjectLens::Client,
+        None,
+    )
+    .await
 }
 
 /// All projects visible through the lawyer workbench lens.
@@ -303,7 +330,7 @@ pub async fn visible_projects_as_lawyer(
     let Some(pid) = person_id else {
         return Ok(Vec::new());
     };
-    visible_projects_matching(application_store, pid, ProjectLens::Lawyer, None).await
+    visible_projects_matching(application_store, pid, role, ProjectLens::Lawyer, None).await
 }
 
 /// Participating Projects billed on the current host's Brand and Firm.
@@ -372,8 +399,14 @@ pub async fn supervised_projects(
     application_store: &ApplicationStore,
     person_id: Uuid,
 ) -> Result<Vec<(Project, Person)>, String> {
-    let projects =
-        visible_projects_matching(application_store, person_id, ProjectLens::Lawyer, None).await?;
+    let projects = visible_projects_matching(
+        application_store,
+        person_id,
+        Role::Clerk,
+        ProjectLens::Lawyer,
+        None,
+    )
+    .await?;
     let mut dri_ids_by_project: std::collections::HashMap<Uuid, Vec<Uuid>> =
         std::collections::HashMap::new();
     for project in &projects {
@@ -550,11 +583,13 @@ pub(crate) fn is_firm_participation(row: &projects::PersonProjectRole) -> bool {
 pub async fn visible_firm_project_by_code(
     application_store: &ApplicationStore,
     person_id: Uuid,
+    role: Role,
     code: &str,
 ) -> Result<Option<Project>, String> {
     Ok(visible_projects_matching(
         application_store,
         person_id,
+        role,
         ProjectLens::Lawyer,
         Some(code),
     )
@@ -565,13 +600,14 @@ pub async fn visible_firm_project_by_code(
 async fn visible_projects_matching(
     _application_store: &ApplicationStore,
     person_id: Uuid,
+    role: Role,
     lens: ProjectLens,
     code: Option<&str>,
 ) -> Result<Vec<Project>, String> {
     let pg = crate::postgres::tenancy::db()
         .await
         .map_err(|err| project_lookup_failed(&err.into()))?;
-    crate::postgres::projects::participating_projects_on(&pg, person_id, lens, code)
+    crate::postgres::projects::participating_projects_on(&pg, person_id, role, lens, code)
         .await
         .map_err(|err| project_lookup_failed(&err.into()))
 }

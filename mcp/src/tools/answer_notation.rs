@@ -378,7 +378,7 @@ mod tests {
             &store::persons::NewPerson::with_role(
                 "Firm Principal",
                 "principal@example.com",
-                store::persons::Role::Admin,
+                store::persons::Role::Lawyer,
             ),
         )
         .await

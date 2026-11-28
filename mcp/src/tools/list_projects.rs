@@ -9,9 +9,9 @@
 //!   [`store::access::visible_projects`], with the resolved Entity name and
 //!   the `project_id` the write tools take. This is the same predicate
 //!   `/app/projects` renders from.
-//! - **Directory** (`owner`, `admin`) — oversight over every matter: code,
+//! - **Directory** (`owner`, `admin`) — oversight over the caller’s Firms: code,
 //!   name, status, and the lawyer DRIs, through
-//!   [`store::projects::matter_directory`]. No `project_id`, deliberately:
+//!   [`store::projects::matter_directory_for`]. No `project_id`, deliberately:
 //!   the lens says a matter exists and who owns it, and nothing a matter
 //!   contains.
 //!
@@ -35,9 +35,9 @@ pub fn descriptor() -> Value {
                         through), and the bound Entity's id and name when one is attached — use \
                         this to pick a Project by name (e.g. \"SampleEstate\") before linking a \
                         Person or attaching a Notation. An owner or admin gets the oversight \
-                        directory instead: every matter's code, name, status, and lawyer DRIs, \
-                        with no id, because that lens shows which matters exist and who is \
-                        accountable for each without reaching what any matter contains. The \
+                        directory instead: code, name, status, and lawyer DRIs, \
+                        for the deployment (Owner) or the Firms they administer (Admin). It omits the id \
+                        and includes only oversight fields. The \
                         `lens` field on the response says which one you received. Takes no \
                         arguments.",
         "inputSchema": {
@@ -57,7 +57,9 @@ pub async fn call(
         // Oversight is a different question with a different answer, so it
         // returns before the membership projection below rather than
         // filtering it.
-        ReadScope::Directory { role } => return directory(application_store, *role).await,
+        ReadScope::Directory { role, person_id } => {
+            return directory(application_store, *role, *person_id).await;
+        }
         // An authenticated email with no `persons` row is scoped to nothing.
         // `visible_projects` would answer the same way for a `None`
         // `person_id`, but there is no role to ask it with.
@@ -120,7 +122,7 @@ pub async fn call(
     }))
 }
 
-/// The Owner/Admin oversight directory over every matter.
+/// The oversight directory within the caller’s scope.
 ///
 /// Four fields per matter and no `project_id` — see
 /// [`store::projects::MatterDirectoryEntry`] for why the handle is the
@@ -131,13 +133,14 @@ pub async fn call(
 async fn directory(
     application_store: &store::application_store::ApplicationStore,
     role: store::persons::Role,
+    person_id: uuid::Uuid,
 ) -> Result<Value, ToolError> {
-    let entries = store::projects::matter_directory(application_store, role)
+    let entries = store::projects::matter_directory_for(application_store, role, Some(person_id))
         .await
         .map_err(|error| ToolError::Database(error.to_string()))?;
 
     let summary = if entries.is_empty() {
-        "No projects in the database.".to_string()
+        "No projects in the caller’s directory.".to_string()
     } else {
         let listed = entries
             .iter()
@@ -472,7 +475,7 @@ mod tests {
     /// The issue's second Done-when, for both admin-tier roles: every
     /// matter, four columns, no `project_id` to reach contents with.
     #[tokio::test]
-    async fn owner_and_admin_receive_the_directory_over_every_matter() {
+    async fn directory_includes_unowned_projects_only_for_owner() {
         for tier in [store::persons::Role::Owner, store::persons::Role::Admin] {
             store::test_support::with_postgres(async move {
                 let application_store = crate::test_fixtures::handle();
@@ -508,12 +511,17 @@ mod tests {
                     &application_store,
                     &ReadScope::Directory {
                         role: overseer.role,
+                        person_id: overseer.id,
                     },
                     &json!({}),
                 )
                 .await
                 .unwrap();
                 assert_eq!(r["structuredContent"]["lens"], "directory", "{tier:?}");
+                if tier == store::persons::Role::Admin {
+                    assert_eq!(r["structuredContent"]["count"], 0, "{tier:?}");
+                    return;
+                }
                 assert_eq!(r["structuredContent"]["count"], 2, "{tier:?}");
                 let rows = r["structuredContent"]["projects"].as_array().unwrap();
                 let a = rows.iter().find(|p| p["name"] == "Matter A").unwrap();

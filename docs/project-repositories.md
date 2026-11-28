@@ -755,18 +755,9 @@ URL.
 
 ### Reconciling the rows against what they record
 
-`GET /app/api/project-repositories` reports where a Project row and its `repository_url` disagree, across every matter
-in the deployment. It reads rows rather than checkouts, and both halves of that are deliberate.
-
-A scan of local clones would make every answer conditional on the operator having cloned the whole fleet, and silently
-wrong when they have not — in a Project repository's own CI run exactly one checkout is present, so every other matter
-would read as a repository that is gone. And the matter list is a lens rather than an inventory:
-`store::access::visible_projects` scopes to the caller's participation rows for **every** firm tier, Owner and Admin
-included, so a read through it cannot tell "no such row" from "not yours".
-
-So the door is admin-tier and reads all rows directly. That tier is the control rather than a precaution: reading every
-matter is the privileged reach the matter surface refuses to grant silently, so it is a door an administrator navigates
-to. It discloses one code and one repository URL per matter, and no matter content.
+`GET /app/api/project-repositories` reports where a Project row and its `repository_url` disagree. Owner can reconcile
+the whole deployment. Admin can reconcile Projects owned by Firms where they currently hold Admin membership. The report
+reads PostgreSQL independently of Project participation or local clones, and discloses the code and repository URL.
 
 | Finding | Severity | Needs the forge pair |
 | --- | --- | --- |
@@ -813,8 +804,9 @@ policy can loosen without this deployment noticing — and re-reads the reposito
 path and the adopt-on-name-conflict path, failing closed if it is not private. That failure names a policy regression or
 a deliberate visibility change, either of which needs a human rather than a silent retry.
 
-`POST /app/api/project-surfaces/{id}` is the admin retry for a failed or legacy row. It carries its own noun rather than
-sitting under `/app/api/projects/`, because that prefix's GET rule admits any authenticated caller up to five segments.
+`POST /app/api/project-surfaces/{id}` retries provisioning. An Admin needs current Admin membership on the Project's
+owning Firm before Navigator contacts any provider. Owner has deployment-wide access.
+
 CLI: `navigator project setup <code>` — an HTTP client of this same door, like every other `navigator site` command. It
 resolves the given code to an id through `GET /app/api/projects` (the same lookup `navigator project close` uses) and
 never opens a database connection of its own, even against a local deployment. Project participation is never copied

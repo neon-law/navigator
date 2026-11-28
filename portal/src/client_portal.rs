@@ -1,4 +1,4 @@
-//! Client access to Project pages on the serving Brand.
+//! Project page access for Admins and clients.
 
 use axum::{
     extract::{MatchedPath, Path, Request},
@@ -49,6 +49,18 @@ pub(crate) async fn admits_page(request: &mut Request) -> Result<bool, StatusCod
         .await
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     let code = params.first().ok_or(StatusCode::BAD_REQUEST)?;
+    let session = request.extensions().get::<crate::SessionData>();
+    if let Some(admin) = session.filter(|session| session.role == store::persons::Role::Admin) {
+        return projects::administrative_project(
+            admin.role,
+            admin.person_id,
+            projects::ProjectLookup::Code(code),
+        )
+        .await
+        .map(|project| project.is_some())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
     let db = request
         .extensions()
         .get::<ApplicationStore>()
@@ -59,10 +71,7 @@ pub(crate) async fn admits_page(request: &mut Request) -> Result<bool, StatusCod
     let Some(project) = project.filter(|project| access().contains(project)) else {
         return Ok(false);
     };
-    let person = request
-        .extensions()
-        .get::<crate::SessionData>()
-        .and_then(|session| session.person_id);
+    let person = session.and_then(|session| session.person_id);
     store::access::can_see_project_as_client(db, person, project.id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)

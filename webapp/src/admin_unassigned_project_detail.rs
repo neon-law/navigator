@@ -127,25 +127,22 @@ pub async fn get_admin_unassigned_project_detail() -> Result<AdminUnassignedView
     };
 
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let Some(project) = store::projects::find_by_code(&application_store, &code)
-        .await
-        .map_err(server_error)?
-    else {
-        return Ok(not_found(role, logo, firm_name));
-    };
-
     let person_id = person_id.and_then(|raw| raw.parse::<uuid::Uuid>().ok());
     let admin_role = if role.is_owner() {
         store::persons::Role::Owner
     } else {
         store::persons::Role::Admin
     };
-    if !store::projects::can_administer_project(&application_store, person_id, admin_role, &project)
-        .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?
-    {
+    let Some(project) = store::projects::administrative_project(
+        admin_role,
+        person_id,
+        store::projects::ProjectLookup::Code(&code),
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?
+    else {
         return Ok(not_found(role, logo, firm_name));
-    }
+    };
 
     let entity = store::entities::find_by_id(&application_store, project.entity_id)
         .await

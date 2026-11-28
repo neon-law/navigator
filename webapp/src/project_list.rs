@@ -314,58 +314,14 @@ async fn accessible_projects(
     person_id: Option<uuid::Uuid>,
     role: store::persons::Role,
 ) -> Result<Vec<store::projects::Project>, ServerFnError> {
-    use store::persons::Role;
-
-    if role == Role::Owner {
-        return store::projects::all(application_store)
+    if role.is_admin_tier() {
+        return store::projects::administrative_projects(role, person_id)
             .await
             .map_err(loader_error);
     }
-    let mut matters = store::access::visible_projects_as_lawyer(application_store, person_id, role)
+    store::access::visible_projects_as_lawyer(application_store, person_id, role)
         .await
-        .map_err(loader_error)?;
-    if role != Role::Admin {
-        return Ok(matters);
-    }
-    let mut administered = std::collections::HashMap::new();
-    for project in store::projects::all(application_store)
-        .await
-        .map_err(loader_error)?
-    {
-        if matters.iter().any(|m| m.id == project.id) {
-            continue;
-        }
-        let allowed = match project.firm_id {
-            Some(firm_id) => {
-                if let std::collections::hash_map::Entry::Vacant(entry) =
-                    administered.entry(firm_id)
-                {
-                    let allowed = store::projects::can_administer_project(
-                        application_store,
-                        person_id,
-                        role,
-                        &project,
-                    )
-                    .await
-                    .map_err(loader_error)?;
-                    entry.insert(allowed);
-                }
-                administered[&firm_id]
-            }
-            None => store::projects::can_administer_project(
-                application_store,
-                person_id,
-                role,
-                &project,
-            )
-            .await
-            .map_err(loader_error)?,
-        };
-        if allowed {
-            matters.push(project);
-        }
-    }
-    Ok(matters)
+        .map_err(loader_error)
 }
 
 /// One facet per distinct brand key among the viewer's matters, labelled with

@@ -362,10 +362,7 @@ mod tests {
         .unwrap();
     }
 
-    /// Seed a `Role::Admin` person. Admin bypasses project scoping
-    /// outright (`store::projects::can_access_as_lawyer`), so this is only
-    /// for the bypass test — a scope test seeded with an admin can never
-    /// observe a refusal.
+    /// Seed an Admin identity before granting it membership in a Firm.
     async fn seed_admin(application_store: &store::application_store::ApplicationStore) -> Uuid {
         store::persons::create(
             application_store,
@@ -651,17 +648,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_admin_acts_on_a_matter_they_have_no_participation_on() {
+    async fn a_firm_admin_acts_on_a_matter_without_project_participation() {
         store::test_support::with_postgres(async {
-            // Admin deliberately bypasses project scoping (see
-            // `docs/access-model.md`); the matter names a different lawyer DRI
-            // and the admin still opens the notation.
             let application_store = crate::test_fixtures::handle();
             seed_template(&application_store, "onboarding").await;
             let client = seed_person(&application_store, "libra@example.com").await;
             let dri = seed_lawyer(&application_store, "dri@example.com").await;
             let admin = seed_admin(&application_store).await;
-            let project_id = seed_project(&application_store, client, Some(dri)).await;
+            crate::test_fixtures::seed_brands(&application_store).await;
+            let firm_id = store::firms::firm_id_for_brand_key(&application_store, "neon")
+                .await
+                .unwrap()
+                .unwrap();
+            let project = store::test_support::seed_project_on_firm(
+                &application_store,
+                Some(firm_id),
+                "Matter",
+            )
+            .await;
+            let project_id = project.id;
+            store::projects::designate_dri(
+                &application_store,
+                project_id,
+                client,
+                store::projects::DriSide::Client,
+            )
+            .await
+            .unwrap();
+            link_lawyer_dri(&application_store, dri, project_id).await;
             store::test_support::grant_project_firm_admin(&application_store, project_id, admin)
                 .await;
             let runtime = InMemoryRuntime::new();

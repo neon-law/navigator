@@ -28,12 +28,10 @@ every matter of that Firm starts from.
 Distinct from [`firm_anchor`](../../store/postgres/schema.sql), which still pins exactly one [Entity](entity.md) as the
 Firm-of-record on the [Conflict-Check Graph](conflict-check-graph.md). A deployment may hold several `firm` rows; it
 still holds at most one `firm_anchor` claim. `person.role = owner` remains the one system-wide Owner tier; it is not a
-value on `person_firm_role`. Owner reaches `/app/owner` to list every practice and its brands. Admin is scoped to the
-firms they hold a `person_firm_role` row on: the people directory and the matter directory at `/app/admin` list only
-those firms' rows.
-
-Embedded Rego still does not isolate every project or person route by firm. The Owner listing and the two Admin
-directories named above do.
+value on `person_firm_role`. Owner reaches `/app/owner` to list every practice and its brands. The Admin people
+directory follows Firm membership. The Admin matter directory, Project inventory, and administrative lookups require an
+Admin membership on the owning Firm. PostgreSQL enforces that boundary through
+[`OverseeProjects`](../access-model.md#route-admission-versus-firm-data-authorization).
 
 `firm.status` is `active`, `suspended`, or `archived`. Owner, or a Firm's own Admin membership, edits a Firm's
 name/status/entity, never its slug (`store::firms::update`), changes or removes a person's membership

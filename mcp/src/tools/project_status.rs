@@ -550,6 +550,7 @@ mod tests {
                 ReadScope::Deployment,
                 ReadScope::Directory {
                     role: store::persons::Role::Owner,
+                    person_id: uuid::Uuid::nil(),
                 },
                 ReadScope::Unlinked,
             ] {

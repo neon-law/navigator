@@ -40,8 +40,7 @@ with an initial designation held by an Admin or an Owner, `store::firms::appoint
 thereafter (Owner-only, one transaction, from `/app/admin/firms/{id}/edit`), and
 `store::firms::admin_dri_invariant_report` is a read-only deployment-wide scan for a Firm that is not (ENG-499). It does
 not overload `person.role`. Owner remains the one system-wide super-owner tier; clients do not get a firm-membership
-row. `/app/owner` is Owner only. An Admin's people directory and matter directory list only rows in firms they belong
-to.
+row. `/app/owner` is Owner only. An Admin's people directory lists only rows in firms they belong to.
 
 ## Route admission versus Firm data authorization
 
@@ -55,15 +54,16 @@ route** (a session exists, its tier may reach `/app/admin/*`); **`store::firm_ca
 through, rather than each call site deriving its own `person_firm_role` filter:
 
 - [`FirmCapability`](../store/src/firm_capability.rs) is a narrow, closed enum — one variant per Firm-scoped command,
-  not a blanket "is admin" boolean. `ViewDirectory` gates the Admin-tier people and matter directories
-  (`store::firms::visible_person_ids`, `store::projects::matter_directory_for`) and the Firm detail view
-  (`webapp::firm_show`); `ManageMembership` gates writing a `person_firm_role` row and a Firm's own settings
-  (`store::firms::add_membership`, `ensure_membership`, `update`, `delete`, `update_membership`, `remove_membership`,
-  `detach_brand`); `ManageAdminDri` admits no membership tier at all — only Owner ever holds it — and gates
-  `store::firms::appoint_admin_dri` (ENG-499). Removing another Admin's privileges or membership requires the Firm's
-  Admin DRI. `ManageBrand` admits only that Firm's Admin DRI and gates a brand's presentation and its public logo and
-  font assets through `store::brands::find_by_key_for_actor`, which every brand door resolves before the bucket write
-  rather than after it (ENG-626).
+  not a blanket "is admin" boolean. `ViewDirectory` gates the people directory (`store::firms::visible_person_ids`) and
+  the Firm detail view (`webapp::firm_show`). `OverseeProjects` applies the current Admin membership predicate in
+  PostgreSQL for the Project inventory, matter directory, and administrative lookups. `ManageMembership` gates writing a
+  `person_firm_role` row and a Firm's own settings (`store::firms::add_membership`, `ensure_membership`, `update`,
+  `delete`, `update_membership`, `remove_membership`, `detach_brand`); `ManageAdminDri` admits no membership tier at all
+  — only Owner ever holds it — and gates `store::firms::appoint_admin_dri` (ENG-499). Removing another Admin's
+  privileges or membership requires the Firm's Admin DRI. `ManageBrand` admits only that Firm's Admin DRI and gates a
+  brand's presentation and its public logo and font assets through `store::brands::find_by_key_for_actor`, which every
+  brand door resolves before the bucket write rather than after it (ENG-626).
+
 - `resolve` answers one `(actor, target Firm, capability)` question with a typed
   [`FirmCapabilityDecision`](../store/src/firm_capability.rs) — `Allowed`, `Forbidden`, or `FirmNotFound` — so a future
   single-Firm surface can render `Forbidden` and `FirmNotFound` identically and never disclose that another Firm's row
@@ -110,7 +110,7 @@ The human accountable for and in control of the deployed system. Owner is the hi
 Lawyer capability. `/app/projects/{code}` still requires a firm-side `person_project_role` row before it renders the
 full workbench. A matter nobody put the Owner on renders the participation ledger for adding, editing, or removing
 participants. The Projects list gives Owner a way to reach those pages within the current Brand or Firm. `/app/owner`
-lists every practice and its house brands for Owner.
+lists every practice and its house brands for Owner. Owner’s Project inventories span the deployment.
 
 Admin is denied that inventory. `/app/admin/brands` is the house-of-brands home: Owner and Admin reach it through the
 same `/app/admin` route bypass as the people directory and the lead queue; Lawyer and Clerk stay denied. Every `brand`
@@ -186,16 +186,16 @@ DRIs; none of them may be a Clerk.
 ### `admin`
 
 A **licensed lawyer** with system-administration authority — manage the person table, rotate keys, archive projects.
-Admin inherits the Lawyer tier. Full workbench content at `/app/projects/{code}` requires participation. The
-participation ledger and assignment controls are available to an Admin of the owning Firm. For a Project awaiting Firm
-assignment, the Brand determines scope when a Firm wears it. An Admin can reach a Project in another Firm through an
-explicit participation assignment. The people and matter directories at `/app/admin` use the Admin's Firm memberships.
-Admin cannot create, edit, or demote an Owner. `/app/owner` is not an Admin surface. Owner and Admin can reach the brand
-registry at `/app/admin/brands`. An Admin sees only their own Firm-scoped rows, never another Firm's — every brand is
-Firm-scoped now (ENG-659), so there is no system-wide row left to also see. That Firm's Admin DRI creates its brand, and
-may change its palette, replace its logo and uploaded font, and choose among its own already-uploaded font family names
-— never a compiled catalog, and never another Firm's row. `/app/admin/leads` is the same Owner/Admin door: the public
-contact queue, not a matter surface.
+Admin inherits the Lawyer tier. Project access requires a current Admin membership on the Project's owning Firm. Full
+workbench content at `/app/projects/{code}` also requires participation. The matter directory, participation management,
+repository and lifecycle inventories, and provisioning retry apply the same Firm boundary. Only Owner can oversee
+Projects awaiting Firm assignment. Revoking Firm membership takes effect on the next request. Admin cannot create, edit,
+or demote an Owner. `/app/owner` is not an Admin surface. Owner and Admin can reach the brand registry at
+`/app/admin/brands`. An Admin sees only their own Firm-scoped rows, never another Firm's — every brand is Firm-scoped
+now (ENG-659), so there is no system-wide row left to also see. That Firm's Admin DRI creates its brand, and may change
+its palette, replace its logo and uploaded font, and choose among its own already-uploaded font family names — never a
+compiled catalog, and never another Firm's row. `/app/admin/leads` is the same Owner/Admin door: the public contact
+queue, not a matter surface.
 
 ### *anonymous*
 

@@ -2194,19 +2194,8 @@ async fn get_person(
 // collapse an out-of-scope resource to a non-disclosing 404. Playbooks and
 // contract reviews are firm tools, so they take the lawyer tier.
 
-/// `GET /app/api/project-repositories` — reconcile every Project row against
-/// the repository it records.
-///
-/// Admin-tier only, and the tier is the point rather than a precaution. Every
-/// other matter read on this surface is participation-scoped — Owner and Admin
-/// included, because `store::access::visible_projects_as_lawyer` grants no
-/// silent bypass and privileged reach is a place you navigate to. A
-/// reconciliation report is that place: the question is about the whole
-/// deployment, so it reads [`store::projects::all`] and gates on
-/// `is_admin_tier` instead of pretending a per-caller lens is an inventory.
-///
-/// What it discloses is one code and one repository URL per matter, and no
-/// matter content — which is what makes reading every row proportionate.
+/// `GET /app/api/project-repositories` — reconcile the repository inventory
+/// for the Owner or the Admin's Firms, independently of Project participation.
 ///
 /// The report also carries `project_codes`: every live code, sorted, including
 /// the ones with no finding. That is what the *repository* side reads — a
@@ -2218,14 +2207,11 @@ async fn get_person(
 /// error: every *failing* finding is computable without it, and the report
 /// carries `compared_against_deployment_forge` so a reader is told which
 /// comparison did not run rather than reading its absence as agreement.
-async fn reconcile_project_repositories_door(
-    State(state): State<ApiState>,
-    authed: AuthedSession,
-) -> Result<Response, ApiError> {
+async fn reconcile_project_repositories_door(authed: AuthedSession) -> Result<Response, ApiError> {
     if !authed.0.role.is_admin_tier() {
         return Err(ApiError::Forbidden);
     }
-    let projects = store::projects::all(&state.application_store)
+    let projects = store::projects::administrative_projects(authed.0.role, authed.0.person_id)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;
     let rows: Vec<store::project_reconcile::RowUnderReview<'_>> =
@@ -2254,9 +2240,9 @@ struct ProjectLifecycleEntry {
 /// `GET /app/api/project-lifecycle` — read Project lifecycle and ownership fields.
 ///
 /// Admin-tier only. This is an oversight read rather than a matter read: it
-/// deliberately reads every row and returns only the stable code, lifecycle,
+/// returns the stable code, lifecycle,
 /// Firm/brand, and derived `source_state`, so an
-/// operator can compare deployment state without receiving matter content
+/// caller can compare Projects in their scope without receiving matter content
 /// or needing participation rows. `source_state` is computed here rather
 /// than widening the row itself with `repository_url` or `drive_folder_id`
 /// — this route stays a minimal oversight read, and a repository URL names
@@ -2268,7 +2254,7 @@ async fn project_lifecycle_door(
     if !authed.0.role.is_admin_tier() {
         return Err(ApiError::Forbidden);
     }
-    let projects = store::projects::all(&state.application_store)
+    let projects = store::projects::administrative_projects(authed.0.role, authed.0.person_id)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;
     let official = store::projects::onboarding_official_sets(&state.application_store, &projects)
@@ -2299,7 +2285,7 @@ async fn project_lifecycle_door(
 /// a Project opens with: the documents-bucket prefix, the Drive ingest
 /// folder, and the source repository.
 ///
-/// Admin-tier only. Matter-open already runs the same reconcile best-effort
+/// Owner or an Admin of the owning Firm. Matter-open runs the same reconcile best-effort
 /// and does not roll the open back when Drive or the forge is down; this
 /// door is the retry for that pass and for a legacy row that never got one.
 /// Missing Drive or forge configuration skips that surface rather than
@@ -2312,6 +2298,7 @@ async fn reconcile_project_surfaces_door(
     if !authed.0.role.is_admin_tier() {
         return Err(ApiError::Forbidden);
     }
+    administrative_project(&authed.0, id).await?;
     let surfaces = store::project_surfaces::reconcile_from_env(&state.application_store, id)
         .await
         .map_err(surface_error)?;
@@ -2330,10 +2317,7 @@ async fn repair_project_forgejo_mirror_door(
     if session.scope.is_some() {
         return Err(ApiError::NotFound);
     }
-    let project = store::projects::find_by_id(&state.application_store, id)
-        .await
-        .map_err(|error| ApiError::Db(error.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let project = administrative_project(&session, id).await?;
     let origin = project
         .repository_url
         .as_deref()
@@ -2392,10 +2376,27 @@ async fn read_project_handles_door(
         }
         _ => return Err(ApiError::NotFound),
     }
+    if authed.0.role.is_admin_tier() {
+        administrative_project(&authed.0, id).await?;
+    }
     let handles = store::project_surfaces::read_handles(&state.application_store, id)
         .await
         .map_err(surface_error)?;
     Ok((StatusCode::OK, Json(handles)).into_response())
+}
+
+async fn administrative_project(
+    session: &crate::SessionData,
+    id: Uuid,
+) -> Result<store::projects::Project, ApiError> {
+    store::projects::administrative_project(
+        session.role,
+        session.person_id,
+        store::projects::ProjectLookup::Id(id),
+    )
+    .await
+    .map_err(|error| ApiError::Db(error.to_string()))?
+    .ok_or(ApiError::NotFound)
 }
 
 fn surface_error(error: store::project_surfaces::SurfaceError) -> ApiError {
@@ -3616,12 +3617,10 @@ struct PrivateTermsReconciliationReport {
 /// `GET /app/api/project-private-terms-reconciliation` — every matter whose
 /// private-terms response would be refused, with the record that breaks it.
 ///
-/// Admin-tier only via [`AdminSession`], and the tier is the point: the
-/// question is about the whole deployment, so it reads
-/// [`store::projects::all`] instead of pretending a per-caller lens is an
-/// inventory (the [`reconcile_project_repositories_door`] doctrine). It runs
-/// the same reconciliation the private-terms refusal runs —
-/// [`store::private_terms::resolve`] — and reports every finding instead of
+/// Owner sees deployment-wide findings. Admin sees findings for Projects in
+/// their Firms. The report runs the same reconciliation as the private-terms
+/// read through
+/// [`store::private_terms::resolve`] and reports every finding instead of
 /// refusing on the first, so a repair can name its work without correlating
 /// server logs.
 ///
@@ -3633,9 +3632,9 @@ struct PrivateTermsReconciliationReport {
 /// private-terms door still refuses 409/422, and this door never repairs.
 async fn reconcile_private_terms_door(
     State(state): State<ApiState>,
-    _authed: AdminSession,
+    authed: AdminSession,
 ) -> Result<Response, ApiError> {
-    let projects = store::projects::all(&state.application_store)
+    let projects = store::projects::administrative_projects(authed.0.role, authed.0.person_id)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;
     let mut findings = Vec::new();
