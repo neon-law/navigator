@@ -377,6 +377,30 @@ pub async fn record(
     actor: Option<Uuid>,
     input: &NewRecord,
 ) -> Result<MatterInvoice, MatterInvoiceError> {
+    record_with_account(project, actor, input, None).await
+}
+
+/// Record a Stripe invoice on the account that proved its identity.
+pub async fn record_verified_stripe(
+    project: Uuid,
+    actor: Uuid,
+    input: &NewRecord,
+    account: &str,
+) -> Result<MatterInvoice, MatterInvoiceError> {
+    if input.source != Source::Stripe {
+        return Err(MatterInvoiceError::Invalid(
+            "verified record requires Stripe",
+        ));
+    }
+    record_with_account(project, Some(actor), input, Some(account)).await
+}
+
+async fn record_with_account(
+    project: Uuid,
+    actor: Option<Uuid>,
+    input: &NewRecord,
+    account: Option<&str>,
+) -> Result<MatterInvoice, MatterInvoiceError> {
     input.validate()?;
     let pg = authority::authority().await?;
     let reference = input.reference.clone().unwrap_or_else(|| {
@@ -394,9 +418,12 @@ pub async fn record(
     });
     let query = sqlx::query(
         "INSERT INTO matter_invoice (id,project_id,source,external_id,reference,status,amount_cents,
-         currency,issued_on,due_on,payer,memo,client_visible,receipt_document_id,created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-         ON CONFLICT (project_id,source,external_id) DO NOTHING",
+         currency,issued_on,due_on,payer,memo,client_visible,receipt_document_id,created_by,stripe_account_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+         ON CONFLICT (project_id,source,external_id) DO UPDATE
+         SET stripe_account_id=excluded.stripe_account_id
+         WHERE matter_invoice.stripe_account_id IS NULL AND excluded.stripe_account_id IS NOT NULL
+           AND matter_invoice.amount_cents=excluded.amount_cents AND matter_invoice.currency=excluded.currency",
     )
     .bind(Uuid::now_v7())
     .bind(project)
@@ -412,12 +439,16 @@ pub async fn record(
     .bind(input.memo.as_deref().map(str::trim))
     .bind(input.client_visible)
     .bind(input.receipt_document_id)
-    .bind(actor);
+    .bind(actor)
+    .bind(account);
     authority::execute(&pg, query).await?;
     let existing = by_external(project, input.source, input.external_id.trim())
         .await?
         .ok_or(MatterInvoiceError::NotFound)?;
-    if existing.amount_cents != input.amount_cents || existing.currency != input.currency {
+    if existing.amount_cents != input.amount_cents
+        || existing.currency != input.currency
+        || account.is_some_and(|account| existing.stripe_account_id.as_deref() != Some(account))
+    {
         return Err(MatterInvoiceError::Conflict("invoice"));
     }
     Ok(existing)
@@ -442,6 +473,55 @@ pub async fn by_external(
     .bind(source.as_str())
     .bind(external_id);
     Ok(authority::maybe(&pg, query).await?)
+}
+
+/// Find the invoice owned by a previously verified Stripe account.
+pub async fn for_stripe_account(
+    account: &str,
+    external_id: &str,
+) -> Result<Option<MatterInvoice>, MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    let query = sqlx::query(concat!(
+        "SELECT ", invoice_row!("m"),
+        " FROM matter_invoice m WHERE m.source='stripe' AND m.stripe_account_id=$1 AND m.external_id=$2 LIMIT 2"
+    )).bind(account).bind(external_id);
+    let mut invoices: Vec<MatterInvoice> = authority::rows(&pg, query).await?;
+    if invoices.len() > 1 {
+        return Err(MatterInvoiceError::Conflict("Stripe invoice identity"));
+    }
+    Ok(invoices.pop())
+}
+
+/// The provider-bound invoices a missed-event pass can refresh.
+pub async fn stripe_refresh_queue() -> Result<Vec<(Uuid, Uuid)>, MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    Ok(authority::rows(&pg, sqlx::query(
+        "SELECT jsonb_build_array(project_id, id) AS row FROM matter_invoice
+         WHERE source='stripe' AND stripe_account_id IS NOT NULL AND external_id IS NOT NULL
+           AND (status IN ('draft','sent','uncollectible') OR updated_at >= now() - interval '30 days')
+         ORDER BY project_id, id"
+    )).await?)
+}
+
+/// Apply an authoritative provider status without expanding client visibility.
+/// Terminal states and paid ledgers are protected from older in-flight reads.
+pub async fn reconcile_stripe_status(
+    invoice: &MatterInvoice,
+    status: Status,
+) -> Result<(), MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    let query = sqlx::query(
+        "UPDATE matter_invoice SET status=$2, updated_at=now()
+         WHERE id=$1 AND source='stripe' AND status<>$2 AND (
+             (status='draft' AND $2 IN ('sent','paid','void','uncollectible')) OR
+             (status='sent' AND $2 IN ('paid','void','uncollectible')) OR
+             (status='uncollectible' AND $2 IN ('paid','void'))
+         )",
+    )
+    .bind(invoice.id)
+    .bind(status.as_str());
+    authority::execute(&pg, query).await?;
+    Ok(())
 }
 
 /// A payment received against an invoice.
@@ -576,12 +656,38 @@ pub async fn set_status(
     let query = sqlx::query(
         "UPDATE matter_invoice SET status=$3, status_reason=coalesce($4,status_reason),
          client_visible = client_visible OR $3 = 'sent', updated_at=now()
-         WHERE project_id=$1 AND id=$2",
+         WHERE project_id=$1 AND id=$2 AND status=$5",
     )
     .bind(project)
     .bind(invoice)
     .bind(status.as_str())
-    .bind(reason.map(str::trim));
+    .bind(reason.map(str::trim))
+    .bind(current.status.as_str());
+    authority::execute(&pg, query).await?;
+    find(project, invoice)
+        .await?
+        .ok_or(MatterInvoiceError::NotFound)
+}
+
+/// Record that the lawyer sent the draft through Stripe. A resulting zero
+/// balance stays a private paid record. An arriving webhook may have advanced
+/// the status while Stripe was returning the send result.
+pub async fn confirm_stripe_send(
+    project: Uuid,
+    invoice: Uuid,
+    sent: bool,
+) -> Result<MatterInvoice, MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    let query = sqlx::query(
+        "UPDATE matter_invoice SET
+         status=CASE WHEN status IN ('draft','sent') AND NOT $3 THEN 'paid'
+                     WHEN status='draft' AND $3 THEN 'sent' ELSE status END,
+         client_visible=client_visible OR $3, updated_at=now()
+         WHERE project_id=$1 AND id=$2 AND source='stripe'",
+    )
+    .bind(project)
+    .bind(invoice)
+    .bind(sent);
     authority::execute(&pg, query).await?;
     find(project, invoice)
         .await?

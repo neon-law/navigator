@@ -1188,6 +1188,31 @@ async fn project_show_opens_and_exits_the_client_preview() {
 }
 
 #[tokio::test]
+async fn staff_billing_opens_matter_finances_and_preserves_the_sidebar() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&c).await;
+    c.goto(&format!("{}/app/portal", base_url())).await.unwrap();
+    wait_for_text(&c, "Billing dashboard", Duration::from_secs(20)).await;
+    assert!(c
+        .find(Locator::Css("form[method='post'] input[name='staff_home']"))
+        .await
+        .is_ok());
+    scroll_and_js_click(
+        &c,
+        ".staff-billing-matters a[href='/app/projects/sample-litigation/finances']",
+    )
+    .await;
+    wait_url_ends(&c, "/app/projects/sample-litigation/finances").await;
+    assert!(c
+        .find(Locator::Css(".staff-billing-nav a[href='/app/portal']"))
+        .await
+        .is_ok());
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn daily_billing_groups_interleaved_project_entries_after_saving() {
     let Some(c) = new_client_or_skip().await else {
         return;

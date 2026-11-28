@@ -461,7 +461,7 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "invoices"
-    input.path[5] in {"drafts", "records"}
+    input.path[5] in {"drafts", "records", "stripe-records"}
     count(input.path) == 6
     input.method == "POST"
     is_lawyer(input.session)
@@ -1201,6 +1201,19 @@ route_allow if {
 route_allow if {
     input.path[0] == "app"
     input.path[1] == "team"
+    is_clerk(input.session)
+}
+
+# The staff dashboard admits supervised clerks without granting billing writes.
+route_allow if {
+    input.path == ["app", "portal"]
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
+route_allow if {
+    input.path == ["app", "portal"]
+    input.method == "GET"
     is_clerk(input.session)
 }
 

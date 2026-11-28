@@ -258,6 +258,9 @@ pub(crate) struct GenerateInput {
     /// The digest of the compose the lawyer reviewed.
     #[serde(default)]
     pub preview_digest: Option<String>,
+    /// Limit an hourly or cost-only draft to work performed through this date.
+    #[serde(default)]
+    pub through: Option<NaiveDate>,
     /// Collect this invoice into the Firm's Operating account, for this
     /// reason. Only the matter's responsible lawyer may, and only for
     /// earned work.
@@ -367,6 +370,15 @@ pub(crate) async fn generate_invoice(
     let billed_fee_cents = billing_batches::flat_fee_billed_cents(pg, project_id).await?;
     let flat_fee_cents =
         agreed_fee_cents.and_then(|fee| (fee > billed_fee_cents).then_some(fee - billed_fee_cents));
+    let mut entries = entries;
+    let mut unbilled_costs = unbilled_costs;
+    if let Some(through) = input.through {
+        if through > now.date_naive() || agreed_fee_cents.is_some() {
+            return Err(InvoiceGenerationError::PreviewChanged);
+        }
+        entries.retain(|entry| entry.performed_on <= through);
+        unbilled_costs.retain(|cost| cost.occurred_on <= through);
+    }
     let fee_billed = agreed_fee_cents.is_some() && flat_fee_cents.is_none();
     if flat_fee_cents.is_none() && entries.is_empty() && unbilled_costs.is_empty() {
         return Err(InvoiceGenerationError::NothingToInvoice);
@@ -538,22 +550,31 @@ async fn raise_stripe_draft(
     let stripe_id = if let Some(id) = &batch.stripe_invoice_id {
         id.clone()
     } else {
-        if batch.first_attempted_at.is_some_and(|first| {
+        let expired = batch.first_attempted_at.is_some_and(|first| {
             Utc::now() >= first + chrono::TimeDelta::hours(STRIPE_KEY_WINDOW_HOURS)
-        }) {
-            return Err(InvoiceGenerationError::ReconciliationRequired);
-        }
-        let customer = stripe_customer(
-            pg,
-            stripe,
-            firm,
-            &account,
-            (person, &batch.contact_name, &batch.contact_email),
-            batch.id,
-        )
-        .await?;
+        });
         let request = request_for_batch(&batch, &line_items);
-        let id = stripe.create_draft(batch.id, &request, &customer).await?;
+        let id = if expired {
+            let customer = store::stripe_customers::find(pg, firm, &account, person)
+                .await
+                .map_err(|_| InvoiceGenerationError::CustomerStore)?
+                .ok_or(InvoiceGenerationError::ReconciliationRequired)?;
+            stripe
+                .recover_draft(batch.id, &request, &customer)
+                .await?
+                .ok_or(InvoiceGenerationError::ReconciliationRequired)?
+        } else {
+            let customer = stripe_customer(
+                pg,
+                stripe,
+                firm,
+                &account,
+                (person, &batch.contact_name, &batch.contact_email),
+                batch.id,
+            )
+            .await?;
+            stripe.create_draft(batch.id, &request, &customer).await?
+        };
         billing_batches::attach_stripe_draft(pg, batch.id, &id.0).await?;
         id.0
     };

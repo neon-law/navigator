@@ -2867,6 +2867,15 @@ test_anonymous_denied_app_portal if {
 	not authz.allow with input as {"path": ["app", "team"], "method": "GET", "session": null}
 }
 
+test_staff_billing_requires_a_firm_session if {
+    every session in [owner_session, admin_session, lawyer_session, clerk_session] {
+        authz.allow with input as {"path": ["app", "portal"], "method": "GET", "session": session}
+    }
+    not authz.allow with input as {"path": ["app", "portal"], "method": "GET", "session": client_session}
+    not authz.allow with input as {"path": ["app", "portal"], "method": "GET", "session": null}
+    not authz.allow with input as {"path": ["app", "portal"], "method": "POST", "session": clerk_session}
+}
+
 # ---------- /app/profile ----------
 # The self-service profile page. Every authenticated tier reaches it — the
 # handler resolves the person from the session, never the URL — and only an

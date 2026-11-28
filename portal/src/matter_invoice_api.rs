@@ -541,14 +541,13 @@ async fn draft(
 }
 
 /// The Stripe client for an invoice already frozen to its destination.
-async fn client_for<'a>(
-    state: &ApiState,
+pub(crate) async fn client_for<'a>(
+    store: &store::application_store::ApplicationStore,
     kms: &dyn cloud::RuntimeKms,
     key: &'a mut Option<store::firm_secrets::ResolvedCredential>,
     project_id: Uuid,
     invoice: &MatterInvoice,
 ) -> Result<billing::stripe::StripeInvoiceClient<'a>, InvoiceError> {
-    let store = &state.application_store;
     let project = store::projects::find_by_id(store, project_id)
         .await?
         .ok_or(InvoiceGenerationError::NoMatter)?;
@@ -558,12 +557,16 @@ async fn client_for<'a>(
     let route = if invoice.destination.as_deref() == Some("operating") {
         None
     } else {
-        Some(
-            store::firm_secrets::stripe_trust_route(store, &project)
-                .await
-                .map_err(|_| InvoiceGenerationError::StripeUnavailable)?
-                .ok_or(InvoiceError::DestinationChanged)?,
-        )
+        let route = store::firm_secrets::stripe_trust_route(store, &project)
+            .await
+            .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
+        if invoice.destination.as_deref() == Some("trust") {
+            Some(route.ok_or(InvoiceError::DestinationChanged)?)
+        } else {
+            route.filter(|route| {
+                Some(route.account.as_str()) == invoice.stripe_account_id.as_deref()
+            })
+        }
     };
     let kind = route.as_ref().map_or(
         store::firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
@@ -603,22 +606,24 @@ pub(crate) async fn send(
     Path((project, id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, ApiError> {
     authorize(&state, &session, project, true).await?;
-    let result = async {
-        let (invoice, stripe_id) = stripe_invoice(project, id).await?;
-        if invoice.status != Status::Draft {
-            return Ok(invoice);
-        }
-        let mut key = None;
-        let stripe = client_for(&state, kms.as_ref(), &mut key, project, &invoice).await?;
-        let sent = stripe.finalize_and_send(invoice.id, &stripe_id).await?;
-        let invoice = matter_invoices::set_status(project, id, Status::Sent, None).await?;
-        if sent.total == 0 {
-            return Ok(matter_invoices::set_status(project, id, Status::Paid, None).await?);
-        }
-        Ok(invoice)
-    }
-    .await;
+    let result = send_invoice(&state.application_store, kms.as_ref(), project, id).await;
     Ok(reply(result, false, "send_invoice", project))
+}
+
+pub(crate) async fn send_invoice(
+    store: &store::application_store::ApplicationStore,
+    kms: &dyn cloud::RuntimeKms,
+    project: Uuid,
+    id: Uuid,
+) -> Result<MatterInvoice, InvoiceError> {
+    let (invoice, stripe_id) = stripe_invoice(project, id).await?;
+    if invoice.status != Status::Draft {
+        return Ok(invoice);
+    }
+    let mut key = None;
+    let stripe = client_for(store, kms, &mut key, project, &invoice).await?;
+    let sent = stripe.finalize_and_send(invoice.id, &stripe_id).await?;
+    Ok(matter_invoices::confirm_stripe_send(project, id, sent.total != 0).await?)
 }
 
 #[derive(Debug, Deserialize)]
@@ -659,7 +664,14 @@ pub(crate) async fn close(
             }
             let (_, stripe_id) = stripe_invoice(project, id).await?;
             let mut key = None;
-            let stripe = client_for(&state, kms.as_ref(), &mut key, project, &invoice).await?;
+            let stripe = client_for(
+                &state.application_store,
+                kms.as_ref(),
+                &mut key,
+                project,
+                &invoice,
+            )
+            .await?;
             stripe
                 .close_invoice(invoice.id, &stripe_id, status == Status::Uncollectible)
                 .await?;
@@ -733,6 +745,81 @@ pub(crate) async fn record(
         .await
         .map_err(InvoiceError::from);
     Ok(reply(result, true, "record_invoice", project))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StripeImport {
+    external_id: String,
+    operating: bool,
+}
+
+pub(crate) async fn import_stripe(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Extension(kms): Extension<Arc<dyn cloud::RuntimeKms>>,
+    Path(project): Path<Uuid>,
+    Json(input): Json<StripeImport>,
+) -> Result<Response, ApiError> {
+    let (actor, _) = authorize(&state, &session, project, true).await?;
+    let result = async {
+        let store = &state.application_store;
+        let matter = store::projects::find_by_id(store, project)
+            .await?
+            .ok_or(InvoiceGenerationError::NoMatter)?;
+        let firm = matter
+            .firm_id
+            .ok_or(InvoiceGenerationError::StripeUnavailable)?;
+        let route = if input.operating {
+            None
+        } else {
+            Some(
+                store::firm_secrets::stripe_trust_route(store, &matter)
+                    .await
+                    .map_err(|_| InvoiceGenerationError::StripeUnavailable)?
+                    .ok_or(InvoiceGenerationError::StripeUnavailable)?,
+            )
+        };
+        let kind = route.as_ref().map_or(
+            store::firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
+            store::firm_secrets::TrustRoute::credential_kind,
+        );
+        let key = billing_api::stripe_credential(store, kms.as_ref(), firm, kind)
+            .await?
+            .ok_or(InvoiceGenerationError::StripeUnavailable)?;
+        let stripe = billing_api::stripe_client(&key, route.as_ref()).await?;
+        let account = stripe.account_id().await?;
+        let id = input.external_id.trim();
+        if matter_invoices::for_stripe_account(&account, id)
+            .await?
+            .is_some_and(|row| row.project_id != project)
+        {
+            return Err(MatterInvoiceError::Conflict("Stripe invoice identity").into());
+        }
+        let snapshot = stripe.invoice_snapshot(id).await?;
+        if !matches!(snapshot.status.as_str(), "open" | "paid") {
+            return Err(InvoiceError::Invalid("select an issued Stripe invoice"));
+        }
+        let record = matter_invoices::NewRecord {
+            source: Source::Stripe,
+            external_id: id.to_owned(),
+            amount_cents: snapshot.total,
+            currency: "USD".into(),
+            status: Status::Sent,
+            reference: Some(billing_api::matter_reference(&matter.code)),
+            issued_on: None,
+            due_on: None,
+            payer: None,
+            memo: None,
+            client_visible: false,
+            receipt_document_id: None,
+        };
+        matter_invoices::record_verified_stripe(project, actor, &record, &account)
+            .await
+            .map_err(InvoiceError::from)
+    }
+    .await;
+    Ok(reply(result, true, "import_stripe", project))
 }
 
 #[cfg(test)]

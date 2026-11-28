@@ -489,3 +489,59 @@ async fn backfill_proposes_each_dated_record_once_and_approves_none() {
     ));
     pg.pool().close().await;
 }
+
+#[tokio::test]
+async fn grouped_jujutsu_review_is_atomic_and_replay_creates_no_extra_time() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let fixture = priced_matter(&pg).await;
+    let project = fixture.project_id;
+    let actor = fixture.lawyer;
+    let today = Utc::now().date_naive();
+    let mut ids = Vec::new();
+    for change in ['k', 'm'] {
+        let annotation = Annotation {
+            id: Uuid::new_v4(),
+            change_id: std::iter::repeat_n(change, 32).collect(),
+            commit_id: "a".repeat(40),
+            tenths: 2,
+            performed_on: today,
+        };
+        billing_annotations::stage(&pg, project, actor, &annotation)
+            .await
+            .unwrap();
+        ids.push(annotation.id);
+    }
+    let stale = [ids[0], Uuid::nil()];
+    assert!(billing_annotations::review_group(
+        &pg,
+        project,
+        actor,
+        &stale,
+        "Synthetic review",
+        true
+    )
+    .await
+    .is_err());
+    assert!(crate::time_entries::list_for_project(&pg, project)
+        .await
+        .unwrap()
+        .is_empty());
+    billing_annotations::review_group(&pg, project, actor, &ids, "Synthetic review", true)
+        .await
+        .unwrap();
+    assert!(
+        billing_annotations::review_group(&pg, project, actor, &ids, "Synthetic review", true)
+            .await
+            .is_err()
+    );
+    let entries = crate::time_entries::list_for_project(&pg, project)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|entry| entry.attorney_id == actor
+        && entry.minutes == 12
+        && entry.description == "Synthetic review"));
+}

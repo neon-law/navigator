@@ -49,6 +49,12 @@ pub enum InvoiceCmd {
         #[arg(long)]
         reason: String,
     },
+    /// Register an invoice issued directly in Stripe for matter reconciliation.
+    ImportStripe {
+        external_id: String,
+        #[arg(long, value_enum, default_value_t = Account::Trust)]
+        account: Account,
+    },
     /// Record an invoice collected outside Stripe.
     Record {
         #[arg(long, value_enum)]
@@ -300,6 +306,16 @@ impl InvoiceCmd {
                     "amount_cents": cents(amount)?, "received_on": received_on,
                     "source": method.as_str(), "external_id": reference, "reason": reason,
                 })),
+            ),
+            Self::ImportStripe {
+                external_id,
+                account,
+            } => (
+                Http::POST,
+                "invoices/stripe-records".into(),
+                Some(
+                    json!({"external_id": external_id, "operating": matches!(account, Account::Operating)}),
+                ),
             ),
             Self::Record {
                 method,

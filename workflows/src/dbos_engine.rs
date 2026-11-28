@@ -33,6 +33,7 @@ mod forge_parity;
 pub mod gcp_cost_daily;
 pub mod general_nag;
 pub mod heartbeat;
+pub mod invoice_reconciliation;
 pub mod linear_backlog;
 pub mod notation_reset;
 pub mod plan_retainers;
@@ -205,6 +206,7 @@ pub struct Schedules {
     pub plan_retainers: Option<Arc<dyn plan_retainers::Source>>,
     pub project_calendar: Option<Arc<dyn project_calendar::Source>>,
     pub purchase_activation: Option<purchase_activation::Context>,
+    pub stripe_invoice_reconciliation: Option<Arc<dyn invoice_reconciliation::Source>>,
     pub billing_canary: Option<billing_canary::Context>,
     pub billing_digest: Option<billing_digest::Context>,
     pub notation_reset: Option<notation_reset::Context>,
@@ -234,6 +236,7 @@ impl Schedules {
             plan_retainers: application.plan_retainers,
             project_calendar: application.project_calendar,
             purchase_activation: application.purchase_activation,
+            stripe_invoice_reconciliation: application.stripe_invoice_reconciliation,
             ceo_digest: application.ceo_digest,
         }
     }
@@ -490,6 +493,7 @@ impl Executor {
     /// Launch this crate's workflows plus workflows registered by a dependent
     /// service crate. The callback runs before `DBOS::launch`; its schedule
     /// starters run after launch, alongside the built-in schedule loops.
+    #[allow(clippy::too_many_lines)] // Register all app-owned schedules before launching the executor.
     pub async fn launch_hosting_with<F>(
         settings: &Settings,
         notifier: Arc<dyn Notifier>,
@@ -525,6 +529,11 @@ impl Executor {
             schedules.purchase_activation,
             purchase_activation::register,
         )?;
+        let stripe_invoices = register_optional(
+            &dbos,
+            schedules.stripe_invoice_reconciliation,
+            invoice_reconciliation::register,
+        )?;
         let timed_jobs =
             TimedJobs::register(&dbos, schedules.billing_canary, schedules.notation_reset)?;
         let billing_digest =
@@ -545,6 +554,12 @@ impl Executor {
         tracing::info!(app_name = APP_NAME, "DBOS launched");
         let stop = dbos::CancellationToken::new();
         let mut loops = vec![tokio::spawn(heartbeat::schedule(beat, clock, stop.clone()))];
+        if let Some(stripe_invoices) = stripe_invoices {
+            loops.push(tokio::spawn(invoice_reconciliation::schedule(
+                stripe_invoices,
+                stop.clone(),
+            )));
+        }
         if let Some(linear_backlog) = linear_backlog {
             loops.push(tokio::spawn(linear_backlog::schedule(
                 linear_backlog,

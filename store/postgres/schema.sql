@@ -6232,6 +6232,7 @@ CREATE TABLE matter_invoice (
 );
 CREATE INDEX matter_invoice_project ON matter_invoice (project_id, issued_on, id);
 CREATE INDEX matter_invoice_external ON matter_invoice (external_id) WHERE external_id IS NOT NULL;
+CREATE UNIQUE INDEX matter_invoice_stripe_identity ON matter_invoice (stripe_account_id, external_id) WHERE source = 'stripe' AND stripe_account_id IS NOT NULL AND external_id IS NOT NULL;
 
 CREATE TABLE matter_invoice_payment (
     id UUID PRIMARY KEY,

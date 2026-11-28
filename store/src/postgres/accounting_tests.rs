@@ -424,3 +424,48 @@ async fn finance_aggregate_upsert_and_latest_are_postgres_only() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn stripe_refresh_replays_payments_and_an_old_open_event_cannot_reopen_a_void() {
+    let Some(pg) = database().await else {
+        return;
+    };
+    let (_, project) = seed_project(&pg).await;
+    let mut input = invoice("in_Refresh", "Synthetic invoice");
+    input.client_visible = false;
+    with_test_db(pg.clone(), async {
+        let invoice = matter_invoices::record(project, None, &input)
+            .await
+            .unwrap();
+        let mut paid = payment(25_000, "inpay_Example");
+        paid.source = Source::Stripe;
+        for _ in 0..2 {
+            matter_invoices::record_payment(project, invoice.id, None, &paid)
+                .await
+                .unwrap();
+        }
+        let partial = matter_invoices::find(project, invoice.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(partial.balance_due_cents(), 75_000);
+        matter_invoices::reconcile_stripe_status(&invoice, Status::Void)
+            .await
+            .unwrap();
+        matter_invoices::reconcile_stripe_status(&invoice, Status::Sent)
+            .await
+            .unwrap();
+        let closed = matter_invoices::find(project, invoice.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.status, Status::Void);
+        assert_eq!(closed.balance_due_cents(), 0);
+        assert!(!closed.client_visible);
+        assert_eq!(
+            matter_invoices::payments(invoice.id).await.unwrap().len(),
+            1
+        );
+    })
+    .await;
+}

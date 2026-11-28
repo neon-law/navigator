@@ -777,6 +777,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/projects/{id}/invoices/stripe-records",
+            post(crate::matter_invoice_api::import_stripe),
+        ),
+        (
+            "POST",
             "/app/api/projects/{id}/invoices/records",
             post(crate::matter_invoice_api::record),
         ),

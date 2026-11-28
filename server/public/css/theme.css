@@ -6967,3 +6967,64 @@ a.nav-steps__step:focus-visible {
   .daily-billing__ledger :is(th, td) { padding: .5rem .25rem; }
   .daily-billing__ledger thead th:first-child { white-space: normal; }
 }
+
+.staff-billing-shell {
+  display: grid;
+  grid-template-columns: minmax(12rem, 15.5rem) minmax(0, 1fr);
+  min-height: 70vh;
+}
+
+.staff-billing-nav {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  background: #101d38;
+  color: #f4f7ff;
+  padding: 1rem;
+}
+
+.staff-billing-nav :is(a, span) {
+  color: inherit;
+  padding: .65rem .8rem;
+  border-radius: .3rem;
+}
+
+.staff-billing-nav [aria-current="page"],
+.staff-billing-nav a:hover {
+  background: #273959;
+}
+
+.staff-billing-main {
+  padding: clamp(1rem, 4vw, 3rem);
+  min-width: 0;
+}
+
+.staff-billing-period {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+}
+
+.staff-billing-period label { display: grid; gap: .25rem; }
+.staff-billing-matters { list-style: none; padding: 0; }
+.staff-billing-matters li { display: flex; justify-content: space-between; gap: 1rem; padding: .65rem 0; }
+
+@media (max-width: 48rem) {
+  .staff-billing-shell { grid-template-columns: minmax(0, 1fr); }
+  .staff-billing-nav { flex-direction: row; flex-wrap: wrap; }
+}
+
+.staff-billing-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: .8rem;
+}
+
+.staff-billing-metrics div {
+  border: 1px solid var(--nav-line, #d9e0eb);
+  border-radius: .55rem;
+  padding: .9rem;
+}
+
+.staff-billing-metrics dd { margin: .3rem 0 0; font-size: 1.15rem; font-weight: 650; }

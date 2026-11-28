@@ -15,7 +15,7 @@
 //! should have computed (minutes, elapsed time, and invoice totals are the
 //! store's computations, never the wire's).
 use axum::{
-    extract::{Form, Path, State},
+    extract::{Form, Path, RawForm, State},
     response::{IntoResponse, Redirect, Response},
     Extension,
 };
@@ -65,6 +65,74 @@ async fn firm_side_viewer(
             .flatten(),
         Some(viewer) if viewer.is_firm_side()
     )
+}
+
+pub(crate) async fn review_annotation_group(
+    State(db): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path(code): Path<String>,
+    RawForm(body): RawForm,
+) -> Response {
+    let Some(session) = session.filter(|s| s.viewing_as_dri.is_none() && s.role.is_lawyer_tier())
+    else {
+        return not_found_response();
+    };
+    let Some(actor) = session.person_id else {
+        return not_found_response();
+    };
+    let Some(project) = store::projects::find_by_code(&db, &code)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found_response();
+    };
+    if !firm_side_viewer(&db, &session, project.id).await {
+        return not_found_response();
+    }
+    let fields = url::form_urlencoded::parse(&body).collect::<Vec<_>>();
+    let Some(note) = fields
+        .iter()
+        .find_map(|(name, value)| (name == "note").then_some(value))
+    else {
+        return back_to_billing(&code, None, Some("Enter a review description."));
+    };
+    let billable = match fields
+        .iter()
+        .find_map(|(name, value)| (name == "decision").then_some(value.as_ref()))
+    {
+        Some("bill") if project.legal_plan_id.is_none() => true,
+        Some("no_charge") => false,
+        _ => return back_to_billing(&code, None, Some("Choose an available approval action.")),
+    };
+    let ids = fields
+        .iter()
+        .filter(|(name, _)| name == "annotation")
+        .take(51)
+        .map(|(_, id)| id.parse())
+        .collect::<Result<Vec<Uuid>, _>>();
+    let Ok(ids) = ids else {
+        return back_to_billing(
+            &code,
+            None,
+            Some("Refresh the annotation group and try again."),
+        );
+    };
+    let Ok(pg) =
+        crate::time_tracking_api::prepared_store(&db, "review_annotation", project.id).await
+    else {
+        return back_to_billing(
+            &code,
+            None,
+            Some("Billing is unavailable. Try again shortly."),
+        );
+    };
+    match store::billing_annotations::review_group(
+        &pg, project.id, actor, &ids, note, billable,
+    ).await {
+        Ok(()) => back_to_billing(&code, Some("Billing group approved."), None),
+        Err(_) => back_to_billing(&code, None, Some("The group could not be approved. Check the pending entries, fee structure, and description.")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -283,6 +351,7 @@ pub(crate) async fn set_matter_rate(
 
 #[derive(Deserialize)]
 pub(crate) struct DailyBillingForm {
+    staff_home: Option<bool>,
     project: String,
     description: String,
     hours: Option<String>,
@@ -356,11 +425,19 @@ pub(crate) async fn daily_billing(
     let Some(project) = projects.into_iter().find(|p| p.code == form.project) else {
         return not_found_response();
     };
-    let path = format!(
-        "{}?day={}",
-        webapp::lawyer_dashboard::billing::PATH,
-        form.performed_on
-    );
+    let path = if form.staff_home == Some(true) {
+        format!(
+            "{}?end={}",
+            webapp::staff_billing::PATH,
+            Utc::now().date_naive()
+        )
+    } else {
+        format!(
+            "{}?day={}",
+            webapp::lawyer_dashboard::billing::PATH,
+            form.performed_on
+        )
+    };
     let Some(person_id) = actor.person_id else {
         return not_found_response();
     };
@@ -694,10 +771,154 @@ pub(crate) struct GenerateInvoiceForm {
     pub(crate) confirm: Option<String>,
     #[serde(default)]
     pub(crate) digest: Option<String>,
+    #[serde(default, deserialize_with = "optional_billing_date")]
+    pub(crate) through: Option<chrono::NaiveDate>,
     /// The responsible lawyer's reason to collect this invoice into the
     /// Firm's Operating account. Blank means trust.
     #[serde(default)]
     pub(crate) operating_reason: Option<String>,
+}
+
+fn optional_billing_date<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<chrono::NaiveDate>, D::Error> {
+    let text = Option::<String>::deserialize(deserializer)?;
+    text.as_deref()
+        .filter(|value| !value.is_empty())
+        .map(str::parse)
+        .transpose()
+        .map_err(serde::de::Error::custom)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct InvoiceSelection {
+    invoice: Uuid,
+}
+
+pub(crate) async fn reconcile_invoice(
+    State(admin): State<crate::admin::AdminState>,
+    session: Option<Extension<SessionData>>,
+    Path(code): Path<String>,
+    Form(input): Form<InvoiceSelection>,
+) -> Response {
+    let db = &admin.application_store;
+    let Some(session) = session.filter(|s| s.viewing_as_dri.is_none()) else {
+        return not_found_response();
+    };
+    let Some(project) = store::projects::find_by_code(db, &code)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found_response();
+    };
+    if !firm_side_viewer(db, &session, project.id).await {
+        return not_found_response();
+    }
+    let Ok(Some(invoice)) = store::matter_invoices::find(project.id, input.invoice).await else {
+        return not_found_response();
+    };
+    if invoice.source != store::matter_invoices::Source::Stripe {
+        return not_found_response();
+    }
+    match crate::stripe_invoice_webhook::refresh(db, admin.runtime_kms.as_ref(), &invoice, false)
+        .await
+    {
+        Ok(()) => back_to_billing(&code, Some("Stripe invoice refreshed."), None),
+        Err(_) => back_to_billing(
+            &code,
+            None,
+            Some("The Stripe invoice could not be refreshed. Check its payment destination."),
+        ),
+    }
+}
+
+pub(crate) async fn send_reviewed_invoice(
+    State(admin): State<crate::admin::AdminState>,
+    session: Option<Extension<SessionData>>,
+    Path(code): Path<String>,
+    Form(input): Form<InvoiceSelection>,
+) -> Response {
+    let db = &admin.application_store;
+    let Some(session) = session.filter(|s| s.viewing_as_dri.is_none()) else {
+        return not_found_response();
+    };
+    let Some(project) = store::projects::find_by_code(db, &code)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found_response();
+    };
+    if !firm_side_viewer(db, &session, project.id).await {
+        return not_found_response();
+    }
+    match crate::matter_invoice_api::send_invoice(
+        db,
+        admin.runtime_kms.as_ref(),
+        project.id,
+        input.invoice,
+    )
+    .await
+    {
+        Ok(_) => back_to_billing(&code, Some("Stripe invoice reviewed for sending."), None),
+        Err(_) => back_to_billing(
+            &code,
+            None,
+            Some("The Stripe draft could not be sent. Check the draft and payment destination."),
+        ),
+    }
+}
+
+pub(crate) async fn link_time_invoice(
+    State(db): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path((code, entry)): Path<(String, Uuid)>,
+    Form(input): Form<InvoiceSelection>,
+) -> Response {
+    let Some(session) = session.filter(|s| s.viewing_as_dri.is_none()) else {
+        return not_found_response();
+    };
+    let Some(actor) = session.person_id else {
+        return not_found_response();
+    };
+    let Some(project) = store::projects::find_by_code(&db, &code)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found_response();
+    };
+    if !firm_side_viewer(&db, &session, project.id).await {
+        return not_found_response();
+    }
+    let Ok(Some(invoice)) = store::matter_invoices::find(project.id, input.invoice).await else {
+        return not_found_response();
+    };
+    if invoice.source != store::matter_invoices::Source::Stripe
+        || !matches!(
+            invoice.status,
+            store::matter_invoices::Status::Sent | store::matter_invoices::Status::Paid
+        )
+    {
+        return back_to_billing(&code, None, Some("Select an issued Stripe invoice."));
+    }
+    let Ok(pg) = crate::time_tracking_api::prepared_store(&db, "mark_invoiced", project.id).await
+    else {
+        return back_to_billing(
+            &code,
+            None,
+            Some("Billing is unavailable. Try again shortly."),
+        );
+    };
+    match store::time_entries::mark_invoiced(&pg, &[entry], actor, invoice.id, false).await {
+        Ok(_) => back_to_billing(&code, Some("Time linked to the invoice."), None),
+        Err(_) => back_to_billing(
+            &code,
+            None,
+            Some("That time entry cannot be linked to the invoice."),
+        ),
+    }
 }
 
 /// `POST /app/projects/{code}/invoices` — the generate-invoice action's two
@@ -743,7 +964,12 @@ pub(crate) async fn generate_invoice(
     // The first POST is the action's start: nothing provider-bound has run,
     // and the compose preview is a read rendered at `?confirm=1`.
     if input.confirm.is_none() {
-        return Redirect::to(&format!("/app/projects/{code}/finances?confirm=1")).into_response();
+        let cutoff = input
+            .through
+            .map(|date| format!("&through={date}"))
+            .unwrap_or_default();
+        return Redirect::to(&format!("/app/projects/{code}/finances?confirm=1{cutoff}"))
+            .into_response();
     }
     let Ok(pg) = crate::time_tracking_api::postgres("generate_invoice", Some(project.id)).await
     else {
@@ -763,6 +989,7 @@ pub(crate) async fn generate_invoice(
         now,
         &crate::project_billing_api::GenerateInput {
             preview_digest: input.digest.clone(),
+            through: input.through,
             operating_reason: input
                 .operating_reason
                 .clone()
@@ -1445,6 +1672,7 @@ mod tests {
             None,
             Path("ACME".to_string()),
             Form(GenerateInvoiceForm {
+                through: None,
                 confirm: None,
                 digest: None,
                 operating_reason: None,
@@ -1461,6 +1689,7 @@ mod tests {
             Some(axum::Extension(dri_view_session())),
             Path("ACME".to_string()),
             Form(GenerateInvoiceForm {
+                through: None,
                 confirm: None,
                 digest: None,
                 operating_reason: None,
@@ -1477,6 +1706,7 @@ mod tests {
             Some(axum::Extension(attorney_session())),
             Path("NOT-A-MATTER".to_string()),
             Form(GenerateInvoiceForm {
+                through: None,
                 confirm: None,
                 digest: None,
                 operating_reason: None,
@@ -1498,6 +1728,7 @@ mod tests {
             Some(axum::Extension(attorney_session())),
             Path("NOT-A-MATTER".to_string()),
             Form(GenerateInvoiceForm {
+                through: None,
                 confirm: None,
                 digest: None,
                 operating_reason: None,

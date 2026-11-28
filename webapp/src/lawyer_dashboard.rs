@@ -406,7 +406,7 @@ pub async fn get_lawyer_dashboard() -> Result<DashboardView, ServerFnError> {
 }
 
 #[cfg(feature = "server")]
-fn store_role(role: ViewerRole) -> store::persons::Role {
+pub(crate) fn store_role(role: ViewerRole) -> store::persons::Role {
     match role {
         ViewerRole::Owner => store::persons::Role::Owner,
         ViewerRole::Admin => store::persons::Role::Admin,

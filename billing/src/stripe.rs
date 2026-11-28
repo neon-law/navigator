@@ -392,6 +392,99 @@ impl<'a> StripeInvoiceClient<'a> {
         Ok(InvoiceId(draft.id))
     }
 
+    /// Find a completed draft after its create idempotency key may have expired.
+    /// Search is eventually consistent, so a miss never permits a new create.
+    pub async fn recover_draft(
+        &self,
+        batch: Uuid,
+        request: &InvoiceRequest,
+        customer: &str,
+    ) -> Result<Option<InvoiceId>, BillingError> {
+        #[derive(Deserialize)]
+        struct RecoveryInvoice {
+            #[serde(flatten)]
+            invoice: Invoice,
+            customer: String,
+            due_date: Option<i64>,
+            metadata: std::collections::HashMap<String, String>,
+        }
+        #[derive(Deserialize)]
+        struct Matches {
+            data: Vec<RecoveryInvoice>,
+            has_more: bool,
+        }
+        #[derive(Deserialize)]
+        struct StripeLine {
+            amount: i64,
+            description: String,
+        }
+        #[derive(Deserialize)]
+        struct StripeLines {
+            data: Vec<StripeLine>,
+            has_more: bool,
+        }
+        if !stripe_identifier(customer, "cus_") {
+            return Ok(None);
+        }
+        let query =
+            format!(r#"metadata["navigator_batch_id"]:"{batch}" AND customer:"{customer}""#);
+        let matches: Matches = self
+            .call(Method::GET, "invoices/search", None, &[("query", &query)])
+            .await?;
+        let [recovered] = matches.data.as_slice() else {
+            return Ok(None);
+        };
+        let due = request
+            .due_date
+            .and_then(|date| date.and_hms_opt(23, 59, 59))
+            .map(|stamp| stamp.and_utc().timestamp());
+        let draft = &recovered.invoice;
+        if matches.has_more
+            || recovered.customer != customer
+            || recovered.due_date != due
+            || recovered.metadata.get("navigator_batch_id") != Some(&batch.to_string())
+            || draft.livemode != self.live_mode()
+            || draft.status != "draft"
+            || draft.auto_advance
+            || draft.currency != "usd"
+            || !stripe_identifier(&draft.id, "in_")
+        {
+            return Ok(None);
+        }
+        let rows: StripeLines = self
+            .call(
+                Method::GET,
+                &format!("invoices/{}/lines", draft.id),
+                None,
+                &[("limit", "100")],
+            )
+            .await?;
+        let mut expected = request
+            .line_items
+            .iter()
+            .map(|line| {
+                (
+                    i64::from(line.quantity).saturating_mul(line.unit_amount_cents),
+                    line.description.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        expected.sort_unstable();
+        let mut actual = rows
+            .data
+            .iter()
+            .map(|row| (row.amount, row.description.as_str()))
+            .collect::<Vec<_>>();
+        actual.sort_unstable();
+        Ok((!rows.has_more
+            && actual == expected
+            && expected
+                .iter()
+                .try_fold(0i64, |total, (amount, _)| total.checked_add(*amount))
+                == Some(draft.total))
+        .then(|| InvoiceId(draft.id.clone())))
+    }
+
     async fn call<T: serde::de::DeserializeOwned>(
         &self,
         method: Method,
@@ -413,6 +506,8 @@ impl<'a> StripeInvoiceClient<'a> {
         }
         if let Some(key) = key {
             request = request.header("Idempotency-Key", key).form(fields);
+        } else if !fields.is_empty() {
+            request = request.query(fields);
         }
         request
             .send()
@@ -450,6 +545,60 @@ mod tests {
         assert!(api_base(false, Some("https://stripe.example/")).is_err());
         assert!(StripeInvoiceClient::new("sk_live_synthetic", false).is_err());
         assert!(StripeInvoiceClient::new("rk_test_synthetic", true).is_err());
+    }
+
+    #[tokio::test]
+    async fn expired_draft_recovery_reads_only_and_refuses_incomplete_lines() {
+        let server = MockServer::start().await;
+        let mut client = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
+        client.base = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
+        Mock::given(matchers::method("GET")).and(matchers::path("/v1/invoices/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "has_more":false,"data":[{"id":"in_Example","livemode":false,"status":"draft","auto_advance":false,"currency":"usd","total":250,
+                    "customer":"cus_Example","metadata":{"navigator_batch_id":Uuid::nil().to_string()}}]
+            }))).expect(2).mount(&server).await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/invoices/in_Example/lines"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "has_more":false,"data":[{"amount":250,"description":"Reviewed work"}]
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let mut request = InvoiceRequest {
+            contact_id: None,
+            contact_name: "Example".into(),
+            contact_email: "test@example.invalid".into(),
+            reference: "example".into(),
+            issued_date: None,
+            due_date: None,
+            line_items: vec![crate::InvoiceLine {
+                description: "Reviewed work".into(),
+                quantity: 1,
+                unit_amount_cents: 250,
+                account_code: "200".into(),
+            }],
+        };
+        assert_eq!(
+            client
+                .recover_draft(Uuid::nil(), &request, "cus_Example")
+                .await
+                .unwrap()
+                .unwrap()
+                .0,
+            "in_Example"
+        );
+        request.line_items[0].description = "Different work".into();
+        assert!(client
+            .recover_draft(Uuid::nil(), &request, "cus_Example")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -787,6 +936,29 @@ pub struct SentInvoice {
     pub hosted_invoice_url: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct InvoicePayment {
+    pub id: String,
+    pub amount_paid: i64,
+    pub status_transitions: PaymentTransitions,
+    pub payment: PaymentReference,
+    invoice: String,
+    livemode: bool,
+    currency: String,
+    status: String,
+}
+
+#[derive(Deserialize)]
+pub struct PaymentTransitions {
+    pub paid_at: i64,
+}
+
+#[derive(Deserialize)]
+pub struct PaymentReference {
+    pub payment_intent: Option<String>,
+    pub charge: Option<String>,
+}
+
 impl SentInvoice {
     /// Paid in full in USD: the only state that turns a Purchase on.
     #[must_use]
@@ -887,6 +1059,62 @@ impl StripeInvoiceClient<'_> {
             )
             .await?;
         self.check_sent(&draft.id, invoice.amount_cents, sent)
+    }
+
+    /// Read the provider state even when the invoice has yet to be finalized.
+    pub async fn invoice_snapshot(&self, id: &str) -> Result<SentInvoice, BillingError> {
+        if !stripe_identifier(id, "in_") {
+            return Err(provider_error("invalid invoice identity"));
+        }
+        let invoice: SentInvoice = self
+            .call(Method::GET, &format!("invoices/{id}"), None, &[])
+            .await?;
+        if invoice.id != id || invoice.livemode != self.live_mode() || invoice.currency != "usd" {
+            return Err(provider_error("Stripe invoice snapshot does not match"));
+        }
+        Ok(invoice)
+    }
+
+    /// Paid Stripe allocations, paginated by Invoice Payment identity.
+    pub async fn invoice_payments(&self, id: &str) -> Result<Vec<InvoicePayment>, BillingError> {
+        #[derive(Deserialize)]
+        struct Page {
+            data: Vec<InvoicePayment>,
+            has_more: bool,
+        }
+        if !stripe_identifier(id, "in_") {
+            return Err(provider_error("invalid invoice identity"));
+        }
+        let mut out = Vec::new();
+        let mut cursor = None::<String>;
+        loop {
+            let mut query = vec![("invoice", id), ("status", "paid"), ("limit", "100")];
+            if let Some(cursor) = cursor.as_deref() {
+                query.push(("starting_after", cursor));
+            }
+            let page: Page = self
+                .call(Method::GET, "invoice_payments", None, &query)
+                .await?;
+            if page.data.iter().any(|p| {
+                p.invoice != id
+                    || p.livemode != self.live_mode()
+                    || p.currency != "usd"
+                    || p.status != "paid"
+                    || !stripe_identifier(&p.id, "inpay_")
+            }) {
+                return Err(provider_error("Stripe payment does not match its invoice"));
+            }
+            if !page.has_more {
+                out.extend(page.data);
+                return Ok(out);
+            }
+            let next = page.data.last().map(|p| p.id.clone());
+            if next.is_none() || next == cursor {
+                return Err(provider_error("Stripe payment pagination did not advance"));
+            }
+            cursor = next;
+            out.extend(page.data);
+        }
     }
 
     /// Read one invoice back, for its payment status.

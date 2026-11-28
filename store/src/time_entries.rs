@@ -563,6 +563,24 @@ pub async fn wip_billable(
     .collect()
 }
 
+/// Direct-client time still in Work In Progress across the authorized matters.
+pub async fn wip_totals(
+    pg: &PostgresDb,
+    projects: &[Uuid],
+) -> Result<Vec<(Uuid, i64)>, TimeEntryError> {
+    Ok(sqlx::query_as(
+        "SELECT t.project_id, sum(t.minutes::bigint * t.rate_cents_per_hour / 60)::bigint
+         FROM time_entry t
+         WHERE t.project_id=ANY($1) AND t.billable AND t.billing_status IN ('unbilled','reserved')
+         AND NOT EXISTS (SELECT 1 FROM legal_plan_claim c WHERE c.project_id=t.project_id
+             AND (c.state->'work'->'time_entry_ids') ? t.id::text)
+         GROUP BY t.project_id",
+    )
+    .bind(projects)
+    .fetch_all(&pg.0)
+    .await?)
+}
+
 pub async fn unbilled_billable(
     pg: &PostgresDb,
     project_id: Uuid,
@@ -626,14 +644,27 @@ pub async fn for_project_day(
     projects: &[Uuid],
     day: NaiveDate,
 ) -> Result<Vec<TimeEntry>, TimeEntryError> {
+    let mut rows = for_project_period(pg, projects, day, day).await?;
+    rows.sort_unstable_by_key(|row| (row.inserted_at, row.id));
+    Ok(rows)
+}
+
+/// The ledger for an inclusive date range on Projects the caller has scoped.
+pub async fn for_project_period(
+    pg: &PostgresDb,
+    projects: &[Uuid],
+    start: NaiveDate,
+    end: NaiveDate,
+) -> Result<Vec<TimeEntry>, TimeEntryError> {
     sqlx::query(
         "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
-         inserted_at,updated_at FROM time_entry WHERE project_id = ANY($1) AND performed_on=$2 \
-         ORDER BY inserted_at, id",
+         inserted_at,updated_at FROM time_entry WHERE project_id = ANY($1) AND performed_on BETWEEN $2 AND $3 \
+         ORDER BY performed_on DESC, inserted_at DESC, id",
     )
     .bind(projects)
-    .bind(day)
+    .bind(start)
+    .bind(end)
     .fetch_all(&pg.0)
     .await?
     .iter()
