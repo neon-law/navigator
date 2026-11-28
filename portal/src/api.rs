@@ -3010,6 +3010,12 @@ struct DeadlineProjectQuery {
     #[serde(default)]
     include_deadlines: bool,
     deadline_schedule_timezone: Option<chrono_tz::Tz>,
+    /// Deadline statuses to include; repeatable, defaulting to open.
+    status: Option<Vec<String>>,
+    /// Inclusive lower due-instant bound (ISO 8601).
+    due_from: Option<chrono::DateTime<chrono::Utc>>,
+    /// Exclusive upper due-instant bound (ISO 8601).
+    due_to: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The dashboard inventory for deadline and readiness reporting.
@@ -3073,9 +3079,33 @@ async fn lawyer_deadline_projects(
         })
         .collect::<Vec<_>>();
     if query.include_deadlines {
-        let deadlines = store::project_deadlines::list_for_projects(&project_ids)
-            .await
-            .map_err(|error| ApiError::Db(error.to_string()))?;
+        let statuses = query
+            .status
+            .clone()
+            .unwrap_or_else(|| vec![store::project_deadlines::STATUS_OPEN.to_owned()]);
+        for status in &statuses {
+            if !matches!(
+                status.as_str(),
+                store::project_deadlines::STATUS_OPEN
+                    | store::project_deadlines::STATUS_COMPLETE
+                    | store::project_deadlines::STATUS_CANCELLED
+            ) {
+                return Ok(bad_request(
+                    "invalid_status",
+                    "status must be open, complete, or cancelled.",
+                ));
+            }
+        }
+        let deadlines = store::project_deadlines::filtered_for_projects(
+            &project_ids,
+            &store::project_deadlines::BatchFilter {
+                statuses: Some(statuses),
+                due_from: query.due_from,
+                due_to: query.due_to,
+            },
+        )
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
         let scheduling_policy = store::project_deadlines::scheduling_policy(Some(firm_id))
             .await
             .map_err(|error| ApiError::Db(error.to_string()))?;
