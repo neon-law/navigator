@@ -591,7 +591,7 @@ pub fn BillingTab(
                                 for row in rows {
                                     li {
                                         label {
-                                            input { r#type: "checkbox", name: "annotation", value: "{row.id}", checked: true }
+                                            input { class: "nav-checkbox", r#type: "checkbox", name: "annotation", value: "{row.id}", checked: true }
                                             " {row.change_id} · {row.hours} hours"
                                         }
                                         if let Some(url) = &row.change_url {

@@ -7022,7 +7022,7 @@ a.nav-steps__step:focus-visible {
 }
 
 .billing-dashboard-metrics div {
-  border: 1px solid var(--nav-line, #d9e0eb);
+  border: 1px solid var(--nav-color-border);
   border-radius: .55rem;
   padding: .9rem;
 }

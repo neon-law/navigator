@@ -7,28 +7,44 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use serde_json::Value;
 use store::matter_invoices::{self, MatterInvoice, NewPayment, Source, Status};
 
 use crate::AppState;
 
-#[derive(Deserialize)]
-struct Event {
-    #[serde(rename = "type")]
-    kind: String,
+const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
+
+fn matching_invoice<'a>(
+    event: &'a Value,
+    account: &str,
     livemode: bool,
-    account: Option<String>,
-    data: EventData,
-}
-
-#[derive(Deserialize)]
-struct EventData {
-    object: EventObject,
-}
-
-#[derive(Deserialize)]
-struct EventObject {
-    id: String,
-    invoice: Option<String>,
+) -> Result<Option<(&'a str, bool)>, StatusCode> {
+    let invalid = StatusCode::BAD_REQUEST;
+    if event["livemode"].as_bool() != Some(livemode)
+        || (!event["account"].is_null() && event["account"].as_str() != Some(account))
+    {
+        return Err(invalid);
+    }
+    let kind = event["type"].as_str().ok_or(invalid)?;
+    let object = &event["data"]["object"];
+    let id = object["id"].as_str().ok_or(invalid)?;
+    let invoice = match kind {
+        "invoice_payment.paid" => match &object["invoice"] {
+            Value::Null => None,
+            Value::String(invoice) => Some(invoice.as_str()),
+            _ => return Err(invalid),
+        },
+        "invoice.created"
+        | "invoice.finalized"
+        | "invoice.sent"
+        | "invoice.paid"
+        | "invoice.payment_failed"
+        | "invoice.payment_succeeded"
+        | "invoice.voided"
+        | "invoice.marked_uncollectible" => Some(id),
+        _ => None,
+    };
+    Ok(invoice.map(|id| (id, kind == "invoice.sent")))
 }
 
 fn valid_signature(secret: &str, header: &str, body: &[u8], now: i64) -> bool {
@@ -58,6 +74,9 @@ pub(crate) async fn webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> StatusCode {
+    if body.len() > MAX_EVENT_BYTES {
+        return StatusCode::PAYLOAD_TOO_LARGE;
+    }
     let secrets = std::env::var("NAVIGATOR_STRIPE_WEBHOOK_SECRETS")
         .ok()
         .and_then(|value| {
@@ -77,39 +96,32 @@ pub(crate) async fn webhook(
     if !valid_signature(secret, header, &body, Utc::now().timestamp()) {
         return StatusCode::UNAUTHORIZED;
     }
-    let Ok(event) = serde_json::from_slice::<Event>(&body) else {
+    // Authenticate the original bytes and read a single JSON envelope with
+    // Serde's default nesting bound. Account, mode, and event fields are
+    // checked before selecting an invoice for provider readback.
+    let mut parser = serde_json::Deserializer::from_slice(&body);
+    let Ok(event) = Value::deserialize(&mut parser) else {
         return StatusCode::BAD_REQUEST;
     };
-    if event
-        .account
-        .as_deref()
-        .is_some_and(|actual| actual != account)
-        || !matches!(store::firm_secrets::stripe_mode(), Ok(mode) if event.livemode == (mode == store::firm_secrets::Mode::Live))
-    {
+    if parser.end().is_err() {
         return StatusCode::BAD_REQUEST;
     }
-    let id = match event.kind.as_str() {
-        "invoice_payment.paid" => event.data.object.invoice,
-        "invoice.created"
-        | "invoice.finalized"
-        | "invoice.sent"
-        | "invoice.paid"
-        | "invoice.payment_failed"
-        | "invoice.payment_succeeded"
-        | "invoice.voided"
-        | "invoice.marked_uncollectible" => Some(event.data.object.id),
-        _ => None,
+    let Ok(mode) = store::firm_secrets::stripe_mode() else {
+        return StatusCode::BAD_REQUEST;
     };
-    let Some(id) = id else {
-        return StatusCode::NO_CONTENT;
-    };
+    let (id, confirmed_sent) =
+        match matching_invoice(&event, &account, mode == store::firm_secrets::Mode::Live) {
+            Ok(Some(notification)) => notification,
+            Ok(None) => return StatusCode::NO_CONTENT,
+            Err(status) => return status,
+        };
     let result = async {
-        if let Some(invoice) = matter_invoices::for_stripe_account(&account, &id).await? {
+        if let Some(invoice) = matter_invoices::for_stripe_account(&account, id).await? {
             refresh(
                 &state.application_store,
                 state.runtime_kms.as_ref(),
                 &invoice,
-                event.kind == "invoice.sent",
+                confirmed_sent,
             )
             .await?;
         }
@@ -236,20 +248,49 @@ mod tests {
 
     #[test]
     fn stripe_signature_covers_the_exact_payload_and_expires() {
-        let mut mac = Hmac::<Sha256>::new_from_slice(b"whsec_synthetic").unwrap();
+        let secret = hex::encode(rand::random::<[u8; 32]>());
+        let wrong_secret = hex::encode(rand::random::<[u8; 32]>());
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(b"1000.{}");
         let signature = format!(
             "t=1000,v1=00,v1={}",
             hex::encode(mac.finalize().into_bytes())
         );
-        assert!(valid_signature("whsec_synthetic", &signature, b"{}", 1100));
-        assert!(!valid_signature(
-            "whsec_synthetic",
-            &signature,
-            b"{ }",
-            1100
-        ));
-        assert!(!valid_signature("whsec_synthetic", &signature, b"{}", 1301));
-        assert!(!valid_signature("whsec_wrong", &signature, b"{}", 1100));
+        assert!(valid_signature(&secret, &signature, b"{}", 1100));
+        assert!(!valid_signature(&secret, &signature, b"{ }", 1100));
+        assert!(!valid_signature(&secret, &signature, b"{}", 1301));
+        assert!(!valid_signature(&wrong_secret, &signature, b"{}", 1100));
+    }
+
+    #[test]
+    fn notification_requires_matching_account_mode_and_invoice_fields() {
+        let mut event = serde_json::json!({
+            "type": "invoice.sent", "account": "acct_sample", "livemode": false,
+            "data": { "object": { "id": "in_sample" } }
+        });
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(Some(("in_sample", true)))
+        );
+        assert_eq!(
+            matching_invoice(&event, "acct_other", false),
+            Err(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", true),
+            Err(StatusCode::BAD_REQUEST)
+        );
+
+        event["type"] = Value::from("invoice_payment.paid");
+        event["data"]["object"] = serde_json::json!({"id": "inpay_sample", "invoice": "in_sample"});
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(Some(("in_sample", false)))
+        );
+        event["data"]["object"]["invoice"] = Value::from(true);
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Err(StatusCode::BAD_REQUEST)
+        );
     }
 }

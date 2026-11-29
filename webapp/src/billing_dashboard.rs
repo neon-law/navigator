@@ -204,6 +204,7 @@ pub fn BillingDashboard() -> Element {
 
 #[allow(clippy::too_many_lines)] // One dashboard has one period and action context.
 fn dashboard_body(view: &Dashboard) -> Element {
+    use crate::components::form::Field;
     use crate::portal_project_detail::format_usd;
     let entry = crate::lawyer_dashboard::billing::PATH;
     rsx! {
@@ -249,7 +250,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
                             label { "Work date" input { class: "nav-input", name: "performed_on", r#type: "date", value: "{view.day}", required: true } }
                             label { "Work performed" input { class: "nav-input", name: "description", required: true, maxlength: 2000 } }
                             label { "Minutes" input { class: "nav-input", name: "minutes", r#type: "number", min: 1, max: 1440, required: true } }
-                            label { input { r#type: "checkbox", name: "billable", checked: true } "Billable" }
+                            {Field::checkbox("Billable", "billable", "on", true).render()}
                             button { class: "nav-btn nav-btn--primary", "Add entry" }
                         }
                     }
