@@ -75,7 +75,7 @@ Calendar](attorney-calendar.md) for Navigator to reserve work in Google Calendar
 `conference`, `consult`, or `call`. Creation defaults to `hearing` for the hearing role and `internal` for internal
 authority. Supply the category when neither default applies. Google Calendar uses Tomato for court, Grape for hearings
 and trial days, Banana for discovery and depositions, and Graphite for internal work and ticklers. ICS and Google
-Calendar include the category label. Rows whose category is unsettled remain uncategorized.
+Calendar use the Project code and supplied title. An untitled Deadline uses its category and role to form a title.
 
 `navigator project deadline list` marks any unset category with `category_review_required: true`. After review, use
 `navigator project deadline update <id> --category <category>` to select the appropriate closed category.

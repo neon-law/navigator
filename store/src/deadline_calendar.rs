@@ -227,7 +227,7 @@ async fn reconcile_rows(
     dry_run: bool,
 ) -> Result<MirrorReport, MirrorError> {
     let mut report = MirrorReport::empty(MirrorOutcome::Mirrored, dry_run);
-    let rows = project_deadlines::list(application_store, project.id)
+    let mut rows = project_deadlines::list(application_store, project.id)
         .await
         .map_err(|error| MirrorError::Db(error.to_string()))?;
     let personal = calendar_id == "primary";
@@ -251,6 +251,15 @@ async fn reconcile_rows(
                 .map(|id| (id, event))
         })
         .collect();
+    // An open Deadline takes precedence over a completed one at the same slot.
+    // Prefer the row already linked to the provider to keep its event identity.
+    rows.sort_by_key(|row| {
+        (
+            row.status != project_deadlines::STATUS_OPEN,
+            !by_deadline.contains_key(&row.id.to_string()),
+        )
+    });
+    let mut slots = BTreeSet::new();
     let mut live: BTreeSet<String> = BTreeSet::new();
     for deadline in rows.iter().filter(|row| {
         if personal {
@@ -260,17 +269,22 @@ async fn reconcile_rows(
         }
     }) {
         let id = deadline.id.to_string();
-        live.insert(id.clone());
         if deadline.calendar_review_pending {
+            live.insert(id);
             continue;
         }
         let mut event = match event_with_policy(deadline, &project.code, base_url, policy) {
             Ok(event) => event,
             Err(error) => {
+                live.insert(id);
                 report.failures.push(error.to_string());
                 continue;
             }
         };
+        if !slots.insert(event.slot()) {
+            continue;
+        }
+        live.insert(id.clone());
         if personal {
             event
                 .private_properties
@@ -280,13 +294,8 @@ async fn reconcile_rows(
                 .insert("personal_project_id".into(), project.id.to_string());
         }
         let existing = by_deadline.get(&id).copied();
-        let adopted = if personal && existing.is_none() {
-            let due = DateTime::parse_from_rfc3339(deadline.due_at.trim())
-                .map_err(|e| MirrorError::InvalidDeadline(deadline.id, e.to_string()))?;
-            match calendar
-                .personal_deadline_match(&event, due, deadline.title.as_deref())
-                .await
-            {
+        let adopted = if existing.is_none() {
+            match calendar.deadline_slot_match(calendar_id, &event).await {
                 Ok(row) => row,
                 Err(error) => {
                     report
@@ -308,7 +317,9 @@ async fn reconcile_rows(
         )
         .await;
     }
-    remove_stale_events(calendar, calendar_id, stored, &live, &mut report).await;
+    if report.failures.is_empty() {
+        remove_stale_events(calendar, calendar_id, stored, &live, &mut report).await;
+    }
     Ok(report)
 }
 
@@ -390,17 +401,20 @@ async fn plan_rows(
     base_url: Option<&str>,
     report: &mut MirrorReport,
 ) -> Result<(), MirrorError> {
-    let rows = project_deadlines::list(application_store, project.id)
+    let mut rows = project_deadlines::list(application_store, project.id)
         .await
         .map_err(|error| MirrorError::Db(error.to_string()))?;
     let policy = project_deadlines::scheduling_policy(project.firm_id)
         .await
         .map_err(|error| MirrorError::Db(error.to_string()))?;
+    rows.sort_by_key(|row| row.status != project_deadlines::STATUS_OPEN);
+    let mut slots = BTreeSet::new();
     for deadline in rows.iter().filter(|row| {
         !row.calendar_review_pending && row.status != project_deadlines::STATUS_CANCELLED
     }) {
         match event_with_policy(deadline, &project.code, base_url, policy) {
-            Ok(_) => report.upserted.push(deadline.id),
+            Ok(event) if slots.insert(event.slot()) => report.upserted.push(deadline.id),
+            Ok(_) => {}
             Err(error) => report.failures.push(error.to_string()),
         }
     }
@@ -853,6 +867,7 @@ mod tests {
                 for index in 0..count {
                     let mut input = internal_task(project_id);
                     input.title = Some(format!("Synthetic task {index}"));
+                    input.due_at = format!("2026-11-02T17:{index:02}:00-08:00");
                     project_deadlines::create(db, &input).await.unwrap();
                     if index == 0 && count > 1 {
                         reconcile(db, &calendar, project_id, None, false)
@@ -1055,6 +1070,55 @@ mod tests {
             assert!(second.upserted.is_empty());
             assert_eq!(second.in_sync, 1);
             assert!(second.deleted.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn shared_hearing_reuses_the_existing_slot_across_duplicate_deadline_rows() {
+        with_project(async |db, project_id| {
+            let calendar = FakeCalendar::default();
+            super::ensure_calendar(db, project_id, &calendar)
+                .await
+                .unwrap();
+            let project = super::find_project(db, project_id).await.unwrap();
+            let target = project.calendar_id.as_deref().unwrap();
+            let input = NewDeadline {
+                title: Some("Hearing".into()),
+                calendar_role: "hearing".into(),
+                category: Some("hearing".into()),
+                ..sample(project_id)
+            };
+            let row = previously_published(db, &input).await;
+            let expected = super::deadline_event(&row, &project.code, None).unwrap();
+            assert_eq!(expected.summary, format!("{}: Hearing", project.code));
+            let mut manual = expected.clone();
+            manual.summary = "Hearing".into();
+            manual.description = None;
+            manual.private_properties.clear();
+            calendar.put_event(target, "original", manual);
+            previously_published(db, &input).await;
+            for _ in 0..2 {
+                let result = reconcile(db, &calendar, project_id, None, false)
+                    .await
+                    .unwrap();
+                assert!(result.failures.is_empty(), "{:?}", result.failures);
+                let events = calendar.events(target);
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].id, "original");
+                let window = calendar
+                    .events_in_window(
+                        target,
+                        expected.start,
+                        expected.start + chrono::Duration::hours(3),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    window[0].summary.as_deref(),
+                    Some(expected.summary.as_str())
+                );
+            }
         })
         .await;
     }
@@ -1487,7 +1551,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 event_summary(&titled, &project.code),
-                format!("{}: DEADLINE – Answering brief due", project.code)
+                format!("{}: Answering brief due", project.code)
             );
             let mut hearing = sample(project.id);
             hearing.title = None;
@@ -1517,7 +1581,7 @@ mod tests {
                 .await
                 .unwrap();
             let event = deadline_event(&created, "mirror-code", Some("https://law.test/")).unwrap();
-            assert_eq!(event.summary, "mirror-code: DEADLINE – Answering brief due");
+            assert_eq!(event.summary, "mirror-code: Answering brief due");
             assert_eq!(
                 event.start,
                 chrono::FixedOffset::east_opt(-8 * 3600)

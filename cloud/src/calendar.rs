@@ -349,12 +349,11 @@ pub trait CalendarService: Send + Sync {
         end: DateTime<FixedOffset>,
     ) -> Result<Vec<ProjectCalendarEvent>, CalendarError>;
 
-    /// Find one guest-free, unclaimed personal event with the same title and start.
-    async fn personal_deadline_match(
+    /// Find a writable, unclaimed event for this Project and exact calendar slot.
+    async fn deadline_slot_match(
         &self,
+        calendar_id: &str,
         event: &CalendarEvent,
-        due: DateTime<FixedOffset>,
-        title: Option<&str>,
     ) -> Result<Option<StoredEvent>, CalendarError>;
 
     /// Insert the event and read back its stored identity.
@@ -1367,18 +1366,23 @@ impl CalendarService for GoogleCalendar {
         Ok(())
     }
 
-    async fn personal_deadline_match(
+    async fn deadline_slot_match(
         &self,
+        calendar_id: &str,
         event: &CalendarEvent,
-        due: DateTime<FixedOffset>,
-        title: Option<&str>,
     ) -> Result<Option<StoredEvent>, CalendarError> {
-        let start = due.min(event.start).to_rfc3339();
-        let end = (due.max(event.start) + chrono::TimeDelta::seconds(1)).to_rfc3339();
+        // Civil dates can start on a different UTC day in the calendar's zone.
+        let padding = if matches!(event.timing, EventTiming::AllDay(_)) {
+            chrono::TimeDelta::days(2)
+        } else {
+            chrono::TimeDelta::seconds(1)
+        };
+        let start = (event.start - padding).to_rfc3339();
+        let end = (event.start + padding).to_rfc3339();
         let rows = self
             .list_events::<serde_json::Value>(
-                "primary",
-                "checking existing personal events",
+                calendar_id,
+                "checking existing events",
                 &[
                     ("timeMin", &start),
                     ("timeMax", &end),
@@ -1386,7 +1390,7 @@ impl CalendarService for GoogleCalendar {
                 ],
             )
             .await?;
-        personal_match(rows, event, due, title)
+        deadline_slot_match(rows, event, calendar_id == "primary")
     }
 
     async fn insert_event(
@@ -1747,29 +1751,64 @@ struct EventReminder {
     minutes: i64,
 }
 
+/// Calendar identity within one Project. Timed slots compare instants across UTC offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CalendarSlot {
+    Timed(DateTime<FixedOffset>, DateTime<FixedOffset>),
+    AllDay(chrono::NaiveDate),
+}
+
+impl CalendarEvent {
+    #[must_use]
+    pub fn slot(&self) -> CalendarSlot {
+        match self.timing {
+            EventTiming::AllDay(day) => CalendarSlot::AllDay(day),
+            EventTiming::BusyUntil(end) => CalendarSlot::Timed(self.start, end),
+            timing => {
+                let minutes = if let EventTiming::Hearing(minutes) = timing {
+                    i64::from(minutes)
+                } else {
+                    1
+                };
+                CalendarSlot::Timed(self.start, self.start + chrono::Duration::minutes(minutes))
+            }
+        }
+    }
+}
+
+impl CalendarSlot {
+    fn matches(self, row: &serde_json::Value) -> bool {
+        match self {
+            Self::Timed(start, end) => {
+                let instant = |key: &str| {
+                    row[key]["dateTime"]
+                        .as_str()
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                };
+                instant("start") == Some(start) && instant("end") == Some(end)
+            }
+            Self::AllDay(day) => {
+                let date = |key: &str| {
+                    row[key]["date"]
+                        .as_str()
+                        .and_then(|s| s.parse::<chrono::NaiveDate>().ok())
+                };
+                date("start") == Some(day) && date("end") == day.succ_opt()
+            }
+        }
+    }
+}
+
 fn event_body(event: &CalendarEvent) -> EventBody<'_> {
-    let (start, end) = match event.timing {
-        EventTiming::AllDay(day) => (
+    let (start, end) = match event.slot() {
+        CalendarSlot::AllDay(day) => (
             EventTime::Date(day),
             EventTime::Date(day.succ_opt().unwrap_or(day)),
         ),
-        EventTiming::BusyUntil(end) => (
-            EventTime::DateTime(event.start.to_rfc3339()),
+        CalendarSlot::Timed(start, end) => (
+            EventTime::DateTime(start.to_rfc3339()),
             EventTime::DateTime(end.to_rfc3339()),
         ),
-        timing => {
-            let minutes = if let EventTiming::Hearing(minutes) = timing {
-                i64::from(minutes)
-            } else {
-                1
-            };
-            (
-                EventTime::DateTime(event.start.to_rfc3339()),
-                EventTime::DateTime(
-                    (event.start + chrono::Duration::minutes(minutes)).to_rfc3339(),
-                ),
-            )
-        }
     };
     EventBody {
         summary: &event.summary,
@@ -1942,20 +1981,24 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
     })
 }
 
-fn personal_match(
+fn deadline_slot_match(
     rows: Vec<serde_json::Value>,
     event: &CalendarEvent,
-    due: DateTime<FixedOffset>,
-    title: Option<&str>,
+    personal: bool,
 ) -> Result<Option<StoredEvent>, CalendarError> {
     let mut candidate = None;
+    let slot = event.slot();
     for row in rows {
-        let start = row["start"]["dateTime"]
-            .as_str()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
         let summary = row["summary"].as_str();
-        if !start.is_some_and(|at| at == due || at == event.start)
-            || !summary.is_some_and(|s| s == event.summary || Some(s) == title)
+        if !slot.matches(&row)
+            || (personal
+                && !summary.is_some_and(|s| {
+                    s == event.summary
+                        || event
+                            .summary
+                            .split_once(": ")
+                            .is_some_and(|(_, title)| title == s)
+                }))
             || row["status"] == "cancelled"
             || row
                 .pointer("/extendedProperties/private/deadline_id")
@@ -2407,16 +2450,15 @@ impl CalendarService for FakeCalendar {
         }
     }
 
-    async fn personal_deadline_match(
+    async fn deadline_slot_match(
         &self,
+        calendar_id: &str,
         event: &CalendarEvent,
-        due: DateTime<FixedOffset>,
-        title: Option<&str>,
     ) -> Result<Option<StoredEvent>, CalendarError> {
         let state = self.state.lock().expect("fake calendar mutex poisoned");
         let rows = state
             .events
-            .get("primary")
+            .get(calendar_id)
             .into_iter()
             .flatten()
             .map(|(id, e)| {
@@ -2428,7 +2470,7 @@ impl CalendarService for FakeCalendar {
                 row
             })
             .collect();
-        personal_match(rows, event, due, title)
+        deadline_slot_match(rows, event, calendar_id == "primary")
     }
 
     async fn insert_event(
@@ -3017,6 +3059,49 @@ mod tests {
 
     fn google(server: &MockServer) -> GoogleCalendar {
         GoogleCalendar::from_parts(Arc::new(StaticToken), &server.uri(), "owner@calendar.test")
+    }
+
+    #[tokio::test]
+    async fn google_slot_lookup_compares_both_instants_and_protects_guests() {
+        let server = MockServer::start().await;
+        let mut hearing = event();
+        hearing.summary = model::projects::calendar_event_title("sample", "Hearing");
+        hearing.timing = super::EventTiming::Hearing(60);
+        let row = serde_json::json!({
+            "id":"original","etag":"v1","summary":"Hearing","organizer":{"self":true},
+            "start":{"dateTime":"2026-11-03T01:00:00Z"},"end":{"dateTime":"2026-11-03T02:00:00Z"}
+        });
+        let mut shorter = row.clone();
+        shorter["end"]["dateTime"] = "2026-11-03T01:30:00Z".into();
+        let mut invited = row.clone();
+        invited["attendees"] = serde_json::json!([{"email":"guest@example.test"}]);
+        for (calendar_id, items) in [("shared", vec![shorter, row]), ("invited", vec![invited])] {
+            Mock::given(method("GET"))
+                .and(path(format!("/calendars/{calendar_id}/events")))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"items":items})),
+                )
+                .mount(&server)
+                .await;
+        }
+        let google = google(&server);
+        assert_eq!(
+            google
+                .deadline_slot_match("shared", &hearing)
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            "original"
+        );
+        assert!(matches!(
+            google.deadline_slot_match("invited", &hearing).await,
+            Err(CalendarError::UnverifiedEvent)
+        ));
+        assert_eq!(
+            model::projects::calendar_event_title("sample", "sample: Call"),
+            "sample: Call"
+        );
     }
 
     #[tokio::test]
