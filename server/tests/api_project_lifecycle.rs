@@ -755,7 +755,8 @@ async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
     assert_eq!(codes, ["synthetic-no-checkout", "synthetic-onboarding"]);
 
     // Filters: a complete row is invisible at the open default and appears
-    // when the status set names it.
+    // when the status set names it. Only the open row survives the default,
+    // and the pitch sibling's row re-enters once its status is named.
     sqlx::query("INSERT INTO project_deadlines(id,project_id,due_at,authority_kind,authority,source,status,calendar_role,category,inserted_at,updated_at) VALUES ($1,$2,'2028-05-01T12:00:00Z','internal','Synthetic authority','lawyer','complete','firm','internal','2028-05-01T12:00:00Z','2028-05-01T12:00:00Z')")
         .bind(Uuid::now_v7()).bind(fx.project).execute(pool).await.unwrap();
     let batch = json(
@@ -767,7 +768,7 @@ async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
         .await,
     )
     .await;
-    assert_eq!(batch["deadlines"].as_array().unwrap().len(), 2);
+    assert_eq!(batch["deadlines"].as_array().unwrap().len(), 1);
     let batch = json(
         fx.get(
             "/app/api/lawyer/deadline-projects?include_deadlines=true&include_pitch=true&status=open&status=complete",

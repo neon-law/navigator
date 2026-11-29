@@ -3018,6 +3018,32 @@ struct DeadlineProjectQuery {
     due_to: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// The batch filter for the request's status and due-window parameters, or
+/// the 400 message when a status is not one of the three supported.
+fn deadline_batch_filter(
+    statuses: Option<Vec<String>>,
+    due_from: Option<chrono::DateTime<chrono::Utc>>,
+    due_to: Option<chrono::DateTime<chrono::Utc>>,
+) -> std::result::Result<store::project_deadlines::BatchFilter, &'static str> {
+    let statuses =
+        statuses.unwrap_or_else(|| vec![store::project_deadlines::STATUS_OPEN.to_owned()]);
+    for status in &statuses {
+        if !matches!(
+            status.as_str(),
+            store::project_deadlines::STATUS_OPEN
+                | store::project_deadlines::STATUS_COMPLETE
+                | store::project_deadlines::STATUS_CANCELLED
+        ) {
+            return Err("status must be open, complete, or cancelled.");
+        }
+    }
+    Ok(store::project_deadlines::BatchFilter {
+        statuses: Some(statuses),
+        due_from,
+        due_to,
+    })
+}
+
 /// The dashboard inventory for deadline and readiness reporting.
 /// Keep its Firm boundary identical to `webapp::lawyer_dashboard` so an
 /// Owner/Admin with participation at another Firm does not broaden this view.
@@ -3079,33 +3105,14 @@ async fn lawyer_deadline_projects(
         })
         .collect::<Vec<_>>();
     if query.include_deadlines {
-        let statuses = query
-            .status
-            .clone()
-            .unwrap_or_else(|| vec![store::project_deadlines::STATUS_OPEN.to_owned()]);
-        for status in &statuses {
-            if !matches!(
-                status.as_str(),
-                store::project_deadlines::STATUS_OPEN
-                    | store::project_deadlines::STATUS_COMPLETE
-                    | store::project_deadlines::STATUS_CANCELLED
-            ) {
-                return Ok(bad_request(
-                    "invalid_status",
-                    "status must be open, complete, or cancelled.",
-                ));
-            }
-        }
-        let deadlines = store::project_deadlines::filtered_for_projects(
-            &project_ids,
-            &store::project_deadlines::BatchFilter {
-                statuses: Some(statuses),
-                due_from: query.due_from,
-                due_to: query.due_to,
-            },
-        )
-        .await
-        .map_err(|error| ApiError::Db(error.to_string()))?;
+        let filter = match deadline_batch_filter(query.status.clone(), query.due_from, query.due_to)
+        {
+            Ok(filter) => filter,
+            Err(message) => return Ok(bad_request("invalid_status", message)),
+        };
+        let deadlines = store::project_deadlines::filtered_for_projects(&project_ids, &filter)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
         let scheduling_policy = store::project_deadlines::scheduling_policy(Some(firm_id))
             .await
             .map_err(|error| ApiError::Db(error.to_string()))?;

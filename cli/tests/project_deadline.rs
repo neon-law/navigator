@@ -8,7 +8,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 struct Stored {
     created: Value,
-    listed: Value,
     updated: Value,
     completed: Value,
 }
@@ -20,7 +19,6 @@ async fn mount(server: &MockServer, project_id: Uuid, deadline_id: Uuid) -> Stor
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"id": project_id, "code": "acme"}
         ])))
-        .expect(4)
         .mount(server)
         .await;
     let created = json!({
@@ -31,7 +29,8 @@ async fn mount(server: &MockServer, project_id: Uuid, deadline_id: Uuid) -> Stor
         "authority": "Synthetic agreement § 1",
         "source": "lawyer",
         "status": "open",
-        "calendar_role": "firm"
+        "calendar_role": "firm",
+        "title": "Agreement response"
     });
     Mock::given(method("POST"))
         .and(path(format!("/app/api/projects/{project_id}/deadlines")))
@@ -60,7 +59,16 @@ async fn mount(server: &MockServer, project_id: Uuid, deadline_id: Uuid) -> Stor
         .and(path(format!("/app/api/projects/{project_id}/deadlines")))
         .and(header("authorization", "Bearer test-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(&listed))
-        .expect(1)
+        .mount(server)
+        .await;
+    // The cross-matter list reads the batch inventory, not per-Project rows.
+    Mock::given(method("GET"))
+        .and(path("/app/api/lawyer/deadline-projects"))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "projects": [{"id": project_id, "code": "acme"}],
+            "deadlines": listed.clone()
+        })))
         .mount(server)
         .await;
     let updated = json!({
@@ -96,7 +104,6 @@ async fn mount(server: &MockServer, project_id: Uuid, deadline_id: Uuid) -> Stor
         .await;
     Stored {
         created,
-        listed,
         updated,
         completed,
     }
@@ -168,10 +175,19 @@ async fn deadline_create_list_update_and_complete_print_the_stored_row() {
         ),
         stored.created
     );
-    assert_eq!(
-        run(root, &credentials, &host, &["project", "deadline", "list"]),
-        stored.listed
+    let listed = run(
+        root,
+        &credentials,
+        &host,
+        &["project", "deadline", "list", "--json"],
     );
+    assert_eq!(listed["complete"], json!(true));
+    let row = &listed["hosts"][0]["rows"][0];
+    assert_eq!(row["project_code"], "acme");
+    assert_eq!(row["due_at"], "2026-11-03T01:00:00+00:00");
+    assert_eq!(row["category"], "uncategorized");
+    assert_eq!(row["title"], "Agreement response");
+    assert_eq!(row["status"], "open");
     assert_eq!(
         run(
             root,
@@ -219,43 +235,40 @@ async fn deadline_list_identifies_unassigned_categories_without_changing_the_row
     )
     .unwrap();
     Mock::given(method("GET"))
-        .and(path("/app/api/projects"))
+        .and(path("/app/api/lawyer/deadline-projects"))
         .and(header("authorization", "Bearer test-token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"id":project_id, "code":"acme"}
-        ])))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let rows = json!([
-        {"id": "unassigned", "category": null, "client_lead_days": null, "authority": "Synthetic rule"},
-        {"id": "assigned", "category": "discovery", "client_lead_days": 7, "authority": "Synthetic rule"}
-    ]);
-    Mock::given(method("GET"))
-        .and(path(format!("/app/api/projects/{project_id}/deadlines")))
-        .and(header("authorization", "Bearer test-token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(&rows))
-        .expect(1)
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "projects": [{"id": project_id, "code": "acme"}],
+            "deadlines": [
+                {"id": Uuid::new_v4(), "project_id": project_id, "due_at": "2028-05-03T12:00:00Z",
+                 "status": "open", "category": null, "title": "Unassigned rule", "client_lead_days": null},
+                {"id": Uuid::new_v4(), "project_id": project_id, "due_at": "2028-05-01T12:00:00Z",
+                 "status": "open", "category": "discovery", "title": "Assigned rule", "client_lead_days": 7}
+            ]
+        })))
         .mount(&server)
         .await;
     let result = run(
         root.path(),
         &credentials,
         &host,
-        &["project", "deadline", "list"],
+        &["project", "deadline", "list", "--json"],
     );
-    assert_eq!(result[0]["category_review_required"], true);
-    assert_eq!(result[1]["category_review_required"], false);
-    assert_eq!(result[0]["visibility"], "internal");
-    assert_eq!(result[1]["visibility"], "client");
-    for (index, row) in rows.as_array().unwrap().iter().enumerate() {
-        for (key, value) in row.as_object().unwrap() {
-            assert_eq!(
-                &result[index][key], value,
-                "the stored {key} survives listing"
-            );
-        }
-    }
+    let rows = result["hosts"][0]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    // Due-sorted: the earlier instant prints first.
+    assert_eq!(rows[0]["title"], "Assigned rule");
+    assert_eq!(rows[1]["title"], "Unassigned rule");
+    // A null category is identifiable in the row view without being invented.
+    assert_eq!(rows[1]["category"], "uncategorized");
+    assert_eq!(rows[0]["category"], "discovery");
+    // The stored instants and statuses survive listing unchanged.
+    assert_eq!(rows[0]["due_at"], "2028-05-01T12:00:00Z");
+    assert_eq!(rows[1]["due_at"], "2028-05-03T12:00:00Z");
+    assert_eq!(rows[0]["status"], "open");
+    assert_eq!(rows[1]["status"], "open");
+    assert_eq!(rows[0]["project_code"], "acme");
+    assert_eq!(result["complete"], json!(true));
     server.verify().await;
 }
 
@@ -343,6 +356,25 @@ async fn deadline_lifecycle() {
         store::test_support::seed_project_on_firm(&application_store, None, "Synthetic deadline")
             .await;
     let project_id = project.id;
+    // The cross-matter list reads the Firm-scoped batch route, so the test
+    // brand needs a Firm; the matter itself stays a legacy `firm_id IS NULL`
+    // row retained through the brand match.
+    sqlx::query("INSERT INTO brand(id,name,brand_key) VALUES ($1,'Synthetic List Brand','neon')")
+        .bind(Uuid::now_v7())
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let firm_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO firm(id,name,status) VALUES ($1,'Synthetic List Firm','active')")
+        .bind(firm_id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO firm_brand(firm_id,brand_key) VALUES ($1,'neon')")
+        .bind(firm_id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
     let person = store::persons::create(
         &application_store,
         &store::persons::NewPerson::with_role(
@@ -442,9 +474,29 @@ async fn deadline_lifecycle() {
         .failure()
         .stderr(predicates::str::contains("cancelled"))
         .stderr(predicates::str::contains("reopen"));
-    let listed: Value =
-        serde_json::from_slice(&invoke(&["list"]).assert().success().get_output().stdout).unwrap();
-    assert_eq!(listed, json!([cancelled]));
+    let listed: Value = serde_json::from_slice(
+        &invoke(&[
+            "list",
+            "--json",
+            "--status",
+            "open",
+            "--status",
+            "cancelled",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(listed["complete"], json!(true));
+    let row = &listed["hosts"][0]["rows"][0];
+    assert_eq!(
+        row["status"], "cancelled",
+        "the cancelled row survives listing"
+    );
+    assert_eq!(row["title"], "Synthetic response");
+    assert_eq!(row["project_code"], project.code);
     let reopened: Value = serde_json::from_slice(
         &invoke(&["reopen", id])
             .assert()
