@@ -120,6 +120,7 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/attorneys/{slug}",
     "/legal/{slug}",
     "/contact/sent",
+    views::brand::VESTA_PLAN_PATH,
     "/leads",
     "/leads/confirm",
     "/team",

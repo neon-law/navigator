@@ -34,6 +34,7 @@ common:
 # the Slack bot token every Slack call uses, and Brand social account tokens,
 # and stands alone from the Notion lane.
 independent:
+  NAVIGATOR_VESTA_PLAN_INVITATION: optional private estate-plan invitation with its audience, fee and access credential
   NAVIGATOR_RUNTIME_KMS_KEY: the row's own dedicated runtime KMS key resource name
   NAVIGATOR_IDENTITY_PLATFORM_API_KEY: the row's own Identity Platform browser key; turns on email/password sign-in
   NAVIGATOR_FORGEJO_PROVISIONER_TOKEN: the row's own Forgejo provisioning account token; turns on Firm organization provisioning

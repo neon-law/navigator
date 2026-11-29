@@ -111,6 +111,9 @@ pub fn routes(rate_limit: RateLimit) -> Router<AppState> {
         .route_layer(from_fn_with_state(rate_limit, crate::rate_limit::enforce))
 }
 
+mod private_estate_plan;
+pub use private_estate_plan::private_estate_plan_router;
+
 /// Mint the page's double-submit token and carry the token plus source path
 /// into the server function that renders the form.
 pub async fn inject_page_context(
@@ -142,6 +145,7 @@ pub async fn inject_page_context(
 async fn submit(
     State(state): State<AppState>,
     Extension(brand): Extension<BrandKey>,
+    uri: axum::http::Uri,
     cookies: Cookies,
     headers: axum::http::HeaderMap,
     form: Result<Form<LeadForm>, axum::extract::rejection::FormRejection>,
@@ -151,7 +155,11 @@ async fn submit(
         return neutral_redirect();
     };
 
-    let source_path = safe_source_path(brand, &form.source_path);
+    let source_path = if uri.path() == views::brand::VESTA_PLAN_PATH {
+        views::brand::VESTA_PLAN_PATH.to_owned()
+    } else {
+        safe_source_path(brand, &form.source_path)
+    };
     let iep_intake = brand == BrandKey::IepDefenders && source_path == "/contact";
     let contact_intake = brand == BrandKey::GuiebShook && source_path == "/contact";
     if let Some(response) = reject_invalid_submission(
@@ -161,7 +169,7 @@ async fn submit(
         &headers,
         &form,
         &source_path,
-        iep_intake || contact_intake,
+        iep_intake || contact_intake || source_path == views::brand::VESTA_PLAN_PATH,
     )
     .await
     {

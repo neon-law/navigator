@@ -125,7 +125,11 @@ pub fn LeadCaptureForm(
     rsx! {
         FormCard {
             title: if iep_intake { "IEP intake".to_string() } else { "Lead capture".to_string() },
-            action: "/leads".to_string(),
+            action: if context.source_path == views::brand::VESTA_PLAN_PATH {
+                context.source_path.clone()
+            } else {
+                "/leads".to_string()
+            },
             submit_label,
             heading: Heading::Hidden,
             csrf_token: Some(context.csrf_token),
