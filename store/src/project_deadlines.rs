@@ -3,7 +3,7 @@
 //! A write stores the due instant the caller named. It never counts court
 //! days. Complete, cancel, and reopen change `status`; they keep the row.
 
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -455,38 +455,73 @@ pub async fn list(
     .await?)
 }
 
-/// Open Deadlines across `project_ids`, earliest due instant first: one
-/// statement for the whole workbench rather than one per Project.
-pub async fn open_for_projects(project_ids: &[Uuid]) -> Result<Vec<Deadline>, DeadlineError> {
+/// Predicates for the cross-Project batch read. An absent status set keeps
+/// every status; present ones name it exactly (`open`, `complete`,
+/// `cancelled`). The window bounds are instants compared against `due_at`
+/// in UTC, half-open `[due_from, due_to)` with absent bounds open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchFilter {
+    pub statuses: Option<Vec<String>>,
+    pub due_from: Option<DateTime<Utc>>,
+    pub due_to: Option<DateTime<Utc>>,
+}
+
+impl BatchFilter {
+    /// The open-status default the lawyer's deadline views use.
+    #[must_use]
+    pub fn open_only() -> Self {
+        Self {
+            statuses: Some(vec![STATUS_OPEN.to_owned()]),
+            ..Self::default()
+        }
+    }
+}
+
+/// Deadlines across the authorized Project ids under one filter, earliest
+/// due instant first: one statement for the whole workbench rather than one
+/// per Project. The caller owns the Firm boundary — every passed id is
+/// read, and a Project whose rows all miss the filter contributes nothing
+/// here (the route keeps it in the inventory it returns).
+pub async fn filtered_for_projects(
+    project_ids: &[Uuid],
+    filter: &BatchFilter,
+) -> Result<Vec<Deadline>, DeadlineError> {
     if project_ids.is_empty() {
         return Ok(Vec::new());
     }
     let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
-    Ok(crate::postgres::matter::select_any(
-        &pg,
-        "project_deadlines",
-        serde_json::json!({"status": STATUS_OPEN}),
-        ("project_id", project_ids),
-        &["due_at", "id"],
+    let rows: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(d)
+         FROM project_deadlines d
+         WHERE d.project_id = ANY($1::uuid[])
+           AND ($2::text[] = '{}' OR d.status = ANY($2::text[]))
+           AND ($3::timestamptz IS NULL OR d.due_at >= $3::timestamptz)
+           AND ($4::timestamptz IS NULL OR d.due_at < $4::timestamptz)
+         ORDER BY d.due_at, d.id",
     )
-    .await?)
+    .bind(project_ids)
+    .bind(filter.statuses.clone().unwrap_or_default())
+    .bind(filter.due_from)
+    .bind(filter.due_to)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
+    rows.into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<Vec<Deadline>, _>>()
+        .map_err(|error| DeadlineError::Invalid(error.to_string()))
+}
+
+/// Open Deadlines across `project_ids`, earliest due instant first: one
+/// statement for the whole workbench rather than one per Project.
+pub async fn open_for_projects(project_ids: &[Uuid]) -> Result<Vec<Deadline>, DeadlineError> {
+    filtered_for_projects(project_ids, &BatchFilter::open_only()).await
 }
 
 /// All recorded Deadlines across the authorized Project ids, including
 /// completed and cancelled rows used by the cross-Project status filter.
 pub async fn list_for_projects(project_ids: &[Uuid]) -> Result<Vec<Deadline>, DeadlineError> {
-    if project_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
-    Ok(crate::postgres::matter::select_any(
-        &pg,
-        "project_deadlines",
-        serde_json::json!({}),
-        ("project_id", project_ids),
-        &["due_at", "id"],
-    )
-    .await?)
+    filtered_for_projects(project_ids, &BatchFilter::default()).await
 }
 
 /// Page upcoming open Deadlines across visible Projects. One lookahead row
@@ -1953,5 +1988,158 @@ mod tests {
             assert_eq!(pg_list(&application_store, project_id).await.unwrap().len(), 1);
 
         }).await;
+    }
+
+    async fn pg_insert_deadline(project_id: Uuid, due_at: &str, status: &str, title: &str) -> Uuid {
+        let id = Uuid::now_v7();
+        let pg = crate::postgres::PostgresDb::application().await.unwrap();
+        sqlx::query(
+            "INSERT INTO project_deadlines \
+             (id, project_id, due_at, authority_kind, authority, source, status, calendar_role, title, inserted_at, updated_at) \
+             VALUES ($1, $2, $3::timestamptz, 'internal', 'Synthetic authority', 'lawyer', $4, 'firm', $5, '2026-10-15T12:00:00Z', '2026-10-15T12:00:00Z')",
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(due_at)
+        .bind(status)
+        .bind(title)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn the_filtered_batch_keeps_the_status_set_window_and_order() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = pg_project(&db).await;
+            let early_open =
+                pg_insert_deadline(project, "2028-05-01T12:00:00Z", STATUS_OPEN, "Early open")
+                    .await;
+            let late_open =
+                pg_insert_deadline(project, "2028-05-02T12:00:00Z", STATUS_OPEN, "Late open").await;
+            let early_complete = pg_insert_deadline(
+                project,
+                "2028-05-01T12:00:00Z",
+                STATUS_COMPLETE,
+                "Early complete",
+            )
+            .await;
+            let cancelled = pg_insert_deadline(
+                project,
+                "2028-05-03T12:00:00Z",
+                STATUS_CANCELLED,
+                "Cancelled",
+            )
+            .await;
+
+            // The all-status read keeps every row, ordered by due instant then id.
+            let all = list_for_projects(&[project]).await.unwrap();
+            assert_eq!(
+                all.iter().map(|row| row.id).collect::<Vec<_>>(),
+                [early_open, early_complete, late_open, cancelled]
+            );
+
+            // The open default and an explicit multi-status set.
+            let open = filtered_for_projects(&[project], &BatchFilter::open_only())
+                .await
+                .unwrap();
+            assert_eq!(
+                open.iter().map(|row| row.id).collect::<Vec<_>>(),
+                [early_open, late_open]
+            );
+            let open_and_complete = filtered_for_projects(
+                &[project],
+                &BatchFilter {
+                    statuses: Some(vec![STATUS_OPEN.into(), STATUS_COMPLETE.into()]),
+                    ..BatchFilter::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                open_and_complete
+                    .iter()
+                    .map(|row| row.id)
+                    .collect::<Vec<_>>(),
+                [early_open, early_complete, late_open]
+            );
+
+            // The window is half-open: a row exactly at `due_to` falls outside.
+            let window = filtered_for_projects(
+                &[project],
+                &BatchFilter {
+                    due_from: Some("2028-05-01T12:00:00Z".parse().unwrap()),
+                    due_to: Some("2028-05-02T12:00:00Z".parse().unwrap()),
+                    ..BatchFilter::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                window.iter().map(|row| row.id).collect::<Vec<_>>(),
+                [early_open, early_complete]
+            );
+            let until_third = filtered_for_projects(
+                &[project],
+                &BatchFilter {
+                    due_to: Some("2028-05-03T12:00:00Z".parse().unwrap()),
+                    ..BatchFilter::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                until_third.iter().map(|row| row.id).collect::<Vec<_>>(),
+                [early_open, early_complete, late_open]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_filtered_batch_reads_only_the_passed_firm_scoped_ids_and_keeps_a_legacy_matter() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_home, _) =
+                test_support::seed_firm_with_new_brand(&db, "synthetic-here").await;
+            let (firm_away, _) =
+                test_support::seed_firm_with_new_brand(&db, "synthetic-there").await;
+            let here =
+                test_support::seed_project_on_firm(&db, Some(firm_home), "Synthetic matter here")
+                    .await;
+            let there =
+                test_support::seed_project_on_firm(&db, Some(firm_away), "Synthetic matter there")
+                    .await;
+            let legacy =
+                test_support::seed_project_on_firm(&db, None, "Synthetic legacy matter").await;
+            let here_row =
+                pg_insert_deadline(here.id, "2028-05-02T12:00:00Z", STATUS_OPEN, "Here").await;
+            let there_row =
+                pg_insert_deadline(there.id, "2028-05-02T12:00:00Z", STATUS_OPEN, "There").await;
+            let legacy_row =
+                pg_insert_deadline(legacy.id, "2028-05-01T12:00:00Z", STATUS_OPEN, "Legacy").await;
+
+            // The batch reads exactly the ids the Firm-scoped caller hands it,
+            // including the legacy `firm_id IS NULL` matter, ordered by due
+            // instant; a matter outside the passed set never appears.
+            let read = filtered_for_projects(&[here.id, legacy.id], &BatchFilter::open_only())
+                .await
+                .unwrap();
+            assert_eq!(
+                read.iter().map(|row| row.id).collect::<Vec<_>>(),
+                [legacy_row, here_row]
+            );
+            let only_here = filtered_for_projects(&[here.id], &BatchFilter::default())
+                .await
+                .unwrap();
+            assert_eq!(
+                only_here.iter().map(|row| row.id).collect::<Vec<_>>(),
+                [here_row]
+            );
+            assert!(!only_here.iter().any(|row| row.id == there_row));
+        })
+        .await;
     }
 }

@@ -2246,13 +2246,36 @@ pub enum DeadlineCmd {
         #[command(flatten)]
         host: HostOpt,
     },
-    /// List the deadlines stored on a Project.
+    /// List deadlines across every visible open matter (one row per deadline).
     List {
-        /// Project code. Defaults to project.name in navigator.yaml.
+        /// Narrow the list to one visible Project code. Defaults to
+        /// project.name in navigator.yaml, else every visible open matter.
         #[arg(long)]
         project: Option<String>,
-        #[command(flatten)]
-        host: HostOpt,
+        /// Include only deadlines due on this lawyer-local date or earlier.
+        #[arg(long)]
+        due_by: Option<String>,
+        /// Include only deadlines due before the end of the current date in --timezone.
+        #[arg(long)]
+        today: bool,
+        /// Include only deadlines whose due instant is before the as-of instant.
+        #[arg(long)]
+        overdue: bool,
+        /// Deadline statuses to include. Defaults to open.
+        #[arg(long, value_parser = ["open", "complete", "cancelled"], default_value = "open")]
+        status: Vec<String>,
+        /// IANA time zone. Defaults to TZ, the system time zone, or UTC.
+        #[arg(long)]
+        timezone: Option<String>,
+        /// Print rows and coverage as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Read only this stored host instead of every stored Navigator session.
+        #[arg(long, conflicts_with = "all_hosts")]
+        host: Option<String>,
+        /// Explicit all-stored-hosts read (the default set).
+        #[arg(long)]
+        all_hosts: bool,
     },
     /// Brief the signed-in lawyer on deadlines across visible open matters.
     Brief {
@@ -3142,8 +3165,31 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 projects::deadline_proposal::propose(host.host.as_deref(), project.as_deref(), args)
                     .await
             }
-            DeadlineCmd::List { host, project } => {
-                projects::deadline::list(host.host.as_deref(), project.as_deref()).await
+            DeadlineCmd::List {
+                host,
+                all_hosts: _,
+                project,
+                due_by,
+                today,
+                overdue,
+                status,
+                timezone,
+                json,
+            } => {
+                projects::deadline::list(projects::deadline::ListOptions {
+                    hosts: match host {
+                        Some(host) => projects::deadline::ListHosts::Selected(host),
+                        None => projects::deadline::ListHosts::AllStored,
+                    },
+                    project,
+                    due_by,
+                    today,
+                    overdue,
+                    status,
+                    timezone,
+                    as_json: json,
+                })
+                .await
             }
             DeadlineCmd::Brief {
                 host,
