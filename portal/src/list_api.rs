@@ -1,6 +1,7 @@
 //! The JSON wire shape of every collection read: the request parsed by
 //! [`store::listing::ListParams`] and one page answered as
-//! `{ "data": [...], "links": { "self", "next", "prev" }, "meta": { "page": { "size" } } }`.
+//! `{ "data": [...], "links": { "self", "next", "prev" }, "meta": { "page": { "size", "offset", "total" } } }`.
+//! `offset` and `total` are present on a `page[offset]` read.
 //! `next` and `prev` are absent at either end of the list.
 
 use axum::Json;
@@ -26,30 +27,62 @@ pub fn document<T: Serialize>(
     params: &ListParams,
     page: &Page<T>,
 ) -> Json<serde_json::Value> {
-    let link = |cursor: Option<(&str, &str)>| {
+    let link = |cursor: Option<(&str, &str)>, offset: Option<u64>| {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         for (member, value) in &params.filters {
             query.append_pair(&format!("filter[{member}]"), value);
         }
         query.append_pair("sort", &params.sort_param());
         query.append_pair("page[size]", &params.size.to_string());
+        if let Some(offset) = offset {
+            query.append_pair("page[offset]", &offset.to_string());
+        }
         if let Some((member, value)) = cursor {
             query.append_pair(member, value);
         }
         format!("{path}?{}", query.finish())
     };
     let mut links = serde_json::Map::new();
-    links.insert("self".into(), link(None).into());
-    if let Some(next) = &page.next {
-        links.insert("next".into(), link(Some(("page[after]", next))).into());
+    if let Some(offset) = params.offset {
+        let size = u64::from(params.size);
+        let total = page.total.unwrap_or(0);
+        links.insert("self".into(), link(None, Some(offset)).into());
+        if offset.saturating_add(size) < total {
+            links.insert(
+                "next".into(),
+                link(None, Some(offset.saturating_add(size))).into(),
+            );
+        }
+        if offset > 0 {
+            links.insert(
+                "prev".into(),
+                link(None, Some(offset.saturating_sub(size))).into(),
+            );
+        }
+    } else {
+        links.insert("self".into(), link(None, None).into());
+        if let Some(next) = &page.next {
+            links.insert(
+                "next".into(),
+                link(Some(("page[after]", next)), None).into(),
+            );
+        }
+        if let Some(prev) = &page.prev {
+            links.insert(
+                "prev".into(),
+                link(Some(("page[before]", prev)), None).into(),
+            );
+        }
     }
-    if let Some(prev) = &page.prev {
-        links.insert("prev".into(), link(Some(("page[before]", prev))).into());
+    let mut meta = serde_json::json!({ "size": params.size });
+    if let Some(offset) = params.offset {
+        meta["offset"] = offset.into();
+        meta["total"] = page.total.unwrap_or(0).into();
     }
     Json(serde_json::json!({
         "data": &page.items,
         "links": links,
-        "meta": { "page": { "size": params.size } },
+        "meta": { "page": meta },
     }))
 }
 
@@ -91,6 +124,7 @@ mod tests {
             items: vec!["a", "b"],
             next: Some("n1".into()),
             prev: Some("p1".into()),
+            total: None,
         };
         let body = document("/app/api/people", &params, &middle).0;
         let repeated = "/app/api/people?filter%5Bname%5D=Ada+L&sort=-email&page%5Bsize%5D=2";
@@ -110,6 +144,7 @@ mod tests {
             items: Vec::new(),
             next: None,
             prev: None,
+            total: None,
         };
         let links = &document("/app/api/people", &params, &only).0["links"];
         assert_eq!(links.as_object().unwrap().len(), 1, "{links}");

@@ -1641,7 +1641,7 @@ async fn openapi_json(headers: axum::http::HeaderMap) -> Json<serde_json::Value>
     Json(crate::openapi::document_with_base(&base))
 }
 
-/// `GET /app/api/people`: one keyset page of the directory, filtered and
+/// `GET /app/api/people`: one page of the directory, filtered and
 /// sorted per [`store::firms::PEOPLE_DIRECTORY`] ([`crate::list_api`]).
 async fn list_people(
     State(application_store): State<store::application_store::ApplicationStore>,

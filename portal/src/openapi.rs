@@ -830,21 +830,25 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/people": {
           "get": {
-            "summary": "List people, one keyset page at a time",
+            "summary": "List people, one page at a time",
             "x-mcp-tool": "show_person",
             "description":
-              "JSON:API filtering, sorting, and cursor pagination. `filter[name]` and \
+              "JSON:API filtering, sorting, and pagination. `filter[name]` and \
                `filter[email]` match a case-insensitive substring. `sort` takes `name` and \
                `email`, comma separated, `-` for descending; the default is `name`. \
-               `page[size]` is 1 to 100 (default 50). Follow `links.next` / `links.prev`, \
-               whose `page[after]` / `page[before]` cursors are opaque and valid only for \
-               the sort they were cut for. An unsupported member or a stale cursor is a 400.",
+               `page[size]` is 1 to 100 (default 50). Follow `links.next` / `links.prev`. \
+               A cursor walk uses opaque `page[after]` / `page[before]` values valid only \
+               for the sort they were cut for. `page[offset]` skips that many rows and \
+               returns that offset and the match count in `meta.page`; it cannot be \
+               combined with a cursor. An unsupported member or a stale cursor is a 400.",
             "parameters": [
               { "name": "filter[name]", "in": "query", "schema": { "type": "string" } },
               { "name": "filter[email]", "in": "query", "schema": { "type": "string" } },
               { "name": "sort", "in": "query", "schema": { "type": "string", "example": "-name,email" } },
               { "name": "page[size]", "in": "query",
                 "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } },
+              { "name": "page[offset]", "in": "query",
+                "schema": { "type": "integer", "minimum": 0, "default": 0 } },
               { "name": "page[after]", "in": "query", "schema": { "type": "string" } },
               { "name": "page[before]", "in": "query", "schema": { "type": "string" } }
             ],
@@ -6988,7 +6992,11 @@ fn canonical_document(base: &str) -> Value {
               "meta": {
                 "type": "object",
                 "properties": {
-                  "page": { "type": "object", "properties": { "size": { "type": "integer" } } }
+                  "page": { "type": "object", "properties": {
+                    "size": { "type": "integer" },
+                    "offset": { "type": "integer" },
+                    "total": { "type": "integer" }
+                  } }
                 }
               }
             }

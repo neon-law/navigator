@@ -187,8 +187,8 @@ pub struct DashboardView {
     pub deadlines: Vec<deadlines::Entry>,
     #[serde(default = "default_page")]
     pub deadline_page: u64,
-    #[serde(default)]
-    pub deadline_has_next: bool,
+    #[serde(default = "default_page")]
+    pub deadline_total_pages: u64,
     /// Ranked firm-wide conflict findings anchored on the caller's visible
     /// matters (ENG-307). Empty when the graph raises nothing — rendered as
     /// the section's own empty state, never synthesized.
@@ -214,10 +214,20 @@ pub struct DashboardQuery {
     pub dir: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
-    #[serde(default)]
-    pub page: Option<u64>,
-    #[serde(default)]
-    pub deadline_page: Option<u64>,
+    /// Rows to skip in the project list (`page[offset]`).
+    #[serde(
+        default,
+        rename = "page[offset]",
+        deserialize_with = "crate::components::pagination::deserialize_lenient_u64"
+    )]
+    pub offset: Option<u64>,
+    /// Rows to skip in the upcoming-deadlines table.
+    #[serde(
+        default,
+        rename = "page[deadline_offset]",
+        deserialize_with = "crate::components::pagination::deserialize_lenient_u64"
+    )]
+    pub deadline_offset: Option<u64>,
 }
 
 /// Load the lawyer workbench for the caller: refuse non-lawyer, read the injected
@@ -279,23 +289,17 @@ pub async fn get_lawyer_dashboard() -> Result<DashboardView, ServerFnError> {
             _ => p.status == "open" && has_engagement.contains(&p.id),
         })
         .collect();
-    let total_pages = filtered
-        .len()
-        .saturating_add(PROJECTS_PER_PAGE - 1)
-        .checked_div(PROJECTS_PER_PAGE)
-        .unwrap_or(0)
-        .max(1);
-    let page = usize::try_from(query.page.unwrap_or(1))
-        .unwrap_or(usize::MAX)
-        .max(1)
-        .min(total_pages);
-    let first = page.saturating_sub(1).saturating_mul(PROJECTS_PER_PAGE);
+    let total_rows = u64::try_from(filtered.len()).unwrap_or(0);
+    let (project_offset, page, total_pages) = crate::components::pagination::position(
+        query.offset.unwrap_or(0),
+        u64::try_from(PROJECTS_PER_PAGE).unwrap_or(1),
+        total_rows,
+    );
+    let first = usize::try_from(project_offset).unwrap_or(0);
     let last = first.saturating_add(PROJECTS_PER_PAGE).min(filtered.len());
     let page_of_projects = &filtered[first..last];
     let today = chrono::Utc::now().date_naive();
-    let requested_deadline_page = usize::try_from(query.deadline_page.unwrap_or(1))
-        .unwrap_or(usize::MAX)
-        .max(1);
+    let requested_deadline_offset = query.deadline_offset.unwrap_or(0);
     let project_page_ids: Vec<_> = page_of_projects
         .iter()
         .filter(|project| project.status == "open")
@@ -303,14 +307,18 @@ pub async fn get_lawyer_dashboard() -> Result<DashboardView, ServerFnError> {
         .collect();
     let (current_state_result, deadline_result, next_due_by_project) = tokio::join!(
         current_states_for_projects(&application_store, page_of_projects),
-        deadlines::load(&projects, today, requested_deadline_page),
+        deadlines::load(&projects, today, requested_deadline_offset),
         store::project_deadlines::next_upcoming_date_by_project(&project_page_ids, today),
     );
     let current_state_by_project = current_state_result?;
-    let (deadlines, deadline_has_next) = deadline_result?;
+    let (deadlines, deadline_offset, deadline_total) = deadline_result?;
+    let (_, deadline_page, deadline_total_pages) = crate::components::pagination::position(
+        deadline_offset,
+        deadlines::PER_PAGE,
+        deadline_total,
+    );
     let next_due_by_project =
         next_due_by_project.map_err(crate::lawyer_project_detail::server_error)?;
-    let deadline_page = requested_deadline_page;
     let rows = page_of_projects
         .iter()
         .map(|p| {
@@ -386,8 +394,8 @@ pub async fn get_lawyer_dashboard() -> Result<DashboardView, ServerFnError> {
         rows,
         retainers,
         status: status.to_string(),
-        page: u64::try_from(page).unwrap_or(u64::MAX),
-        total_pages: u64::try_from(total_pages).unwrap_or(u64::MAX),
+        page,
+        total_pages,
         sort: crate::project_calendar::sort_field(
             query.sort.as_deref(),
             crate::project_calendar::WORKBENCH_COLUMNS,
@@ -398,8 +406,8 @@ pub async fn get_lawyer_dashboard() -> Result<DashboardView, ServerFnError> {
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         calendar_events,
         deadlines,
-        deadline_page: u64::try_from(deadline_page).unwrap_or(u64::MAX),
-        deadline_has_next,
+        deadline_page,
+        deadline_total_pages,
         conflict_findings,
         pipeline,
     })
@@ -758,7 +766,7 @@ fn lawyer_dashboard_body(view: &DashboardView) -> Element {
             deadlines::WorkbenchDeadlines {
                 entries: view.deadlines.clone(),
                 page: view.deadline_page,
-                has_next: view.deadline_has_next,
+                total_pages: view.deadline_total_pages,
                 status: view.status.clone(),
                 sort: view.sort.clone(),
                 dir: view.dir.clone(),
@@ -1002,36 +1010,28 @@ fn ProjectKpiList(view: DashboardView) -> Element {
     }
 }
 
-/// Previous / Page N of M / Next. Renders nothing on a single page.
+/// Previous / Page N of M / Offset / Next. A one-page list still names its offset.
 #[component]
 fn ProjectListPagination(view: DashboardView) -> Element {
-    if view.total_pages <= 1 {
+    if view.rows.is_empty() {
         return rsx! {};
     }
-    let page = view.page.max(1).min(view.total_pages);
-    let href = |target: u64| {
-        format!(
-            "/app/lawyer?status={}&sort={}&dir={}&page={target}",
-            view.status, view.sort, view.dir
-        )
-    };
-    let prev_href = href(page.saturating_sub(1));
-    let next_href = href(page.saturating_add(1));
-    let summary = format!("Page {page} of {}", view.total_pages);
-
+    let deadline_offset = view
+        .deadline_page
+        .saturating_sub(1)
+        .saturating_mul(deadlines::PER_PAGE);
     rsx! {
-        nav { class: "nav-pagination", aria_label: "Project list pagination",
-            if page > 1 {
-                a { class: "nav-pagination__link", href: "{prev_href}", "Previous" }
-            } else {
-                span { class: "nav-pagination__link is-disabled", aria_disabled: "true", "Previous" }
-            }
-            span { class: "nav-pagination__status", aria_current: "page", "{summary}" }
-            if page < view.total_pages {
-                a { class: "nav-pagination__link", href: "{next_href}", "Next" }
-            } else {
-                span { class: "nav-pagination__link is-disabled", aria_disabled: "true", "Next" }
-            }
+        crate::components::Pagination {
+            current: u32::try_from(view.page.max(1)).unwrap_or(u32::MAX),
+            total: u32::try_from(view.total_pages.max(1)).unwrap_or(u32::MAX),
+            page_size: u32::try_from(PROJECTS_PER_PAGE).unwrap_or(u32::MAX),
+            base_path: "/app/lawyer".to_string(),
+            extra_query: vec![
+                ("status".to_string(), view.status.clone()),
+                ("sort".to_string(), view.sort.clone()),
+                ("dir".to_string(), view.dir.clone()),
+                ("page[deadline_offset]".to_string(), deadline_offset.to_string()),
+            ],
         }
     }
 }
@@ -1196,7 +1196,7 @@ mod tests {
             calendar_events: vec![],
             deadlines: vec![],
             deadline_page: 1,
-            deadline_has_next: false,
+            deadline_total_pages: 1,
             conflict_findings: vec![],
             pipeline: crate::projected_cash::PipelineCardView::default(),
         }
@@ -1266,20 +1266,22 @@ mod tests {
         }));
         // Both neighbours reachable, each preserving status + sort + dir.
         assert!(
-            html.contains("/app/lawyer?status=open&#38;sort=project&#38;dir=desc&#38;page=1"),
+            html.contains("dir=desc&#38;page%5Bdeadline_offset%5D=0&#38;sort=project&#38;status=open&#38;page%5Boffset%5D=0"),
             "{html}"
         );
         assert!(
-            html.contains("/app/lawyer?status=open&#38;sort=project&#38;dir=desc&#38;page=3"),
+            html.contains("dir=desc&#38;page%5Bdeadline_offset%5D=0&#38;sort=project&#38;status=open&#38;page%5Boffset%5D=20"),
             "{html}"
         );
         assert!(html.contains("Page 2 of 3"), "{html}");
+        assert!(html.contains("Offset 10"), "{html}");
     }
 
     #[test]
-    fn a_single_page_offers_no_pagination() {
+    fn a_single_page_names_its_page_and_offset() {
         let html = dioxus_ssr::render_element(lawyer_dashboard_body(&view()));
-        assert!(!html.contains("nav-pagination"), "{html}");
+        assert!(html.contains("Page 1 of 1"), "{html}");
+        assert!(html.contains("Offset 0"), "{html}");
     }
 
     /// ENG-720: the KPI list carries State and Next columns read from

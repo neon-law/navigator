@@ -131,17 +131,20 @@ pub const LAWYER_LISTINGS: &[(&str, &str, Disclosure)] = &[
     ),
 ];
 
-/// The `?page=` pagination state for a paginated listing (e.g. the email log),
-/// carried across the server→client boundary so the client renders the same
-/// pagination anchors. `current` is the 1-indexed active page; `total` is the
-/// page count. Absent (`None`) on the unpaginated listings.
+/// The `page[offset]` pagination state for a paginated listing (e.g. the email
+/// log), carried across the server→client boundary so the client renders the
+/// same pagination anchors. `current` is the 1-indexed active page; `total` is
+/// the page count. Absent (`None`) on the unpaginated listings.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct PageState {
     /// The 1-indexed active page.
     pub current: u32,
     /// The total number of pages (`max(1, ceil(rows / per_page))`).
     pub total: u32,
-    /// The route path the `?page=` anchors target, e.g. `/app/admin/email-log`.
+    /// Rows per page. The offset in each link is `(current - 1) * page_size`.
+    #[serde(default)]
+    pub page_size: u32,
+    /// The route path the offset anchors target, e.g. `/app/admin/email-log`.
     pub base_path: String,
 }
 
@@ -172,8 +175,8 @@ pub struct AdminListingView {
     pub rows: Vec<Vec<String>>,
     /// The viewer's tier, for the lawyer nav chrome.
     pub role: ViewerRole,
-    /// The `?page=` pagination state, for the paginated listings; `None` on the
-    /// unpaginated ones (which render no pager).
+    /// The `page[offset]` pagination state, for the paginated listings; `None`
+    /// on the unpaginated ones (which render no pager).
     #[serde(default)]
     pub pagination: Option<PageState>,
     /// The sort state, for the listings whose headers are clickable; `None` on
@@ -615,13 +618,13 @@ pub fn AdminListingScaffold(view: AdminListingView) -> Element {
                     }
                 }
             }
-            // Paginated listings (the email log) carry `?page=` anchors; the
-            // unpaginated ones render no pager. The component is a no-op for a
-            // single page, so an empty or one-page table shows nothing.
+            // Paginated listings (the email log) carry `page[offset]` anchors.
+            // A one-page table still names its page and offset.
             if let Some(page) = view.pagination.as_ref() {
                 Pagination {
                     current: page.current,
                     total: page.total,
+                    page_size: page.page_size.max(1),
                     base_path: page.base_path.clone(),
                 }
             }

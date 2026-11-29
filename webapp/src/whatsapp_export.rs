@@ -72,8 +72,8 @@ pub fn supported(text: &str) -> bool {
 
 /// Render a page of source entries. Every source value and URL is escaped.
 #[must_use]
-pub fn timeline_html(text: &str, requested_page: usize, base: &str, download: &str) -> String {
-    timeline_with_images(text, requested_page, base, download, &[])
+pub fn timeline_html(text: &str, offset: usize, base: &str, download: &str) -> String {
+    timeline_with_images(text, offset, base, download, &[])
 }
 
 /// A dated image with session-protected links.
@@ -103,7 +103,7 @@ fn message_time(timestamp: &str) -> Option<chrono::NaiveDateTime> {
 #[must_use]
 pub fn timeline_with_images(
     text: &str,
-    requested_page: usize,
+    requested_offset: usize,
     base: &str,
     download: &str,
     images: &[TimelineImage],
@@ -133,29 +133,39 @@ pub fn timeline_with_images(
     }
     items.extend(images.map(Item::Image));
     let page_count = items.len().div_ceil(PAGE_SIZE).max(1);
-    let index = requested_page.saturating_sub(1).min(page_count - 1);
+    let max_offset = page_count.saturating_sub(1).saturating_mul(PAGE_SIZE);
+    let offset = requested_offset
+        .saturating_div(PAGE_SIZE)
+        .saturating_mul(PAGE_SIZE)
+        .min(max_offset);
+    let index = offset / PAGE_SIZE;
     let base = escape(base);
     let download = escape(download);
     let mut body = format!(
-        r#"<section><p>{} entries · Page {} of {page_count}</p><p class="muted">Chat timestamps and order come from the original export.</p>
+        r#"<section><p>{} entries · Page {} of {page_count} · Offset {offset}</p><p class="muted">Chat timestamps and order come from the original export.</p>
 <p><a href="{download}">Download original text export</a></p></section><nav aria-label="Timeline pages">"#,
         items.len(),
         index + 1
     );
     if index > 0 {
-        let _ = write!(body, r#"<a href="{base}?page={index}">Previous page</a>"#);
-    }
-    if index + 1 < page_count {
-        let _ = write!(body, r#"<a href="{base}?page={}">Next page</a>"#, index + 2);
-    }
-    if page_count > 1 {
         let _ = write!(
             body,
-            r#"<form method="get"><label for="page">Jump to page</label>
-<input id="page" type="number" name="page" min="1" max="{page_count}" value="{}" required><button>Go</button></form>"#,
-            index + 1,
+            r#"<a href="{base}?page[offset]={}">Previous</a>"#,
+            offset.saturating_sub(PAGE_SIZE)
         );
     }
+    if index + 1 < page_count {
+        let _ = write!(
+            body,
+            r#"<a href="{base}?page[offset]={}">Next</a>"#,
+            offset.saturating_add(PAGE_SIZE)
+        );
+    }
+    let _ = write!(
+        body,
+        r#"<form method="get"><label for="offset">Offset</label>
+<input id="offset" type="number" name="page[offset]" min="0" step="{PAGE_SIZE}" max="{max_offset}" value="{offset}" required><button>Go</button></form>"#
+    );
     body.push_str("</nav>");
     if items.len() > entries.len() {
         body.push_str(r#"<p class="muted">Image times are shown in UTC. Chat timestamps are quoted as exported and compared as UTC for placement.</p>"#);
@@ -207,7 +217,7 @@ mod tests {
         };
         let html = timeline_with_images(
             "[11/3/26, 9:01:00 AM] Pat: Earlier\n[11/3/26, 9:03:00 AM] Sam: Later",
-            1,
+            0,
             "/timeline",
             "/export",
             &[image],
