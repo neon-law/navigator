@@ -319,6 +319,8 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"envelopeId":id,"status":status})),
             )
+            .with_priority(1)
+            .up_to_n_times(1)
             .mount(&http)
             .await;
         Mock::given(method("GET"))
@@ -327,6 +329,14 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
             .mount(&http)
             .await;
     }
+    Mock::given(method("GET"))
+        .and(path(format!("/v2.1/accounts/{account}/envelopes/{sent}")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"envelopeId":sent,"status":"voided"})),
+        )
+        .expect(1)
+        .mount(&http)
+        .await;
     Mock::given(method("PUT"))
         .and(path(format!("/v2.1/accounts/{account}/envelopes/{sent}")))
         .and(body_json(
@@ -346,6 +356,9 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
     let response = void(sent, "Pitch declined").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["status"], "voided");
+    let replay = void(sent, "Pitch declined").await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(json(replay).await["status"], "voided");
     let response = void(draft, "Stale render").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["status"], "deleted");

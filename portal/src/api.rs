@@ -3440,7 +3440,8 @@ async fn stored_project_envelopes(
                 if matches!(
                     entry["envelope"]["status"].as_str(),
                     Some("completed" | "declined" | "voided" | "expired")
-                ) && entry["envelope"]["status"].as_str() != Some(observed.status.as_str()) {
+                ) && entry["envelope"]["status"].as_str() != Some(observed.status.as_str())
+                {
                     continue;
                 }
                 entry["envelope"] =
