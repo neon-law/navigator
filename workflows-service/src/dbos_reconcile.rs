@@ -269,12 +269,11 @@ pub(crate) fn unlaunched_workflow() -> ReconcileWorkflow {
 #[cfg(test)]
 mod tests {
     use super::{
-        daily_slot, enabled, fire, schedule, unlaunched_workflow, workflow_id, Context,
-        ReconcileDbosError, ENABLED_ENV,
+        daily_slot, enabled, fire, schedule, unlaunched_workflow, workflow_id, ReconcileDbosError,
+        ENABLED_ENV,
     };
     use chrono::{TimeZone, Utc};
     use dbos::CancellationToken;
-    use std::sync::Arc;
     use std::time::Duration;
 
     #[tokio::test]
