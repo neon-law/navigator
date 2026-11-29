@@ -159,6 +159,12 @@ jobs:
           # A red test run still compiled a good dependency graph; keep it so
           # the fixing push does not start cold.
           cache-on-failure: true
+      - name: discard compiled workspace packages after cache restore
+        run: &clean-workspace-packages |
+          set -euo pipefail
+          cargo metadata --no-deps --format-version 1 \
+              | jq -r '.packages[].name | "--package=" + .' \
+              | xargs cargo clean --verbose
       - name: cargo fmt
         if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: cargo fmt --all -- --check
@@ -262,11 +268,7 @@ jobs:
         run: cargo metadata --locked --no-deps --format-version 1 > /dev/null
       - name: clear workspace build artifacts before coverage
         if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: |
-          set -euo pipefail
-          cargo metadata --no-deps --format-version 1 \
-              | jq -r '.packages[].name | "--package=" + .' \
-              | xargs cargo clean --verbose
+        run: *clean-workspace-packages
       - name: report free disk before the test build
         if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: df -h
