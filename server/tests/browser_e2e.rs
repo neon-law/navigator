@@ -2966,6 +2966,58 @@ async fn lawyer_walks_the_whole_questionnaire_with_the_keyboard_alone() {
 }
 
 #[tokio::test]
+async fn home_overdue_link_keeps_my_assignment_at_desktop_and_phone_widths() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&c).await;
+    for width in [1440, 390] {
+        set_practice_viewport(&c, width, 844).await;
+        c.goto(&format!("{}/app/home?assignee=mine", base_url()))
+            .await
+            .unwrap();
+        c.wait()
+            .for_element(Locator::Css("dt a[href*='status=overdue']"))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
+        c.wait()
+            .for_element(Locator::Css("input[name='due_by']"))
+            .await
+            .unwrap();
+        assert_eq!(
+            c.execute(
+                "return document.querySelector('select[name=assignee]').value",
+                vec![]
+            )
+            .await
+            .unwrap(),
+            "mine"
+        );
+        assert_eq!(c.execute("return innerWidth", vec![]).await.unwrap(), width);
+        assert_eq!(
+            c.execute(
+                "return document.documentElement.scrollWidth <= innerWidth",
+                vec![]
+            )
+            .await
+            .unwrap(),
+            true
+        );
+        let captures = std::path::Path::new("/tmp/navigator-screenshots");
+        std::fs::create_dir_all(captures).unwrap();
+        std::fs::write(
+            captures.join(format!("workspace-mine-deadlines-{width}.png")),
+            c.screenshot().await.unwrap(),
+        )
+        .unwrap();
+    }
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn g_m_goes_to_the_matters_page_from_a_signed_in_page() {
     let Some(c) = new_client_or_skip().await else {
         return;
