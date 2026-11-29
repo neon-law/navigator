@@ -1,8 +1,8 @@
 //! Coordinate a rename across two systems. PostgreSQL commits the intent before
 //! the provider call. Either canonical Forgejo state can then resume the move.
 
+use cli::forgejo_release::Credential;
 use std::collections::BTreeMap;
-use std::io::{IsTerminal, Read};
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
@@ -31,7 +31,7 @@ type Bindings = BTreeMap<Uuid, Binding>;
 struct Forge {
     origin: String,
     client: Client,
-    token: String,
+    token: Credential,
 }
 
 impl Forge {
@@ -39,7 +39,7 @@ impl Forge {
         let response = self
             .client
             .get(format!("{}/api/v1/{path}", self.origin))
-            .header("Authorization", format!("token {}", self.token))
+            .bearer_auth(self.token.read()?)
             .send()
             .await?;
         if response.status() == StatusCode::NOT_FOUND {
@@ -111,7 +111,7 @@ impl Forge {
         let response = self
             .client
             .get(&source)
-            .header("Authorization", format!("token {}", self.token))
+            .bearer_auth(self.token.read()?)
             .send()
             .await?;
         match response.status() {
@@ -150,7 +150,7 @@ impl Forge {
                 self.origin,
                 args.source_organization()
             ))
-            .header("Authorization", format!("token {}", self.token))
+            .bearer_auth(self.token.read()?)
             .json(&serde_json::json!({"new_name": args.to}))
             .send()
             .await?;
@@ -528,20 +528,11 @@ pub(in crate::devx) fn run(args: &FirmNamespaceMove) -> Result<()> {
             && root.password().is_none(),
         "expected the installation HTTPS origin"
     );
-    let token = if args.token_stdin {
-        let stdin = std::io::stdin();
-        ensure!(
-            !stdin.is_terminal(),
-            "pipe the Forgejo credential from the credential store"
-        );
-        let mut token = String::new();
-        stdin.take(4097).read_to_string(&mut token)?;
-        ensure!(token.len() <= 4096, "Forgejo credential input is too long");
-        token.trim().to_owned()
-    } else {
-        std::env::var("FORGEJO_TOKEN")?
-    };
-    ensure!(!token.trim().is_empty(), "empty Forgejo credential");
+    ensure!(
+        !args.token_stdin,
+        "use the Forgejo origin's Git OAuth credential helper"
+    );
+    let token = Credential::operator(root.as_str());
     let forge = Forge {
         origin: root.origin().ascii_serialization(),
         client: Client::builder()

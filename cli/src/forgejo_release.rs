@@ -9,6 +9,10 @@
 //! and uploads both. The runner controller calls [`ensure`] for every version
 //! a waiting job pins, so a release is mirrored before its first job runs.
 
+mod credential;
+pub(crate) use credential::git_credential_token;
+pub use credential::Credential;
+
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -92,7 +96,7 @@ fn hex(bytes: &[u8]) -> String {
 pub struct Registry {
     client: reqwest::Client,
     origin: String,
-    token: String,
+    token: Credential,
     source: String,
 }
 
@@ -100,18 +104,11 @@ impl Registry {
     /// `origin` is the Forgejo root URL; `token` an operator token allowed to
     /// write the `navigator` organization's packages.
     pub fn new(origin: &str, token: String) -> Result<Self> {
-        let url = url::Url::parse(origin).context("parse Forgejo origin")?;
-        ensure!(
-            (url.scheme() == "https"
-                || (url.scheme() == "http"
-                    && url.host_str().is_some_and(|host| {
-                        host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-                    })))
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none(),
-            "the Forgejo origin must be HTTPS (HTTP only on loopback) without credentials or a query"
-        );
+        Self::with_credential(origin, token.into())
+    }
+
+    pub fn with_credential(origin: &str, token: Credential) -> Result<Self> {
+        credential::validate_origin(origin)?;
         Ok(Self {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_mins(5))
@@ -162,7 +159,7 @@ impl Registry {
                 "{}/api/v1/orgs/{FORGEJO_RELEASE_OWNER}",
                 self.origin
             ))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .send()
             .await?;
         if lookup.status().is_success() {
@@ -176,7 +173,7 @@ impl Registry {
         let created = self
             .client
             .post(format!("{}/api/v1/orgs", self.origin))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .json(&serde_json::json!({
                 "username": FORGEJO_RELEASE_OWNER,
                 "visibility": "public",
@@ -213,7 +210,7 @@ impl Registry {
         let response = self
             .client
             .put(&url)
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .body(bytes)
             .send()
             .await
@@ -264,9 +261,10 @@ impl Registry {
 
 /// `navigator forgejo release mirror --url <forgejo> --version <tag>`.
 pub fn run(url: &str, version: &str) -> Result<()> {
-    let token = std::env::var("FORGEJO_TOKEN")
-        .context("FORGEJO_TOKEN must be configured on the trusted operator host")?;
-    mirror(&Registry::new(url, token)?, version)
+    mirror(
+        &Registry::with_credential(url, Credential::operator(url))?,
+        version,
+    )
 }
 
 fn mirror(registry: &Registry, version: &str) -> Result<()> {

@@ -1,5 +1,7 @@
 //! Repository-scoped, single-job Forgejo runners in disposable Kubernetes pods.
 
+use cli::forgejo_release::Credential;
+
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
@@ -232,11 +234,11 @@ struct RegisteredRunner {
 pub(in crate::devx) struct RunnerApi {
     client: reqwest::Client,
     endpoint: String,
-    token: String,
+    token: Credential,
 }
 
 impl RunnerApi {
-    pub(in crate::devx) fn new(origin: &str, repository: &str, token: String) -> Result<Self> {
+    pub(in crate::devx) fn new(origin: &str, repository: &str, token: Credential) -> Result<Self> {
         repository_scope(repository)?;
         let url = url::Url::parse(origin).context("parse Forgejo origin")?;
         // Unit tests drive a loopback mock over HTTP; nothing else may.
@@ -266,7 +268,7 @@ impl RunnerApi {
         let response = self
             .client
             .post(&self.endpoint)
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .json(&json!({"name": name, "ephemeral": true}))
             .send()
             .await?;
@@ -296,7 +298,7 @@ impl RunnerApi {
         let response = self
             .client
             .get(format!("{}/{}", self.endpoint, registration.id))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .send()
             .await?;
         ensure!(
@@ -319,7 +321,7 @@ impl RunnerApi {
         let response = self
             .client
             .delete(format!("{}/{id}", self.endpoint))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .send()
             .await?;
         ensure!(
@@ -339,7 +341,7 @@ impl RunnerApi {
         let response = self
             .client
             .get(format!("{}/{id}", self.endpoint))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .send()
             .await?;
         if response.status() == StatusCode::NOT_FOUND {
@@ -358,7 +360,7 @@ impl RunnerApi {
         let response = self
             .client
             .get(format!("{}/{id}", self.endpoint))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .send()
             .await?;
         ensure!(
@@ -622,8 +624,7 @@ pub(in crate::devx) fn run(options: &crate::ForgejoRunnerArgs) -> Result<()> {
     let api = RunnerApi::new(
         &options.url,
         &options.repository,
-        std::env::var("FORGEJO_TOKEN")
-            .context("FORGEJO_TOKEN must be configured on the trusted operator host")?,
+        Credential::operator(&options.url),
     )?;
     let kube = Kube::selected(&options.context, &options.runner_namespace);
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -686,7 +687,7 @@ mod tests {
         assert!(api
             .client
             .delete(server.uri())
-            .bearer_auth(&api.token)
+            .bearer_auth(api.token.read().unwrap())
             .send()
             .await
             .is_err());

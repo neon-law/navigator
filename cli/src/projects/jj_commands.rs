@@ -104,9 +104,10 @@ async fn policy(dir: &Path, dry_run: bool, review_team: Option<&str>) -> Result<
         )
         .await
     } else {
-        let forge = ForgejoForge::from_checkout(dir)?;
         workspace::verify_checkout_binding(dir, &origin).await?;
-        forge.reconcile_policy(dry_run).await
+        ForgejoForge::from_remote(&origin)?
+            .reconcile_policy(dry_run)
+            .await
     }
 }
 
@@ -172,15 +173,6 @@ mod tests {
         let origin = format!("{root}/sample-firm/sample-matter.git");
         let manifest = format!("project:\n  name: sample-matter\n  host: {root}\n");
         let dir = checkout(&manifest, Some(&origin));
-        // With no token in the environment and no credential held by git for
-        // this host, the checkout refuses to bind.
-        std::env::remove_var("FORGEJO_TOKEN");
-        std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
-        let error = policy(dir.path(), true, None).await.unwrap_err();
-        assert!(error.to_string().contains("FORGEJO_TOKEN"), "{error:#}");
-
-        std::env::set_var("NAVIGATOR_FORGEJO_ROOT_URL", &root);
-        std::env::set_var("FORGEJO_TOKEN", "forge-token");
         let project = |origin: &str| {
             json!({
                 "code": "sample-matter", "status": "open", "firm_id": null, "brand": "sample",

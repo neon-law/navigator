@@ -41,6 +41,8 @@ fn push(issuer: &str) -> ForgejoActionsClaims {
         ref_type: "branch".into(),
         repository: "firm/acme".into(),
         repository_owner: "firm".into(),
+        repository_owner_id: "12".into(),
+        repository_id: "34".into(),
         run_attempt: "1".into(),
         run_id: "17".into(),
         run_number: "4".into(),
@@ -226,6 +228,20 @@ fn each_trusted_run_is_named_and_only_cd_on_main_may_write() {
         ForgejoOidc::rejecting().authorize_run(&push(ISSUER)),
         Err(ForgejoOidcError::Rejected)
     ));
+}
+
+#[test]
+fn numbered_subjects_match_both_signed_ids_and_the_event() {
+    let verifier = trusted();
+    for (mut claims, run) in [
+        (push(ISSUER), ForgejoRun::MainGate),
+        (pull_request(), ForgejoRun::PullRequest),
+    ] {
+        claims.sub = claims.sub.replace("firm/acme", "firm-12/acme-34");
+        assert_eq!(verifier.authorize_run(&claims).unwrap(), run);
+        claims.repository_id = "35".into();
+        assert!(verifier.authorize_run(&claims).is_err());
+    }
 }
 
 #[test]

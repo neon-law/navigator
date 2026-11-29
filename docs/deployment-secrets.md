@@ -289,15 +289,10 @@ Forgejo's sign-in client at the installation's OIDC issuer is optional as a set:
 `NAVIGATOR_FORGEJO_OIDC_CLIENT_SECRET` plus the public `NAVIGATOR_FORGEJO_OIDC_CLIENT_ID` coordinate in `config.toml`. A
 secret without the client id is refused. Without the pair, Forgejo has no external sign-in.
 
-For an installation running the Forgejo Actions controller, add the approved controller credential as
-`NAVIGATOR_FORGEJO_RUNNER_CONTROLLER_TOKEN` in the Forgejo service file or published service key inventory. The Forgejo
-service apply projects it as `FORGEJO_TOKEN` in the controller's own `navigator-forgejo-runner-controller` Secret. Check
-the target with `--dry-run` before applying. The controller reads the Secret at startup, so restart its Deployment after
-rotating the credential. See [Runner controller](forgejo-deployment.md#runner-controller) for the access it needs.
-
-For the staging queue observer, add `NAVIGATOR_FORGEJO_QUEUE_OBSERVER_TOKEN` to the Forgejo service inventory. Give the
-credential read access to the synthetic repository and its Actions data. The service projection stores it as
-`FORGEJO_TOKEN` only in `navigator-forgejo-queue-observer`. The observer reads the credential at startup.
+The runner controller and queue observer authenticate with separate projected service-account tokens. Before rollout,
+remove their previous static token entries from the encrypted service inventory. After testing both workload grants,
+revoke the old credentials and delete the retired Kubernetes Secrets. See [Runner
+controller](forgejo-deployment.md#runner-controller).
 
 The PostgreSQL certificate must include `navigator-postgres.<namespace>.svc.cluster.local` in its SAN, as Forgejo
 validates the full service DNS name.

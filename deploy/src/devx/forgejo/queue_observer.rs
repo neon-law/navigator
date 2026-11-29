@@ -1,5 +1,7 @@
 //! Observe one repository's run states independently of the runner controller.
 
+use cli::forgejo_release::Credential;
+
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
@@ -87,9 +89,8 @@ async fn read_snapshot(
 }
 
 pub(in crate::devx) fn run(url: &str, repository: &str) -> Result<()> {
-    let token =
-        std::env::var("FORGEJO_TOKEN").context("set the queue observer's Forgejo read token")?;
-    ensure!(!token.trim().is_empty(), "the Forgejo read token is empty");
+    let token = Credential::workload();
+    drop(token.read()?);
     RunnerApi::new(url, repository, token.clone())?;
     let forgejo = Forgejo::new(url, token)?;
     let _telemetry = telemetry::init("navigator-forgejo-queue-observer");
