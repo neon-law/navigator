@@ -134,7 +134,8 @@ impl IntegrationSecretKind {
         [Account::Nevada, Account::Operating]
             .into_iter()
             .flat_map(|account| {
-                [KeyKind::Publishable, KeyKind::Secret, KeyKind::Webhook].map(|kind| (account, kind))
+                [KeyKind::Publishable, KeyKind::Secret, KeyKind::Webhook]
+                    .map(|kind| (account, kind))
             })
             .find(|&(account, kind)| Self::stripe(account, kind) == self)
     }

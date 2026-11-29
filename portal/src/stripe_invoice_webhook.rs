@@ -71,7 +71,9 @@ fn valid_signature(secret: &str, header: &str, body: &[u8], now: i64) -> bool {
 /// The Firm's stored webhook signing secrets, one per Stripe account.
 async fn signing_secrets(state: &AppState, firm: uuid::Uuid) -> Vec<String> {
     use model::stripe_keys::{Account, KeyKind};
-    use store::firm_secrets::{resolve_firm_credential, IntegrationProvider, IntegrationSecretKind};
+    use store::firm_secrets::{
+        resolve_firm_credential, IntegrationProvider, IntegrationSecretKind,
+    };
     let mut secrets = Vec::new();
     for account in [Account::Operating, Account::Nevada] {
         let kind = IntegrationSecretKind::stripe(account, KeyKind::Webhook);
@@ -142,7 +144,8 @@ pub(crate) async fn webhook(
             None => None,
         };
         // A Firm's signature refreshes only that Firm's invoices.
-        if let Some(invoice) = invoice.filter(|_| project.is_some_and(|p| p.firm_id == Some(firm))) {
+        if let Some(invoice) = invoice.filter(|_| project.is_some_and(|p| p.firm_id == Some(firm)))
+        {
             refresh(
                 &state.application_store,
                 state.runtime_kms.as_ref(),
