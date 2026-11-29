@@ -190,8 +190,18 @@ impl PlanFields {
 }
 
 async fn call(request: reqwest::RequestBuilder, action: &str) -> Result<Value> {
+    call_within(request, action, Duration::from_secs(30)).await
+}
+
+/// [`call`] with its own deadline: a later `timeout` on the builder replaces
+/// an earlier one, so a slow render must pass its deadline here.
+async fn call_within(
+    request: reqwest::RequestBuilder,
+    action: &str,
+    timeout: Duration,
+) -> Result<Value> {
     let response = request
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
         .send()
         .await
         .with_context(|| format!("{action} legal plan"))?;
@@ -784,12 +794,15 @@ async fn packet(
     out: &Path,
 ) -> Result<Value> {
     use base64::Engine as _;
-    let mut filed = call(
+    // An ingress refuses a bodiless POST without an explicit length (HTTP 411).
+    let mut filed = call_within(
         client
             .post(format!("{route}/{claim}/packet"))
             .bearer_auth(token)
-            .timeout(Duration::from_secs(120)),
+            .header(reqwest::header::CONTENT_LENGTH, "0")
+            .body(Vec::<u8>::new()),
         "claim packet",
+        Duration::from_secs(120),
     )
     .await?;
     let pdf = filed
@@ -816,7 +829,7 @@ async fn packet(
 
 #[cfg(test)]
 mod tests {
-    use super::{finish, firm_command, LegalPlansCmd, PlanFields};
+    use super::{finish, firm_command, packet, LegalPlansCmd, PlanFields};
     use clap::Parser;
     use std::process::ExitCode;
     use wiremock::matchers::{body_json, header, method, path};
@@ -963,6 +976,46 @@ mod tests {
         .unwrap_err();
         assert!(refused.to_string().contains("legal plan list refused: 404"));
         assert_eq!(finish("legal-plans", Err(refused)), ExitCode::FAILURE);
+    }
+
+    /// ENG-1436: the render POST carries an explicit zero length, so a strict
+    /// ingress accepts it, and only a readable PDF reaches `out`.
+    #[tokio::test]
+    async fn the_packet_post_sends_a_length_and_writes_only_a_returned_pdf() {
+        use base64::Engine as _;
+        let server = MockServer::start().await;
+        let claim = uuid::Uuid::nil();
+        let route = format!("{}/claims", server.uri());
+        Mock::given(method("POST"))
+            .and(path(format!("/claims/{claim}/packet")))
+            .and(header("content-length", "0"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "pdf_base64": base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.7"),
+                "missing_proof": [],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("packet.pdf");
+        let filed = packet(&reqwest::Client::new(), &route, "token", claim, &out)
+            .await
+            .expect("a strict ingress accepts the length-bearing POST");
+        assert_eq!(std::fs::read(&out).unwrap(), b"%PDF-1.7");
+        assert!(filed.get("pdf_base64").is_none(), "the PDF is not echoed");
+
+        let refused = dir.path().join("refused.pdf");
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(411))
+            .mount(&server)
+            .await;
+        assert!(
+            packet(&reqwest::Client::new(), &route, "token", claim, &refused)
+                .await
+                .is_err()
+        );
+        assert!(!refused.exists(), "a refused render writes no file");
     }
 }
 

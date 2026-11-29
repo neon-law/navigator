@@ -1613,6 +1613,7 @@ pub fn bootstrap_with_forgejo_oidc(
         github_oidc: state.github_oidc.clone(),
         github_org: state.github_org.clone(),
         forgejo_oidc,
+        forgejo_root: ci_auth::CiAuthState::forgejo_root_from_env(),
         canonical_host: state.canonical_host.clone(),
     })
     .layer(axum::middleware::from_fn_with_state(

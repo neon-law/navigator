@@ -23,6 +23,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use store::seed::SeedModel;
+use url::Url;
 use views::brand::{admitted_brand_key, held_out_host, BrandKey};
 
 use crate::forgejo_oidc::{repository_matches_issuer, ForgejoOidc, ForgejoRun};
@@ -44,6 +45,21 @@ pub struct CiAuthState {
     /// The deployment's `NAVIGATOR_GITHUB_ORG`. Unset or blank disables the
     /// GitHub door's Forgejo-URL fallback.
     pub github_org: Option<String>,
+    /// The deployment's `NAVIGATOR_FORGEJO_ROOT_URL`. The GitHub door's
+    /// Forgejo-URL fallback trusts this installation even while Forgejo
+    /// Actions, and so its OIDC issuer, is off.
+    pub forgejo_root: Option<Url>,
+}
+
+impl CiAuthState {
+    /// Read the trusted Forgejo root from `NAVIGATOR_FORGEJO_ROOT_URL`; unset,
+    /// blank or unparsable trusts no root.
+    #[must_use]
+    pub fn forgejo_root_from_env() -> Option<Url> {
+        std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+            .ok()
+            .and_then(|root| Url::parse(root.trim()).ok())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -431,20 +447,46 @@ async fn resolve_project(
             .iter()
             .filter(|project| {
                 project.code == code
-                    && project
-                        .repository_url
-                        .as_deref()
-                        .is_some_and(|url| state.forgejo_oidc.hosts_repository_named(url, code))
+                    && project.repository_url.as_deref().is_some_and(|url| {
+                        state.forgejo_oidc.hosts_repository_named(url, code)
+                            || state.forgejo_root.as_ref().is_some_and(|root| {
+                                crate::forgejo_oidc::root_hosts_repository_named(root, url, code)
+                            })
+                    })
             })
             .collect();
     }
     let [project] = matches.as_slice() else {
-        return Err(MintError::Forbidden(UNBOUND.into()));
+        // Only a run from the deployment's own organization learns why: a
+        // foreign owner keeps the generic refusal and cannot probe for rows.
+        return Err(MintError::Forbidden(if in_deployment_org {
+            unbound_in_org(state, code, matches.len())
+        } else {
+            UNBOUND.into()
+        }));
     };
     if project.code != code {
         return Err(MintError::Forbidden(UNBOUND.into()));
     }
     Ok((*project).clone())
+}
+
+/// The refusal for a run in the deployment's organization, naming the binding
+/// the operator must repair. It names no other Project and no credential.
+fn unbound_in_org(state: &CiAuthState, code: &str, matched: usize) -> String {
+    if matched > 1 {
+        return format!(
+            "{UNBOUND}: more than one live Project records a repository named `{code}`"
+        );
+    }
+    let forgejo = match &state.forgejo_root {
+        Some(root) => format!("a `{code}` repository on {root}"),
+        None => "a Forgejo URL (NAVIGATOR_FORGEJO_ROOT_URL is not configured)".to_owned(),
+    };
+    format!(
+        "{UNBOUND}: no live Project `{code}` records this repository; its repository_url must \
+         be this GitHub repository or {forgejo}"
+    )
 }
 
 async fn resolve_forgejo_project(
@@ -725,6 +767,7 @@ mod tests {
             forgejo_oidc: ForgejoOidc::rejecting(),
             canonical_host: CanonicalHost::new(Some("staging.neonlaw.com".to_string())),
             github_org: None,
+            forgejo_root: None,
         }
     }
 
@@ -781,6 +824,7 @@ mod tests {
         owner: &str,
         org: Option<&str>,
         forgejo_oidc: ForgejoOidc,
+        forgejo_root: Option<&str>,
     ) -> (StatusCode, serde_json::Value) {
         project_at(application_store, repository_url, "neon").await;
         let mut state = ci_state(
@@ -799,6 +843,7 @@ mod tests {
         });
         state.github_org = org.map(str::to_string);
         state.forgejo_oidc = forgejo_oidc;
+        state.forgejo_root = forgejo_root.map(|root| url::Url::parse(root).unwrap());
         mint_request(state, "/auth/ci/document-token").await
     }
 
@@ -823,6 +868,7 @@ mod tests {
                 "example-org",
                 Some("example-org"),
                 trusted_forgejo(),
+                None,
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{body}");
@@ -841,6 +887,7 @@ mod tests {
                 "example-org",
                 None,
                 ForgejoOidc::rejecting(),
+                None,
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{body}");
@@ -891,10 +938,102 @@ mod tests {
                 ),
             ] {
                 let (status, body) =
-                    forgejo_fallback_mint(&db, repository_url, owner, org, forgejo_oidc).await;
+                    forgejo_fallback_mint(&db, repository_url, owner, org, forgejo_oidc, None)
+                        .await;
                 assert_eq!(status, StatusCode::FORBIDDEN, "{case}: {body}");
-                assert_eq!(body["message"], super::UNBOUND, "{case}");
+                let message = body["message"].as_str().unwrap_or_default();
+                assert!(message.starts_with(super::UNBOUND), "{case}: {message}");
+                if org.map(str::trim) != Some(owner) {
+                    assert_eq!(
+                        message,
+                        super::UNBOUND,
+                        "{case}: a foreign run learns nothing"
+                    );
+                }
             }
+        })
+        .await;
+    }
+
+    /// LAW-509 / ENG-1374: production runs Forgejo with Actions off, so no
+    /// Actions issuer is trusted. The configured Forgejo root still binds the
+    /// deployment organization's run to the Project recorded at that root.
+    #[tokio::test]
+    async fn the_configured_forgejo_root_binds_while_forgejo_actions_is_off() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (status, body) = forgejo_fallback_mint(
+                &db,
+                FORGEJO_URL,
+                "example-org",
+                Some("example-org"),
+                ForgejoOidc::rejecting(),
+                Some("https://forgejo.example/"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["project_code"], "acme");
+            for (case, owner, root) in [
+                (
+                    "a foreign owner",
+                    "someone-else",
+                    "https://forgejo.example/",
+                ),
+                (
+                    "another Forgejo root",
+                    "example-org",
+                    "https://other.example/",
+                ),
+            ] {
+                let (status, body) = forgejo_fallback_mint(
+                    &db,
+                    FORGEJO_URL,
+                    owner,
+                    Some("example-org"),
+                    ForgejoOidc::rejecting(),
+                    Some(root),
+                )
+                .await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{case}: {body}");
+            }
+        })
+        .await;
+    }
+
+    /// LAW-509: a run from the deployment's own organization is told which
+    /// binding to repair, naming the expected repository_url shapes.
+    #[tokio::test]
+    async fn an_in_org_refusal_names_the_binding_to_repair() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (status, body) = forgejo_fallback_mint(
+                &db,
+                "https://other.example/example-forge-org/acme",
+                "example-org",
+                Some("example-org"),
+                ForgejoOidc::rejecting(),
+                Some("https://forgejo.example/"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            let message = body["message"].as_str().unwrap_or_default();
+            assert!(message.contains("no live Project `acme`"), "{message}");
+            assert!(message.contains("https://forgejo.example/"), "{message}");
+            let (_, body) = forgejo_fallback_mint(
+                &db,
+                FORGEJO_URL,
+                "example-org",
+                Some("example-org"),
+                ForgejoOidc::rejecting(),
+                None,
+            )
+            .await;
+            assert!(
+                body["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("NAVIGATOR_FORGEJO_ROOT_URL")),
+                "{body}"
+            );
         })
         .await;
     }

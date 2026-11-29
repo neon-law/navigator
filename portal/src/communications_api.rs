@@ -235,11 +235,25 @@ pub(crate) async fn list_communications(
         filter
             .channel
             .as_deref()
-            .is_none_or(|channel| view.communication.channel == channel.trim())
+            .is_none_or(|channel| channel_matches(&view.communication.channel, channel))
             && direction.is_none_or(|direction| view.communication.direction == direction)
             && (!attachments_only || !view.attachments.is_empty())
     });
     Ok(Json(views).into_response())
+}
+
+/// `--channel` names a stored channel exactly, except `sms`: the create door
+/// accepts `sms` and stores the text's direction in the channel, so the same
+/// name lists both `sms_inbound` and `sms_outbound` (LAW-587).
+fn channel_matches(stored: &str, requested: &str) -> bool {
+    match requested.trim() {
+        "sms" => matches!(
+            stored,
+            store::communications::channel::SMS_INBOUND
+                | store::communications::channel::SMS_OUTBOUND
+        ),
+        requested => stored == requested,
+    }
 }
 
 /// Download a linked Message attachment after resolving its Project thread.
@@ -368,7 +382,7 @@ async fn create_sms(
 
     // Keep user-supplied identifiers out of the Inbox projection's keyspace.
     let source_ref = source_ref.map(|value| format!("manual-sms:{value}"));
-    let ingested = communications::ingest(
+    let ingested = communications::ingest_sms(
         &state.application_store,
         &communications::IngestArgs {
             project_id,
@@ -382,6 +396,7 @@ async fn create_sms(
             asset_id: input.asset_id,
             occurred_at: &at,
         },
+        input.role.as_deref().map(str::trim),
     )
     .await
     .map_err(map_communication)?;
@@ -590,9 +605,19 @@ pub(crate) async fn create_communication(
 #[cfg(test)]
 mod tests {
     use super::{
-        attachment_views, inbox_message_id, map_communication, validate_direction,
+        attachment_views, channel_matches, inbox_message_id, map_communication, validate_direction,
         validate_source_ref,
     };
+
+    /// LAW-587: `--channel sms` lists both stored SMS channels.
+    #[test]
+    fn the_sms_channel_filter_lists_both_stored_text_channels() {
+        assert!(channel_matches("sms_outbound", "sms"));
+        assert!(channel_matches("sms_inbound", " sms "));
+        assert!(!channel_matches("email_inbound", "sms"));
+        assert!(channel_matches("email_inbound", "email_inbound"));
+        assert!(!channel_matches("sms_inbound", "sms_outbound"));
+    }
     use axum::{http::StatusCode, response::IntoResponse};
     use uuid::Uuid;
 

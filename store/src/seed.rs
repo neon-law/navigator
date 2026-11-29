@@ -793,6 +793,10 @@ async fn reconcile_people(
         let new_aliases = rec.wanted_aliases(&rec.email, None);
         match existing {
             None => {
+                anyhow::ensure!(
+                    !rec.name.trim().is_empty(),
+                    "`{key}`: no Person has this email, and creating one needs a `name`"
+                );
                 let mut warnings = Vec::new();
                 if let Some(role) = rec
                     .role
@@ -983,7 +987,8 @@ async fn update_person_from_seed(
         application_store,
         existing.id,
         &crate::people_commands::UpdatePersonCommand {
-            name: Some(rec.name),
+            // An omitted name keeps the Person's own.
+            name: Some(rec.name).filter(|name| !name.trim().is_empty()),
             email: Some(rec.email),
             // Blank keeps the existing tier: an omitted role never demotes.
             role: rec
@@ -1645,7 +1650,7 @@ async fn reconcile_addresses(
 
 fn person_changed_fields(existing: &crate::persons::Person, incoming: &PersonRec) -> Vec<String> {
     let mut fields = Vec::new();
-    if existing.name != incoming.name {
+    if !incoming.name.trim().is_empty() && existing.name != incoming.name {
         fields.push("name".to_string());
     }
     if existing.profile_image_url != incoming.profile_image_url {
@@ -3816,6 +3821,11 @@ async fn seed_persons(
             "Person.yaml: {:?} carries a role; the canonical seed assigns roles in User.yaml",
             rec.email
         );
+        anyhow::ensure!(
+            !rec.name.trim().is_empty(),
+            "Person.yaml: {:?} has no name",
+            rec.email
+        );
         let email = rec.email.clone();
         let wanted_phones = rec.wanted_phones()?;
         let before = crate::persons::find_by_email_ci(application_store, &email).await?;
@@ -5309,6 +5319,62 @@ records:
                 .await
                 .unwrap();
             assert_eq!(found.map(|p| p.id), Some(person.id));
+        })
+        .await;
+    }
+
+    /// LAW-590: a record naming an existing Person by email may omit `name`
+    /// and add only a phone, even with --overwrite; creating a Person still
+    /// needs a name.
+    #[tokio::test]
+    async fn a_phone_only_record_updates_an_existing_person_and_keeps_its_name() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            persons::create(
+                &application_store,
+                &NewPerson::new("Stored Client", "phone.only@example.com"),
+            )
+            .await
+            .unwrap();
+            let yaml = "lookup_fields:\n  - email\nrecords:\n  - email: phone.only@example.com\n    phone: \"+17025550199\"\n";
+            for overwrite in [false, true] {
+                let report = reconcile_yaml(
+                    &application_store,
+                    SeedModel::Person,
+                    yaml,
+                    "Firm",
+                    overwrite,
+                    &unrestricted_actor(),
+                )
+                .await
+                .expect("a phone-only record names an existing Person");
+                assert_eq!(report.created, 0, "overwrite {overwrite}");
+            }
+            let stored = persons::find_by_email_ci(&application_store, "phone.only@example.com")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.name, "Stored Client");
+            let phones = crate::person_phones::list_phones(&application_store, stored.id)
+                .await
+                .unwrap();
+            assert_eq!(
+                phones.iter().map(|phone| phone.e164.as_str()).collect::<Vec<_>>(),
+                vec!["+17025550199"]
+            );
+
+            let unnamed_new = "lookup_fields:\n  - email\nrecords:\n  - email: nobody.yet@example.com\n    phone: \"+17025550198\"\n";
+            let refused = reconcile_yaml(
+                &application_store,
+                SeedModel::Person,
+                unnamed_new,
+                "Firm",
+                false,
+                &unrestricted_actor(),
+            )
+            .await
+            .expect_err("creating a Person needs a name");
+            assert!(refused.to_string().contains("needs a `name`"), "{refused}");
         })
         .await;
     }

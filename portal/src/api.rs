@@ -9443,6 +9443,17 @@ async fn file_parsed_eml(
         .into_response())
 }
 
+/// The text a reference filing records. An attachment-only message (a scan
+/// sent with no words) files with an empty body, exactly as the raw `.eml`
+/// door files it; a message with neither text nor attachments is refused.
+fn reference_text_body(text_body: Option<&str>, attachments: usize) -> Option<&str> {
+    match text_body.filter(|text| !text.is_empty()) {
+        Some(text) => Some(text),
+        None if attachments > 0 => Some(""),
+        None => None,
+    }
+}
+
 /// The filing half of the reference variant: the caller (the new CLI) has
 /// already filed the raw `.eml` and its attachments through the document
 /// lane, so this files only the Communication — headers, text, and
@@ -9491,10 +9502,10 @@ async fn file_eml_reference(
             "A reference filing needs the message's date.",
         ));
     };
-    let Some(text_body) = text_body.filter(|s| !s.is_empty()) else {
+    let Some(text_body) = reference_text_body(text_body, attachment_documents.len()) else {
         return Ok(bad_request(
             "no_body",
-            "A reference filing needs the message's plain-text body.",
+            "A reference filing needs the message's plain-text body or at least one attachment.",
         ));
     };
     if dry_run {
@@ -14632,6 +14643,12 @@ mod tests {
             super::eml_parse_error_code(&EmlParseError::NoBody),
             "no_body"
         );
+        // ENG-1437: an attachment-only message files with an empty body.
+        assert_eq!(super::reference_text_body(Some("Hello"), 0), Some("Hello"));
+        assert_eq!(super::reference_text_body(None, 1), Some(""));
+        assert_eq!(super::reference_text_body(Some(""), 2), Some(""));
+        assert_eq!(super::reference_text_body(None, 0), None);
+        assert_eq!(super::reference_text_body(Some(""), 0), None);
 
         assert!(super::is_commit_sha("abcdef0"));
         assert!(super::is_commit_sha(&"a".repeat(64)));

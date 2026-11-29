@@ -372,6 +372,10 @@ pub fn parse_address_seed(yaml: &str) -> anyhow::Result<Vec<OperatorAddressRec>>
 #[serde(deny_unknown_fields)]
 pub struct PersonRec {
     pub email: String,
+    /// Required to create a Person. A record that names an existing Person
+    /// by its lookup email may omit it, and that Person keeps its name
+    /// (LAW-590), so a record can add only a phone.
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub profile_image_url: Option<String>,
