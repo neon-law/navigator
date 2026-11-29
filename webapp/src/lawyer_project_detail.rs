@@ -1486,26 +1486,6 @@ pub fn LawyerProjectDetail() -> Element {
                         }
                     },
                     MatterTab::Documents => rsx! {
-                        ProjectNotationBoard { rows: view.notations.clone() }
-                        if !view.envelopes.is_empty() {
-                            section { class: "lawyer-detail__section",
-                                h2 { "DocuSign envelopes" }
-                                ul {
-                                    for envelope in &view.envelopes {
-                                        li { key: "{envelope.id}",
-                                            code { "{envelope.id}" }
-                                            " — {envelope.status}"
-                                            for document in &envelope.documents {
-                                                div { "{document}" }
-                                            }
-                                            for signer in &envelope.signers {
-                                                div { "{signer}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         section { class: "lawyer-detail__section project-documents",
                             h2 { "Documents" }
                             {documents_table(&view)}
@@ -1562,6 +1542,26 @@ pub fn LawyerProjectDetail() -> Element {
                                         Some("internal".to_string()))
                                         .help("Applies to every file in this batch. Internal work product — memos, drafts — stays internal."),
                                 ],
+                            }
+                        }
+                        ProjectNotationBoard { rows: view.notations.clone() }
+                        if !view.envelopes.is_empty() {
+                            section { class: "lawyer-detail__section",
+                                h2 { "DocuSign envelopes" }
+                                ul {
+                                    for envelope in &view.envelopes {
+                                        li { key: "{envelope.id}",
+                                            code { "{envelope.id}" }
+                                            " — {envelope.status}"
+                                            for document in &envelope.documents {
+                                                div { "{document}" }
+                                            }
+                                            for signer in &envelope.signers {
+                                                div { "{signer}" }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     },
