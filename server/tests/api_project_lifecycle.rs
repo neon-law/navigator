@@ -668,6 +668,9 @@ async fn agreements_list_existing_runs_and_filings_only_on_participating_project
 }
 
 #[tokio::test]
+// The Firm-scope, filter, and timezone-boundary checks share one fixture
+// seeding; splitting them would re-run the walk for each.
+#[allow(clippy::too_many_lines)]
 async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
     let Some(fx) = Fixture::new(None).await else {
         return;
