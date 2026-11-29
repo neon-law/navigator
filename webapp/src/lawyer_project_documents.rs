@@ -183,7 +183,7 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
                     thead {
                         tr {
                             th { scope: "col", "Filename" }
-                            th { scope: "col", "Client portal access" }
+                            th { scope: "col", "Client access" }
                             th { scope: "col", "Revisions" }
                             th { scope: "col", "Download" }
                         }
@@ -205,7 +205,7 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
                                                     tr {
                                                         th { scope: "col", "Filename" }
                                                         th { scope: "col", "Created at" }
-                                                        th { scope: "col", "Client portal access" }
+                                                        th { scope: "col", "Client access" }
                                                         th { scope: "col", "Download" }
                                                     }
                                                 }
@@ -352,7 +352,7 @@ mod tests {
             revisions: Vec::new(),
             service: Vec::new(),
         }]);
-        assert!(html.contains("Client portal access"), "{html}");
+        assert!(html.contains("Client access"), "{html}");
         assert!(html.contains("<td>Internal</td>"), "{html}");
     }
 

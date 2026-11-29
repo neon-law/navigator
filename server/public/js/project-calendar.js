@@ -1,6 +1,6 @@
 // Load scheduled calls and other events from the authorized Project Calendar.
 (async function () {
-  const panel = document.querySelector("[data-matter-calendar]");
+  const panel = document.querySelector("[data-project-calendar]");
   if (!panel) return;
   const status = panel.querySelector("[role=status]");
   const start = new Date();
@@ -9,7 +9,7 @@
     const response = await fetch("/app/api/calendars/events", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": panel.dataset.csrf },
-      body: JSON.stringify({ project_code: panel.dataset.matterCalendar, start, end }),
+      body: JSON.stringify({ project_code: panel.dataset.projectCalendar, start, end }),
     });
     if (!response.ok) throw new Error();
     const events = await response.json();

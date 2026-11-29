@@ -1441,13 +1441,13 @@ pub fn LawyerProjectDetail() -> Element {
                         if view.active_tab == MatterTab::Calendar {
                             for resource in &view.resources.resources {
                                 if resource.kind == crate::project_resources::ResourceKind::ProjectCalendar {
-                                    section { "data-matter-calendar": "{view.code}", "data-csrf": "{csrf}",
+                                    section { "data-project-calendar": "{view.code}", "data-csrf": "{csrf}",
                                         h2 { "Scheduled events · next 30 days" }
                                         a { class: "nav-link", href: "{resource.url}", "Open Google Calendar" }
                                         p { role: "status", "Loading scheduled events…" }
                                         ul {}
                                     }
-                                    document::Script { src: "/public/js/matter-calendar.js", defer: true }
+                                    document::Script { src: "/public/js/project-calendar.js", defer: true }
                                 }
                             }
                         }
@@ -1463,7 +1463,7 @@ pub fn LawyerProjectDetail() -> Element {
                     MatterTab::Fields => rsx! {
                         h2 { "Custom fields" }
                         if view.matter_answers.is_empty() {
-                            p { "No questionnaire answers recorded for this matter." }
+                            p { "No questionnaire answers recorded for this Project." }
                         } else {
                             div { class: "nav-table-wrap",
                                 table { class: "nav-table",
