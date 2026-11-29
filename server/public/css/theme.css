@@ -7219,7 +7219,10 @@ a.nav-steps__step:focus-visible {
   cursor: pointer;
 }
 .workspace-tools > .workspace-tool-link { margin-inline-start: auto; }
-.workspace-tools .nav-btn--primary { background: #16665d; color: #fff; }
+.workspace-tools .nav-btn--primary {
+  background: light-dark(#16665d, var(--nav-color-primary));
+  color: light-dark(#fff, var(--nav-color-on-primary));
+}
 @media (max-width: 40rem) {
   .workspace-tools { flex-wrap: wrap; gap: .5rem; }
   .workspace-search { min-width: 0; gap: .5rem; }
@@ -7303,3 +7306,6 @@ a.nav-steps__step:focus-visible {
 .workspace-matters p { margin: .3rem 0 0; color: var(--nav-color-text-muted); }
 .workspace-card .workspace-agenda__list li { border-width: 0 0 1px; border-radius: 0; }
 @media (max-width: 48rem) { .workspace-hub { grid-template-columns: 1fr; } }
+
+#billing-proposals [hidden], #billing-entry-mode[hidden] { display: none; }
+#billing-proposals > output { margin-inline: .75rem; }
