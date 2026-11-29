@@ -43,8 +43,8 @@ pleadings sharing a kind and a trigger date stay two rows — an idempotency key
 malpractice-relevant records.
 
 **Completion.** A completed Deadline records when it entered that state. Editing its title or due date preserves the
-completion time. Reports group completions by UTC week and show an unknown date for older records
-whose completion time was never recorded.
+completion time. Reports group completions by UTC week and show an unknown date for older records whose completion time
+was never recorded.
 
 **Due date and cutoff.** Use an RFC 3339 `--due-at` with an explicit offset for a timed obligation. For a civil due
 date, use `--due-on YYYY-MM-DD` to inherit the matter’s time zone, or override it with `--due-timezone Area/City`. Add
