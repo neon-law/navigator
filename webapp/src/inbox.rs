@@ -150,7 +150,8 @@ fn default_page_size() -> u32 {
     50
 }
 
-/// Conversations on one inbox page.
+/// Conversations on one inbox page. The read runs in a server function.
+#[cfg(feature = "server")]
 const PAGE_SIZE: u16 = 50;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
