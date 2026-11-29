@@ -224,6 +224,13 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# The Nevada formation door keeps the chosen template through Project selection.
+route_allow if {
+    input.path == ["notations", "nevada-llc-formation", "start"]
+    input.method in {"GET", "POST"}
+    input.session.role in {"client", "lawyer", "admin", "owner"}
+}
+
 # Every signed-in Person can manage their own purchases, including after a
 # role change. New purchases remain client-only; handlers enforce ownership.
 route_allow if {

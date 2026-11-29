@@ -238,7 +238,7 @@ async fn inject_start_content(
                 };
                 projects
                     .into_iter()
-                    .map(|project| webapp::start_door::FormationProjectChoice {
+                    .map(|(project, _)| webapp::start_door::FormationProjectChoice {
                         id: project.id.to_string(),
                         name: project.name,
                     })
@@ -292,16 +292,14 @@ async fn inject_start_content(
 async fn client_formation_projects(
     state: &DoorState,
     session: &SessionData,
-) -> Result<Vec<store::projects::Project>, String> {
-    let mut projects = store::access::visible_lawyer_projects_for_brand(
+) -> Result<Vec<(store::projects::Project, Uuid)>, String> {
+    store::access::formation_projects_for_lawyer(
         &state.app.application_store,
         session.person_id,
         session.role,
         views::brand::brand_key().as_str(),
     )
-    .await?;
-    projects.retain(|project| project.status == "open" && project.client_dri_person_id.is_some());
-    Ok(projects)
+    .await
 }
 
 async fn start_client_formation(
@@ -316,13 +314,10 @@ async fn start_client_formation(
     let Ok(projects) = client_formation_projects(state, session).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Some(project) = projects
+    let Some((project, person)) = projects
         .into_iter()
-        .find(|project| project.id == project_id)
+        .find(|(project, _)| project.id == project_id)
     else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Some(person) = project.client_dri_person_id else {
         return StatusCode::NOT_FOUND.into_response();
     };
     match workflows::notation_session::open_client_formation(

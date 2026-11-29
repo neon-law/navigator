@@ -350,6 +350,34 @@ pub async fn visible_lawyer_projects_for_brand(
     Ok(projects)
 }
 
+/// Open client Projects with a current, unambiguous questionnaire respondent.
+pub async fn formation_projects_for_lawyer(
+    db: &ApplicationStore,
+    person_id: Option<Uuid>,
+    role: Role,
+    host_brand: &str,
+) -> Result<Vec<(Project, Uuid)>, String> {
+    let projects = visible_lawyer_projects_for_brand(db, person_id, role, host_brand).await?;
+    let mut available = Vec::new();
+    for project in projects
+        .into_iter()
+        .filter(|project| project.status == "open")
+    {
+        let participants = crate::projects::participations_for_project(db, project.id)
+            .await
+            .map_err(|err| err.to_string())?;
+        let mut respondents = participants.iter().filter(|row| row.is_client_dri);
+        let respondent = match project.client_dri_person_id {
+            Some(pin) => respondents.find(|row| row.person_id == pin),
+            None => respondents.next().filter(|_| respondents.next().is_none()),
+        };
+        if let Some(row) = respondent {
+            available.push((project, row.person_id));
+        }
+    }
+    Ok(available)
+}
+
 /// All projects visible through the supervised Clerk lens.
 ///
 /// Clerk is a non-lawyer role, so its route does not inherit either the

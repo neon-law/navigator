@@ -41,6 +41,17 @@ test_owner_bypass_reaches_unrouted_path if {
 
 # ---------- /start/{service_id} ----------
 
+test_formation_door_allows_project_selection if {
+    path := ["notations", "nevada-llc-formation", "start"]
+    every role in [client_session, lawyer_session] {
+        every method in ["GET", "POST"] {
+            authz.allow with input as {"path": path, "method": method, "session": role}
+        }
+    }
+    not authz.allow with input as {"path": path, "method": "POST", "session": clerk_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": null}
+}
+
 test_authenticated_roles_reach_the_start_door if {
 	authz.allow with input as {"path": ["start", "llc-file"], "method": "GET", "session": client_session}
 	authz.allow with input as {"path": ["start", "llc-file"], "method": "POST", "session": lawyer_session}

@@ -227,16 +227,13 @@ async fn client_draft(
     let actor = store::persons::find_by_id(db, owner)
         .await?
         .ok_or_else(|| ToolError::NotFound("Person".into()))?;
-    let project =
-        store::access::visible_lawyer_projects_for_brand(db, Some(owner), actor.role, brand)
+    let (project, respondent) =
+        store::access::formation_projects_for_lawyer(db, Some(owner), actor.role, brand)
             .await
             .map_err(unavailable)?
             .into_iter()
-            .find(|p| p.id == id && p.status == "open")
+            .find(|(p, _)| p.id == id)
             .ok_or_else(|| ToolError::NotFound("Project".into()))?;
-    let respondent = project
-        .client_dri_person_id
-        .ok_or_else(|| ToolError::NotFound("Project respondent".into()))?;
     let notation_id = match selected {
         None => notation_session::open_client_formation(
             db,

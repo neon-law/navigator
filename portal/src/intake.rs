@@ -633,7 +633,7 @@ pub async fn lawyer_formation_draft(
     else {
         return not_found();
     };
-    let Ok(projects) = store::access::visible_lawyer_projects_for_brand(
+    let Ok(projects) = store::access::formation_projects_for_lawyer(
         &state.application_store,
         session.person_id,
         session.role,
@@ -643,11 +643,10 @@ pub async fn lawyer_formation_draft(
     else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    if !projects.iter().any(|p| {
-        p.id == notation.project_id
-            && p.status == "open"
-            && p.client_dri_person_id == Some(notation.person_id)
-    }) {
+    if !projects
+        .iter()
+        .any(|(p, respondent)| p.id == notation.project_id && *respondent == notation.person_id)
+    {
         return not_found();
     }
     render_formation_draft(&state, notation).await

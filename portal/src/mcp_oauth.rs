@@ -123,7 +123,7 @@ async fn consent(
         Ok(false)=>return (StatusCode::FORBIDDEN,Html("<p>Contact Neon Law to request Navigator access for ChatGPT.</p><a href='/contact'>Contact Neon Law</a>")).into_response(),
         Err(_)=>return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    let projects = match store::access::visible_lawyer_projects_for_brand(
+    let projects = match store::access::formation_projects_for_lawyer(
         &o.app.application_store,
         user.person_id,
         user.role,
@@ -137,10 +137,7 @@ async fn consent(
     let mut selector = String::new();
     if !projects.is_empty() {
         selector.push_str("<label>Allow drafting Nevada LLC forms for a client Project <select name=project><option value=''>Personal Project only</option>");
-        for project in projects
-            .iter()
-            .filter(|p| p.status == "open" && p.client_dri_person_id.is_some())
-        {
+        for (project, _) in &projects {
             use std::fmt::Write;
             let _ = write!(
                 selector,
@@ -221,7 +218,7 @@ async fn authorize(
             let Ok(id) = Uuid::parse_str(raw) else {
                 return StatusCode::BAD_REQUEST.into_response();
             };
-            let Ok(projects) = store::access::visible_lawyer_projects_for_brand(
+            let Ok(projects) = store::access::formation_projects_for_lawyer(
                 &o.app.application_store,
                 Some(person),
                 user.role,
@@ -231,10 +228,7 @@ async fn authorize(
             else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
-            if !projects
-                .iter()
-                .any(|p| p.id == id && p.status == "open" && p.client_dri_person_id.is_some())
-            {
+            if !projects.iter().any(|(p, _)| p.id == id) {
                 return StatusCode::FORBIDDEN.into_response();
             }
             Some(id)

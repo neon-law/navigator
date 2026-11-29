@@ -566,9 +566,6 @@ async fn formation_journey() {
         .await
         .unwrap();
     }
-    store::projects::set_client_dri_person_id(&db, project.id, Some(people[0]))
-        .await
-        .unwrap();
     store::test_support::seed_signed_onboarding(&db, project.id, people[0]).await;
     let mut session = portal::SessionData::fresh(&lawyer.email, lawyer.role);
     session.email = Some(lawyer.email.clone());
