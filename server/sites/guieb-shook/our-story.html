@@ -11,6 +11,9 @@
   <!-- Fonts are self-hosted (assets/fonts, @font-face in styles.css; 2026-11-25): no requests to Google -->
   <link rel="preload" href="assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <!-- Phone videos (2026-11-29): under 768 px wide each clip has a <name>-phone.mp4 and .jpg, cut to the phone's shape.
+       gsClip picks it; gsLazy gives a video its poster now and its file only when it comes within 150 px of the screen. -->
+  <script>window.gsClip=function(u){return window.innerWidth<768?u.replace(/\.(mp4|jpg)(\?|$)/,'-phone.$1$2'):u};window.gsLazy=function(v,now){v.poster=gsClip(v.getAttribute('data-poster'));function go(){if(!v.getAttribute('src'))v.src=gsClip(v.getAttribute('data-src'))}if(now||!('IntersectionObserver' in window))return go();var io=new IntersectionObserver(function(e){if(e[0].isIntersecting){io.disconnect();go()}},{rootMargin:'150px 0px'});io.observe(v)};</script>
   <link rel="canonical" href="https://www.guiebshook.com/our-story">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Guieb &amp; Shook P.C.">
@@ -78,7 +81,7 @@
     <!-- Story banner, then the three boroughs -->
     <section id="story" class="story">
       <div class="banner">
-        <video class="banner-video" src="assets/video/story-midtown.mp4" poster="assets/video/story-midtown.jpg" muted loop autoplay playsinline preload="metadata" aria-hidden="true"></video>
+        <video class="banner-video" data-src="assets/video/story-midtown.mp4" data-poster="assets/video/story-midtown.jpg" muted loop autoplay playsinline preload="metadata" aria-hidden="true"></video><script>gsLazy(document.currentScript.previousElementSibling,true)</script>
         <div class="wrap banner-copy">
           <p class="eyebrow">Our story</p>
           <h1><span>Built in New York,</span> <span>across three boroughs.</span></h1>
@@ -108,7 +111,7 @@
 
     <!-- The name -->
     <section id="name" class="namesake">
-      <video class="namesake-video" src="assets/video/name-masungi.mp4" poster="assets/video/name-masungi.jpg" muted loop autoplay playsinline preload="metadata" aria-hidden="true"></video>
+      <video class="namesake-video" data-src="assets/video/name-masungi.mp4" data-poster="assets/video/name-masungi.jpg" muted loop autoplay playsinline preload="metadata" aria-hidden="true"></video><script>gsLazy(document.currentScript.previousElementSibling)</script>
       <div class="wrap">
         <div class="center-head">
           <p class="eyebrow">Our name</p>
