@@ -181,10 +181,8 @@ fn LightTableChapter(chapter: SlideChapter, practices: Vec<PracticeLink>) -> Ele
             }
             div { class: "lighttable-grid",
                 for slide in chapter.slides.iter() {
-                    a {
+                    div {
                         class: "slide-thumb",
-                        href: "{slide.href}",
-                        "aria-label": "Open slide {slide.number}: {slide.title}",
                         "data-slide": "{slide.number}",
                         // The shrunk slide face is decoration; the readable
                         // label is the caption below it.
@@ -198,7 +196,12 @@ fn LightTableChapter(chapter: SlideChapter, practices: Vec<PracticeLink>) -> Ele
                                 practices: practices.clone(),
                             }
                         }
-                        div { class: "slide-thumb__caption", "{slide.number}. {slide.title}" }
+                        a {
+                            class: "slide-thumb__caption",
+                            href: "{slide.href}",
+                            "aria-label": "Open slide {slide.number}: {slide.title}",
+                            "{slide.number}. {slide.title}"
+                        }
                     }
                 }
             }

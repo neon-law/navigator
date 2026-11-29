@@ -870,6 +870,16 @@
   white-space: nowrap;
 }
 
+.slide-thumb__caption::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.slide-thumb:focus-within {
+  outline: 2px solid currentColor;
+}
+
 /* Revealed by the same script once every slide has been seen. */
 .workshop-certificate {
   margin-top: 2rem;
@@ -1086,6 +1096,13 @@
   min-height: 0;
   overflow: auto;
   padding: clamp(1rem, 3vw, 2rem);
+}
+
+.workshop-slide .material-body pre,
+.workshop-slide .material-body pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .workshop-slide > .material-body > :last-child {
