@@ -80,7 +80,7 @@ pub struct TrustView {
     pub journal_activity: Option<ClearedTrustView>,
 }
 
-/// Staff view of cleared activity in the Firm journal for the current matter.
+/// Cleared activity in the Firm journal shown in the matter’s lawyer view.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct ClearedTrustView {
     pub received: String,

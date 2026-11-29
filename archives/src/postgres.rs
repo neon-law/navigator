@@ -247,6 +247,8 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "visitor_route_count",
     "matter_invoice",
     "matter_invoice_payment",
+    "matter_invoice_credit",
+    "matter_invoice_replacement",
     "invoice_destination_approval",
     "stripe_customer",
     "assistant_turn",

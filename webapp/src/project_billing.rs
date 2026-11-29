@@ -178,7 +178,7 @@ pub struct InvoiceRow {
     pub settled: bool,
 }
 
-/// Comparison visible to firm staff before a replacement may be sent.
+/// Comparison the lawyer reviews before a replacement may be sent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvoiceReplacementView {
     pub original_reference: String,

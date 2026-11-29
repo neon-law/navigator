@@ -3279,7 +3279,7 @@ fn canonical_document(base: &str) -> Value {
             "summary": "Approve a reviewed Stripe invoice replacement",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "invoice_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["original_inactive"], "properties": { "original_inactive": { "type": "boolean", "const": true } } } } } },
-            "responses": { "200": { "description": "Approved replacement draft" }, "403": { "description": "The responsible lawyer must approve" }, "404": { "description": "No replacement draft on this Project" }, "422": { "description": "Confirm collection status and review current payments" } }
+            "responses": { "200": { "description": "Approved replacement draft" }, "401": { "description": "Authenticated session required" }, "403": { "description": "The responsible lawyer must approve" }, "404": { "description": "No replacement draft on this Project" }, "422": { "description": "Confirm collection status and review current payments" } }
           }
         },
         "/app/api/projects/{id}/invoices/{invoice_id}/send": {
