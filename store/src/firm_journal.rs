@@ -1143,6 +1143,52 @@ pub fn compare(
     }
 }
 
+/// Cleared USD receipts and withdrawals allocated to one Project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearedTrustActivity {
+    pub received_cents: i64,
+    pub withdrawn_cents: i64,
+}
+
+pub async fn cleared_trust_activity(
+    pg: &PostgresDb,
+    project_id: Uuid,
+) -> Result<Option<ClearedTrustActivity>, JournalError> {
+    let activity: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT coalesce(sum(p.quantity) FILTER (WHERE p.quantity > 0), 0)::bigint AS received_cents,
+                coalesce(sum(-p.quantity) FILTER (WHERE p.quantity < 0), 0)::bigint AS withdrawn_cents
+         FROM journal_posting p
+         JOIN journal_entry j ON j.id = p.entry_id AND j.firm_id = p.firm_id
+         JOIN project matter ON matter.id = p.project_id AND matter.firm_id = p.firm_id
+         WHERE p.project_id = $1 AND p.category = 'trust' AND p.ownership = 'client'
+           AND p.unit = jsonb_build_object('kind', 'fiat', 'currency', 'USD', 'decimals', 2)
+           AND j.reversal_of IS NULL
+           AND NOT EXISTS (SELECT FROM journal_entry r WHERE r.reversal_of = j.id)
+           AND EXISTS (
+               SELECT FROM journal_entry_source src
+               JOIN LATERAL (
+                   SELECT s.payload FROM journal_source_snapshot s
+                   WHERE s.source_id = src.source_id AND s.firm_id = j.firm_id
+                   ORDER BY s.retrieved_at DESC, s.id DESC LIMIT 1
+               ) latest ON true
+               WHERE src.entry_id = j.id AND latest.payload->>'status' = 'completed'
+                 AND latest.payload->'facts'->>'kind' IN ('bank_transaction', 'bank_transfer')
+                 AND latest.payload->'facts'->'reconciled' = 'true'::jsonb
+                 AND latest.payload->'unit' = p.unit
+           )
+         HAVING count(*) > 0",
+    )
+    .bind(project_id)
+    .fetch_optional(pg.pool())
+    .await?;
+    Ok(
+        activity.map(|(received_cents, withdrawn_cents)| ClearedTrustActivity {
+            received_cents,
+            withdrawn_cents,
+        }),
+    )
+}
+
 /// An exact per-unit statement; unlike assets are never added together.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementLine {

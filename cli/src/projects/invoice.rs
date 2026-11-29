@@ -33,6 +33,8 @@ pub enum InvoiceCmd {
         #[arg(long)]
         reason: String,
     },
+    /// List the receipts and payment UUIDs recorded against an invoice.
+    Payments { id: Uuid },
     /// Record a payment received outside Stripe, in full or in part.
     Payment {
         id: Uuid,
@@ -53,6 +55,12 @@ pub enum InvoiceCmd {
     LinkTime { invoice: Uuid, entry: Uuid },
     /// Associate a confirmed expense with an existing matter invoice.
     LinkCost { invoice: Uuid, cost: Uuid },
+    /// Approve an invoice replacement after confirming the original can no longer collect.
+    ApproveReplacement {
+        id: Uuid,
+        #[arg(long)]
+        original_inactive: bool,
+    },
     /// Register an invoice issued directly in Stripe for matter reconciliation.
     ImportStripe {
         external_id: String,
@@ -97,13 +105,22 @@ pub struct DraftArgs {
     /// A Stripe promotion code, such as a marketing-agreement discount.
     #[arg(long)]
     coupon: Option<String>,
-    /// Credit a payment already received and accounted for. Needs --credit-reason.
+    /// Apply unused funds from a payment or a cleared trust transfer.
     #[arg(long, requires = "credit_reason")]
     credit: Option<String>,
     #[arg(long, requires = "credit")]
     credit_reason: Option<String>,
+    /// Navigator payment UUID that funds the credit.
+    #[arg(long, requires = "credit", conflicts_with = "credit_transfer")]
+    credit_payment: Option<Uuid>,
+    /// Firm Journal Entry UUID for a cleared trust transfer.
+    #[arg(long, requires = "credit")]
+    credit_transfer: Option<Uuid>,
     #[arg(long, value_enum, default_value_t = Terms::OnReceipt, conflicts_with = "due_on")]
     terms: Terms,
+    /// Replace an issued invoice on this matter using its existing payments.
+    #[arg(long, conflicts_with_all = ["credit", "coupon", "advance"])]
+    replaces_invoice: Option<Uuid>,
     /// A due date (YYYY-MM-DD) in place of --terms.
     #[arg(long)]
     due_on: Option<NaiveDate>,
@@ -234,6 +251,9 @@ impl DraftArgs {
             coupon,
             credit,
             credit_reason,
+            credit_payment,
+            credit_transfer,
+            replaces_invoice,
             terms,
             due_on,
             memo,
@@ -261,6 +281,19 @@ impl DraftArgs {
         if operating != reason.is_some() {
             return Err(anyhow!("--account operating and --reason go together"));
         }
+        let credit = credit
+            .as_deref()
+            .zip(credit_reason.as_deref())
+            .map(|(amount, why)| {
+                let mut value = json!({ "amount_cents": cents(amount)?, "reason": why });
+                match (credit_payment, credit_transfer) {
+                    (Some(id), None) => value["payment_id"] = json!(id),
+                    (None, Some(id)) => value["transfer_entry_id"] = json!(id),
+                    _ => anyhow::bail!("a credit needs one payment or cleared trust transfer"),
+                }
+                Ok(value)
+            })
+            .transpose()?;
         Ok(json!({
                 "request_id": request_id.unwrap_or_else(Uuid::now_v7),
                 "lines": items,
@@ -269,10 +302,9 @@ impl DraftArgs {
                 "memo": memo,
                 "discount": whole.as_deref().zip(discount_reason.as_deref()).map(|(amount, why)| discount(amount, why)).transpose()?,
                 "coupon": coupon,
-                "credit": credit.as_deref().zip(credit_reason.as_deref()).map(|(amount, why)| {
-                    Ok::<_, anyhow::Error>(json!({ "amount_cents": cents(amount)?, "reason": why }))
-                }).transpose()?,
+                "credit": credit,
                 "advance": advance,
+                "replaces_invoice_id": replaces_invoice,
                 "account": if operating { "operating" } else { "trust" },
                 "operating_reason": reason,
         }))
@@ -296,6 +328,7 @@ impl InvoiceCmd {
                 format!("invoices/{id}/uncollectible"),
                 Some(json!({ "reason": reason })),
             ),
+            Self::Payments { id } => (Http::GET, format!("invoices/{id}/payments"), None),
             Self::Payment {
                 id,
                 amount,
@@ -320,6 +353,14 @@ impl InvoiceCmd {
                 Http::POST,
                 format!("costs/{cost}/invoice"),
                 Some(json!({ "matter_invoice_id": invoice })),
+            ),
+            Self::ApproveReplacement {
+                id,
+                original_inactive,
+            } => (
+                Http::POST,
+                format!("invoices/{id}/replacement"),
+                Some(json!({ "original_inactive": original_inactive })),
             ),
             Self::ImportStripe {
                 external_id,
@@ -364,6 +405,8 @@ pub async fn run(
         let value = send(&route, &token, &action).await?;
         Ok(if json {
             serde_json::to_string_pretty(&value)?
+        } else if matches!(action, InvoiceCmd::Payments { .. }) {
+            render_payments(&value)?
         } else if matches!(
             action,
             InvoiceCmd::LinkTime { .. } | InvoiceCmd::LinkCost { .. }
@@ -431,6 +474,26 @@ fn invoice_line(text: &mut String, invoice: &Value) -> std::fmt::Result {
     )
 }
 
+fn render_payments(value: &Value) -> Result<String> {
+    let payments = value.as_array().context("missing invoice payments")?;
+    if payments.is_empty() {
+        return Ok("No payments recorded\n".to_owned());
+    }
+
+    let mut text = String::new();
+    for payment in payments {
+        writeln!(
+            text,
+            "{}  {}  {}  {}",
+            payment["id"].as_str().context("missing payment ID")?,
+            payment["received_on"].as_str().unwrap_or_default(),
+            dollars(&payment["amount_cents"]),
+            payment["source"].as_str().unwrap_or_default(),
+        )?;
+    }
+    Ok(text)
+}
+
 fn render(value: &Value) -> Result<String> {
     let mut text = String::new();
     if let Some(rows) = value.as_array() {
@@ -455,7 +518,18 @@ fn render(value: &Value) -> Result<String> {
     if let Some(coupon) = value["coupon"].as_str() {
         writeln!(text, "  coupon {coupon}, applied by Stripe")?;
     }
-    if invoice["status"] == "draft" {
+    if let Some(preview) = value.get("replacement") {
+        writeln!(
+            text,
+            "  Original total  {}  |  Payments carried  {}  |  Replacement due  {}",
+            dollars(&preview["original_total_cents"]),
+            dollars(&preview["carried_cents"]),
+            dollars(&preview["replacement_due_cents"]),
+        )?;
+        text.push_str(
+            "Review the replacement, then approve it with `invoice approve-replacement`.\n",
+        );
+    } else if invoice["status"] == "draft" {
         text.push_str("Draft only: review it, then `navigator project invoice send <id>`.\n");
     }
     Ok(text)
@@ -478,6 +552,21 @@ mod tests {
                 .unwrap()
                 .action;
         Ok(action.request()?.2.unwrap())
+    }
+
+    #[test]
+    fn payment_lookup_is_read_only_and_reports_the_receipt_id() {
+        let id = Uuid::nil();
+        let (method, path, body) = (InvoiceCmd::Payments { id }).request().unwrap();
+        assert_eq!(method, reqwest::Method::GET);
+        assert_eq!(path, format!("invoices/{id}/payments"));
+        assert!(body.is_none());
+        let output = render_payments(&json!([{
+            "id": id, "received_on": "2026-11-29", "amount_cents": 2500, "source": "check"
+        }]))
+        .unwrap();
+        assert!(output.contains(&id.to_string()));
+        assert!(output.contains("$25.00"));
     }
 
     #[test]
@@ -527,6 +616,8 @@ mod tests {
             "100",
             "--credit-reason",
             "Deposit",
+            "--credit-payment",
+            "00000000-0000-4000-8000-000000000001",
             "--terms",
             "net-30",
             "--coupon",
@@ -552,7 +643,11 @@ mod tests {
         );
         assert_eq!(
             sent["credit"],
-            json!({"amount_cents": 10_000, "reason": "Deposit"})
+            json!({
+                "amount_cents": 10_000,
+                "reason": "Deposit",
+                "payment_id": "00000000-0000-4000-8000-000000000001",
+            })
         );
         assert_eq!(
             (sent["terms"].as_str(), sent["account"].as_str()),

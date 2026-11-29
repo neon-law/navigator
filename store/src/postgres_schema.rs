@@ -1,9 +1,7 @@
 //! Deterministic PostgreSQL migration inventory, schema parity, and ERD output.
 //!
-//! The PostgreSQL files are a target schema under construction. The Surreal
-//! statement of the present remains authoritative until the application
-//! migration is complete. This module makes the covered tables and fields
-//! explicit so parity advances by reviewable migration rather than inference.
+//! The application schema is assembled from the ordered PostgreSQL migrations.
+//! The table and field inventory feeds the canonical diagram and parity checks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -1531,6 +1529,8 @@ mod tests {
             ("20261128181000_stripe_invoice_account_identity.sql", include_str!("../postgres/migrations/20261128181000_stripe_invoice_account_identity.sql")),
             ("20261129001500_accounting_source_identifiers.sql", include_str!("../postgres/migrations/20261129001500_accounting_source_identifiers.sql")),
             ("20261129120000_create_derived_relationship_log.sql", include_str!("../postgres/migrations/20261129120000_create_derived_relationship_log.sql")),
+            ("20261129121500_matter_invoice_credit.sql", include_str!("../postgres/migrations/20261129121500_matter_invoice_credit.sql")),
+            ("20261129121600_matter_invoice_replacement.sql", include_str!("../postgres/migrations/20261129121600_matter_invoice_replacement.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

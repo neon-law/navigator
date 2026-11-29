@@ -619,16 +619,31 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         has_closing.contains(&id),
     );
 
+    let pg = dashboard_postgres().await.map_err(server_error)?;
     let trust = if active_tab == MatterTab::Billing {
         let position = store::trust::position_for_project(&application_store, id)
             .await
             .map_err(server_error)?;
-        crate::portal_project_detail::trust_view(
+        let mut trust = crate::portal_project_detail::trust_view(
             &position,
             &store::iolta_withdrawals::for_project(&application_store, id)
                 .await
                 .map_err(server_error)?,
-        )
+        );
+        if let Some(pg) = &pg {
+            trust.journal_activity = store::firm_journal::cleared_trust_activity(pg, id)
+                .await
+                .map_err(server_error)?
+                .map(|activity| {
+                    use crate::portal_project_detail::{format_usd, ClearedTrustView};
+                    ClearedTrustView {
+                        received: format_usd(activity.received_cents),
+                        withdrawn: format_usd(activity.withdrawn_cents),
+                        net: format_usd(activity.received_cents - activity.withdrawn_cents),
+                    }
+                });
+        }
+        trust
     } else {
         crate::portal_project_detail::TrustView::default()
     };
@@ -640,7 +655,6 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     // page; a read failure inside a configured deployment is a 500 like every
     // other read here. A zero projection is left out like any other fact the
     // matter does not have. The same handle feeds the task store below.
-    let pg = dashboard_postgres().await.map_err(server_error)?;
     let financials = match pg.as_ref().filter(|_| active_tab == MatterTab::Overview) {
         Some(pg) => Some(
             store::matter_financials::for_project(&application_store, pg, id)
@@ -1610,6 +1624,7 @@ mod tests {
                 ..crate::project_deadlines::DeadlineRow::default()
             }],
             trust: crate::portal_project_detail::TrustView {
+                journal_activity: None,
                 any: true,
                 held: "$5,000".to_string(),
                 ..crate::portal_project_detail::TrustView::default()
