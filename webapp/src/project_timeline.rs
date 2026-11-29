@@ -320,7 +320,8 @@ mod tests {
     ) {
         store::test_support::with_required_postgres(async {
             let db = store::test_support::uninitialized_store();
-            let project = store::test_support::seed_project(&db, "Synthetic event stream").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, None, "Synthetic event stream").await;
             let signer = store::test_support::dri_person(&db).await;
             store::test_support::seed_signed_onboarding(&db, project.id, signer).await;
             let communication = crate::lawyer_project_communications::CommunicationRow {
