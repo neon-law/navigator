@@ -41,3 +41,26 @@ navigator calendar check --project <code> --attorney <signed-in-email> --host <h
 
 Proceed only when the required reads succeed and the check reports `clear: true`. A conflict or duplicate needs another
 window. If a required read fails, report availability as unknown and pause scheduling until it succeeds.
+
+## Create, move, or tidy an event
+
+Read the Project code from `navigator.yaml`. For every connector and CLI command, title the event `<code>: <title>`.
+Keep an existing prefix once. Before creating, list the events for that day and compare the Project and both ends of the
+slot. Reuse a match and rename an unprefixed match in place.
+
+When asked to collapse duplicates, keep the prefixed event. Inspect the other event's full guest list. Delete it only
+after confirming it is the same Project and slot and has no guests. Preserve events with guests or an unknown guest
+list. Move events using a connector authorized to read and write. Report a missing permission and use a connector that
+has it.
+
+## Synthetic acceptance check
+
+Use an isolated Google Calendar. Repeat on an isolated Outlook calendar only after the Firm explicitly selects Microsoft
+365 Calendar in the browser and grants read and write access. Use synthetic events throughout.
+
+1. Seed a guest-free `Hearing` for a sample Project. Record its event ID, start, and end.
+2. Create a reviewed hearing Deadline titled `Hearing` with the same calendar slot. Sync twice, including a repeated
+   Deadline entry. List the day. Expect one event with the original ID and title `<code>: Hearing`.
+3. Create a meeting titled `<code>: Call` in another slot. Expect exactly that title with one prefix.
+4. Seed a guest-free duplicate of the hearing and tidy the slot. Expect the prefixed ID to survive. Repeat with a
+   guest on the duplicate. Expect both IDs and the guest list to survive.

@@ -53,15 +53,15 @@ such as `acme-auto-ny`, in examples.
 Navigator is the system of record for a matter's dates; the calendar is a view of them. A dated deadline on the calendar
 should also exist as a Navigator Deadline. Follow the `deadline` skill to record it.
 
-`navigator project deadline sync` mirrors Deadlines into the Project's shared matter calendar. Don't run it into a
-calendar that already holds hand-made events for the same dates, because it duplicates them. After a sync, check that
-each mirrored event carries the prefix, and rename any that don't.
+`navigator project deadline sync` mirrors reviewed Deadlines into the Project Calendar. Sync reuses an eligible event
+for the same Project and slot. Check the outcome and investigate a guest list or direct calendar edit that prevents a
+safe match.
 
 ## When the Firm has no Project Calendar
 
-Only a Firm with Google Calendar switched on in its Firm Integrations has a shared Project Calendar. G&S has one; other
-Firms do not. Without one, don't create a Google calendar for the matter. Record every date as a Navigator Deadline and
-give the lawyer an ICS file to open instead.
+With a missing shared calendar owner, an explicit single-Project sync can mirror open timed Deadlines to the signed-in
+lawyer's primary Google calendar. Record every date in Navigator. Use an ICS file when the calendar is unavailable or
+the lawyer needs a civil-date event on their own calendar.
 
 1. **Record the Deadline and write the file in one step.** Use the court's or the meeting's own time zone, and save the
    file in `~/Downloads`, named after the Project code and the event:
