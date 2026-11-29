@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -218,6 +219,26 @@ def tracked_changes(repo):
     return set(filter(None, tracked + untracked))
 
 
+def forgejo_credential(repository):
+    """Read the maintenance identity for this repository from the worker's helper."""
+    parsed = urlsplit(canonical(repository))
+    fields = dict(protocol=parsed.scheme, host=parsed.netloc, path=parsed.path.lstrip("/"))
+    result = subprocess.run(
+        ["git", "-c", "credential.useHttpPath=true", "credential", "fill"],
+        input="".join(f"{key}={value}\n" for key, value in fields.items()) + "\n",
+        cwd="/", text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=20, check=False,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
+    )
+    reply = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    expiry = reply.get("password_expiry_utc", "")
+    if (result.returncode or any(reply.get(k) != v for k, v in fields.items())
+            or not expiry.isascii() or not expiry.isdigit() or len(expiry) > 12
+            or not 0 < int(expiry) - int(time.time()) <= 600 or not reply.get("password")):
+        raise Blocked("short-lived Forgejo credential unavailable for this repository")
+    return reply["password"]
+
+
 def verify_private_pair(job, primary, mirror):
     import urllib.request
 
@@ -267,7 +288,7 @@ def verify_private_pair(job, primary, mirror):
         raise Blocked("Forgejo root mismatch")
     req = urllib.request.Request(
         root + "/api/v1/repos/" + path,
-        headers={"Authorization": "token " + os.environ["FORGEJO_TOKEN"]},
+        headers={"Authorization": "Bearer " + forgejo_credential(forgejo)},
     )
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=20) as resp:
         fj = json.load(resp)
