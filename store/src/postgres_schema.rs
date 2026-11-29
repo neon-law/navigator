@@ -1554,6 +1554,7 @@ mod tests {
             ("20261129121900_project_firm_brand.sql", include_str!("../postgres/migrations/20261129121900_project_firm_brand.sql")),
             ("20261129122000_person_originating_firm.sql", include_str!("../postgres/migrations/20261129122000_person_originating_firm.sql")),
             ("20261129195000_deadline_completed_at.sql", include_str!("../postgres/migrations/20261129195000_deadline_completed_at.sql")),
+            ("20261129230000_calendar_provider.sql", include_str!("../postgres/migrations/20261129230000_calendar_provider.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());
