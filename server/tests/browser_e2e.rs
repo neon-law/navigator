@@ -735,6 +735,26 @@ async fn home_page_renders() {
         title.to_lowercase().contains("neon law"),
         "expected `neon law` in page title, got `{title}`",
     );
+    for (path, heading) in [
+        ("/workshops/mutual-nda", "Explore a Mutual NDA"),
+        ("/notations/mutual-nda", "Mutual Non-Disclosure Agreement"),
+    ] {
+        c.find(Locator::Css(&format!("a[href='{path}']")))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
+        assert!(c
+            .find(Locator::Css("h1"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains(heading));
+        c.back().await.unwrap();
+    }
     c.close().await.unwrap();
 }
 

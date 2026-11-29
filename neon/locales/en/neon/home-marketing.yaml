@@ -29,6 +29,14 @@ bands:
           - - text: Find a public template and enter your details. You review what you file or send.
         href: /notations
         href_label: Browse templates
+      - title: Try Navigator with a Mutual NDA
+        body:
+          - - text: "Follow two sample companies through the "
+            - text: Mutual Non-Disclosure Agreement template
+              href: /notations/mutual-nda
+            - text: ". Share the workshop link with a colleague to walk through the same example."
+        href: /workshops/mutual-nda
+        href_label: Open the Mutual NDA workshop
       - title: Talk to a lawyer
         body:
           - - text: Ask the creators of Navigator to represent you.

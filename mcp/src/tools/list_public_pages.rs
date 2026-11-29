@@ -52,6 +52,16 @@ fn pages(site: &str) -> Vec<PublicPage> {
             "Public templates and government forms Navigator files.",
         ),
         (
+            "Explore a Mutual NDA",
+            "/workshops/mutual-nda",
+            "Share a public Navigator workshop that walks two fictional businesses through the Mutual NDA template.",
+        ),
+        (
+            "Mutual Non-Disclosure Agreement",
+            "/notations/mutual-nda",
+            "Read and share the blank agreement used in the Mutual NDA workshop.",
+        ),
+        (
             "Legal Aid",
             "/legal-aid",
             "Hosted Navigator for legal aid organizations.",
@@ -113,6 +123,8 @@ mod tests {
             "/",
             "/lawyers",
             "/notations",
+            "/workshops/mutual-nda",
+            "/notations/mutual-nda",
             "/legal-aid",
             "/contact",
             "/llms.txt",
