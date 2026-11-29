@@ -2424,7 +2424,8 @@ pub async fn send_post(
         }
         Err(WorkflowDriveError::Signature(
             error @ (crate::signature::SignatureError::FirmSigner
-            | crate::signature::SignatureError::OnboardingMessage),
+            | crate::signature::SignatureError::OnboardingMessage
+            | crate::signature::SignatureError::ClientIdentity),
         )) => crate::api::signature_workflow_response(&error),
         Err(WorkflowDriveError::UnresolvedSigner { ref role }) => {
             tracing::info!(%notation_id, %role, "send: refused — a declared signer is unresolved");

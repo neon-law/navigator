@@ -263,6 +263,8 @@ pub struct RecipientView {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SignatureError {
+    #[error("Verify the client's personal email on their Person record and in the document before preparing the envelope.")]
+    ClientIdentity,
     #[error("provider error: {0}")]
     Provider(String),
     #[error("Firm DocuSign connection unavailable: {0}")]

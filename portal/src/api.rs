@@ -11697,6 +11697,7 @@ impl From<crate::contract_review_walk::ContractReviewError> for ApiError {
 pub(crate) fn signature_workflow_response(error: &crate::signature::SignatureError) -> Response {
     use crate::signature::SignatureError as S;
     let (status, code, message) = match error {
+        S::ClientIdentity => (StatusCode::UNPROCESSABLE_ENTITY, "client_identity", "Verify the client's personal email on their Person record and in the document before preparing the envelope."),
         S::AnchorValidation(_) | S::TabValidation(_) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             "signature_fields",
