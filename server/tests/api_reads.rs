@@ -1062,7 +1062,17 @@ async fn check_two_brand_portal() {
             assert_eq!(response.status(), StatusCode::OK);
             let body = response_text(response).await;
             assert!(body.contains(r#"data-navigator-workspace="staff""#));
-            assert!(body.contains("Example Firm home"));
+            let document = scraper::Html::parse_document(&body);
+            let sidebar = scraper::Selector::parse(".lawyer-nav__brand").unwrap();
+            assert_eq!(
+                document
+                    .select(&sidebar)
+                    .next()
+                    .and_then(|a| a.attr("aria-label")),
+                Some("Example Firm home"),
+                "workspace for {:?} at {host}",
+                role.role
+            );
             assert!(!body.contains("brand-neon-tokens.css"));
             assert!(!body.contains("brand-delete-your-data-tokens.css"));
             if matches!(role.role, Role::Clerk | Role::Lawyer) {

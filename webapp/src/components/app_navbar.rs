@@ -86,6 +86,20 @@ pub fn AppNavbar(
     #[props(default)] logo: Option<AppLogo>,
     #[props(default)] main_id: Option<String>,
 ) -> Element {
+    // Pages with matter-specific client branding supply their own mark. Other
+    // pages inherit the authenticated request's mark across SSR and hydration.
+    let inherited = use_server_cached(|| {
+        #[cfg(feature = "server")]
+        if let Some(context) = dioxus_fullstack_core::FullstackContext::current() {
+            return context
+                .parts_mut()
+                .extensions
+                .get::<crate::app_chrome::AppBrandMark>()
+                .and_then(|mark| mark.logo.clone());
+        }
+        None::<AppLogo>
+    });
+    let logo = logo.or(inherited);
     let (account, workspace): (Vec<_>, Vec<_>) = destinations.into_iter().partition(|link| {
         matches!(
             link.href.as_str(),

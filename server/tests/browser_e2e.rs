@@ -2799,7 +2799,6 @@ async fn assert_overlay_lists(c: &fantoccini::Client, rows: &[&str]) {
         .execute(
             "const d = document.querySelector('#nav-shortcuts-dialog'); \
              return {open: d.open, modal: d.matches(':modal'), \
-                 announced: active && active.getAttribute('data-href'), \
                      label: document.getElementById(d.getAttribute('aria-labelledby')).textContent, \
                      rows: Array.from(d.querySelectorAll('dt')).map(e => e.textContent)};",
             vec![],
