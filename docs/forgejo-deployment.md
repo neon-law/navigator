@@ -213,16 +213,17 @@ process and the operator sweep read three settings:
 | `NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN` | The service identity's Forgejo login, for example `navigator-key-sync` |
 | `NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN` | Its scoped access token (key material; keep it in the deployment's secrets) |
 
-With any setting unset, keys are still stored and every reconciliation reports `not_configured`. Provisioning the
-service identity, adding the token to the web Secret, and enabling SSH stay deployment steps. SSH is enabled in the
-overlay, not by hand, with its own host key and an `SSH_DOMAIN`, after this has shipped. Until then the base keeps
-`DISABLE_SSH = true`, and Git access remains HTTPS with a personal token.
+With any setting unset, reconciliation reports `not_configured`. The base disables SSH authentication. Keep the existing
+registry available to identify and revoke previously provisioned keys during migration.
 
-**Decision (ENG-1219, against ENG-1050's short-lived certificates).** Stored static keys come before certificates and do
-not replace them. A static key stays valid until it is removed, so removal is driven from Navigator: on revocation, on
-leaving a Firm, and by the sweep. A certificate expires on its own and needs a signing authority Forgejo trusts, which
-this installation does not run yet. When that authority exists, certificates can replace static keys for interactive Git
-access. The `ssh_public_key` rows then remain the registry of which public keys a Person may have certified.
+Human Git access uses HTTPS and Forgejo’s authorization-code flow. Configure the Git credential helper for the specific
+Forgejo origin and sign in with the Person’s own account. The server registers the public `git-credential-oauth`
+application, issues access tokens for one hour, and rotates a refresh token on use. Verify repository access with a
+synthetic user before withdrawing an existing credential. Verify that the same credential fails after revocation. Git
+commit signing and SSH server host identity have separate keys.
+
+Unattended controllers require a separately approved issuance and renewal path for each service identity. The
+interactive Git helper requires a person to authorize access.
 
 ## Repository policy and Actions migration
 

@@ -34,6 +34,10 @@ ENABLE_REVERSE_PROXY_AUTHENTICATION = false
 ENABLE_OPENID_SIGNIN = false
 ENABLE_OPENID_SIGNUP = false
 [oauth2]
+ENABLED = true
+DEFAULT_APPLICATIONS = git-credential-oauth,git-credential-manager
+ACCESS_TOKEN_EXPIRATION_TIME = 3600
+INVALIDATE_REFRESH_TOKENS = true
 JWT_SIGNING_ALGORITHM = HS256
 JWT_SECRET_URI = file:/etc/forgejo/oauth2_jwt_secret
 [oauth2_client]
