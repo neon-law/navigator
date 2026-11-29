@@ -165,6 +165,20 @@ pub struct ProjectCalendarEvent {
     pub summary: Option<String>,
     pub start: ProjectCalendarEventTime,
     pub end: ProjectCalendarEventTime,
+    #[serde(skip_serializing)]
+    pub visibility: Option<String>,
+    #[serde(default, rename = "extendedProperties", skip_serializing)]
+    extended_properties: EventExtendedProperties,
+}
+
+impl ProjectCalendarEvent {
+    #[must_use]
+    pub fn private_property(&self, key: &str) -> Option<&str> {
+        self.extended_properties
+            .private
+            .get(key)
+            .map(String::as_str)
+    }
 }
 
 /// Google Calendar uses a civil date for all-day events and RFC 3339 for timed events.
@@ -853,7 +867,7 @@ impl CalendarService for GoogleCalendar {
                 ("orderBy", "startTime"),
                 (
                     "fields",
-                    "nextPageToken,items(id,summary,start,end,transparency)",
+                    "nextPageToken,items(id,summary,start,end,transparency,visibility,extendedProperties/private)",
                 ),
             ],
         )
@@ -2119,6 +2133,10 @@ impl CalendarService for FakeCalendar {
                         summary: Some(event.summary.clone()),
                         start: body.start.into(),
                         end: body.end.into(),
+                        visibility: None,
+                        extended_properties: EventExtendedProperties {
+                            private: event.private_properties.clone(),
+                        },
                     },
                 ));
             }
@@ -2836,6 +2854,8 @@ impl AttorneyCalendars for FakeAttorneyCalendars {
                 id: format!("synthetic-{index}"),
                 transparency: None,
                 summary: row.summary.clone(),
+                visibility: None,
+                extended_properties: EventExtendedProperties::default(),
                 start: ProjectCalendarEventTime {
                     date: None,
                     date_time: Some(row.start.to_rfc3339()),
@@ -3932,9 +3952,14 @@ mod tests {
             .and(query_param("timeMin", "2026-11-01T00:00:00+00:00"))
             .and(query_param("timeMax", "2026-11-02T00:00:00+00:00"))
             .and(query_param("singleEvents", "true"))
+            .and(query_param(
+                "fields",
+                "nextPageToken,items(id,summary,start,end,transparency,visibility,extendedProperties/private)",
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "items": [{
-                    "id": "evt_1", "summary": "Synthetic call",
+                    "id": "evt_1", "summary": "Synthetic call", "visibility": "private",
+                    "extendedProperties": {"private": {"navigator_mirror": "deadline"}},
                     "start": {"dateTime": "2026-11-01T13:00:00Z"},
                     "end": {"dateTime": "2026-11-01T14:00:00Z"}
                 }]
@@ -3956,6 +3981,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(events[0].summary.as_deref(), Some("Synthetic call"));
+        assert_eq!(events[0].visibility.as_deref(), Some("private"));
+        assert_eq!(
+            events[0].private_property("navigator_mirror"),
+            Some("deadline")
+        );
+        let response = serde_json::to_value(&events[0]).unwrap();
+        assert!(response.get("extendedProperties").is_none());
+        assert!(response.get("visibility").is_none());
     }
 
     #[tokio::test]
