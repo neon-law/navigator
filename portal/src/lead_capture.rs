@@ -134,6 +134,8 @@ pub async fn inject_page_context(
     req.extensions_mut()
         .insert(webapp::lead_capture::LeadCaptureContext {
             csrf_token,
+            submit_path: (source_path == views::brand::VESTA_PLAN_PATH)
+                .then(|| source_path.clone()),
             source_path,
             hcaptcha_sitekey: crate::hcaptcha::CONFIGURED
                 .as_ref()

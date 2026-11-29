@@ -38,6 +38,9 @@ impl LeadCaptureCopy {
 pub struct LeadCaptureContext {
     pub csrf_token: String,
     pub source_path: String,
+    /// Optional form destination supplied by the route serving a protected intake.
+    #[serde(default)]
+    pub submit_path: Option<String>,
     /// The deployment's public hCaptcha sitekey; `None` renders no challenge.
     #[serde(default)]
     pub hcaptcha_sitekey: Option<String>,
@@ -125,11 +128,7 @@ pub fn LeadCaptureForm(
     rsx! {
         FormCard {
             title: if iep_intake { "IEP intake".to_string() } else { "Lead capture".to_string() },
-            action: if context.source_path == views::brand::VESTA_PLAN_PATH {
-                context.source_path.clone()
-            } else {
-                "/leads".to_string()
-            },
+            action: context.submit_path.unwrap_or_else(|| "/leads".to_string()),
             submit_label,
             heading: Heading::Hidden,
             csrf_token: Some(context.csrf_token),
@@ -235,6 +234,7 @@ mod tests {
                     context: LeadCaptureContext {
                         csrf_token: "csrf-token".to_string(),
                         source_path: "/services".to_string(),
+                        submit_path: None,
                         hcaptcha_sitekey: None,
                     },
                 }
@@ -280,6 +280,7 @@ mod tests {
                     context: LeadCaptureContext {
                         csrf_token: "csrf-token".to_string(),
                         source_path: "/contact".to_string(),
+                        submit_path: None,
                         hcaptcha_sitekey: Some("site-key".to_string()),
                     },
                 }
