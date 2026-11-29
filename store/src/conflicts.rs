@@ -340,27 +340,26 @@ async fn build_graph(
     // client-DRI markers rather than a per-project lookup.
     let mut entity_clients: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
     let mut client_persons: HashSet<Uuid> = HashSet::new();
-    let live_project_entities: HashMap<Uuid, Uuid> = crate::projects::all(application_store)
-        .await
-        .map_err(|error| format!("load conflict-check matters: {error}"))?
-        .into_iter()
-        .filter(|project| project.firm_id == Some(firm_id) && project.status != "archived")
-        .map(|proj| (proj.id, proj.entity_id))
-        .collect();
-    for row in crate::projects::all_participations(application_store)
-        .await
-        .map_err(|error| format!("load conflict-check participations: {error}"))?
-        .into_iter()
-        .filter(|role| role.is_client_dri)
-    {
-        let Some(entity_id) = live_project_entities.get(&row.project_id) else {
-            continue;
-        };
+    let live_project_entities: HashMap<Uuid, Uuid> = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT id, entity_id FROM project WHERE firm_id = $1 AND status <> 'archived'",
+    )
+    .bind(firm_id)
+    .fetch_all(postgres.pool())
+    .await
+    .map_err(|e| graph_engine_error("load conflict-screen matters", &e))?
+    .into_iter()
+    .collect();
+    let clients: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT p.entity_id, r.person_id FROM project p JOIN person_project_role r ON r.project_id = p.id
+         WHERE p.firm_id = $1 AND p.status <> 'archived' AND r.is_client_dri"
+    ).bind(firm_id).fetch_all(postgres.pool()).await
+        .map_err(|e| graph_engine_error("load conflict-screen clients", &e))?;
+    for (entity_id, person_id) in clients {
         entity_clients
-            .entry(*entity_id)
+            .entry(entity_id)
             .or_default()
-            .insert(row.person_id);
-        client_persons.insert(row.person_id);
+            .insert(person_id);
+        client_persons.insert(person_id);
     }
 
     let entity_disclosures = crate::disclosures::conflict_summaries_by_entity(&postgres, firm_id)
@@ -765,13 +764,11 @@ impl ConflictGraph {
             .filter_map(|id| self.project_entities.get(id))
             .copied()
             .collect();
-        let anchor_clients: HashSet<Uuid> = crate::projects::all_participations(&self.graph)
-            .await
-            .map_err(|error| format!("load conflict-dashboard participations: {error}"))?
-            .into_iter()
-            .filter(|role| role.is_client_dri && anchor_projects.contains(&role.project_id))
-            .map(|role| role.person_id)
-            .collect();
+        let anchor_clients: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
+            "SELECT DISTINCT r.person_id FROM person_project_role r JOIN project p ON p.id = r.project_id
+             WHERE r.is_client_dri AND r.project_id = ANY($1) AND p.firm_id = $2 AND p.status <> 'archived'"
+        ).bind(project_ids).bind(self.firm_id).fetch_all(self.postgres.pool()).await
+            .map_err(|e| graph_engine_error("load dashboard clients", &e))?.into_iter().collect();
 
         let anchors: Vec<NodeRef> = anchor_entities
             .iter()

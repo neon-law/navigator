@@ -368,6 +368,13 @@ async fn intake_blocks_on_unattributed_evidence_without_disclosing_it() {
         sqlx::query("UPDATE disclosure SET project_id = $2 WHERE id = $1")
             .bind(disclosure).bind(f.matter_one).execute(pg.pool()).await.unwrap();
         let report = screen().await.unwrap();
+        // The owned disclosure is visible, but a second path through a historical
+        // entity role still requires review before intake can clear.
+        assert!(report.has_blocking());
+        assert!(report.summary_lines().iter().any(|line| line.contains("Synthetic private finding")));
+        sqlx::query("UPDATE entity_role SET firm_id = $1 WHERE person_id = $2 AND entity_id = $3")
+            .bind(f.firm_a).bind(f.lead).bind(f.entity).execute(pg.pool()).await.unwrap();
+        let report = screen().await.unwrap();
         assert!(!report.has_blocking());
         assert!(report.summary_lines().iter().any(|line| line.contains("Synthetic private finding")));
     }).await;

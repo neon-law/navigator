@@ -1535,6 +1535,7 @@ mod tests {
             ("20261129010200_scope_graph_observation_writes.sql", include_str!("../postgres/migrations/20261129010200_scope_graph_observation_writes.sql")),
             ("20261129010300_attribute_project_relationships.sql", include_str!("../postgres/migrations/20261129010300_attribute_project_relationships.sql")),
             ("20261129010400_filter_graph_traversal.sql", include_str!("../postgres/migrations/20261129010400_filter_graph_traversal.sql")),
+            ("20261129010500_scope_cached_conflict_reports.sql", include_str!("../postgres/migrations/20261129010500_scope_cached_conflict_reports.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

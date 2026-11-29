@@ -663,7 +663,7 @@ pub async fn resolve_member(
             {
                 return Err(PlanIntakeError::ConflictingMember);
             }
-            if row.conflict_checked {
+            if row.conflict_checked && !row.conflict_blocking {
                 return Ok(());
             }
             (person_id, entity_id)

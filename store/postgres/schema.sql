@@ -6746,3 +6746,7 @@ BEGIN
     $Q$, payload) AS t(other_id agtype, other_name agtype, strength agtype);
 END
 $$;
+
+-- Migration: 20261129010500_scope_cached_conflict_reports.sql
+-- A cached result belongs to the Firm that screened the matter.
+ALTER TABLE plan_intake ADD COLUMN conflict_firm_id UUID;
