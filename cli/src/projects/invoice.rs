@@ -16,7 +16,7 @@ use crate::{legal_plans, remote};
 #[derive(Subcommand)]
 pub enum InvoiceCmd {
     /// Compose a draft Stripe invoice for review. It is not sent.
-    Create(DraftArgs),
+    Create(Box<DraftArgs>),
     /// List the matter's invoices.
     List,
     /// Finalize a reviewed draft and send it to the client.
