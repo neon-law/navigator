@@ -99,9 +99,9 @@ workflow:
   END: {}
 ---
 
-Use MC-050 when one attorney replaces another by consent in a California superior court civil case. Verify the
-case number and all three signer identities before routing. The person who serves the substitution completes
-the proof of service on page two after mailing.
+Use MC-050 when one attorney replaces another by consent in a California superior court civil case. Verify the case
+number and all three signer identities before routing. The person who serves the substitution completes the proof of
+service on page two after mailing.
 
 {{client.signature}} {{client.date}}
 
