@@ -73,15 +73,29 @@ pub async fn append(pg: &PostgresDb, input: &Append<'_>) -> Result<AppendResult,
     .bind(input.actor_id.to_string())
     .execute(&mut *tx)
     .await?;
+    // Authorize retries as well as new observations. A stored receipt no longer
+    // belongs to this caller after membership or Project ownership changes.
+    let permitted: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM project WHERE id = $1 AND firm_id = $2 FOR SHARE)
+            AND EXISTS (SELECT 1 FROM person_firm_role
+                WHERE firm_id = $2 AND person_id = $3 AND membership IN ('lawyer', 'admin') FOR SHARE)
+            AND (($4 = 'person' AND EXISTS (SELECT 1 FROM firm_visible_person WHERE person_id = $5 AND firm_id = $2))
+              OR ($4 = 'entity' AND EXISTS (SELECT 1 FROM firm_visible_entity WHERE entity_id = $5 AND firm_id = $2)))",
+    )
+    .bind(input.project_id)
+    .bind(input.firm_id)
+    .bind(input.actor_id)
+    .bind(input.subject.as_str())
+    .bind(input.subject_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !permitted {
+        return Ok(AppendResult::ScopeOrSubjectUnavailable);
+    }
     let inserted = sqlx::query(
         "INSERT INTO relationship_log \
             (id, graph_scope, firm_id, project_id, actor_person_id, subject_type, subject_id, action, detail) \
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 \
-         WHERE EXISTS (SELECT 1 FROM project WHERE id = $4 AND firm_id = $3) \
-           AND EXISTS (SELECT 1 FROM person_firm_role
-                       WHERE firm_id = $3 AND person_id = $5 AND membership IN ('lawyer', 'admin')) \
-           AND (($6 = 'person' AND EXISTS (SELECT 1 FROM firm_visible_person WHERE person_id = $7 AND firm_id = $3)) \
-                OR ($6 = 'entity' AND EXISTS (SELECT 1 FROM firm_visible_entity WHERE entity_id = $7 AND firm_id = $3))) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(input.request_id)
@@ -103,7 +117,7 @@ pub async fn append(pg: &PostgresDb, input: &Append<'_>) -> Result<AppendResult,
             "SELECT graph_scope = $2 AND firm_id = $3 AND project_id IS NOT DISTINCT FROM $4 \
                  AND actor_person_id = $5 AND subject_type = $6 AND subject_id = $7 \
                  AND action = $8 AND detail = $9 \
-             FROM relationship_log WHERE id = $1 AND actor_person_id = $5 AND graph_scope IS NOT NULL",
+             FROM relationship_log WHERE id = $1 AND firm_id = $3 AND actor_person_id = $5 AND graph_scope IS NOT NULL",
         )
         .bind(input.request_id)
         .bind(Scope::Project.as_str())

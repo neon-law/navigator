@@ -472,6 +472,16 @@ async fn views_render_an_empty_neighborhood_for_an_unprojected_seed() {
 /// writes became Project-only.
 async fn legacy_observation(pg: &PostgresDb, scope: &str, f: &Fixture) -> uuid::Uuid {
     let id = uuid::Uuid::now_v7();
+    let mut tx = pg.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT set_config('navigator.observation_firm', $1, true),
+                        set_config('navigator.observation_actor', $2, true)",
+    )
+    .bind(f.firm_a.to_string())
+    .bind(f.lead.to_string())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO relationship_log (id, graph_scope, firm_id, actor_person_id, subject_type, \
          subject_id, action, detail) VALUES ($1, $2, $3, $4, 'person', $5, 'referral_source', 'x')",
@@ -481,9 +491,10 @@ async fn legacy_observation(pg: &PostgresDb, scope: &str, f: &Fixture) -> uuid::
     .bind(f.firm_a)
     .bind(f.lead)
     .bind(f.client)
-    .execute(&pg.0)
+    .execute(&mut *tx)
     .await
     .unwrap();
+    tx.commit().await.unwrap();
     id
 }
 
@@ -516,18 +527,27 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         action: "witness",
         detail: "Observed the signing",
     };
+    let reused = PostgresDb(
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone().database(&database))
+            .await
+            .unwrap(),
+    );
     for _ in 0..2 {
-        assert_eq!(append(&pg, &input).await.unwrap(), AppendResult::Recorded);
+        assert_eq!(
+            append(&reused, &input).await.unwrap(),
+            AppendResult::Recorded
+        );
     }
-    // The append transaction returned its connection. Reusing that connection
-    // (or acquiring a clean one) never authorizes a context-free writer.
+    // The next borrower of the same connection has no observation authority.
     let missing_context = sqlx::query(
         "INSERT INTO relationship_log(actor_person_id, subject_id, subject_type, action, detail, graph_scope, firm_id)
          VALUES ($1, $1, 'person', 'witness', '', 'firm', $2)",
     )
     .bind(f.lead)
     .bind(f.firm_a)
-    .execute(pg.pool())
+    .execute(reused.pool())
     .await
     .unwrap_err();
     assert_eq!(
@@ -614,6 +634,10 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         .execute(&pg.0)
         .await
         .unwrap();
+    assert_eq!(
+        append(&pg, &input).await.unwrap(),
+        AppendResult::ScopeOrSubjectUnavailable
+    );
     assert!(for_graph(&pg, Scope::Project, f.matter_one, f.lead)
         .await
         .unwrap()
