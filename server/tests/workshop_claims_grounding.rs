@@ -437,8 +437,8 @@ fn the_readme_landing_routes_are_the_ones_post_login_landing_returns() {
         let landing = portal::oauth::post_login_landing(role, "");
         assert_eq!(
             landing,
-            portal::dioxus_app::APP_TEAM_PATH,
-            "the `{}` tier is a firm tier and lands on the team home",
+            webapp::billing_dashboard::PATH,
+            "the `{}` tier is a firm tier and lands on the billing dashboard",
             role.as_str(),
         );
         assert!(
@@ -454,7 +454,7 @@ fn the_readme_landing_routes_are_the_ones_post_login_landing_returns() {
     );
     assert_ne!(
         client_landing,
-        portal::dioxus_app::APP_TEAM_PATH,
+        webapp::billing_dashboard::PATH,
         "if the two tiers land in the same place the deck's sign-in slide is teaching a \
          distinction that no longer exists",
     );

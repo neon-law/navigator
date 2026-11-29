@@ -283,3 +283,68 @@ pub(crate) async fn review_annotation(
     tx.commit().await?;
     Ok(())
 }
+
+/// Approve a reviewed set of staged blocks for one timekeeper and service date.
+/// A stale selection aborts the whole transaction.
+pub async fn review_group(
+    pg: &PostgresDb,
+    project: Uuid,
+    actor: Uuid,
+    ids: &[Uuid],
+    note: &str,
+    billable: bool,
+) -> Result<(), TimeEntryError> {
+    let note = note.trim();
+    if note.is_empty() || note.len() > 2000 || !(2..=50).contains(&ids.len()) {
+        return Err(TimeEntryError::Invalid("group review"));
+    }
+    let pending = pending(pg, project).await?;
+    let mut selected: Vec<_> = pending
+        .into_iter()
+        .filter(|row| ids.contains(&row.id))
+        .collect();
+    selected.sort_by_key(|row| row.id);
+    let first = selected.first().ok_or(TimeEntryError::Conflict)?;
+    if selected.len() != ids.len()
+        || selected.iter().any(|row| {
+            row.attorney_id != first.attorney_id || row.performed_on != first.performed_on
+        })
+    {
+        return Err(TimeEntryError::Conflict);
+    }
+    let (decision, rate) = if billable {
+        (
+            Decision::Bill,
+            billable_rate(pg, project, first.attorney_id, first.performed_on).await?,
+        )
+    } else {
+        (Decision::NoCharge, 0)
+    };
+    let mut tx = pg.0.begin().await?;
+    for row in selected {
+        let claimed = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM billing_annotation WHERE project_id=$1 AND id=$2 AND reviewed_at IS NULL FOR UPDATE",
+        ).bind(project).bind(row.id).fetch_optional(&mut *tx).await?;
+        if claimed.is_none() {
+            return Err(TimeEntryError::Conflict);
+        }
+        let entry = record_reviewed_time(
+            &mut tx,
+            project,
+            actor,
+            row.attorney_id,
+            row.performed_on,
+            row.tenths * 6,
+            note,
+            decision,
+            rate,
+            None,
+            TimeEntrySource::Jujutsu,
+        )
+        .await?;
+        sqlx::query("UPDATE billing_annotation SET reviewed_by=$1,reviewed_at=now(),review_note=$2,entry_id=$3 WHERE project_id=$4 AND id=$5")
+            .bind(actor).bind(note).bind(entry).bind(project).bind(row.id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}

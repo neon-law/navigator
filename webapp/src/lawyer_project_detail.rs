@@ -60,6 +60,7 @@ pub struct MatterQuery {
     pub flash: Option<String>,
     #[serde(default)]
     pub confirm: Option<String>,
+    pub through: Option<chrono::NaiveDate>,
     #[serde(default)]
     pub review: Option<String>,
 }
@@ -741,7 +742,10 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         _ => None,
     };
     let invoice_generate = match pg.as_ref().filter(|_| active_tab == MatterTab::Billing) {
-        Some(pg) => crate::project_billing::read_generate(&application_store, pg, &project).await?,
+        Some(pg) => {
+            crate::project_billing::read_generate(&application_store, pg, &project, query.through)
+                .await?
+        }
         None => GenerateInvoiceView::default(),
     };
     let today = chrono::Utc::now().date_naive().to_string();
@@ -1131,6 +1135,10 @@ pub fn LawyerProjectDetail() -> Element {
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
+        div { class: if view.active_tab == MatterTab::Billing { "billing-dashboard-shell" } else { "" },
+            if view.active_tab == MatterTab::Billing {
+                crate::billing_dashboard::BillingNavigation { matter: Some(view.name.clone()) }
+            }
         main { id: "lawyer-project", class: "nav-theme lawyer-detail",
             header { class: "page-header",
                 h1 { class: "project-heading",
@@ -1448,6 +1456,7 @@ pub fn LawyerProjectDetail() -> Element {
                     MatterTab::Testimonial => rsx! {},
                 }
             }
+        }
         }
     }
 }

@@ -136,6 +136,7 @@ impl PlanClaimRow {
 /// Source and service date awaiting a lawyer's billing decision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnnotationRow {
+    pub attorney_id: uuid::Uuid,
     pub id: String,
     pub change_id: String,
     /// Repository URL for the staged commit, when the Project has a forge link.
@@ -152,6 +153,8 @@ pub struct AnnotationRow {
 /// invoice links to the Stripe dashboard.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct InvoiceRow {
+    pub ledger_id: String,
+    pub stripe_account_bound: bool,
     /// The Stripe dashboard link for a Stripe invoice.
     #[serde(default)]
     pub stripe_url: Option<String>,
@@ -265,6 +268,7 @@ pub struct PreviewLine {
 /// order, priced by the same snapshot rules.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GenerateInvoiceView {
+    pub through: Option<chrono::NaiveDate>,
     /// `true` when raising would compose at least one line — the action is
     /// enabled only in this state, and the empty state explains what would
     /// make it true.
@@ -480,6 +484,10 @@ pub fn BillingTab(
                 .map(move |entry| (entry.to_string(), claim.id))
         })
         .collect();
+    let linkable_invoices: Vec<_> = invoices
+        .iter()
+        .filter(|row| row.source == "stripe" && matches!(row.status.as_str(), "sent" | "paid"))
+        .collect();
     let error_shown = error.is_some();
     let rate_error = error.as_deref().is_some_and(|message| {
         message.contains("hourly rate") || message.contains("rate for this matter")
@@ -498,6 +506,13 @@ pub fn BillingTab(
             (row, matches)
         })
         .collect();
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for row in &annotations {
+        groups
+            .entry((row.attorney_id, &row.attorney, &row.date))
+            .or_default()
+            .push(row);
+    }
     rsx! {
         section { class: "lawyer-detail__section lawyer-detail__billing",
             h2 { "Finances" }
@@ -566,6 +581,34 @@ pub fn BillingTab(
                 if annotations.is_empty() {
                     p { class: "nav-muted", "No Jujutsu time awaits review. Stage an annotated change with "
                         code { "navigator project jj stage-time" } "." }
+                }
+                for ((_, attorney, date), rows) in groups.iter().filter(|(_, rows)| (2..=50).contains(&rows.len())) {
+                    form { class: "nav-form", method: "post", action: "/app/projects/{code}/billing-annotations/group/review",
+                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                        fieldset {
+                            legend { "Review together · {attorney} · {date}" }
+                            ul {
+                                for row in rows {
+                                    li {
+                                        label {
+                                            input { class: "nav-checkbox", r#type: "checkbox", name: "annotation", value: "{row.id}", checked: true }
+                                            " {row.change_id} · {row.hours} hours"
+                                        }
+                                        if let Some(url) = &row.change_url {
+                                            " " a { href: "{url}", target: "_blank", rel: "noopener noreferrer", "Open change" }
+                                        }
+                                    }
+                                }
+                            }
+                            label { class: "nav-label", "Description for these entries"
+                                input { class: "nav-input", name: "note", required: true, maxlength: "2000" }
+                            }
+                            if !plan_linked {
+                                button { class: "nav-btn", name: "decision", value: "bill", "Approve group" }
+                            }
+                            button { class: "nav-btn", name: "decision", value: "no_charge", "Approve group at no charge" }
+                        }
+                    }
                 }
                 for (row, matches) in &reviews {
                     form { key: "{row.id}", class: "nav-form",
@@ -687,6 +730,20 @@ pub fn BillingTab(
                                                 Badge { tone: BadgeTone::Source, "Legal plan claim" }
                                             } else {
                                                 Badge { tone: status_tone(&row.billing_status), "{status_label(&row.billing_status)}" }
+                                                if row.billable && row.billing_status == "unbilled" && !linkable_invoices.is_empty() {
+                                                    form { method: "post", action: "/app/projects/{code}/time-entries/{row.id}/invoice",
+                                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                        label { "Issued invoice"
+                                                            select { class: "nav-input", name: "invoice", required: true,
+                                                                option { value: "", "Choose invoice" }
+                                                                for invoice in &linkable_invoices {
+                                                                    option { value: "{invoice.ledger_id}", "{invoice.reference}" }
+                                                                }
+                                                            }
+                                                        }
+                                                        button { class: "nav-btn", "Link time" }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -765,6 +822,11 @@ pub fn BillingTab(
                         method: "post",
                         action: "/app/projects/{code}/invoices",
                         input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                        if !generate.flat_fee {
+                            label { class: "nav-label", "Work through (optional)"
+                                input { class: "nav-input", r#type: "date", name: "through", max: "{today}" }
+                            }
+                        }
                         button {
                             class: "nav-btn matter-billing-generate-button",
                             r#type: "submit",
@@ -830,7 +892,22 @@ pub fn BillingTab(
                                             }
                                         }
                                         td { "{row.amount}" }
-                                        td { "{row.paid}" }
+                                        td { "{row.paid}"
+                                            if row.stripe_account_bound && row.status == "draft" {
+                                                form { method: "post", action: "/app/projects/{code}/invoices/send",
+                                                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                    input { r#type: "hidden", name: "invoice", value: "{row.ledger_id}" }
+                                                    button { class: "nav-btn nav-btn--primary", "Send reviewed draft" }
+                                                }
+                                            }
+                                            if row.stripe_account_bound {
+                                                form { method: "post", action: "/app/projects/{code}/invoices/reconcile",
+                                                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                    input { r#type: "hidden", name: "invoice", value: "{row.ledger_id}" }
+                                                    button { class: "nav-btn", "Refresh from Stripe" }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -979,6 +1056,9 @@ fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Eleme
             // command re-verifies it before raising, so work logged or edited
             // since this page rendered re-opens the review.
             input { r#type: "hidden", name: "digest", value: "{generate.digest}" }
+            if let Some(through) = generate.through {
+                input { r#type: "hidden", name: "through", value: "{through}" }
+            }
             if !generate.flat_fee {
                 label { class: "matter-billing-operating",
                     "Collect into Operating instead (earned work only) — reason"
@@ -1147,6 +1227,7 @@ pub(crate) async fn read_billing(
     let annotations = pending
         .into_iter()
         .map(|row| AnnotationRow {
+            attorney_id: row.attorney_id,
             minutes: row.tenths * 6,
             id: row.id.to_string(),
             change_id: row.change_id,
@@ -1204,6 +1285,8 @@ pub(crate) async fn ledger_invoice_rows(
     Ok(invoices
         .iter()
         .map(|row| InvoiceRow {
+            ledger_id: row.id.to_string(),
+            stripe_account_bound: row.source == Source::Stripe && row.stripe_account_id.is_some(),
             stripe_url: row
                 .external_id
                 .as_ref()
@@ -1287,6 +1370,7 @@ pub(crate) async fn read_generate(
     application_store: &store::application_store::ApplicationStore,
     pg: &store::postgres::PostgresDb,
     project: &store::projects::Project,
+    through: Option<chrono::NaiveDate>,
 ) -> Result<GenerateInvoiceView, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use store::firm_secrets;
@@ -1336,16 +1420,6 @@ pub(crate) async fn read_generate(
             .as_ref()
             .map_or(route.is_some(), |batch| batch.stripe_iolta),
     );
-    if pending
-        .as_ref()
-        .is_some_and(|batch| batch.stripe_invoice_id.is_some())
-    {
-        return Ok(GenerateInvoiceView {
-            note: Some("A Stripe draft is awaiting review and reconciliation.".to_string()),
-            ..GenerateInvoiceView::default()
-        });
-    }
-
     // A pending batch is the matter's open invoice intent: its frozen lines
     // and total are what the next raise sends, whatever was logged since —
     // new work composes the NEXT batch, never this one.
@@ -1370,6 +1444,7 @@ pub(crate) async fn read_generate(
         return Ok(GenerateInvoiceView {
             ready: true,
             resuming: true,
+            through: None,
             flat_fee: batch.flat_fee_cents.is_some(),
             total: crate::portal_project_detail::format_usd(batch.total_cents),
             lines,
@@ -1405,6 +1480,18 @@ pub(crate) async fn read_generate(
         .map_err(server_error)?;
     let flat_fee_cents =
         agreed_fee_cents.and_then(|fee| (fee > billed_fee_cents).then_some(fee - billed_fee_cents));
+    let mut entries = entries;
+    let mut unbilled_costs = unbilled_costs;
+    if let Some(through) = through {
+        if through > chrono::Utc::now().date_naive() || agreed_fee_cents.is_some() {
+            return Ok(GenerateInvoiceView {
+                note: Some("Choose a date through today for hourly work or expenses.".into()),
+                ..Default::default()
+            });
+        }
+        entries.retain(|entry| entry.performed_on <= through);
+        unbilled_costs.retain(|cost| cost.occurred_on <= through);
+    }
     let fee_billed = agreed_fee_cents.is_some() && flat_fee_cents.is_none();
 
     // Mirror the command's rule refusals as a not-ready action with the
@@ -1489,6 +1576,7 @@ pub(crate) async fn read_generate(
 
     Ok(GenerateInvoiceView {
         ready: !lines.is_empty() && total_cents != 0,
+        through,
         lines,
         total: crate::portal_project_detail::format_usd(total_cents),
         resuming: false,
@@ -1719,6 +1807,7 @@ mod tests {
         })
         .collect::<Vec<_>>();
         let annotations = vec![AnnotationRow {
+            attorney_id: uuid::Uuid::nil(),
             id: "synthetic".into(),
             change_id: "synthetic-change".into(),
             change_url: None,
@@ -2026,6 +2115,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             GenerateInvoiceView {
+                through: chrono::NaiveDate::from_ymd_opt(2026, 11, 3),
                 ready: true,
                 note: None,
                 lines: vec![

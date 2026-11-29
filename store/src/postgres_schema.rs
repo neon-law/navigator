@@ -1488,6 +1488,7 @@ mod tests {
             ("20261128050400_matter_invoice_ledger.sql", include_str!("../postgres/migrations/20261128050400_matter_invoice_ledger.sql")),
             ("20261128050500_purchase_stripe_only.sql", include_str!("../postgres/migrations/20261128050500_purchase_stripe_only.sql")),
             ("20261128180000_add_docusign_connect_health.sql", include_str!("../postgres/migrations/20261128180000_add_docusign_connect_health.sql")),
+            ("20261128181000_stripe_invoice_account_identity.sql", include_str!("../postgres/migrations/20261128181000_stripe_invoice_account_identity.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

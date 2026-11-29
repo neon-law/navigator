@@ -228,3 +228,5 @@ pub fn App() -> Element {
 }
 
 pub mod communication_dashboard;
+
+pub mod billing_dashboard;

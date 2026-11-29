@@ -984,6 +984,14 @@ async fn dbos_schedules(
                 base_url: rt.state.canonical_host.host().map(str::to_owned),
             }) as Arc<dyn dbos_engine::project_calendar::Source>
         }),
+        stripe_invoice_reconciliation: (lookup(dbos_engine::invoice_reconciliation::ENABLED_ENV)
+            .as_deref()
+            == Some("true"))
+        .then(|| {
+            Arc::new(crate::stripe_invoice_webhook::NightlySource(
+                rt.state.clone(),
+            )) as Arc<dyn dbos_engine::invoice_reconciliation::Source>
+        }),
         purchase_activation,
         ceo_digest: ceo_digest_schedule(rt, lookup).await?,
         ..Default::default()

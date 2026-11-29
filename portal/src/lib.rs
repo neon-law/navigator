@@ -233,6 +233,7 @@ pub mod social_oauth;
 pub mod social_webhooks;
 pub mod ssh_keys;
 pub mod start_door;
+mod stripe_invoice_webhook;
 mod subscription_purchases;
 pub mod template_api;
 pub mod template_gallery;
@@ -820,6 +821,11 @@ fn public_ingress_routes() -> Router<AppState> {
             axum::routing::post(inbound_email::webhook).layer(DefaultBodyLimit::max(
                 inbound_email::MAX_INBOUND_MESSAGE_BYTES,
             )),
+        )
+        .route(
+            "/webhook/stripe/{account}",
+            axum::routing::post(stripe_invoice_webhook::webhook)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
         )
         .route(
             "/webhook/email-events/{secret}",
@@ -1844,6 +1850,14 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let billing_dashboard = dioxus_app::csrf_page_router(
+        webapp::billing_dashboard::PATH,
+        webapp::billing_dashboard::BillingDashboard,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     let daily_billing = dioxus_app::csrf_page_router(
         webapp::lawyer_dashboard::billing::PATH,
         webapp::lawyer_dashboard::billing::DailyBilling,
@@ -2313,6 +2327,7 @@ pub fn bootstrap_with_forgejo_oidc(
         // at `/app/lawyer/notations/{id}/clauses`.
         dioxus_clause_editor,
         dioxus_app_team,
+        billing_dashboard,
         dioxus_app_brands,
         dioxus_app_brands_edit,
         dioxus_app_owner,

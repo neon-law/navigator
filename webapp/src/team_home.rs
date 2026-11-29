@@ -1,4 +1,4 @@
-//! The `/app/team` team home — the post-login landing for every firm tier.
+//! The `/app/team` team home — a directory of firm destinations.
 //!
 //! A firm person (Owner, Admin, Lawyer, or Clerk) lands here after signing in;
 //! a `client` is answered 403 at the route, so this page never renders for one.
@@ -187,6 +187,9 @@ pub fn team_home_body(view: &TeamHomeView) -> Element {
                 h1 { "Team home" }
                 p { class: "page-subtitle",
                     "Your team together with Neon Law Navigator."
+                }
+                if role != ViewerRole::Client {
+                    a { class: "nav-link", href: crate::billing_dashboard::PATH, "Open billing dashboard" }
                 }
             }
             nav { class: "team-home__cards", "aria-label": "Team destinations",

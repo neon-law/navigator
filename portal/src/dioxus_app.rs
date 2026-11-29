@@ -4770,7 +4770,7 @@ pub fn retired_docs_router() -> Router {
         })
 }
 
-/// The firm team home — the post-login landing for every firm tier.
+/// The firm team home — a directory of firm destinations.
 pub const APP_TEAM_PATH: &str = "/app/team";
 
 /// `/app/team` — the firm team home.

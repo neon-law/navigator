@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+TEST = "stripe::sandbox::two_account_invoice_lifecycle"
+ACCOUNTS = ("NEVADA", "OPERATING")
+env = os.environ.copy()
+env.pop("NAVIGATOR_STRIPE_API_BASE", None)
+for account in ACCOUNTS:
+    env.pop("STRIPE_SANDBOX_" + account + "_SECRET_KEY", None)
+root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+if not (root / "billing/src/stripe_sandbox.rs").is_file():
+    sys.exit("Run from a Navigator worktree.")
+
+# Compile before retrieving credentials. Only the selected test binary receives them.
+build = subprocess.run(
+    ["cargo", "test", "--locked", "-p", "billing", "--lib", "--no-run", "--message-format=json-render-diagnostics"],
+    cwd=root, env=env, stdout=subprocess.PIPE, text=True, check=True,
+)
+binaries = [
+    msg["executable"] for msg in map(json.loads, build.stdout.splitlines())
+    if msg.get("reason") == "compiler-artifact" and msg.get("executable")
+    and msg["profile"]["test"] and msg["target"]["name"] == "billing"
+]
+if len(binaries) != 1:
+    sys.exit("Could not identify the billing test executable.")
+
+project = os.environ.get("NAVIGATOR_STRIPE_SANDBOX_PROJECT")
+if not project:
+    sys.exit("Set NAVIGATOR_STRIPE_SANDBOX_PROJECT to your staging secret project.")
+for account in ACCOUNTS:
+    key = subprocess.check_output([
+        "gcloud", "secrets", "versions", "access", "latest", "--project=" + project,
+        "--secret=STRIPE_" + account + "_APP_KEY",
+    ]).strip()
+    if not re.fullmatch(rb"sk_test_[A-Za-z0-9]+", key):
+        sys.exit(account + " secret is incompatible with the sandbox test.")
+    env["STRIPE_SANDBOX_" + account + "_SECRET_KEY"] = key.decode("ascii")
+run = subprocess.run([binaries[0], "--exact", TEST, "--nocapture"], cwd=root,
+                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+output = re.sub(r"(?:sk|pk|rk)_(?:test|live)_[A-Za-z0-9]+", "[redacted]", run.stdout)
+print(output, end="")
+if run.returncode or "skipped Stripe" in output or "1 passed;" not in output:
+    sys.exit("Stripe sandbox lifecycle was not verified.")

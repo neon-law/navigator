@@ -136,10 +136,10 @@ sequenceDiagram
     end
 
     Web->>Web: session.role = row.role  (NOT token.role)
-    Web-->>Browser: 302 Location: /app/team (firm tier) or /app/projects (client)
+    Web-->>Browser: 302 Location: /app/portal (firm tier) or /app/projects (client)
     Note over Web,Browser: Set-Cookie: navigator_session=<HMAC>(<br/>  sub, email, person_id, role, exp, csrf_token<br/>)<br/>+ navigator_pre_auth cleared
 
-    Browser->>Web: GET /app/team
+    Browser->>Web: GET /app/portal
     Web->>Web: decode signed session cookie
     Web->>Policy: evaluate { path, method, session }
     Policy-->>Web: true | false

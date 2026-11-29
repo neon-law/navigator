@@ -115,7 +115,7 @@ The local Rauthy fixture supplies five role-named accounts, all using the passwo
 | `clerk@neonlaw.com` | clerk | supervised matter view |
 | `client@neonlaw.com` | client | client matter view and Matter Pages |
 
-Open `$NAV_BASE_URL/auth/login`. Firm accounts land on `/app/team`; the client account lands on `/app/projects`. The
+Open `$NAV_BASE_URL/auth/login`. Firm accounts land on `/app/portal`; the client account lands on `/app/projects`. The
 project list and detail page use `sample-litigation` in the URL. The matter show page is available at:
 
 ```text

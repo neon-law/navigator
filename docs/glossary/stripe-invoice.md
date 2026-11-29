@@ -19,3 +19,15 @@ Run the two-account provider test with `cargo test -p billing two_account_invoic
 `sk_test_` key for a distinct account. The test skips when a key is absent and rejects malformed keys before making
 requests. Each run creates isolated test-clock customers, checks invoice ownership and balances, and removes its clocks
 and coupon.
+
+A lawyer can register an issued invoice with `navigator project invoice import-stripe <stripe-invoice-id>`. Choose
+`--account operating` for an invoice issued on Operating. Navigator verifies the invoice on that account and records it
+once. Use the matter's Finances tab to link unbilled time to the issued invoice.
+
+Stripe notifications at `/webhook/stripe/{account}` refresh invoices from their authenticated provider account.
+Configure `NAVIGATOR_STRIPE_WEBHOOK_SECRETS` as a deployment secret with a JSON map from each enabled Stripe account
+identifier to its endpoint signing secret. A lawyer can also use **Refresh from Stripe** in Finances to recover a missed
+delivery.
+
+Enable the nightly missed-event check with `NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED=true`. It checks
+provider-bound open invoices and recently updated invoices.

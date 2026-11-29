@@ -1225,7 +1225,7 @@ fn safe_return_to(value: &str) -> &str {
 }
 
 /// Where a freshly authenticated person lands. A firm tier (owner/admin/lawyer/
-/// clerk) goes to the team home; a client goes to their matter list. The neutral
+/// clerk) goes to the billing dashboard. A client goes to their matter list. The neutral
 /// default, retired `/portal`, and unsafe destinations use that tier landing.
 /// Safe local `return_to` paths preserve the page and query the visitor sought.
 ///
@@ -1242,7 +1242,7 @@ pub fn post_login_landing(role: Role, return_to: &str) -> String {
     if role == Role::Client {
         crate::dioxus_app::PROJECTS_PATH.to_string()
     } else {
-        crate::dioxus_app::APP_TEAM_PATH.to_string()
+        webapp::billing_dashboard::PATH.to_string()
     }
 }
 
@@ -5616,9 +5616,9 @@ mod tests {
     }
 
     #[test]
-    fn post_login_landing_sends_firm_tiers_to_the_team_home() {
+    fn post_login_landing_sends_firm_tiers_to_billing() {
         for role in [Role::Owner, Role::Admin, Role::Lawyer, Role::Clerk] {
-            assert_eq!(post_login_landing(role, ""), "/app/team", "{role:?}");
+            assert_eq!(post_login_landing(role, ""), "/app/portal", "{role:?}");
         }
     }
 
@@ -5641,7 +5641,11 @@ mod tests {
     #[test]
     fn post_login_landing_resolves_the_retired_portal_path_per_role() {
         for role in [Role::Owner, Role::Admin, Role::Lawyer, Role::Clerk] {
-            assert_eq!(post_login_landing(role, "/portal"), "/app/team", "{role:?}");
+            assert_eq!(
+                post_login_landing(role, "/portal"),
+                "/app/portal",
+                "{role:?}"
+            );
         }
         assert_eq!(post_login_landing(Role::Client, "/portal"), "/app/projects");
     }
