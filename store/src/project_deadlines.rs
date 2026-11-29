@@ -468,6 +468,7 @@ pub struct BatchFilter {
 
 impl BatchFilter {
     /// The open-status default the lawyer's deadline views use.
+    #[must_use]
     pub fn open_only() -> Self {
         Self {
             statuses: Some(vec![STATUS_OPEN.to_owned()]),
@@ -2101,15 +2102,15 @@ mod tests {
     async fn the_filtered_batch_reads_only_the_passed_firm_scoped_ids_and_keeps_a_legacy_matter() {
         test_support::with_required_postgres(async {
             let db = ApplicationStore::uninitialized();
-            let (firm_here, _) =
+            let (firm_home, _) =
                 test_support::seed_firm_with_new_brand(&db, "synthetic-here").await;
-            let (firm_there, _) =
+            let (firm_away, _) =
                 test_support::seed_firm_with_new_brand(&db, "synthetic-there").await;
             let here =
-                test_support::seed_project_on_firm(&db, Some(firm_here), "Synthetic matter here")
+                test_support::seed_project_on_firm(&db, Some(firm_home), "Synthetic matter here")
                     .await;
             let there =
-                test_support::seed_project_on_firm(&db, Some(firm_there), "Synthetic matter there")
+                test_support::seed_project_on_firm(&db, Some(firm_away), "Synthetic matter there")
                     .await;
             let legacy =
                 test_support::seed_project_on_firm(&db, None, "Synthetic legacy matter").await;

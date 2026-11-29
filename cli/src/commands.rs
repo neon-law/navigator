@@ -3167,7 +3167,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
             DeadlineCmd::List {
                 host,
-                all_hosts,
+                all_hosts: _,
                 project,
                 due_by,
                 today,
@@ -3177,8 +3177,10 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 json,
             } => {
                 projects::deadline::list(projects::deadline::ListOptions {
-                    host,
-                    all_hosts,
+                    hosts: match host {
+                        Some(host) => projects::deadline::ListHosts::Selected(host),
+                        None => projects::deadline::ListHosts::AllStored,
+                    },
                     project,
                     due_by,
                     today,

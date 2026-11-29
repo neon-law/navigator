@@ -94,14 +94,19 @@ pub(super) fn finish(result: Result<Value>) -> ExitCode {
     }
 }
 
+/// Which stored hosts one list reads — every signed-in session by default,
+/// or exactly one narrowed host.
+#[derive(Clone, Debug)]
+pub enum ListHosts {
+    AllStored,
+    Selected(String),
+}
+
 /// Options for `navigator project deadline list` — the flat, due-sorted row
 /// view across every visible open matter the stored hosts expose.
 pub struct ListOptions {
-    /// Read only this stored host. The default reads every stored session.
-    pub host: Option<String>,
-    /// Explicit all-stored-hosts read (the default set), kept so the flag
-    /// means the same thing across the deadline verbs.
-    pub all_hosts: bool,
+    /// Which stored hosts to read; the default set is every stored session.
+    pub hosts: ListHosts,
     /// Narrow to one Project code; absent reads every visible open matter,
     /// with the checkout manifest as the fallback single Project.
     pub project: Option<String>,
@@ -233,7 +238,7 @@ fn collect_rows(
             }
         }));
     }
-    rows.sort_by(|a, b| (a.due, a.id).cmp(&(b.due, b.id)));
+    rows.sort_by_key(|row| (row.due, row.id));
     (rows, no_match)
 }
 
@@ -301,7 +306,7 @@ async fn read_host_batch(
     }
     let batch: DeadlineBatch =
         serde_json::from_str(&body).context("parse Navigator read response")?;
-    Ok(deadline_brief::partition_batch(batch)?)
+    deadline_brief::partition_batch(batch)
 }
 
 /// The stored hosts the lawyer is signed in to.
@@ -329,8 +334,7 @@ pub async fn list(options: ListOptions) -> ExitCode {
 
 async fn cross_matter_list(options: ListOptions) -> Result<bool> {
     let ListOptions {
-        host,
-        all_hosts: _,
+        hosts,
         project,
         due_by,
         today,
@@ -361,16 +365,16 @@ async fn cross_matter_list(options: ListOptions) -> Result<bool> {
     let project =
         project.or_else(|| manifest::read(Path::new(".")).and_then(|local| local.project.clone()));
 
-    let hosts = match host {
-        Some(host) => vec![host],
-        None => stored_hosts()?,
+    let host_names = match hosts {
+        ListHosts::Selected(host) => vec![host],
+        ListHosts::AllStored => stored_hosts()?,
     };
     let mut host_results = Vec::new();
-    for host in &hosts {
+    for host in &host_names {
         host_results.push((host.clone(), read_host_batch(host, &filter, zone).await));
     }
     let (text, complete) = cross_matter_report(
-        hosts.len(),
+        host_names.len(),
         host_results,
         &filter,
         zone,
@@ -381,12 +385,15 @@ async fn cross_matter_list(options: ListOptions) -> Result<bool> {
     Ok(complete)
 }
 
+/// One host's batch read: either the grouped rows or the failure reason.
+type HostBatch = Result<Vec<(Project, Vec<Deadline>)>>;
+
 /// Narrow, merge, and render one cross-matter read: the narrowed table or
 /// rows object plus whether every host was read. A failed host is named in
 /// the report and keeps `complete` false — never a silent all-clear.
 fn cross_matter_report(
     hosts_expected: usize,
-    host_results: Vec<(String, Result<Vec<(Project, Vec<Deadline>)>>)>,
+    host_results: Vec<(String, HostBatch)>,
     filter: &ListFilter,
     zone: Tz,
     project: Option<&str>,
@@ -1623,7 +1630,9 @@ mod tests {
 
     // ---- cross-matter `list` ----
 
-    use super::{cross_matter_report, due_upper_bound, list, selected, ListFilter, ListOptions};
+    use super::{
+        cross_matter_report, due_upper_bound, list, selected, ListFilter, ListHosts, ListOptions,
+    };
     use crate::projects::{deadline_brief, test_login};
     use chrono::{DateTime, Utc};
 
@@ -1678,8 +1687,10 @@ mod tests {
 
     fn options(host: Option<String>, as_json: bool) -> ListOptions {
         ListOptions {
-            host,
-            all_hosts: false,
+            hosts: match host {
+                Some(host) => ListHosts::Selected(host),
+                None => ListHosts::AllStored,
+            },
             project: None,
             due_by: None,
             today: false,
