@@ -46,6 +46,7 @@ pub fn descriptor() -> Value {
                                     refused; ask the requesting attorney for their exact code rather \
                                     than inventing one."
                 },
+                "brand": {"type":"string","description":"Brand key for the authorized Firm. Required when the Firm uses several Brands."},
                 "attestation": {
                     "type": "boolean",
                     "description": "The opening attorney's conflict attestation. Must be `true`: opening \
@@ -85,6 +86,7 @@ pub fn descriptor() -> Value {
 #[serde(deny_unknown_fields)]
 struct Args {
     name: String,
+    brand: Option<String>,
     /// The matter's code, stored exactly as given. Required — see the
     /// descriptor: this is the permanent, stored code, not a stem Navigator
     /// generates from.
@@ -130,11 +132,17 @@ pub async fn call(
             "entity_id is required — open the matter against an existing entity".into(),
         )
     })?;
-    if store::entities::find_by_id(application_store, entity_id)
-        .await?
-        .is_none()
-    {
-        return Err(ToolError::NotFound(format!("entity_id={entity_id}")));
+    let firm = principal.and_then(|p| p.firm_id);
+    let entity_visible = match firm {
+        Some(firm) => !store::entities::directory(Some(&[firm]), Some(entity_id))
+            .await?
+            .is_empty(),
+        None => store::entities::find_by_id(application_store, entity_id)
+            .await?
+            .is_some(),
+    };
+    if !entity_visible {
+        return Err(ToolError::NotFound("Entity unavailable".into()));
     }
 
     // The client side is the pre-existing client this matter is opened for —
@@ -146,9 +154,14 @@ pub async fn call(
             "client_dri_person_id is required — open the matter for an existing client".into(),
         )
     })?;
-    let client = store::persons::find_by_id(application_store, client_dri_id)
-        .await?
-        .ok_or_else(|| ToolError::NotFound(format!("client_dri_person_id={client_dri_id}")))?;
+    let client = match firm {
+        Some(firm) => {
+            store::persons::directory_person_by_id(application_store, client_dri_id, Some(&[firm]))
+                .await?
+        }
+        None => store::persons::find_by_id(application_store, client_dri_id).await?,
+    }
+    .ok_or_else(|| ToolError::NotFound(format!("client_dri_person_id={client_dri_id}")))?;
     if client.role != store::persons::Role::Client {
         return Err(ToolError::InvalidArguments(format!(
             "the client DRI must be a client person, not {}",
@@ -198,25 +211,45 @@ pub async fn call(
     // renders the outcome. `attestation` must be `true` (the Navigator MCP caller
     // affirms the requesting attorney has cleared conflicts); soft findings
     // proceed on it, a blocking conflict is refused.
-    let created = store::projects::open_matter(
-        application_store,
-        &store::projects::OpenMatterCommand {
-            firm_id: None,
-            name,
-            code,
-            client_id: client.id,
-            entity_id,
-            jurisdiction_id: None,
-            description: None,
-            // Navigator MCP runs firm-side with no per-request host to resolve; it
-            // always opens against the firm's own default brand.
-            brand: "neon".to_string(),
-            attestation: args.attestation.unwrap_or(false),
-            acting_person_id: lawyer_dri,
-            closed_at: None,
-        },
-    )
-    .await
+    let brand = if let Some(firm) = firm {
+        let keys = store::firms::brand_keys_for_firm(application_store, firm)
+            .await
+            .map_err(|e| ToolError::Database(e.to_string()))?;
+        match (args.brand, keys.as_slice()) {
+            (Some(key), _) if keys.contains(&key) => key,
+            (None, [only]) => only.clone(),
+            _ => {
+                return Err(ToolError::InvalidArguments(
+                    "Select a Brand registered to the authorized Firm.".into(),
+                ))
+            }
+        }
+    } else if args.brand.is_some() {
+        return Err(ToolError::InvalidArguments(
+            "Selecting a Brand requires a Firm-scoped connector.".into(),
+        ));
+    } else {
+        "neon".into()
+    };
+    let command = store::projects::OpenMatterCommand {
+        firm_id: firm,
+        name,
+        code,
+        client_id: client.id,
+        entity_id,
+        jurisdiction_id: None,
+        description: None,
+        brand,
+        attestation: args.attestation.unwrap_or(false),
+        acting_person_id: lawyer_dri,
+        closed_at: None,
+    };
+    let created = match firm {
+        Some(firm) => {
+            store::projects::open_matter_for_firm(application_store, &command, firm).await
+        }
+        None => store::projects::open_matter(application_store, &command).await,
+    }
     .map_err(open_matter_tool_error)?;
 
     store::project_surfaces::reconcile_after_open(application_store, created.id).await;

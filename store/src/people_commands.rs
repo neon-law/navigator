@@ -117,6 +117,30 @@ pub async fn create_person_for_actor(
     create_person(db, &input).await
 }
 
+/// Create a client contact for the authenticated Firm, without granting participation.
+pub async fn create_firm_contact(
+    db: &ApplicationStore,
+    name: &str,
+    email: &str,
+    firm: Uuid,
+    actor: Uuid,
+) -> Result<Person, PeopleCommandError> {
+    if let Some(message) = validate_name_email(name, email) {
+        return Err(PeopleCommandError::Invalid(message));
+    }
+    let pg = db
+        .postgres()
+        .await
+        .map_err(|error| PeopleCommandError::Dependency(error.to_string()))?;
+    crate::postgres::people::create_with_origin(
+        &pg,
+        &NewPerson::new(name.trim(), email.trim()),
+        Some((firm, actor)),
+    )
+    .await
+    .map_err(classify_write)
+}
+
 /// Request body for creating a Person through the command boundary.
 #[derive(Debug, Deserialize)]
 pub struct CreatePersonCommand {

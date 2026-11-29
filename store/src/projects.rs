@@ -3327,6 +3327,7 @@ async fn open_matter_in_postgres(
         .await
         .map_err(|error| match error {
             ProjectError::CodeTaken => OpenMatterError::CodeConflict,
+            ProjectError::FirmScopeChanged => OpenMatterError::NotFound("matter reference"),
             ProjectError::FirmBrandChanged => OpenMatterError::Invalid(
                 "Firm and brand changed while opening the matter; retry the request.",
             ),
@@ -3338,7 +3339,19 @@ pub async fn open_matter(
     application_store: &ApplicationStore,
     input: &OpenMatterCommand,
 ) -> Result<Project, OpenMatterError> {
-    open_matter_with_id(application_store, input, None).await
+    open_matter_with_id(application_store, input, None, None).await
+}
+
+/// Open from a remote grant whose audience and Firm were verified at ingress.
+pub async fn open_matter_for_firm(
+    application_store: &ApplicationStore,
+    input: &OpenMatterCommand,
+    firm: Uuid,
+) -> Result<Project, OpenMatterError> {
+    if input.firm_id != Some(firm) {
+        return Err(OpenMatterError::NotFound("firm"));
+    }
+    open_matter_with_id(application_store, input, None, Some(firm)).await
 }
 
 /// Resume only the Project ID allocated to this staged notice. The caller
@@ -3348,7 +3361,7 @@ pub(crate) async fn open_matter_for_intake(
     input: &OpenMatterCommand,
     intake_id: Uuid,
 ) -> Result<Project, OpenMatterError> {
-    open_matter_with_id(application_store, input, Some(intake_id)).await
+    open_matter_with_id(application_store, input, Some(intake_id), None).await
 }
 
 #[expect(
@@ -3359,6 +3372,7 @@ async fn open_matter_with_id(
     application_store: &ApplicationStore,
     input: &OpenMatterCommand,
     intake_id: Option<Uuid>,
+    connector_firm: Option<Uuid>,
 ) -> Result<Project, OpenMatterError> {
     // The attorney's attestation gates every open, checked first: no amount of
     // valid form data opens a Project the attorney hasn't attested to.
@@ -3474,6 +3488,7 @@ async fn open_matter_with_id(
     };
     let open = crate::postgres::projects::OpenMatter {
         id: intake_id,
+        connector_firm,
         project: &project,
         closed_at: closed_at.as_deref(),
         lawyer: input.acting_person_id,

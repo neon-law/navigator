@@ -78,7 +78,22 @@ fn signed_bearer_requires_the_configured_issuer_and_audience() {
         "exp": jsonwebtoken::get_current_timestamp() + 300, "role": "owner"
     });
     let sign = |claims: &serde_json::Value| encode(&Header::default(), claims, &key).unwrap();
-    assert_eq!(verifier.verify(&sign(&claims)).unwrap().role, Role::Client);
+    assert_eq!(
+        verifier.verify(&sign(&claims)).unwrap().claims.role,
+        Role::Client
+    );
+    for restricted in [
+        serde_json::json!({"scope": "openid navigator:lawyer"}),
+        serde_json::json!({"scope": "navigator:admin"}),
+        serde_json::json!({"iat": jsonwebtoken::get_current_timestamp() + 3600}),
+    ] {
+        let mut changed = claims.clone();
+        changed
+            .as_object_mut()
+            .unwrap()
+            .extend(restricted.as_object().unwrap().clone());
+        assert!(verifier.verify(&sign(&changed)).is_none());
+    }
     for (field, other) in [("iss", "https://other.example"), ("aud", "other")] {
         let mut changed = claims.clone();
         changed[field] = other.into();
@@ -265,6 +280,7 @@ async fn bearer_identity_requires_an_admitted_person_and_uses_the_stored_role() 
         let signed = |subject: &str| {
             let claims = serde_json::json!({
                 "sub": subject, "iss": "https://id.example", "aud": "navigator",
+                "iat": jsonwebtoken::get_current_timestamp(),
                 "exp": jsonwebtoken::get_current_timestamp() + 300, "role": "owner"
             });
             let key = EncodingKey::from_secret(SECRET.as_bytes()).unwrap();
@@ -297,7 +313,7 @@ async fn bearer_identity_requires_an_admitted_person_and_uses_the_stored_role() 
         store::persons::set_admitted(&db, person.id, false)
             .await
             .unwrap();
-        for refused in [token, signed("unlinked")] {
+        for refused in [token.clone(), signed("unlinked")] {
             assert_eq!(
                 get(
                     gate(),
@@ -309,6 +325,19 @@ async fn bearer_identity_requires_an_admitted_person_and_uses_the_stored_role() 
                 StatusCode::UNAUTHORIZED
             );
         }
+        store::persons::set_admitted(&db, person.id, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            get(
+                gate(),
+                "/app/api/projects",
+                &[(header::AUTHORIZATION, &token)]
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
     })
     .await;
 }

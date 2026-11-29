@@ -94,6 +94,24 @@ pub async fn call_for_actor(
     Ok(created_result(&inserted))
 }
 
+pub(super) async fn for_firm(
+    db: &store::application_store::ApplicationStore,
+    arguments: &Value,
+    actor: uuid::Uuid,
+    firm: uuid::Uuid,
+) -> Result<Value, ToolError> {
+    let args: Args = super::decode_args(arguments)?;
+    if args.firm_id.is_some_and(|id| id != firm) || args.project_id.is_some() {
+        return Err(ToolError::InvalidArguments(
+            "Create the contact within the authorized Firm.".into(),
+        ));
+    }
+    let person =
+        store::people_commands::create_firm_contact(db, &args.name, &args.email, firm, actor)
+            .await?;
+    Ok(created_result(&person))
+}
+
 /// Create a Person through the shared command boundary and return the MCP
 /// `result` payload. Validation, trimming, and the duplicate-email conflict
 /// all live in `store::people_commands`, so this tool stays a thin adapter.

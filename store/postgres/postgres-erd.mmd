@@ -1623,6 +1623,7 @@ erDiagram
         string middle_name
         string name
         string oidc_subject
+        uuid originating_firm_id
         string phone
         string profile_image_url
         string role
@@ -2667,6 +2668,7 @@ erDiagram
     project }o--|| onboarding_signature_evidence : references
     person }o--|| outcome_estimate : references
     project }o--|| outcome_estimate : references
+    firm }o--|| person : references
     person }o--|| person_calendar : references
     person }o--|| person_delegate : references
     person }o--|| person_external_identity : references
@@ -2681,6 +2683,7 @@ erDiagram
     brand }o--|| post : references
     entity }o--|| project : references
     firm }o--|| project : references
+    firm_brand }o--|| project : references
     jurisdiction }o--|| project : references
     legal_plan }o--|| project : references
     person }o--|| project : references

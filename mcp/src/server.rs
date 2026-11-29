@@ -199,6 +199,9 @@ async fn dispatch(
         // `tools::advertised_catalog` for why the two differ.
         "tools/list" => {
             let mut catalog = tools::advertised_catalog();
+            if principal.is_some_and(|p| p.firm_id.is_some()) {
+                catalog.retain(|tool| tool["name"].as_str().is_some_and(tools::firm_tool));
+            }
             if personal {
                 catalog.retain(|tool| tool["name"].as_str().is_some_and(personal_tool));
                 for tool in &mut catalog {
@@ -247,12 +250,13 @@ async fn handle_tools_call(
     // on both protocol surfaces. Identifiers and counts only: the span and the
     // metric carry the tool NAME and the OUTCOME enum, never `arguments` (which
     // can hold a client name, email, or answer body) and never the result body.
-    let result = tools::call_http_tool(
+    let result = tools::dispatch_single(
         state,
         principal,
         name,
         &arguments,
         !personal || personal_tool(name),
+        false,
     )
     .instrument(tracing::info_span!("mcp.tool.call", tool = tool_label))
     .await;

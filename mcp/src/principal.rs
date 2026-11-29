@@ -22,6 +22,8 @@ pub struct Principal {
     pub person_id: Option<uuid::Uuid>,
     /// Client Project the lawyer explicitly authorized at browser consent.
     pub formation_project: Option<uuid::Uuid>,
+    /// Firm bound into a remote connector's signed access token.
+    pub firm_id: Option<uuid::Uuid>,
 }
 
 impl Principal {
@@ -30,6 +32,7 @@ impl Principal {
         Self {
             email: email.into(),
             formation_project: None,
+            firm_id: None,
             person_id: None,
         }
     }

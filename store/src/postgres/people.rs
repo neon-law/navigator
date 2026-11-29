@@ -982,6 +982,14 @@ pub(crate) async fn create(
     _db: &ApplicationStore,
     input: &NewPerson,
 ) -> Result<Person, PersonError> {
+    create_with_origin(pg, input, None).await
+}
+
+pub(crate) async fn create_with_origin(
+    pg: &PostgresDb,
+    input: &NewPerson,
+    origin: Option<(Uuid, Uuid)>,
+) -> Result<Person, PersonError> {
     let id = Uuid::now_v7();
     let mut tx = person_transaction(pg, id).await?;
     // The mailbox claim has a Person foreign key, so write the Person first.
@@ -994,6 +1002,23 @@ pub(crate) async fn create(
         .execute(&mut *tx)
         .await
         .map_err(classify)?;
+    if let Some((firm, actor)) = origin {
+        let updated = sqlx::query(
+            "UPDATE person SET originating_firm_id=$2 WHERE id=$1 AND role='client'
+               AND EXISTS (SELECT 1 FROM person_firm_role m JOIN person a ON a.id=m.person_id
+                 WHERE m.firm_id=$2 AND m.person_id=$3 AND m.membership IN ('admin','lawyer')
+                   AND a.is_admitted AND a.role IN ('owner','admin','lawyer') FOR SHARE OF m,a)",
+        )
+        .bind(id)
+        .bind(firm)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+        if updated.rows_affected() != 1 {
+            return Err(PersonError::WriteReturnedNothing);
+        }
+    }
     tx.commit().await.map_err(database)?;
     Ok(row)
 }

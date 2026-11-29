@@ -18,6 +18,7 @@ use store::persons::Role;
 use crate::principal::Principal;
 use crate::server::McpState;
 
+mod add_matter_note;
 pub mod answer_notation;
 pub mod bulk_import;
 pub mod close_project;
@@ -51,6 +52,7 @@ pub mod validate_notation;
 #[must_use]
 pub fn list_tools() -> Vec<Value> {
     let mut tools = vec![
+        add_matter_note::descriptor(),
         create_person::descriptor(),
         show_person::descriptor(),
         list_jurisdictions::descriptor(),
@@ -227,6 +229,7 @@ pub fn is_side_effecting(tool_name: &str) -> bool {
 const CONFIRMATION_EXEMPT_TOOLS: &[&str] = &[
     formation::START,
     formation::ANSWER,
+    "add_matter_note",
     "create_person",
     "create_project",
     "close_project",
@@ -285,18 +288,24 @@ pub async fn call_tool(
     dispatch_tool(state, principal, &caller, name, arguments).await
 }
 
-/// Record the authorization decision before dispatch. Supervised writes require
-/// a lawyer approval exchange that this HTTP transport does not provide.
-pub(super) async fn call_http_tool(
+pub fn firm_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "list_projects" | "create_project" | "create_person" | "add_matter_note"
+    )
+}
+
+/// Both named-tool transports use the same admission, audit and execution path.
+/// Only the A2A confirmation exchange supplies a confirmed decision.
+pub async fn dispatch_single(
     state: &McpState,
     principal: Option<&Principal>,
     name: &str,
     arguments: &Value,
     within_scope: bool,
+    confirmed: bool,
 ) -> Result<Value, ToolError> {
-    if !is_known_tool(name) {
-        return Err(ToolError::Unknown(name.into()));
-    }
+    let known = is_known_tool(name);
     let caller = resolve_caller(&state.application_store, principal).await;
     let actor = match &caller {
         Ok(Caller::Authenticated { identity, .. }) => *identity,
@@ -304,31 +313,37 @@ pub(super) async fn call_http_tool(
     };
     let confirmation_required = requires_confirmation(name);
     let personal = matches!(name, formation::START | formation::ANSWER);
-    let authorized = within_scope
+    let authorized = known
+        && within_scope
+        && (principal.and_then(|p| p.firm_id).is_none() || firm_tool(name))
         && actor.is_some_and(|i| personal || !is_side_effecting(name) || i.role.is_lawyer_tier())
-        && !confirmation_required;
+        && (!confirmation_required || confirmed);
+    let result = match caller {
+        _ if !known => Err(ToolError::Unknown(name.into())),
+        _ if confirmation_required && !confirmed => {
+            Err(ToolError::Forbidden(withheld_message(name)))
+        }
+        Err(error) => Err(error),
+        Ok(_) if !authorized => Err(ToolError::Forbidden(
+            "This tool requires an authorized Navigator person.".into(),
+        )),
+        Ok(caller) => dispatch_tool(state, principal, &caller, name, arguments).await,
+    };
     tracing::info!(
         target: "audit",
         event = "mcp.tool.authorization",
-        skill = name,
+        skill = if known { name } else { "unknown" },
         person_id = %actor.map_or_else(|| "none".to_owned(), |i| i.person_id.to_string()),
         role = actor.map_or("none", |i| i.role.as_str()),
-        authorized,
+        authorized = authorized && !matches!(&result, Err(ToolError::Forbidden(_))),
+        outcome = result.as_ref().err().map_or("ok", ToolError::kind),
+        firm_id = ?principal.and_then(|p| p.firm_id),
         confirmation_required,
-        confirmed = false,
+        confirmed,
         audit = true,
         "MCP tool authorization",
     );
-    if confirmation_required {
-        return Err(ToolError::Forbidden(withheld_message(name)));
-    }
-    let caller = caller?;
-    if !authorized {
-        return Err(ToolError::Forbidden(
-            "This tool requires an authorized Navigator person.".into(),
-        ));
-    }
-    dispatch_tool(state, principal, &caller, name, arguments).await
+    result
 }
 
 async fn dispatch_tool(
@@ -341,6 +356,39 @@ async fn dispatch_tool(
     let application_store = &state.application_store;
     let runtime = state.questionnaire_runtime.as_ref();
     let scope = caller.read_scope();
+    if let Some(firm) = principal.and_then(|p| p.firm_id) {
+        let identity = caller.answer_identity()?;
+        let member =
+            store::firms::membership_for_person(application_store, identity.person_id, firm)
+                .await
+                .map_err(|error| ToolError::Database(error.to_string()))?;
+        if !identity.role.is_lawyer_tier()
+            || !member.is_some_and(|row| {
+                matches!(
+                    row.membership,
+                    store::firms::FirmMembership::Lawyer | store::firms::FirmMembership::Admin
+                )
+            })
+        {
+            return Err(ToolError::Forbidden("Firm membership is required.".into()));
+        }
+        return match name {
+            "create_project" => create_project::call(application_store, principal, arguments).await,
+            "add_matter_note" => {
+                add_matter_note::call(Some(firm), identity.person_id, arguments).await
+            }
+            "create_person" => {
+                create_person::for_firm(application_store, arguments, identity.person_id, firm)
+                    .await
+            }
+            "list_projects" => {
+                list_projects::for_firm(application_store, identity, firm, arguments).await
+            }
+            _ => Err(ToolError::Forbidden(
+                "This tool is outside the connector scope.".into(),
+            )),
+        };
+    }
     match name {
         formation::START | formation::STEP | formation::ANSWER => {
             formation::call(
@@ -361,6 +409,9 @@ async fn dispatch_tool(
                 identity.person_id,
             )
             .await
+        }
+        "add_matter_note" => {
+            add_matter_note::call(None, caller.answer_identity()?.person_id, arguments).await
         }
         "show_person" => show_person::call(application_store, &scope, arguments).await,
         "list_jurisdictions" => list_jurisdictions::call(application_store, arguments).await,

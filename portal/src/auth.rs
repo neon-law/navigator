@@ -36,13 +36,51 @@ pub struct AuthClaims {
     pub role: Role,
 }
 
+#[derive(Deserialize)]
+struct VerifiedBearer {
+    #[serde(flatten)]
+    claims: AuthClaims,
+    // Older bearers without an issuance time precede any revocation.
+    #[serde(default)]
+    iat: i64,
+    #[serde(default)]
+    scope: String,
+    azp: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FirmAccessToken {
+    pub sub: String,
+    pub iat: i64,
+    pub exp: i64,
+    pub custom: FirmClaim,
+    scope: String,
+    typ: String,
+    azp: String,
+    act: Option<serde_json::Value>,
+    cnf: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FirmClaim {
+    pub firm_id: uuid::Uuid,
+}
+
+impl FirmAccessToken {
+    pub(crate) fn admin(&self) -> bool {
+        self.scope
+            .split_ascii_whitespace()
+            .any(|s| s == "navigator:admin")
+    }
+}
+
 fn default_role() -> Role {
     Role::Client
 }
 
 /// Runtime auth configuration. Cheap to clone.
 #[derive(Clone)]
-pub struct AuthConfig(Arc<AuthConfigInner>);
+pub struct AuthConfig(Arc<AuthConfigInner>, Option<Arc<str>>);
 
 /// One verifier per supported algorithm. `from_env` picks one or
 /// the other; production deployments will typically use `Jwks`.
@@ -88,7 +126,13 @@ impl AuthConfig {
         if let Ok(url) = std::env::var("OIDC_JWKS_URL") {
             match Self::from_jwks_url(disabled, &url, audience.as_deref(), issuer.as_deref()).await
             {
-                Ok(cfg) => return cfg,
+                Ok(cfg) => {
+                    return cfg.with_firm_client(
+                        std::env::var("NAVIGATOR_MCP_CLAUDE_CLIENT_ID")
+                            .ok()
+                            .as_deref(),
+                    )
+                }
                 Err(e) => {
                     // Fail CLOSED. An explicitly-configured JWKS endpoint we
                     // cannot load must crash the boot, never silently turn
@@ -129,15 +173,18 @@ impl AuthConfig {
                     Verifier::RejectAll
                 }
             });
-        Self(Arc::new(AuthConfigInner { disabled, verifier }))
+        Self(Arc::new(AuthConfigInner { disabled, verifier }), None)
     }
 
     #[must_use]
     pub fn new_disabled() -> Self {
-        Self(Arc::new(AuthConfigInner {
-            disabled: true,
-            verifier: None,
-        }))
+        Self(
+            Arc::new(AuthConfigInner {
+                disabled: true,
+                verifier: None,
+            }),
+            None,
+        )
     }
 
     /// Fetch a JWKS document from `url` and build an RS256 verifier
@@ -184,13 +231,16 @@ impl AuthConfig {
         }
         let mut validation = Validation::new(Algorithm::RS256);
         bind_issuer_and_audience(&mut validation, issuer, audience)?;
-        Ok(Self(Arc::new(AuthConfigInner {
-            disabled,
-            verifier: Some(Verifier::Jwks {
-                keys: entries,
-                validation,
+        Ok(Self(
+            Arc::new(AuthConfigInner {
+                disabled,
+                verifier: Some(Verifier::Jwks {
+                    keys: entries,
+                    validation,
+                }),
             }),
-        })))
+            None,
+        ))
     }
 
     #[must_use]
@@ -198,22 +248,98 @@ impl AuthConfig {
         !self.0.disabled && self.0.verifier.is_some()
     }
 
-    fn verify(&self, token: &str) -> Option<AuthClaims> {
+    /// Enable a separately registered OAuth client against this deployment's JWKS.
+    #[must_use]
+    pub fn with_firm_client(mut self, client: Option<&str>) -> Self {
+        let Some(Verifier::Jwks { validation, .. }) = self.0.verifier.as_ref() else {
+            return self;
+        };
+        self.1 = client
+            .map(str::trim)
+            .filter(|id| {
+                !id.is_empty()
+                    && *id != "navigator-chatgpt"
+                    && !validation.aud.as_ref().is_some_and(|aud| aud.contains(*id))
+            })
+            .map(Arc::from);
+        self
+    }
+
+    pub(crate) fn mcp_issuer(&self) -> Option<&str> {
+        self.1.as_ref()?;
+        let Verifier::Jwks { validation, .. } = self.0.verifier.as_ref()? else {
+            return None;
+        };
+        validation
+            .iss
+            .as_ref()?
+            .iter()
+            .next()
+            .map(String::as_str)
+            .filter(|_| self.is_enforced())
+    }
+
+    /// Validate a Rauthy access token against the MCP resource and its registered client.
+    pub(crate) fn firm_access(&self, token: &str, resource: &str) -> Option<FirmAccessToken> {
+        let client = self.1.as_deref()?;
+        if !self.is_enforced() {
+            return None;
+        }
+        let Verifier::Jwks { keys, validation } = self.0.verifier.as_ref()? else {
+            return None;
+        };
+        let kid = decode_header(token).ok()?.kid?;
+        let key = &keys.iter().find(|entry| entry.kid == kid)?.key;
+        let mut validation = validation.clone();
+        validation.set_audience(&[resource]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub", "nbf"]);
+        validation.validate_nbf = true;
+        validation.leeway = 0;
+        let claims = decode::<FirmAccessToken>(token, key, &validation)
+            .ok()?
+            .claims;
+        (claims.typ == "Bearer"
+            && claims.azp == client
+            && claims.iat > 0
+            && claims.iat <= crate::session::now_unix_secs()
+            && claims.iat < claims.exp
+            && claims.act.is_none()
+            && claims.cnf.is_none()
+            && !claims.custom.firm_id.is_nil()
+            && claims
+                .scope
+                .split_ascii_whitespace()
+                .any(|s| matches!(s, "navigator:lawyer" | "navigator:admin")))
+        .then_some(claims)
+    }
+
+    fn verify(&self, token: &str) -> Option<VerifiedBearer> {
         let v = self.0.verifier.as_ref()?;
         match v {
             Verifier::RejectAll => None,
-            Verifier::Hs256 { key, validation } => decode::<AuthClaims>(token, key, validation)
+            Verifier::Hs256 { key, validation } => decode::<VerifiedBearer>(token, key, validation)
                 .ok()
                 .map(|d| d.claims),
             Verifier::Jwks { keys, validation } => {
                 let header = decode_header(token).ok()?;
                 let kid = header.kid?;
                 let entry = keys.iter().find(|e| e.kid == kid)?;
-                decode::<AuthClaims>(token, &entry.key, validation)
+                decode::<VerifiedBearer>(token, &entry.key, validation)
                     .ok()
                     .map(|d| d.claims)
             }
         }
+        .filter(|bearer| {
+            (0..=crate::session::now_unix_secs()).contains(&bearer.iat)
+                && !bearer
+                    .azp
+                    .as_ref()
+                    .is_some_and(|azp| self.1.as_deref() == Some(azp.as_str()))
+                && !bearer
+                    .scope
+                    .split_ascii_whitespace()
+                    .any(|s| matches!(s, "navigator:lawyer" | "navigator:admin"))
+        })
     }
 }
 
@@ -304,7 +430,12 @@ pub async fn require_auth(
     Ok(next.run(req).await)
 }
 
-async fn attach_bearer_person(req: &mut Request, mut claims: AuthClaims) -> Result<(), StatusCode> {
+async fn attach_bearer_person(req: &mut Request, bearer: VerifiedBearer) -> Result<(), StatusCode> {
+    let mut claims = bearer.claims;
+    let issued = bearer
+        .iat
+        .checked_mul(1_000_000)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
     let db = req
         .extensions()
         .get::<store::application_store::ApplicationStore>()
@@ -314,11 +445,18 @@ async fn attach_bearer_person(req: &mut Request, mut claims: AuthClaims) -> Resu
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
+    if !store::persons::session_is_current(&db, person.id, person.role, issued, None)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     claims.role = person.role;
     let mut session = SessionData::fresh(claims.sub.clone(), person.role);
     session.person_id = Some(person.id);
     session.email = Some(person.email);
     session.exp = claims.exp;
+    session.authenticated_at_micros = issued;
     req.extensions_mut().insert(session);
     req.extensions_mut().insert(claims);
     Ok(())
@@ -686,8 +824,8 @@ mod tests {
         let cfg = AuthConfig::new(false, Some("secret"));
         let token = sign("secret", "nick");
         let claims = cfg.verify(&token).expect("valid token");
-        assert_eq!(claims.sub, "nick");
-        assert_eq!(claims.role, super::Role::Client);
+        assert_eq!(claims.claims.sub, "nick");
+        assert_eq!(claims.claims.role, super::Role::Client);
     }
 
     #[test]

@@ -657,3 +657,198 @@ async fn client_project_questionnaire(
         "{saved}"
     );
 }
+
+/// A real RS256 key generated for this test only. The verifier sees its public half.
+fn firm_verifier() -> (AuthConfig, EncodingKey, Header) {
+    use jsonwebtoken::{jwk::Jwk, Algorithm};
+    let generated = std::process::Command::new("openssl")
+        .args(["genrsa", "2048"])
+        .output()
+        .unwrap();
+    assert!(generated.status.success());
+    let key = EncodingKey::from_rsa_pem(&generated.stdout).unwrap();
+    let mut jwk = Jwk::from_encoding_key(&key, Algorithm::RS256).unwrap();
+    jwk.common.key_id = Some("fixture".into());
+    let doc = serde_json::from_value(json!({"keys":[jwk]})).unwrap();
+    let config =
+        AuthConfig::from_jwks_document(false, &doc, Some("web"), Some("https://id.example.test"))
+            .unwrap()
+            .with_firm_client(Some("phone"));
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("fixture".into());
+    (config, key, header)
+}
+
+#[tokio::test]
+async fn firm_bearer_scopes_mobile_matter_operations_and_revocation() {
+    store::test_support::with_postgres(exercise_mobile_connector()).await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn exercise_mobile_connector() {
+    let (config, key, header) = firm_verifier();
+    let state = state_with(config).await;
+    let db = state.application_store.clone();
+    let pg = db.postgres().await.unwrap();
+    let (firm, actor) = store::test_support::seed_firm_with_new_brand(&db, "one-brand").await;
+    let (other, _) = store::test_support::seed_firm_with_new_brand(&db, "other-brand").await;
+    sqlx::query(
+        "INSERT INTO person_firm_role (person_id,firm_id,membership) VALUES ($1,$2,'admin')",
+    )
+    .bind(actor)
+    .bind(other)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    store::persons::link_oidc_subject(&db, actor, "mobile-subject")
+        .await
+        .unwrap();
+    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+    let metadata = body_json(
+        app.clone()
+            .oneshot(
+                Request::get("/.well-known/oauth-protected-resource")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        metadata["authorization_servers"][0],
+        "https://id.example.test"
+    );
+    let now = jsonwebtoken::get_current_timestamp();
+    let claims = json!({"iss":"https://id.example.test","aud":["phone",metadata["resource"]],
+            "iat":now,"nbf":now,"exp":now+300,"sub":"mobile-subject","typ":"Bearer",
+            "azp":"phone","scope":"navigator:lawyer","custom":{"firm_id":firm}});
+    let sign = |claims: &Value| encode(&header, claims, &key).unwrap();
+    let token = sign(&claims);
+    let catalog = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    for (field, value) in [
+        ("iss", json!("https://elsewhere.example.test")),
+        ("aud", json!("web")),
+        ("scope", json!("profile")),
+        ("typ", json!("Id")),
+        ("azp", json!("web")),
+        ("custom", json!({})),
+        ("exp", json!(now - 1)),
+        ("nbf", json!(now + 60)),
+        ("act", json!({"sub":"other"})),
+        ("cnf", json!({"jkt":"fixture"})),
+    ] {
+        let mut invalid = claims.clone();
+        invalid[field] = value;
+        let response = app
+            .clone()
+            .oneshot(mcp_request(&catalog, Some(&sign(&invalid))))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{field}");
+    }
+    let list = app
+        .clone()
+        .oneshot(mcp_request(&catalog, Some(&token)))
+        .await
+        .unwrap();
+    assert_eq!(list.status(), StatusCode::OK);
+    let names = body_json(list).await["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        names,
+        [
+            "add_matter_note",
+            "create_person",
+            "create_project",
+            "list_projects"
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .collect()
+    );
+    let mut second = claims.clone();
+    second["custom"]["firm_id"] = json!(other);
+    let second = sign(&second);
+    let mut matters = Vec::new();
+    for (owner, bearer, code) in [(firm, &token, "phone-one"), (other, &second, "phone-two")] {
+        let contact = formation_call(
+            &app,
+            bearer,
+            "create_person",
+            json!({"name":"Synthetic Contact","email":format!("{code}@example.test")}),
+        )
+        .await;
+        let client = contact["structuredContent"]["id"].as_str().unwrap();
+        let entity = store::firms::find_by_id(&db, owner)
+            .await
+            .unwrap()
+            .unwrap()
+            .entity_id
+            .unwrap();
+        let arguments = json!({"name":"Synthetic Matter","code":code,"client_dri_person_id":client,"entity_id":entity,"attestation":true});
+        let opened = formation_call(&app, bearer, "create_project", arguments.clone()).await;
+        let project = opened["structuredContent"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{opened}"))
+            .to_owned();
+        matters.push((project, arguments));
+    }
+    let own = &matters[0].0;
+    let foreign = &matters[1].0;
+    let listed = formation_call(&app, &token, "list_projects", json!({})).await;
+    let rows = listed["structuredContent"]["projects"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], json!(own));
+    let mut foreign_refs = matters[1].1.clone();
+    foreign_refs["code"] = json!("must-stay-closed");
+    assert_eq!(
+        formation_call(&app, &token, "create_project", foreign_refs).await["isError"],
+        true
+    );
+    for (project, permitted) in [(own, true), (foreign, false)] {
+        let note = formation_call(
+            &app,
+            &token,
+            "add_matter_note",
+            json!({"project_id":project,"body":"Synthetic internal note"}),
+        )
+        .await;
+        assert_eq!(note["structuredContent"]["id"].is_string(), permitted);
+    }
+    assert_eq!(
+        formation_call(
+            &app,
+            &token,
+            "show_person",
+            json!({"email":"elsewhere@example.test"})
+        )
+        .await["isError"],
+        true
+    );
+    sqlx::query("DELETE FROM person_firm_role WHERE person_id=$1 AND firm_id=$2")
+        .bind(actor)
+        .bind(firm)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        app.clone()
+            .oneshot(mcp_request(&catalog, Some(&token)))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.oneshot(mcp_request(&catalog, Some(&second)))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+}

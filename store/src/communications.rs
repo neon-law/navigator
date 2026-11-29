@@ -455,6 +455,39 @@ pub async fn log_note(
         .ok_or_else(|| CommunicationError::Invalid("the note could not be read back".into()))
 }
 
+/// File an internal note only while the author holds firm-side participation in
+/// the Project and current membership in its Firm. The locks last through the write.
+pub async fn log_participant_note(
+    firm: Option<Uuid>,
+    actor: Uuid,
+    project: Uuid,
+    subject: Option<&str>,
+    body: &str,
+) -> Result<Uuid, CommunicationError> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(CommunicationError::Invalid("the note is empty".into()));
+    }
+    let pg = authority::authority().await?;
+    sqlx::query_scalar(
+        "INSERT INTO communication (id, project_id, channel, direction, author_person_id,
+                subject, body, occurred_at, inserted_at, updated_at)
+         SELECT $1,p.id,$2,$3,a.id,$4,$5,now(),now(),now()
+         FROM project p JOIN person_project_role r ON r.project_id=p.id
+         JOIN person a ON a.id=r.person_id
+         JOIN person_firm_role m ON m.person_id=a.id AND m.firm_id=p.firm_id
+         WHERE p.id=$6 AND a.id=$7 AND ($8::uuid IS NULL OR p.firm_id=$8)
+           AND a.is_admitted AND a.role IN ('owner','admin','lawyer') AND m.membership IN ('admin','lawyer')
+           AND NOT r.is_client_dri AND r.participation <> ALL($9)
+         FOR SHARE OF p,r,a,m RETURNING id",
+    )
+    .bind(Uuid::now_v7()).bind(channel::NOTE).bind(direction::INTERNAL)
+    .bind(subject.map(str::trim).filter(|s| !s.is_empty())).bind(body)
+    .bind(project).bind(actor).bind(firm).bind(crate::projects::PARTICIPATION_CLIENT_SIDE)
+    .fetch_optional(pg.pool()).await.map_err(CommunicationsAuthorityError::from)?
+    .ok_or(CommunicationError::NotFound)
+}
+
 /// Inputs to [`ingest`]. Held in a struct (not a positional list) so future
 /// fields don't break callers, mirroring [`crate::documents::IngestArgs`].
 #[derive(Debug, Clone)]

@@ -1517,12 +1517,16 @@ pub fn bootstrap_with_forgejo_oidc(
     };
     let metadata_path = "/.well-known/oauth-protected-resource/app/mcp";
     let challenge = format!("Bearer resource_metadata=\"{origin}{metadata_path}\"");
-    let resource = format!("{origin}/app/mcp");
-    let app_mcp = mcp_oauth.routes()
-        .route(metadata_path,get(move || async move {
-            axum::Json(serde_json::json!({"resource":resource,"authorization_servers":[origin],
-                "bearer_methods_supported":["header"],"resource_name":"Navigator","scopes_supported":["navigator.formation"]}))
-        }))
+    let metadata = mcp_oauth.protected_resource(false);
+    let root_metadata = mcp_oauth.protected_resource(true);
+    let protected_resource = move || async move { axum::Json(metadata) };
+    let app_mcp = mcp_oauth
+        .routes()
+        .route(metadata_path, get(protected_resource))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(move || async move { axum::Json(root_metadata) }),
+        )
         .nest(
             "/app",
             mcp_layered(mcp_state.clone())

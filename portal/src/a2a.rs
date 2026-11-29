@@ -836,6 +836,7 @@ async fn dispatch_single(
         skill,
         &mcp_tool_name,
         arguments,
+        false,
     )
     .await
 }
@@ -858,8 +859,18 @@ async fn single_call_task(
     skill: &str,
     mcp_tool_name: &str,
     arguments: &Value,
+    confirmed: bool,
 ) -> RpcResponse {
-    match tools::call_tool(&state.mcp, principal, mcp_tool_name, arguments).await {
+    match tools::dispatch_single(
+        &state.mcp,
+        principal,
+        mcp_tool_name,
+        arguments,
+        true,
+        confirmed,
+    )
+    .await
+    {
         Ok(result) => RpcResponse::ok(
             id,
             serde_json::to_value(Task {
@@ -1227,6 +1238,7 @@ async fn resume_after_confirmation(
                     &tool_name,
                     &mcp_tool_name,
                     &call.arguments,
+                    true,
                 )
                 .await;
             };
