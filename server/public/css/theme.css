@@ -2600,6 +2600,8 @@ main#letter-detail {
 
 body:has(.workspace-links):not(:has(.design-gallery)) {
   --nav-font-family: "Inter", system-ui, sans-serif;
+  --brand-font-display: var(--nav-font-family);
+  --brand-font-ui: var(--nav-font-family);
   font-variant-numeric: tabular-nums;
 }
 

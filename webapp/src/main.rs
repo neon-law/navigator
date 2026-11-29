@@ -56,12 +56,16 @@ fn main() {
         let workspace = web_sys::window().and_then(|window| {
             let path = window.location().pathname().ok()?;
             let document = window.document()?;
-            let rendered = document.get_element_by_id("workspace-main").is_some()
-                || document
-                    .query_selector("[data-workspace-projects]")
+            if path.starts_with("/app/projects/")
+                && document
+                    .query_selector("main:is(#lawyer-project, #portal-project, #clerk-project-detail, #admin-unassigned-project, #matter-not-found)")
                     .ok()
                     .flatten()
-                    .is_some();
+                    .is_some()
+            {
+                return Some(webapp::matter_surface::ProjectDetail as fn() -> dioxus::prelude::Element);
+            }
+            let rendered = path == "/app/projects" || document.get_element_by_id("workspace-main").is_some();
             workspace_root(&path, rendered)
         });
         let root = if let Some(root) = workspace {
@@ -85,7 +89,11 @@ fn main() {
         } else if inbox == Some(InboxRoot::ProjectThread) {
             webapp::inbox::ProjectInboxThread
         } else {
-            webapp::App
+            let path = web_sys::window().and_then(|window| window.location().pathname().ok());
+            let Some(root) = path.as_deref().and_then(fallback_root) else {
+                return;
+            };
+            root
         };
         dioxus::LaunchBuilder::web()
             .with_context_provider(|| {
@@ -98,6 +106,12 @@ fn main() {
             })
             .launch(root);
     }
+}
+
+/// Authenticated routes without a client entry keep their server-rendered document.
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+fn fallback_root(path: &str) -> Option<fn() -> dioxus::prelude::Element> {
+    (path != "/app" && !path.starts_with("/app/")).then_some(webapp::App)
 }
 
 /// Resume the same Dioxus component that rendered the authenticated workspace.
@@ -181,6 +195,16 @@ fn private_matter_page_root(path: &str, has_root: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{inbox_root, intake_review_root, private_matter_page_root, InboxRoot};
+
+    #[test]
+    fn authenticated_server_rendered_pages_do_not_mount_the_demo() {
+        for path in ["/app", "/app/team", "/app/projects/synthetic/unknown"] {
+            assert!(super::fallback_root(path).is_none());
+        }
+        for path in ["/dioxus-demo", "/world", "/notations/sample"] {
+            assert!(super::fallback_root(path).is_some());
+        }
+    }
 
     #[test]
     fn projects_hydrate_the_role_dispatcher_that_rendered_the_list() {

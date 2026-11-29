@@ -707,17 +707,19 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             ))
             .await
             .unwrap();
+            let tab_selector = r#"nav[aria-label="Matter pages"] a:last-child"#;
             c.wait()
-                .for_element(Locator::Css("#matter-page .nav-tabs a:last-child"))
+                .for_element(Locator::Css(tab_selector))
                 .await
                 .unwrap();
             let fits = c
                 .execute(
-                    "const tab = document.querySelector('#matter-page .nav-tabs a:last-child'); \
+                    "const tab = document.querySelector(arguments[0]); \
                  tab.focus(); const r = tab.getBoundingClientRect(); \
-                 return document.documentElement.scrollWidth === innerWidth && \
+                 return document.querySelectorAll('main').length === 1 && \
+                   document.documentElement.scrollWidth === innerWidth && \
                    document.activeElement === tab && r.left >= 0 && r.right <= innerWidth;",
-                    vec![],
+                    vec![serde_json::json!(tab_selector)],
                 )
                 .await
                 .unwrap();

@@ -1251,9 +1251,14 @@ async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
     assert_eq!(saved.text().await.unwrap(), "Open matters");
     saved.click().await.unwrap();
     c.wait()
-        .for_element(Locator::Css(".workspace-stage-board"))
+        .for_element(Locator::Css(
+            r#"nav[aria-label="Matter views"] [aria-current="page"][href*="view=board"]"#,
+        ))
         .await
         .unwrap();
+    c.find(Locator::Css(r#"a[aria-label="open, remove filter"]"#))
+        .await
+        .expect("the saved status filter is active");
     assert!(c
         .current_url()
         .await
