@@ -448,6 +448,40 @@ pub async fn firm_anchor_exists(db: &ApplicationStore, key: &str) -> Result<bool
     Ok(firm_anchor_holder(db, key).await?.is_some())
 }
 
+/// Public fields needed to select an Entity in the Firm directory.
+#[derive(Debug, Serialize)]
+pub struct DirectoryEntity {
+    pub id: Uuid,
+    pub entity_type_id: Uuid,
+    pub jurisdiction_id: Uuid,
+    pub name: String,
+}
+
+/// Select directory entries for authorized Firms, including their Project parties.
+///
+/// # Errors
+/// Returns a database error if the directory cannot be read.
+pub async fn directory(
+    firms: Option<&[Uuid]>,
+    id: Option<Uuid>,
+) -> Result<Vec<DirectoryEntity>, EntityError> {
+    let pg = authority::authority().await?;
+    let rows = sqlx::query_as::<_, (Uuid, String, Uuid, Uuid)>(
+        "SELECT id, name, entity_type_id, jurisdiction_id FROM entity
+         WHERE ($2::uuid IS NULL OR id = $2) AND ($1::uuid[] IS NULL OR EXISTS (
+             SELECT 1 FROM firm_visible_entity v WHERE v.entity_id = entity.id AND v.firm_id = ANY($1)
+         )) ORDER BY name, id",
+    )
+    .bind(firms)
+    .bind(id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(pg_error)?;
+    Ok(rows.into_iter().map(|(id, name, entity_type_id, jurisdiction_id)| DirectoryEntity {
+        id, name, entity_type_id, jurisdiction_id,
+    }).collect())
+}
+
 /// Every entity, ordered by name so a listing is stably ordered before
 /// any caller applies its own sort.
 ///

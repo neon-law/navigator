@@ -174,6 +174,9 @@ pub struct SessionData {
     /// during boot-time tests that bypass the callback.
     #[serde(default)]
     pub person_id: Option<Uuid>,
+    /// Original authentication time, preserved across renewal and delegation.
+    #[serde(default)]
+    pub authenticated_at_micros: i64,
     /// Unix epoch seconds — cookies past this time are rejected.
     pub exp: i64,
     /// System-wide tier read from `persons.role`.
@@ -233,6 +236,7 @@ impl SessionData {
             csrf_token: random_token_32(),
             source: SessionSource::Browser,
             provider: None,
+            authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
             viewing_as_dri: None,
             email_verified: false,
             scope: None,

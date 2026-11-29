@@ -1633,22 +1633,37 @@ async fn openapi_json(headers: axum::http::HeaderMap) -> Json<serde_json::Value>
 
 /// `GET /app/api/people`: one keyset page of the directory, filtered and
 /// sorted per [`store::firms::PEOPLE_DIRECTORY`] ([`crate::list_api`]).
+fn directory_person(person: store::persons::Person) -> serde_json::Value {
+    serde_json::json!({"id": person.id, "name": person.name, "email": person.email, "role": person.role})
+}
+
+async fn directory_firms(
+    db: &store::application_store::ApplicationStore,
+    caller: &SessionData,
+) -> Result<Option<Vec<Uuid>>, ApiError> {
+    store::firms::DirectoryScope::for_actor(caller.role, caller.person_id)
+        .firm_ids(db)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))
+}
+
 async fn list_people(
     State(application_store): State<store::application_store::ApplicationStore>,
+    LawyerSession(caller): LawyerSession,
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let params = crate::list_api::parse(raw.as_deref(), &store::firms::PEOPLE_DIRECTORY)?;
     let page = store::firms::people_directory(
         &application_store,
         &params,
-        store::firms::DirectoryScope::Everyone,
+        store::firms::DirectoryScope::for_actor(caller.role, caller.person_id),
     )
     .await
     .map_err(|e| ApiError::Db(e.to_string()))?;
     Ok(crate::list_api::document(
         "/app/api/people",
         &params,
-        &page.map(|entry| entry.person),
+        &page.map(|entry| directory_person(entry.person)),
     ))
 }
 
@@ -2175,10 +2190,13 @@ where
 
 async fn get_person(
     State(application_store): State<store::application_store::ApplicationStore>,
+    LawyerSession(caller): LawyerSession,
     Path(id): Path<Uuid>,
-) -> Result<Json<store::persons::Person>, ApiError> {
-    store::persons::find_by_id(&application_store, id)
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let firms = directory_firms(&application_store, &caller).await?;
+    store::persons::directory_person_by_id(&application_store, id, firms.as_deref())
         .await?
+        .map(directory_person)
         .map(Json)
         .ok_or(ApiError::NotFound)
 }
@@ -7340,10 +7358,13 @@ async fn upload_contract_review(
 }
 
 async fn list_entities(
-    State(application_store): State<store::application_store::ApplicationStore>,
-) -> Result<Json<Vec<store::entities::Entity>>, ApiError> {
-    let rows = store::entities::all(&application_store).await?;
-    Ok(Json(rows))
+    State(db): State<store::application_store::ApplicationStore>,
+    LawyerSession(caller): LawyerSession,
+) -> Result<Json<Vec<store::entities::DirectoryEntity>>, ApiError> {
+    let firms = directory_firms(&db, &caller).await?;
+    Ok(Json(
+        store::entities::directory(firms.as_deref(), None).await?,
+    ))
 }
 
 /// `GET /app/api/firms` — list Firms the caller may administer.
@@ -7395,11 +7416,14 @@ struct FirmDirectoryEntry {
 }
 
 async fn get_entity(
-    State(application_store): State<store::application_store::ApplicationStore>,
+    State(db): State<store::application_store::ApplicationStore>,
+    LawyerSession(caller): LawyerSession,
     Path(id): Path<Uuid>,
-) -> Result<Json<store::entities::Entity>, ApiError> {
-    store::entities::find_by_id(&application_store, id)
+) -> Result<Json<store::entities::DirectoryEntity>, ApiError> {
+    let firms = directory_firms(&db, &caller).await?;
+    store::entities::directory(firms.as_deref(), Some(id))
         .await?
+        .pop()
         .map(Json)
         .ok_or(ApiError::NotFound)
 }

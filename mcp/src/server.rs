@@ -663,8 +663,10 @@ mod tests {
             .unwrap();
 
             let router = build_router(state(&application_store));
-            let (_, body) = call(
+            let caller = lawyer(&application_store).await;
+            let (_, body) = call_as(
                 router,
+                Some(&caller),
                 json!({
                     "jsonrpc": "2.0",
                     "id": 1,

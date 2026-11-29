@@ -51,7 +51,11 @@ pub async fn inject_principal(
     // rather than incidental.
     if let Some(session) = req.extensions().get::<crate::session::SessionData>() {
         if let Some(email) = session.email.clone() {
-            req.extensions_mut().insert(mcp::Principal::new(email));
+            let principal = mcp::Principal {
+                email,
+                person_id: session.person_id,
+            };
+            req.extensions_mut().insert(principal);
         }
         return next.run(req).await;
     }

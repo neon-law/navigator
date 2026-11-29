@@ -49,9 +49,29 @@ fn database(_error: sqlx::Error) -> PersonError {
 
 pub(crate) async fn by_id(pg: &PostgresDb, id: Uuid) -> Result<Option<Person>, PersonError> {
     sqlx::query(AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM person WHERE id = $1"
+        "SELECT {COLUMNS} FROM person WHERE id=$1"
     )))
     .bind(id)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(database)?
+    .as_ref()
+    .map(person)
+    .transpose()
+    .map_err(database)
+}
+
+pub(crate) async fn directory_by_id(
+    pg: &PostgresDb,
+    id: Uuid,
+    firms: Option<&[Uuid]>,
+) -> Result<Option<Person>, PersonError> {
+    sqlx::query(AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM person WHERE id = $1 AND ($2::uuid[] IS NULL OR EXISTS
+         (SELECT 1 FROM firm_visible_person v WHERE v.person_id=person.id AND v.firm_id=ANY($2)))"
+    )))
+    .bind(id)
+    .bind(firms)
     .fetch_optional(&pg.0)
     .await
     .map_err(database)?
@@ -79,10 +99,13 @@ pub(crate) async fn by_subject(
     pg: &PostgresDb,
     column: &'static str,
     subject: &str,
+    admitted_only: bool,
 ) -> Result<Option<Person>, PersonError> {
-    let sql = format!("SELECT {COLUMNS} FROM person WHERE {column} = $1");
+    let sql =
+        format!("SELECT {COLUMNS} FROM person WHERE {column} = $1 AND (NOT $2 OR is_admitted)");
     sqlx::query(AssertSqlSafe(sql))
         .bind(subject)
+        .bind(admitted_only)
         .fetch_optional(&pg.0)
         .await
         .map_err(database)?

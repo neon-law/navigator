@@ -58,6 +58,8 @@ struct ReturnHost {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Handoff {
+    #[serde(default)]
+    authenticated_at_micros: i64,
     host: String,
     nonce: String,
     person_id: Uuid,
@@ -160,6 +162,7 @@ pub(crate) fn handoff_redirect(
         return None;
     }
     let payload = Handoff {
+        authenticated_at_micros: session.authenticated_at_micros,
         host: record.host.clone(),
         nonce: record.nonce,
         person_id: session.person_id?,
@@ -251,6 +254,7 @@ pub(crate) async fn handoff(
             .into_response();
     }
     let mut session = SessionData::fresh(payload.sub, person.role);
+    session.authenticated_at_micros = payload.authenticated_at_micros;
     session.email = payload.email;
     session.person_id = Some(person.id);
     session.provider = payload.provider;

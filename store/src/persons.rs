@@ -224,6 +224,19 @@ pub async fn find_by_id(_db: &ApplicationStore, id: Uuid) -> Result<Option<Perso
     Box::pin(crate::postgres::people::by_id(&pg, id)).await
 }
 
+/// Read a Person within the caller's authorized directory Firms.
+///
+/// # Errors
+/// Returns a database error if the directory cannot be read.
+pub async fn directory_person_by_id(
+    _db: &ApplicationStore,
+    id: Uuid,
+    firms: Option<&[Uuid]>,
+) -> Result<Option<Person>, PersonError> {
+    let pg = postgres_authority().await?;
+    Box::pin(crate::postgres::people::directory_by_id(&pg, id, firms)).await
+}
+
 /// Resolve several people at once, for a caller holding a batch of
 /// `person_id`s from a table that has not moved yet. Ids with no row are
 /// simply absent from the result, so the caller sees exactly who exists.
@@ -433,6 +446,15 @@ pub async fn find_by_oidc_subject(
     find_by_subject(db, "oidc_subject", subject).await
 }
 
+/// Resolve the admitted identity and role for a verified primary OIDC subject.
+pub async fn admitted_oidc_person(
+    _db: &ApplicationStore,
+    subject: &str,
+) -> Result<Option<Person>, PersonError> {
+    let pg = postgres_authority().await?;
+    crate::postgres::people::by_subject(&pg, "oidc_subject", subject, true).await
+}
+
 /// Resolve a person by their Microsoft `sub` claim.
 ///
 /// # Errors
@@ -463,7 +485,10 @@ async fn find_by_subject(
     subject: &str,
 ) -> Result<Option<Person>, PersonError> {
     let pg = postgres_authority().await?;
-    Box::pin(crate::postgres::people::by_subject(&pg, field, subject)).await
+    Box::pin(crate::postgres::people::by_subject(
+        &pg, field, subject, false,
+    ))
+    .await
 }
 
 /// The firm-side person to designate as a matter's lawyer DRI when a create
@@ -687,6 +712,31 @@ pub async fn set_profile_image_url(
 pub async fn is_admitted(_db: &ApplicationStore, id: Uuid) -> Result<bool, PersonError> {
     let pg = postgres_authority().await?;
     Box::pin(crate::postgres::people::is_admitted(&pg, id)).await
+}
+
+/// Check the current Person and, for a delegated view, the original actor.
+///
+/// # Errors
+/// Returns an error when PostgreSQL cannot establish current authority.
+pub async fn session_is_current(
+    db: &ApplicationStore,
+    person: Uuid,
+    role: Role,
+    authenticated_at_micros: i64,
+    actor: Option<Uuid>,
+) -> Result<bool, PersonError> {
+    let pg = db
+        .postgres()
+        .await
+        .map_err(|_| PersonError::Postgres("session authority unavailable".into()))?;
+    let issued = chrono::DateTime::from_timestamp_micros(authenticated_at_micros)
+        .ok_or_else(|| PersonError::Postgres("invalid session time".into()))?;
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM person WHERE id=$1 AND role=$2 AND is_admitted
+        AND (sessions_revoked_at IS NULL OR sessions_revoked_at < $3))
+        AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM person WHERE id=$4 AND role <> 'client' AND is_admitted
+        AND (sessions_revoked_at IS NULL OR sessions_revoked_at < $3)))")
+        .bind(person).bind(role.as_str()).bind(issued).bind(actor)
+        .fetch_one(pg.pool()).await.map_err(|_| PersonError::Postgres("session authority unavailable".into()))
 }
 
 /// Set a person's explicit sign-in admission decision. Returns `None` when

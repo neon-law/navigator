@@ -227,7 +227,10 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
                 prev_href: None,
             });
         };
-        scope = store::firms::DirectoryScope::VisibleToAdmin(viewer_id);
+        scope = store::firms::DirectoryScope::VisibleTo {
+            role: store::persons::Role::Admin,
+            person_id: Some(viewer_id),
+        };
     }
 
     // One keyset page per request — never the whole directory, and never a

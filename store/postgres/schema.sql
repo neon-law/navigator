@@ -6436,3 +6436,29 @@ END
 $$;
 
 ALTER TABLE matter_invoice ADD CONSTRAINT matter_invoice_source_check CHECK (source IN ('stripe', 'in_person', 'check', 'wire', 'other', 'imported'));
+
+-- Migration: 20261129010000_revoke_person_sessions.sql
+ALTER TABLE person ADD COLUMN sessions_revoked_at timestamptz;
+
+CREATE FUNCTION revoke_changed_person_sessions() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.sessions_revoked_at := clock_timestamp();
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER revoke_changed_person_sessions
+BEFORE UPDATE OF role, is_admitted ON person
+FOR EACH ROW WHEN (OLD.role IS DISTINCT FROM NEW.role OR OLD.is_admitted IS DISTINCT FROM NEW.is_admitted)
+EXECUTE FUNCTION revoke_changed_person_sessions();
+
+-- Migration: 20261129010100_firm_visible_entity.sql
+CREATE VIEW firm_visible_entity AS
+SELECT id AS firm_id, entity_id FROM firm
+UNION
+SELECT firm_id, entity_id FROM project WHERE firm_id IS NOT NULL
+UNION
+SELECT p.firm_id, r.entity_id FROM project_reference r
+JOIN project p ON p.id = r.project_id
+WHERE p.firm_id IS NOT NULL AND r.entity_id IS NOT NULL;

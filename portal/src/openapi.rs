@@ -928,7 +928,7 @@ fn canonical_document(base: &str) -> Value {
             ],
             "responses": {
               "200": { "description": "Person", "content": { "application/json": {
-                "schema": { "$ref": "#/components/schemas/Person" }
+                "schema": { "$ref": "#/components/schemas/DirectoryPerson" }
               } } },
               "404": { "description": "Not found" }
             }
@@ -1161,11 +1161,11 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/entities": {
           "get": {
-            "summary": "List all entities",
+            "summary": "List Entities visible in the caller’s Firm directory",
             "x-mcp-tool": "list_entities",
             "responses": {
               "200": { "description": "Entity list", "content": { "application/json": {
-                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Entity" } }
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/DirectoryEntity" } }
               } } }
             }
           },
@@ -2045,7 +2045,7 @@ fn canonical_document(base: &str) -> Value {
             ],
             "responses": {
               "200": { "description": "Entity", "content": { "application/json": {
-                "schema": { "$ref": "#/components/schemas/Entity" }
+                "schema": { "$ref": "#/components/schemas/DirectoryEntity" }
               } } },
               "404": { "description": "Not found" }
             }
@@ -6957,11 +6957,19 @@ fn canonical_document(base: &str) -> Value {
               "commission_expires": { "type": "string", "format": "date" }
             }
           },
+          "DirectoryPerson": {
+            "type": "object", "required": ["id","name","email","role"],
+            "properties": {"id":{"type":"string","format":"uuid"},"name":{"type":"string"},"email":{"type":"string"},"role":{"type":"string"}}
+          },
+          "DirectoryEntity": {
+            "type": "object", "required": ["id","name","entity_type_id","jurisdiction_id"],
+            "properties": {"id":{"type":"string","format":"uuid"},"name":{"type":"string"},"entity_type_id":{"type":"string","format":"uuid"},"jurisdiction_id":{"type":"string","format":"uuid"}}
+          },
           "PersonPage": {
             "type": "object",
             "required": ["data", "links", "meta"],
             "properties": {
-              "data": { "type": "array", "items": { "$ref": "#/components/schemas/Person" } },
+              "data": { "type": "array", "items": { "$ref": "#/components/schemas/DirectoryPerson" } },
               "links": {
                 "type": "object",
                 "required": ["self"],

@@ -18,7 +18,6 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use store::people_commands::search_people;
 
 use super::{ReadScope, ToolError};
 
@@ -26,7 +25,7 @@ use super::{ReadScope, ToolError};
 /// MCP payload bounded when the model passes an overly broad needle
 /// (e.g. a single letter). Picked to be generous for human-scale
 /// directories without flooding the model's context.
-const MAX_RESULTS: u64 = 50;
+const MAX_RESULTS: u32 = 50;
 
 /// Tool descriptor advertised by `tools/list`.
 #[must_use]
@@ -38,7 +37,7 @@ pub fn descriptor() -> Value {
                         so partial fragments (\"libra\", \"@neonlaw.com\") work. \
                         At least one of `name` or `email` is required; when both \
                         are given they are ANDed. Returns up to 50 matches with \
-                        id, name, email, role, and oidc_subject.",
+                        id, name, email, and role.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -70,11 +69,7 @@ pub async fn call(
     scope: &ReadScope,
     arguments: &Value,
 ) -> Result<Value, ToolError> {
-    if !scope.reads_firm_directory() {
-        return Err(ToolError::Forbidden(
-            "the people directory is firm-side; this caller's tier does not reach it".into(),
-        ));
-    }
+    let scope = scope.directory_scope()?;
     let args: Args = super::decode_args(arguments)?;
 
     let name = args
@@ -94,10 +89,21 @@ pub async fn call(
         ));
     }
 
-    // The `LIKE` predicate, ordering, and cap live in the shared People
-    // command boundary; this tool owns only the arg validation above and
-    // the model-facing summary below.
-    let rows = search_people(application_store, name, email, MAX_RESULTS).await?;
+    let filters = [("name", name), ("email", email)]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
+        .collect();
+    let params = store::listing::ListParams {
+        filters,
+        sort: vec![("name".into(), false)],
+        size: MAX_RESULTS,
+        cursor: None,
+    };
+    let rows = store::firms::people_directory(application_store, &params, scope)
+        .await
+        .map_err(|error| ToolError::Database(error.to_string()))?
+        .map(|entry| entry.person)
+        .items;
 
     let persons: Vec<Value> = rows
         .iter()
@@ -107,7 +113,6 @@ pub async fn call(
                 "name": row.name,
                 "email": row.email,
                 "role": row.role.as_str(),
-                "oidc_subject": row.oidc_subject,
             })
         })
         .collect();
@@ -390,7 +395,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 result["structuredContent"]["count"].as_u64().unwrap(),
-                MAX_RESULTS
+                u64::from(MAX_RESULTS)
             );
         })
         .await;

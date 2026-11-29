@@ -170,50 +170,65 @@ async fn app_mcp_rejects_invalid_bearer_instead_of_falling_back_to_discovery() {
 
 #[tokio::test]
 async fn signed_session_discovers_tools_and_initializes_over_http() {
-    let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
-    let mut session =
-        portal::SessionData::fresh("lawyer@example.test", store::persons::Role::Lawyer);
-    session.email = Some("lawyer@example.test".into());
-    session.source = portal::SessionSource::Cli;
-    let token = state.sessions.encode(&session);
-    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
-    let response = app
-        .clone()
-        .oneshot(mcp_request(
-            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-            Some(&token),
-        ))
+    store::test_support::with_postgres(async {
+        let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
+        let mut session =
+            portal::SessionData::fresh("lawyer@example.test", store::persons::Role::Lawyer);
+        let person = store::persons::create(
+            &state.application_store,
+            &store::persons::NewPerson::with_role(
+                "Synthetic Lawyer",
+                "lawyer@example.test",
+                store::persons::Role::Lawyer,
+            ),
+        )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    assert!(response
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .is_empty());
-    let response = app
-        .oneshot(mcp_request(
-            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            Some(&token),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = body_json(response).await;
-    let names: Vec<_> = body["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert!(names.contains(&"create_person"));
-    assert!(!names.contains(&"create_notation"));
+        session.person_id = Some(person.id);
+        session.email = Some(person.email);
+        session.source = portal::SessionSource::Cli;
+        let token = state.sessions.encode(&session);
+        let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+        let response = app
+            .clone()
+            .oneshot(mcp_request(
+                &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+                Some(&token),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert!(response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty());
+        let response = app
+            .oneshot(mcp_request(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+                Some(&token),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let names: Vec<_> = body["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names.contains(&"create_person"));
+        assert!(!names.contains(&"create_notation"));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_bearer_without_a_verified_personal_identity_cannot_call_private_tools() {
+    store::test_support::with_postgres(async {
     let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
     let token = encode(
         &Header::default(),
@@ -231,6 +246,7 @@ async fn a_bearer_without_a_verified_personal_identity_cannot_call_private_tools
         Some(&token)
     )).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }).await;
 }
 
 /// An HTTP client can supply a deployment bearer without surrendering the
@@ -255,6 +271,7 @@ async fn signed_http_writes_record_the_person_and_decision() {
             let actor = store::persons::create(&state.application_store, &NewPerson::with_role(&email, &email, role))
                 .await.unwrap();
             let mut session = portal::SessionData::fresh(&email, role);
+            session.person_id = Some(actor.id);
             session.email = Some(email.clone());
             session.source = portal::SessionSource::Cli;
             let token = state.sessions.encode(&session);

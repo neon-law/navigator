@@ -1675,6 +1675,7 @@ pub fn bootstrap_with_forgejo_oidc(
     // external scheme is HTTPS (prod), off for the `http://localhost`
     // KIND loop. No OAuth configured ⇒ no browser sessions to renew.
     let session_renew = session_renew::RenewState {
+        application_store: state.application_store.clone(),
         sessions: state.sessions.clone(),
         secure: state
             .oauth

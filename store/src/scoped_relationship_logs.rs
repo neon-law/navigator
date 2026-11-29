@@ -69,8 +69,8 @@ pub async fn append(pg: &PostgresDb, input: &Append<'_>) -> Result<AppendResult,
          WHERE ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM project WHERE id = $4 AND firm_id = $3)) \
            AND EXISTS (SELECT 1 FROM person_firm_role
                        WHERE firm_id = $3 AND person_id = $5 AND membership IN ('lawyer', 'admin')) \
-           AND (($6 = 'person' AND EXISTS (SELECT 1 FROM person WHERE id = $7)) \
-                OR ($6 = 'entity' AND EXISTS (SELECT 1 FROM entity WHERE id = $7))) \
+           AND (($6 = 'person' AND EXISTS (SELECT 1 FROM firm_visible_person WHERE person_id = $7 AND firm_id = $3)) \
+                OR ($6 = 'entity' AND EXISTS (SELECT 1 FROM firm_visible_entity WHERE entity_id = $7 AND firm_id = $3))) \
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(input.request_id)

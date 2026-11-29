@@ -19,6 +19,7 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
     pub email: String,
+    pub person_id: Option<uuid::Uuid>,
 }
 
 impl Principal {
@@ -26,6 +27,7 @@ impl Principal {
     pub fn new(email: impl Into<String>) -> Self {
         Self {
             email: email.into(),
+            person_id: None,
         }
     }
 }
