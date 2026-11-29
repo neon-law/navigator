@@ -4,7 +4,7 @@
 //! Invariant (`AGENTS.md`): the repo holds the firm's OWN data and synthetic
 //! fixtures — never a client's. The only human-identifying contact data that
 //! may ship is the firm's (`@neonlaw.com` and `@neonlaw.org`), and Nick Shook's
-//! (`shook.family`); every other address must be a reserved synthetic domain
+//! (`shook.family` or his published Guieb & Shook workshop contact). Other addresses must use a reserved synthetic domain
 //! (`example.com`, or a `.example` / `.invalid` / `.test` address, per RFC
 //! 2606 / RFC 6761). Anything else is a client-data suspect and fails the
 //! gate.
@@ -21,7 +21,7 @@
 //!
 //! ## What it flags
 //!
-//! - **`NCD-EMAIL`** — an email whose domain is not [`is_allowed_email_domain`].
+//! - **`NCD-EMAIL`** — an address outside the allowed domains and published workshop contact.
 //! - **`NCD-PHONE`** — a US-shaped domestic number, or a `+`-prefixed
 //!   international number. The firm's own voice line is brand identity and
 //!   lives in `views::brand` (`Branding::firm_phone`), never in a data
@@ -132,7 +132,10 @@ fn scan_content(path: &Path, content: &str) -> Vec<Finding> {
     for (idx, line) in content.lines().enumerate() {
         let line_no = idx + 1;
         for (email, domain) in find_emails(line) {
-            if !is_allowed_email_domain(&domain) {
+            // The firm's attorney profile publishes this mailbox for workshop attendees.
+            let workshop_contact = path.starts_with("server/content/workshops")
+                && email.eq_ignore_ascii_case("nick@guiebshook.com");
+            if !is_allowed_email_domain(&domain) && !workshop_contact {
                 findings.push(Finding {
                     path: path.to_path_buf(),
                     line: line_no,
@@ -547,6 +550,18 @@ fn passes_when_data_surfaces_hold_only_firm_and_synthetic_data() {
     );
 
     assert_eq!(scan(work.path()).unwrap(), Vec::new());
+}
+
+#[test]
+fn published_workshop_contact_is_scoped_to_its_address_and_surface() {
+    let workshop = Path::new("server/content/workshops/example.md");
+    let findings = scan_content(workshop, "nick@guiebshook.com other@guiebshook.com");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].value, "other@guiebshook.com");
+    assert_eq!(
+        scan_content(Path::new("store/seeds/example.yaml"), "nick@guiebshook.com").len(),
+        1
+    );
 }
 
 #[test]
