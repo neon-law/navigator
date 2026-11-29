@@ -265,6 +265,9 @@ const CA_NAME_CHANGE_DECREE: &str = include_str!(
 const CA_CIVIL_CASE_COVER_SHEET: &str = include_str!(
     "../../templates/notations/forms/united_states/california/california_superior_court/ca__civil_case_cover_sheet.md"
 );
+const CA_SUBSTITUTION_OF_ATTORNEY: &str = include_str!(
+    "../../templates/notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.md"
+);
 const CA_GENDER_IDENTITY_NAME_CHANGE_PETITION: &str = include_str!(
     "../../templates/notations/forms/united_states/california/california_superior_court/ca__gender_identity_name_change_petition.md"
 );
@@ -702,6 +705,11 @@ fn notation_preview_docs() -> Vec<webapp::notation_preview::PreviewDoc> {
             "california-civil-case-cover-sheet",
             "notations/forms/united_states/california/california_superior_court/ca__civil_case_cover_sheet.md",
             CA_CIVIL_CASE_COVER_SHEET,
+        ),
+        preview_doc(
+            "california-substitution-of-attorney",
+            "notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.md",
+            CA_SUBSTITUTION_OF_ATTORNEY,
         ),
         preview_doc(
             "california-gender-identity-name-change-petition",
@@ -1189,6 +1197,13 @@ fn notations_index_content() -> webapp::catalog_index::CatalogIndexContent {
                 "california-civil-case-cover-sheet",
                 "The cover sheet that opens a California civil case.",
                 CA_CIVIL_CASE_COVER_SHEET,
+            ),
+            notation_card(
+                "California",
+                "Substitution of Attorney—Civil (MC-050)",
+                "california-substitution-of-attorney",
+                "Replaces one attorney with another by consent in a California civil case.",
+                CA_SUBSTITUTION_OF_ATTORNEY,
             ),
             notation_card(
                 "California",

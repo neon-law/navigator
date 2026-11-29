@@ -143,6 +143,18 @@ form_number: Some("CM-010".into()),
 
             },
             CourtForm {
+            code: "ca__substitution_of_attorney".into(),
+            title: "Substitution of Attorney—Civil (Without Court Order)".into(),
+form_number: Some("MC-050".into()),
+            source_url: "https://www.courts.ca.gov/documents/mc050.pdf".into(),
+            sha256: "f47097d19e2303f613270809a6d22542fdc0918b0b814c1ae582fa5e36bf5337".into(),
+            filing_office: "Filed with the Superior Court Clerk's Office after service on every party".into(),
+            filing_fee: None,
+            fee_note: None,
+            fee_waiver_code: None,
+
+            },
+            CourtForm {
             code: "ca__gender_identity_name_change_petition".into(),
             title: "Petition for Change of Name to Conform to Gender Identity".into(),
 form_number: Some("NC-200".into()),
@@ -2860,7 +2872,7 @@ mod tests {
     }
 
     /// The inventory the four verified regional surveys captured, plus the
-    /// Benton County Superior Court survey: 22 court records, 28
+    /// Benton County Superior Court survey: 22 court records, 29
     /// template-backed form entries, 167 surveyed-only entries.
     #[test]
     fn the_seed_inventory_is_what_the_surveys_captured() {
@@ -2870,7 +2882,7 @@ mod tests {
             .map(|court| court.surveyed_forms.len())
             .sum();
         assert_eq!(COURT_SEEDS.len(), 22, "court records");
-        assert_eq!(forms, 28, "template-backed form entries");
+        assert_eq!(forms, 29, "template-backed form entries");
         assert_eq!(surveyed, 167, "surveyed-only entries");
     }
 }
