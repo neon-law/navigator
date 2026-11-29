@@ -53,7 +53,7 @@ spec:
         # Render the effective app.ini. Registration stays closed unless the
         # `navigator-forgejo-admission` allowlist names valid domains.
         - name: admission
-          image: forgejo:15.0.9-rootless
+          image: forgejo:17.0.2-rootless
           command: ["/bin/sh", "/etc/navigator/forgejo/scripts/admission.sh"]
           securityContext:
             allowPrivilegeEscalation: false
@@ -80,7 +80,7 @@ spec:
               mountPath: /etc/forgejo
         # Migrate the schema, then converge the one OIDC sign-in source.
         - name: identity
-          image: forgejo:15.0.9-rootless
+          image: forgejo:17.0.2-rootless
           command: ["/bin/sh", "/etc/navigator/forgejo/scripts/identity.sh"]
           env:
             - name: GITEA_TEMP
@@ -129,7 +129,7 @@ spec:
               mountPath: /tmp
       containers:
         - name: forgejo
-          image: forgejo:15.0.9-rootless
+          image: forgejo:17.0.2-rootless
           command: ["/usr/local/bin/forgejo"]
           args: ["web", "--config", "/etc/forgejo/app.ini", "--work-path", "/var/lib/gitea"]
           env:
