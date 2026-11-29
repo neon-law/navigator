@@ -49,6 +49,9 @@ pub async fn inject_principal(
     // `sub` came from the session rather than from tokeninfo. Reading the
     // explicit `email` instead makes the source of the identity plain
     // rather than incidental.
+    if req.extensions().get::<mcp::Principal>().is_some() {
+        return next.run(req).await;
+    }
     if let Some(session) = req.extensions().get::<crate::session::SessionData>() {
         if let Some(email) = session.email.clone() {
             req.extensions_mut().insert(mcp::Principal::new(email));
@@ -59,6 +62,43 @@ pub async fn inject_principal(
         if let Some(claims) = req.extensions().get::<AuthClaims>().cloned() {
             req.extensions_mut().insert(mcp::Principal::new(claims.sub));
         }
+    }
+    next.run(req).await
+}
+
+/// Recheck admission per request so withdrawal takes effect on an existing connection.
+pub async fn require_admitted_person(
+    axum::extract::State(db): axum::extract::State<store::application_store::ApplicationStore>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    let Some(principal) = req.extensions().get::<mcp::Principal>() else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let person = match store::persons::find_by_email_ci(&db, &principal.email).await {
+        Ok(Some(person)) => person,
+        Ok(None) => return (StatusCode::FORBIDDEN, "Contact Neon Law for access.").into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    if req
+        .extensions()
+        .get::<crate::SessionData>()
+        .and_then(|s| s.person_id)
+        .is_some_and(|id| id != person.id)
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match store::mcp_authorization_codes::allowed(person.id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return (StatusCode::FORBIDDEN, "Contact Neon Law for access.").into_response()
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    if !person.role.is_lawyer_tier() {
+        req.extensions_mut().insert(mcp::server::PersonalCatalog);
     }
     next.run(req).await
 }

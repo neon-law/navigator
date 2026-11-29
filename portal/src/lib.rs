@@ -192,6 +192,7 @@ pub mod list_api;
 pub mod mail_signature_edit;
 pub mod marketing;
 pub mod matter_documents;
+mod mcp_oauth;
 pub mod mcp_principal;
 pub(crate) mod nef_pipeline;
 pub mod notation_draft;
@@ -1420,6 +1421,7 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let formation_routes = admin::formation_routes(&state, admin_state.clone());
     let admin = session_boundary(
         admin::routes(
             admin_state,
@@ -1430,26 +1432,8 @@ pub fn bootstrap_with_forgejo_oidc(
         &state.sessions,
         &state.auth,
     );
-    // MCP rides on the same Pod / host as the public site, served at
-    // `POST /app/mcp`. Anonymous calls get public Template discovery.
-    // Calls with an Authorization header use the following stack:
-    //
-    //   1. google_oauth::require_google_oauth — prod: validates the
-    //      Google OAuth access token an agent client sends as
-    //      Bearer via tokeninfo, populates AuthClaims. Pass-through
-    //      when GOOGLE_OAUTH_CLIENT_IDS is unset (KIND / local dev).
-    //      Replaces the earlier IAP layer; IAP couldn't parse the
-    //      opaque ya29.* tokens those clients actually send.
-    //   2. require_auth — KIND: validates Bearer JWT. In prod the
-    //      Google-OAuth layer already populated AuthClaims so this
-    //      short-circuits.
-    //   3. require_policy — embedded Rego policy decision; same as /app.
-    //
-    // CSRF is intentionally NOT in the chain — JSON-RPC clients send
-    // a Bearer token, not a session cookie. Carrying no session cookie is
-    // why `/app/mcp` is not gated by `session_boundary` — see
-    // `docs/access-model.md` for why that is not the same thing as being
-    // anonymous.
+    // POST /app/mcp accepts an audience-bound ChatGPT token or an existing deployment bearer.
+    // Each request resolves the Person and their current access before Rego and tool dispatch.
     let mut mcp_state = mcp::McpState::new(
         state.application_store.clone(),
         state.questionnaire_runtime.clone(),
@@ -1482,25 +1466,29 @@ pub fn bootstrap_with_forgejo_oidc(
     // unconfigured provider degrades its tool's searches to "search
     // unavailable" — boot never depends on a search credential.
     mcp_state.search = Some(mcp::SearchBackends::from_env());
+    let origin = state
+        .oauth
+        .as_ref()
+        .and_then(|config| url::Url::parse(config.redirect_uri()).ok())
+        .map(|url| url.origin().ascii_serialization())
+        .or_else(|| {
+            state
+                .canonical_host
+                .host()
+                .map(|host| format!("{}://{host}", scheme_for_authority(host)))
+        })
+        .unwrap_or_else(mcp::tools::list_templates::public_site_href);
+    mcp_state.site_origin.clone_from(&origin);
+    let mcp_oauth = mcp_oauth::OAuth::new(&state, &origin);
     let mcp_layered = |mcp_state: mcp::McpState| {
         mcp::build_router(mcp_state)
             .route_layer(axum::middleware::from_fn_with_state(
                 (state.sessions.clone(), state.policy.clone()),
                 crate::policy::require_policy,
             ))
-            // Resolve identity before policy builds its role-only session from JWT claims.
-            .route_layer(axum::middleware::from_fn(
-                |req: axum::extract::Request, next: Next| async move {
-                    if req
-                        .extensions()
-                        .get::<mcp::Principal>()
-                        .is_some_and(|p| !p.email.trim().is_empty())
-                    {
-                        next.run(req).await
-                    } else {
-                        StatusCode::UNAUTHORIZED.into_response()
-                    }
-                },
+            .route_layer(axum::middleware::from_fn_with_state(
+                state.application_store.clone(),
+                crate::mcp_principal::require_admitted_person,
             ))
             .route_layer(axum::middleware::from_fn_with_state(
                 state.google_oauth.clone(),
@@ -1517,44 +1505,56 @@ pub fn bootstrap_with_forgejo_oidc(
                     .with_db(state.application_store.clone()),
                 crate::google_oauth::require_google_oauth,
             ))
-            // Above the auth chain, so every layer below sees a resolved
-            // session: the `navigator` CLI's own bearer, the same layer the
-            // A2A rpc route already carries.
-            //
-            // Without it `/app/mcp` has no identity to scope a read by. The CLI's
-            // credential is the HMAC-signed `SessionData` blob `cli_auth`
-            // mints — not a JWT and not a Google access token — so
-            // `require_auth` found nothing to validate and `inject_principal`
-            // found no session to read an email from. Every read then
-            // answered as the deployment rather than as the person signed in.
-            //
-            // Resolving it here is not a widening: `SessionStore::decode`
-            // accepts only a blob this deployment signed, carrying the role
-            // and expiry it minted at an authenticated OIDC login.
+            // Resolve the CLI's signed bearer before the provider-token middleware.
             .route_layer(axum::middleware::from_fn_with_state(
                 state.sessions.clone(),
                 crate::auth::inject_bearer_session,
             ))
-    };
-    let app_mcp = Router::new().nest(
-        "/app",
-        mcp_layered(mcp_state.clone())
-            .route_layer(axum::middleware::from_fn(
-                |request: axum::extract::Request, next: Next| async move {
-                    if request.method() != Method::POST {
-                        StatusCode::METHOD_NOT_ALLOWED.into_response()
-                    } else if request.headers().contains_key(header::AUTHORIZATION) {
-                        next.run(request).await
-                    } else {
-                        mcp::public_discovery(request).await
-                    }
-                },
-            ))
             .route_layer(axum::middleware::from_fn_with_state(
-                state.rate_limit.clone(),
-                crate::rate_limit::enforce,
-            )),
-    );
+                mcp_oauth.clone(),
+                mcp_oauth::authenticate,
+            ))
+    };
+    let metadata_path = "/.well-known/oauth-protected-resource/app/mcp";
+    let challenge = format!("Bearer resource_metadata=\"{origin}{metadata_path}\"");
+    let resource = format!("{origin}/app/mcp");
+    let app_mcp = mcp_oauth.routes()
+        .route(metadata_path,get(move || async move {
+            axum::Json(serde_json::json!({"resource":resource,"authorization_servers":[origin],
+                "bearer_methods_supported":["header"],"resource_name":"Navigator","scopes_supported":["navigator.formation"]}))
+        }))
+        .nest(
+            "/app",
+            mcp_layered(mcp_state.clone())
+                .route_layer(axum::middleware::from_fn(
+                    move |request: axum::extract::Request, next: Next| {
+                        let challenge = challenge.clone();
+                        async move {
+                            if request.method() != Method::POST {
+                                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                            }
+                            let mut response =
+                                if request.headers().contains_key(header::AUTHORIZATION) {
+                                    next.run(request).await
+                                } else {
+                                    StatusCode::UNAUTHORIZED.into_response()
+                                };
+                            if response.status() == StatusCode::UNAUTHORIZED {
+                                if let Ok(value) = HeaderValue::from_str(&challenge) {
+                                    response
+                                        .headers_mut()
+                                        .insert(header::WWW_AUTHENTICATE, value);
+                                }
+                            }
+                            response
+                        }
+                    },
+                ))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.rate_limit.clone(),
+                    crate::rate_limit::enforce,
+                )),
+        );
     // A2A surface — the agent card at `/app/api/mcp.json` and JSON-RPC
     // at `/app/api/mcp/rpc`, the latter behind the same auth stack as
     // authenticated calls to `/app/mcp`. Both A2A routes are private: the
@@ -2215,6 +2215,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .merge(api)
         .merge(api_docs)
         .merge(admin)
+        .merge(formation_routes)
         .merge(app_mcp)
         .merge(a2a_card)
         .merge(a2a_rpc)

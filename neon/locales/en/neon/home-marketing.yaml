@@ -29,6 +29,14 @@ bands:
           - - text: Find a public template and enter your details. You review what you file or send.
         href: /notations
         href_label: Browse templates
+      - title: Try Navigator with a Mutual NDA
+        body:
+          - - text: "Follow two sample companies through the "
+            - text: Mutual Non-Disclosure Agreement template
+              href: /notations/mutual-nda
+            - text: ". Share the workshop link with a colleague to walk through the same example."
+        href: /workshops/mutual-nda
+        href_label: Open the Mutual NDA workshop
       - title: Talk to a lawyer
         body:
           - - text: Ask the creators of Navigator to represent you.
@@ -45,46 +53,39 @@ bands:
     overline: Navigator MCP
     heading: Connect Navigator to ChatGPT
     description: >-
-      Connect the public catalog once, then ask for a template when a legal question comes up.
+      Sign in to prepare a Nevada LLC draft, save your answers in a Project, and download your PDF.
     items:
-      - title: Add Navigator to ChatGPT
+      - title: Request access
         body:
-          - - text: "Sign in to "
+          - - text: Contact Neon Law
+              href: /contact
+            - text: " to request Navigator access for ChatGPT."
+      - title: Connect your Navigator account
+        body:
+          - - text: "In "
             - text: ChatGPT Plugins
               href: https://chatgpt.com/plugins
-            - text: >-
-                , select +, then Add custom MCP server. Name it Navigator and
-                describe it as a public legal template catalog. If the option is
-                missing, ask your workspace administrator to enable custom
-                plugins.
-      - title: Connect to the public catalog
-        body:
-          - - text: "Enter "
+            - text: ", add a custom MCP server named Navigator. Enter "
             - text: https://www.neonlaw.com/app/mcp
               code: true
             - text: >-
-                . Choose no authentication and, if prompted for a transport, Streamable HTTP.
-                Review the connection, select Create as a plugin, then select Connect Navigator and Try in chat.
-      - title: Find the Nevada LLC Formation template
+                . Choose OAuth and Streamable HTTP. Use navigator-chatgpt as the public client ID.
+                Connect and sign in to Navigator. A lawyer can authorize a client Project on the consent page.
+      - title: Choose your Project in chat
         body:
-          - - text: "In a new chat, type @, select Navigator, and ask "
-            - text: Help me form a Nevada LLC. Which template should I start?
+          - - text: "Select Navigator in ChatGPT and ask "
+            - text: Help me prepare a Nevada LLC draft.
               code: true
-          - - text: "Look for "
-            - text: Nevada LLC Formation
-              href: /notations/nevada-llc-formation
-            - text: ". For an operating agreement, ask which template fits your ownership and management structure."
-      - title: Start your LLC paperwork
+            - text: " Choose your personal Project or an authorized client Project and answer the questions in chat."
+      - title: Review and download your draft
         body:
-          - - text: Open the Nevada LLC questionnaire
+          - - text: "Check your saved answers, download the draft PDF, and file it yourself. You can also "
+            - text: resume Nevada LLC Formation on the website
               href: /notations/nevada-llc-formation/start
-            - text: >-
-                , sign in, and enter your company name, registered agent, and management details.
-                Return to this link to resume a business or start another LLC. You file with Nevada.
-          - - text: "To return to an existing matter, open "
-            - text: My Projects
-              href: /app/projects
             - text: "."
+          - - text: >-
+                Lawyer review is optional. You pay for review only after final fee approval. Legal advice requires an
+                active retainer for this matter.
   - kind: downloads
     anchor: download
     overline: Download

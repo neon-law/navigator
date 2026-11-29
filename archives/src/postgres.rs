@@ -243,6 +243,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "forgejo_push_webhook_journal",
     "project_pull_request_notice",
     "social_oauth_attempt",
+    "mcp_authorization_code",
     "verification",
     "visitor_route_count",
     "matter_invoice",

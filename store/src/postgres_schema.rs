@@ -1531,6 +1531,7 @@ mod tests {
             ("20261129120000_create_derived_relationship_log.sql", include_str!("../postgres/migrations/20261129120000_create_derived_relationship_log.sql")),
             ("20261129121500_matter_invoice_credit.sql", include_str!("../postgres/migrations/20261129121500_matter_invoice_credit.sql")),
             ("20261129121600_matter_invoice_replacement.sql", include_str!("../postgres/migrations/20261129121600_matter_invoice_replacement.sql")),
+            ("20261129121700_mcp_authorization_code.sql", include_str!("../postgres/migrations/20261129121700_mcp_authorization_code.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

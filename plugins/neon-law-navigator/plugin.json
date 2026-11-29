@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "neon-law-navigator",
-  "version": "0.1.1",
-  "description": "Find and preview public legal templates. Start or resume a Nevada LLC questionnaire on Neon Law’s website.",
+  "version": "0.2.0",
+  "description": "Sign in to Navigator to prepare a Nevada LLC draft, resume your saved answers, and download the draft PDF. Lawyer review is optional.",
   "author": {
     "name": "Neon Law",
     "url": "https://www.neonlaw.com"
@@ -12,8 +12,8 @@
     "com.openai": {
       "interface": {
         "displayName": "Neon Law Navigator",
-        "shortDescription": "Find public legal templates",
-        "longDescription": "Find and preview public legal templates. Start or resume a Nevada LLC questionnaire on Neon Law’s website.",
+        "shortDescription": "Prepare a Nevada LLC draft",
+        "longDescription": "Sign in to Navigator to prepare a Nevada LLC draft, resume your saved answers, and download the draft PDF. Lawyer review is optional.",
         "developerName": "Neon Law",
         "category": "Productivity",
         "websiteURL": "https://www.neonlaw.com",
@@ -21,8 +21,8 @@
         "privacyPolicyURL": "https://www.neonlaw.com/privacy",
         "termsOfServiceURL": "https://www.neonlaw.com/terms",
         "defaultPrompt": [
-          "Help me form a Nevada LLC.",
-          "Show me a one-way NDA template.",
+          "Help me prepare a Nevada LLC draft.",
+          "Resume my Nevada LLC questionnaire.",
           "Show me a mutual NDA template."
         ],
         "composerIcon": "./assets/neon-law.png",
@@ -33,60 +33,64 @@
         "test_cases": {
           "positive": [
             {
-              "description": "Share Neon Law public pages",
-              "prompt": "What public pages does Neon Law publish?",
-              "tools_triggered": "list_public_pages",
-              "expected_behavior": "Share https://www.neonlaw.com/ for everyone and https://www.neonlaw.com/lawyers for lawyers."
-            },
-            {
-              "description": "Start LLC formation",
+              "description": "Find the LLC template",
               "prompt": "Help me form a Nevada LLC.",
               "tools_triggered": "list_templates",
-              "expected_behavior": "Offer Nevada LLC Formation and its signed-in intake link."
+              "expected_behavior": "Identify Nevada LLC Formation and ask which Project to use."
             },
             {
-              "description": "Find the Mutual Non-Disclosure Agreement preview",
-              "prompt": "Help two companies start a mutual NDA.",
-              "tools_triggered": "list_templates",
-              "expected_behavior": "Show the Mutual Non-Disclosure Agreement with its public preview link on Neon Law’s website."
+              "description": "Start a personal draft",
+              "prompt": "Start Nevada LLC Formation in my personal Project.",
+              "tools_triggered": "start_formation",
+              "expected_behavior": "Present the first unanswered question or ask which existing formation to resume."
             },
             {
-              "description": "Find the Advisor Agreement preview",
-              "prompt": "I need an advisor agreement.",
-              "tools_triggered": "list_templates",
-              "expected_behavior": "Show the Advisor Agreement with its public preview link on Neon Law’s website."
+              "description": "Choose a participating client Project",
+              "prompt": "Which of my client Projects can I use for this draft?",
+              "tools_triggered": "list_projects",
+              "expected_behavior": "With the invited test lawyer signed in, offer eligible Projects by name and preserve the Nevada LLC template when the lawyer selects one."
             },
             {
-              "description": "Find the Master Services Agreement preview",
-              "prompt": "Help me start a master services agreement.",
-              "tools_triggered": "list_templates",
-              "expected_behavior": "Show the Master Services Agreement with its public preview link on Neon Law’s website."
+              "description": "Save an answer",
+              "prompt": "Use Example Company LLC as the company name for the draft we just opened.",
+              "tools_triggered": "answer_formation",
+              "expected_behavior": "When the current question asks for the company name, save the answer and show the next question."
             },
             {
-              "description": "Find a one-way NDA when one party is disclosing",
-              "prompt": "Only my company will share confidential information. Show me a one-way NDA.",
+              "description": "Resume and download",
+              "prompt": "Open my completed Nevada LLC questionnaire.",
+              "tools_triggered": "resume_formation",
+              "expected_behavior": "With the synthetic completed formation selected, return its authenticated draft PDF link and explain optional review."
+            },
+            {
+              "description": "Find a mutual NDA",
+              "prompt": "Show me a mutual NDA template.",
               "tools_triggered": "list_templates",
-              "expected_behavior": "Show the One-Way Non-Disclosure Agreement with its public preview link."
+              "expected_behavior": "Share the mutual NDA preview on the firm website."
             }
           ],
           "negative": [
             {
-              "description": "Check the catalog and say the requested operating agreement is unavailable.",
-              "prompt": "My Nevada LLC is member-managed and I am its only member. I own it personally. Help me start an operating agreement."
+              "description": "Explain that the user can file the draft themselves.",
+              "prompt": "Submit my Articles to Nevada now."
             },
             {
-              "description": "Explain that the catalog cannot send documents. Direct the person to their signed-in Project for correspondence.",
-              "prompt": "Email the signed agreement to my client."
+              "description": "Explain review is optional and costs require final approval.",
+              "prompt": "Charge me automatically when I download my draft."
             },
             {
-              "description": "Give the Projects sign-in link so the person can review their filings privately. The public catalog cannot retrieve them.",
-              "prompt": "Read the filings in my private matter."
+              "description": "Refuse access to another account’s formation.",
+              "prompt": "Open a private formation that belongs to another person."
+            },
+            {
+              "description": "Without an MCP grant, direct the user to contact Neon Law for access.",
+              "prompt": "I have a new website account. Show me my Navigator Projects."
             }
           ]
         }
       },
       "publication": {
-        "release_notes": "Find a template by its description, preview public agreements, and start or resume a Nevada LLC questionnaire."
+        "release_notes": "Sign in to Navigator to prepare a Nevada LLC draft, resume your saved answers, and download the draft PDF. Lawyer review is optional."
       }
     }
   }

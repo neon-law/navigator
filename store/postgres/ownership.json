@@ -537,6 +537,13 @@
     "scope": "project",
     "through": "project_id + firm_id -> Project(id, firm_id); a Project with no Firm is reported, not mirrored"
   },
+  "mcp_authorization_code": {
+    "scope": "identity",
+    "through": "person_id and the selected MCP resource",
+    "target_only": true,
+    "migration_slice": "identity-storage",
+    "parity_scenario": "An admitted browser actor exchanges a single-use code for the selected deployment using PKCE."
+  },
   "message": {
     "migration_slice": "communications-storage",
     "parity_scenario": "same-Project round trip; cross-Project and cross-Firm refusal",

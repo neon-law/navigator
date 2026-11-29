@@ -505,6 +505,7 @@ pub(crate) async fn resolve_intake_state(
     if is_past_intake(&notation.state) {
         return Ok(completed_intake(
             personal,
+            notation_id,
             project.code,
             flow_label,
             total_of(&step),
@@ -571,25 +572,137 @@ pub(crate) async fn resolve_intake_state(
             ))
         }
         ClientIntakeStep::Complete { total } => {
-            completed_intake(personal, project.code, flow_label, total)
+            completed_intake(personal, notation_id, project.code, flow_label, total)
         }
     })
 }
 
 fn completed_intake(
     personal: bool,
+    notation_id: Uuid,
     project_code: String,
     flow_label: String,
     total: usize,
 ) -> webapp::client_intake::IntakeState {
     if personal {
-        webapp::client_intake::IntakeState::SelfServeComplete
+        webapp::client_intake::IntakeState::SelfServeComplete {
+            draft_url: format!("/app/projects/{project_code}/intake/{notation_id}/draft.pdf"),
+        }
     } else {
         webapp::client_intake::IntakeState::Complete {
             project_code,
             flow_label,
             total,
         }
+    }
+}
+
+/// Owner-only copy of the filled government form for a self-service formation.
+pub async fn formation_draft(
+    State(state): State<AdminState>,
+    Path((code, id)): Path<(String, Uuid)>,
+    session: Option<Extension<SessionData>>,
+) -> Response {
+    let Some(Extension(session)) = session else {
+        return not_found();
+    };
+    let Some(project) = store::projects::id_for_code(&state.application_store, &code).await else {
+        return not_found();
+    };
+    let (notation, true) =
+        (match visible_notation(&state.application_store, &session, project, id).await {
+            Ok(visible) => visible,
+            Err(response) => return response,
+        })
+    else {
+        return not_found();
+    };
+    render_formation_draft(&state, notation).await
+}
+
+/// A participating lawyer may download the selected client's formation draft.
+pub async fn lawyer_formation_draft(
+    State(state): State<AdminState>,
+    Path(id): Path<Uuid>,
+    session: Option<Extension<SessionData>>,
+) -> Response {
+    let Some(Extension(session)) = session else {
+        return not_found();
+    };
+    let Ok(Some(notation)) = store::notations::find_by_id(&state.application_store, id).await
+    else {
+        return not_found();
+    };
+    let Ok(projects) = store::access::formation_projects_for_lawyer(
+        &state.application_store,
+        session.person_id,
+        session.role,
+        views::brand::brand_key().as_str(),
+    )
+    .await
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if !projects
+        .iter()
+        .any(|(p, respondent)| p.id == notation.project_id && *respondent == notation.person_id)
+    {
+        return not_found();
+    }
+    render_formation_draft(&state, notation).await
+}
+
+async fn render_formation_draft(
+    state: &AdminState,
+    notation: store::notations::Notation,
+) -> Response {
+    let id = notation.id;
+    let template =
+        store::templates::find_by_id(&state.application_store, notation.template_id).await;
+    if !matches!(template, Ok(Some(t)) if t.code == store::personal_projects::FORMATION && t.form_code.as_deref() == Some(store::personal_projects::FORMATION))
+    {
+        return not_found();
+    }
+    let result: anyhow::Result<Vec<u8>> = async {
+        let form = state
+            .forms_registry
+            .iter()
+            .find(|form| form.code == store::personal_projects::FORMATION)
+            .ok_or_else(|| anyhow::anyhow!("missing formation form"))?;
+        let blank = state.assets_storage.get(form.object_path).await?;
+        form.verify(&blank.bytes)?;
+        let (keys, _) = crate::retainer_walk::build_answer_context(
+            &state.application_store,
+            Some(&state.storage),
+            id,
+        )
+        .await?;
+        let fields = forms::fill_values(form.code, &keys)?
+            .ok_or_else(|| anyhow::anyhow!("missing formation field map"))?;
+        Ok(
+            tokio::task::spawn_blocking(move || pdf::fill_acroform(&blank.bytes, &fields))
+                .await??,
+        )
+    }
+    .await;
+    match result {
+        Ok(bytes) => (
+            [
+                (axum::http::header::CONTENT_TYPE, "application/pdf"),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    "attachment; filename=nevada-llc-draft.pdf",
+                ),
+                (axum::http::header::CACHE_CONTROL, "private, no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Your draft PDF is temporarily unavailable.",
+        )
+            .into_response(),
     }
 }
 

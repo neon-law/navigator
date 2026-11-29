@@ -25,6 +25,7 @@ pub mod create_notation;
 pub mod create_person;
 pub mod create_project;
 pub mod delete_closed_repository;
+pub mod formation;
 pub mod glossary_list;
 pub mod glossary_show;
 pub mod link_person_project;
@@ -49,7 +50,7 @@ pub mod validate_notation;
 /// Returns the list of tool descriptors `tools/list` advertises.
 #[must_use]
 pub fn list_tools() -> Vec<Value> {
-    vec![
+    let mut tools = vec![
         create_person::descriptor(),
         show_person::descriptor(),
         list_jurisdictions::descriptor(),
@@ -83,7 +84,9 @@ pub fn list_tools() -> Vec<Value> {
         project_skill_show::descriptor(),
         search_case_law::descriptor(),
         search_legal_aid::descriptor(),
-    ]
+    ];
+    tools.extend(formation::descriptors());
+    tools
 }
 
 /// The tool descriptors a model client is *offered* — every catalog
@@ -175,6 +178,7 @@ pub fn withheld_message(tool_name: &str) -> String {
 /// Side-effecting is not the same question as *needs a human to approve
 /// it* — that is [`requires_confirmation`], a strictly narrower set.
 const READ_ONLY_TOOLS: &[&str] = &[
+    formation::STEP,
     "show_person",
     "list_jurisdictions",
     "list_entities",
@@ -221,6 +225,8 @@ pub fn is_side_effecting(tool_name: &str) -> bool {
 /// [`requires_confirmation`] pauses them for a licensed human even when
 /// a lawyer named the skill directly.
 const CONFIRMATION_EXEMPT_TOOLS: &[&str] = &[
+    formation::START,
+    formation::ANSWER,
     "create_person",
     "create_project",
     "close_project",
@@ -286,11 +292,17 @@ pub(super) async fn call_http_tool(
     principal: Option<&Principal>,
     name: &str,
     arguments: &Value,
+    within_scope: bool,
 ) -> Result<Value, ToolError> {
     if !is_known_tool(name) {
         return Err(ToolError::Unknown(name.into()));
     }
     if !is_side_effecting(name) {
+        if !within_scope {
+            return Err(ToolError::Forbidden(
+                "Outside this connection’s scope.".into(),
+            ));
+        }
         return call_tool(state, principal, name, arguments).await;
     }
     let caller = resolve_caller(&state.application_store, principal).await;
@@ -299,7 +311,10 @@ pub(super) async fn call_http_tool(
         _ => None,
     };
     let confirmation_required = requires_confirmation(name);
-    let authorized = actor.is_some_and(|i| i.role.is_lawyer_tier()) && !confirmation_required;
+    let personal = matches!(name, formation::START | formation::ANSWER);
+    let authorized = within_scope
+        && actor.is_some_and(|i| personal || i.role.is_lawyer_tier())
+        && !confirmation_required;
     tracing::info!(
         target: "audit",
         event = "mcp.tool.authorization",
@@ -335,6 +350,16 @@ async fn dispatch_tool(
     let runtime = state.questionnaire_runtime.as_ref();
     let scope = caller.read_scope();
     match name {
+        formation::START | formation::STEP | formation::ANSWER => {
+            formation::call(
+                state,
+                caller.answer_identity()?.person_id,
+                principal.and_then(|p| p.formation_project),
+                name,
+                arguments,
+            )
+            .await
+        }
         "create_person" => {
             let identity = caller.answer_identity()?;
             create_person::call_for_actor(

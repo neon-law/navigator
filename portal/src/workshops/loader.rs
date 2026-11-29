@@ -32,6 +32,15 @@ const NAVIGATOR_FOLDER: &str = "navigator";
 const NAVIGATOR_MANIFEST: &[ManifestEntry] = &[
     ManifestEntry {
         category: "workshops",
+        slug: "mutual-nda",
+        title: "Explore a Mutual NDA",
+        description: "Follow a pair of fictional businesses through Navigator’s Mutual Non-Disclosure Agreement template.",
+        audience: "For business owners and their collaborators",
+        benefit: "Trace the parties, purpose, and signers from the questionnaire into the agreement, then share the example with a colleague.",
+        filename: "MUTUAL_NDA.md",
+    },
+    ManifestEntry {
+        category: "workshops",
         slug: "use-the-navigator",
         title: "Using Neon Law Navigator",
         description: "A single hands-on workshop for Lawyer users of the application. \

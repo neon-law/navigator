@@ -11,9 +11,9 @@ routing.
   Gemini Enterprise and any other A2A-compatible orchestrator. A free-form `message/send` is interpreted by a pluggable
   [`AgentRouter`](../../portal/src/agent_router.rs) (Vertex AI Gemini Flash in prod) that maps the user's text to one of
   the declared tools.
-- **MCP** — JSON-RPC at `/app/mcp`. Used by Claude.ai Connectors, Claude Code, LibreChat, and other Anthropic-stack
-  clients. The MCP-side LLM (e.g. Claude) does its own tool routing client-side; our server just dispatches the named
-  tool. Anonymous connections offer `list_public_pages` (neonlaw.com URLs) and `list_templates` (the public catalog).
+- **MCP** uses JSON-RPC at `/app/mcp`. Every request requires an authenticated connection. ChatGPT uses Navigator
+  sign-in and OAuth consent. The server checks MCP access, tool scope and Project participation. See [Connect Navigator
+  to ChatGPT](../connect-navigator-to-chatgpt.md).
 
 Navigator MCP is **LLM-agnostic** by design — the router behind A2A is one implementation of a trait that could be
 swapped for Claude (direct or via Vertex AI Model Garden), a local model, or even a rules engine without touching the

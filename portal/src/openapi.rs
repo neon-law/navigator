@@ -7731,6 +7731,9 @@ pub fn documented_operations() -> Vec<(String, String)> {
 /// of reaching into `store::` on its own — an exemption opts a tool out
 /// of that pressure, so it needs a reason a reader can disagree with.
 pub const TOOLS_WITHOUT_AN_API_OPERATION: &[(&str, &str)] = &[
+    ("start_formation", "Opens a Project formation through the same intake engine as the website start form. The web form is outside /app/api."),
+    ("resume_formation", "Reads the signed-in respondent's next formation question through the intake engine. The corresponding web page is outside /app/api."),
+    ("answer_formation", "Records the signed-in respondent's answer through the intake engine. The corresponding web form is outside /app/api."),
     (
         "list_public_pages",
         "Public neonlaw.com page URLs for crawlers and language models, with no API command twin.",

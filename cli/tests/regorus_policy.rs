@@ -547,7 +547,7 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // The billing dashboard admits the four firm roles and denies clients and anonymous requests.
     assert_eq!(
         test_names.len(),
-        736,
+        737,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

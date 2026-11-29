@@ -1,0 +1,358 @@
+//! Authorization-code flow for ChatGPT using the deployment's ordinary browser login.
+use axum::{
+    extract::{OriginalUri, Query, Request, State},
+    http::{header, StatusCode},
+    middleware::Next,
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+    Form, Json, Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tower_cookies::Cookies;
+use uuid::Uuid;
+
+use crate::{
+    session::{now_unix_secs, random_token_32, SessionData, SessionSource, SESSION_COOKIE_NAME},
+    AppState,
+};
+
+const CLIENT: &str = "navigator-chatgpt";
+const REDIRECT: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+const SCOPE: &str = "navigator.formation";
+const PREFIX: &str = "nav_mcp_";
+
+#[derive(Clone)]
+pub(crate) struct OAuth {
+    app: AppState,
+    issuer: String,
+    resource: String,
+}
+
+impl OAuth {
+    pub(crate) fn new(app: &AppState, issuer: &str) -> Self {
+        Self {
+            app: app.clone(),
+            issuer: issuer.into(),
+            resource: format!("{issuer}/app/mcp"),
+        }
+    }
+    pub(crate) fn routes(&self) -> Router {
+        Router::new()
+            .route("/.well-known/oauth-authorization-server", get(metadata))
+            .route("/auth/mcp/authorize", get(consent).post(authorize))
+            .route("/auth/mcp/token", post(exchange))
+            .with_state(self.clone())
+    }
+
+    fn browser(&self, cookies: &Cookies) -> Option<SessionData> {
+        let user = self
+            .app
+            .sessions
+            .decode(cookies.get(SESSION_COOKIE_NAME)?.value())?;
+        (user.source == SessionSource::Browser
+            && user.scope.is_none()
+            && user.viewing_as_dri.is_none())
+        .then_some(user)
+    }
+}
+
+async fn metadata(State(o): State<OAuth>) -> Json<serde_json::Value> {
+    Json(
+        json!({"issuer":o.issuer,"authorization_endpoint":format!("{}/auth/mcp/authorize",o.issuer),
+    "token_endpoint":format!("{}/auth/mcp/token",o.issuer),"scopes_supported":[SCOPE],
+    "response_types_supported":["code"],"grant_types_supported":["authorization_code"],
+    "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],
+    "authorization_response_iss_parameter_supported":true}),
+    )
+}
+
+#[derive(Deserialize)]
+struct Authorization {
+    client_id: String,
+    redirect_uri: String,
+    resource: String,
+    scope: Option<String>,
+    response_type: String,
+    code_challenge_method: String,
+    code_challenge: String,
+    state: String,
+}
+
+impl Authorization {
+    fn valid(&self, o: &OAuth) -> bool {
+        self.client_id == CLIENT
+            && self.redirect_uri == REDIRECT
+            && self.resource == o.resource
+            && self.scope.as_deref().unwrap_or(SCOPE) == SCOPE
+            && self.response_type == "code"
+            && self.code_challenge_method == "S256"
+            && URL_SAFE_NO_PAD
+                .decode(&self.code_challenge)
+                .is_ok_and(|b| b.len() == 32)
+    }
+}
+
+async fn consent(
+    State(o): State<OAuth>,
+    cookies: Cookies,
+    OriginalUri(uri): OriginalUri,
+    Query(q): Query<Authorization>,
+) -> Response {
+    if !q.valid(&o) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some(user) = o.browser(&cookies) else {
+        let query = reqwest::Url::parse_with_params(
+            "https://localhost/auth/login",
+            &[("return_to", uri.to_string())],
+        )
+        .expect("static URL");
+        return Redirect::to(&format!(
+            "/auth/login?{}",
+            query.query().unwrap_or_default()
+        ))
+        .into_response();
+    };
+    let Some(id) = user.person_id else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    match store::mcp_authorization_codes::allowed(id).await {
+        Ok(true)=>{},
+        Ok(false)=>return (StatusCode::FORBIDDEN,Html("<p>Contact Neon Law to request Navigator access for ChatGPT.</p><a href='/contact'>Contact Neon Law</a>")).into_response(),
+        Err(_)=>return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    let Ok(projects) = store::access::formation_projects_for_lawyer(
+        &o.app.application_store,
+        user.person_id,
+        user.role,
+        views::brand::brand_key().as_str(),
+    )
+    .await
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let mut selector = String::new();
+    if !projects.is_empty() {
+        selector.push_str("<label>Allow drafting Nevada LLC forms for a client Project <select name=project><option value=''>Personal Project only</option>");
+        for (project, _) in &projects {
+            use std::fmt::Write;
+            let _ = write!(
+                selector,
+                "<option value='{}'>{}</option>",
+                project.id,
+                webapp::html_escape::escape_attr(&project.name)
+            );
+        }
+        selector.push_str("</select></label>");
+    }
+    // The form submits to its current query URL. The CSRF token is generated by Navigator.
+    let content=format!("<!doctype html><html lang=en><meta charset=utf-8><title>Connect Navigator to ChatGPT</title><h1>Connect Navigator to ChatGPT</h1><p>Allow ChatGPT to see your available Projects and templates and save your answers in Nevada LLC drafts.</p><form method=post><input type=hidden name=csrf value=\"{}\">{selector}<button>Allow access</button><button name=decision value=cancel>Cancel</button></form></html>", user.csrf_token);
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'",
+            ),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        Html(content),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct Consent {
+    decision: Option<String>,
+    project: Option<String>,
+    csrf: String,
+}
+
+async fn authorize(
+    State(o): State<OAuth>,
+    cookies: Cookies,
+    Query(q): Query<Authorization>,
+    Form(form): Form<Consent>,
+) -> Response {
+    if !q.valid(&o) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some(user) = o.browser(&cookies) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(person) = user.person_id else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if user.csrf_token != form.csrf
+        || !store::mcp_authorization_codes::allowed(person)
+            .await
+            .unwrap_or(false)
+    {
+        return (StatusCode::FORBIDDEN, "Contact Neon Law for access.").into_response();
+    }
+    if form.decision.as_deref() == Some("cancel") {
+        let redirect = reqwest::Url::parse_with_params(
+            REDIRECT,
+            [
+                ("error", "access_denied"),
+                ("state", &q.state),
+                ("iss", &o.issuer),
+            ],
+        )
+        .expect("registered URL");
+        return (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::REFERRER_POLICY, "no-referrer"),
+            ],
+            Redirect::to(redirect.as_str()),
+        )
+            .into_response();
+    }
+    let project = match form.project.as_deref().filter(|id| !id.is_empty()) {
+        None => None,
+        Some(raw) => {
+            let Ok(id) = Uuid::parse_str(raw) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let Ok(projects) = store::access::formation_projects_for_lawyer(
+                &o.app.application_store,
+                Some(person),
+                user.role,
+                views::brand::brand_key().as_str(),
+            )
+            .await
+            else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            if !projects.iter().any(|(p, _)| p.id == id) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            Some(id)
+        }
+    };
+    let code = random_token_32();
+    if store::mcp_authorization_codes::issue(person, project, &code, &o.resource, &q.code_challenge)
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    tracing::info!(target:"audit",event="mcp.consent",person_id=%person,project_id=?project,scope=SCOPE);
+    let callback = reqwest::Url::parse_with_params(
+        REDIRECT,
+        [("iss", &o.issuer), ("state", &q.state), ("code", &code)],
+    )
+    .expect("registered URL");
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        Redirect::to(callback.as_str()),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct Exchange {
+    client_id: String,
+    redirect_uri: String,
+    grant_type: String,
+    resource: String,
+    code: String,
+    code_verifier: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Token {
+    scope: String,
+    project: Option<Uuid>,
+    aud: String,
+    person: Uuid,
+    exp: i64,
+}
+
+async fn exchange(State(o): State<OAuth>, Form(q): Form<Exchange>) -> Response {
+    let invalid = || {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid_grant"})),
+        )
+            .into_response()
+    };
+    if q.client_id != CLIENT
+        || q.redirect_uri != REDIRECT
+        || q.grant_type != "authorization_code"
+        || q.resource != o.resource
+        || !(43..=128).contains(&q.code_verifier.len())
+        || !q
+            .code_verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+    {
+        return invalid();
+    }
+    let challenge = crate::oauth::pkce_challenge(&q.code_verifier);
+    let (person, project) =
+        match store::mcp_authorization_codes::redeem(&q.code, &q.resource, &challenge).await {
+            Ok(Some(person)) => person,
+            Ok(None) => return invalid(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+    let token = Token {
+        scope: SCOPE.into(),
+        aud: o.resource,
+        project,
+        person,
+        exp: now_unix_secs() + 3600,
+    };
+    let signed = o
+        .app
+        .sessions
+        .encode_signed_bytes(&serde_json::to_vec(&token).expect("serializable token"));
+    ([(header::CACHE_CONTROL,"no-store")],Json(json!({"access_token":format!("{PREFIX}{signed}"),"token_type":"Bearer","expires_in":3600,"scope":SCOPE}))).into_response()
+}
+
+pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next: Next) -> Response {
+    let Some(token) = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .and_then(|v| v.strip_prefix(PREFIX))
+    else {
+        return next.run(req).await;
+    };
+    let Some(token) = o
+        .app
+        .sessions
+        .decode_signed_bytes(token)
+        .and_then(|b| serde_json::from_slice::<Token>(&b).ok())
+        .filter(|t| t.exp > now_unix_secs() && t.scope == SCOPE && t.aud == o.resource)
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let person = match store::persons::find_by_id(&o.app.application_store, token.person).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let mut user = SessionData::fresh(&person.email, person.role);
+    user.person_id = Some(person.id);
+    user.email = Some(person.email.clone());
+    user.exp = token.exp;
+    let mut principal = mcp::Principal::new(&person.email);
+    principal.formation_project = token.project;
+    req.extensions_mut().insert(principal);
+    req.extensions_mut().insert(crate::auth::AuthClaims {
+        sub: person.email,
+        role: person.role,
+        exp: token.exp,
+    });
+    req.extensions_mut().insert(user);
+    req.extensions_mut().insert(mcp::server::PersonalCatalog);
+    next.run(req).await
+}

@@ -6,11 +6,9 @@ Add a remote MCP server in a client that supports Streamable HTTP. For Claude Co
 claude mcp add --transport http navigator https://www.neonlaw.com/app/mcp
 ```
 
-The deployment answers `tools/list` with the tools available for this connection. Anonymous connections offer
-`list_public_pages` and `list_templates`. `list_public_pages` returns neonlaw.com URLs so a model can cite the public
-site, including the home page and `/lawyers`. For signed-in access, use a client that can securely send the deployment's
-bearer credential in the HTTPS Authorization header. Refresh it when it expires. Use the public catalog for hosted
-ChatGPT.
+Configure a client that can send the deployment’s bearer credential in the HTTPS Authorization header. Refresh it when
+it expires. The server checks the Person’s MCP access and returns the tools available to the connection. [ChatGPT
+setup](connect-navigator-to-chatgpt.md) uses Navigator sign-in and OAuth consent.
 
 ## Find a Template in chat
 
@@ -25,8 +23,9 @@ before suggesting a Template or taking action.
 ## Signed-in tools
 
 Ask for your Projects, deadlines, or other tools available to your account. The server verifies the caller and applies
-the tool's role and Project rules. A write requires a lawyer-tier Person. Navigator records the actor's ID, role, tool,
-and tier decision. Actions that require explicit lawyer approval take place in Navigator.
+the tool's role and Project rules. Invited clients can save their own formation drafts. Firm administration requires a
+lawyer-tier Person. Navigator records the actor's ID, role, tool, and tier decision. Actions that require explicit
+lawyer approval take place in Navigator.
 
 Which lens depends on the tier, and the two answer different questions, so they return different shapes. The `lens`
 field on the response says which one came back.
@@ -43,9 +42,8 @@ show them nothing. The directory lens is oversight instead: it answers which mat
 each, and carries nothing a matter *contains*. There is no `id` on it deliberately — `code` is the stable handle, and
 anything a matter holds is membership's to disclose. A `lawyer` does not get this lens.
 
-An authenticated email with no `persons` row lists nothing, and neither does a caller whose tier holds no matching
-participation row. Sign-in does not create a Person, so a stranger with a valid token is exactly the caller who must
-reach nothing.
+The server refuses a bearer credential without a matching admitted Person and MCP access. An account with no eligible
+Project participation receives an empty membership list.
 
 `show_person` searches the firm's own people directory, so it is firm-side: `owner`, `admin`, and `lawyer` read it,
 while `clerk` and `client` are refused. A refusal rather than an empty list, because nothing the model could type would

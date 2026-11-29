@@ -735,6 +735,26 @@ async fn home_page_renders() {
         title.to_lowercase().contains("neon law"),
         "expected `neon law` in page title, got `{title}`",
     );
+    for (path, heading) in [
+        ("/workshops/mutual-nda", "Explore a Mutual NDA"),
+        ("/notations/mutual-nda", "Mutual Non-Disclosure Agreement"),
+    ] {
+        c.find(Locator::Css(&format!("a[href='{path}']")))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
+        assert!(c
+            .find(Locator::Css("h1"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains(heading));
+        c.back().await.unwrap();
+    }
     c.close().await.unwrap();
 }
 
@@ -7139,5 +7159,43 @@ async fn repository_draft_inventory_and_open_pin_the_image_git_commit_and_body()
         "changed Draft bytes create a new immutable Template version"
     );
     git_draft::assert_unrelated_project_has_no_notations(&db, unrelated.id).await;
+    browser.close().await.unwrap();
+}
+
+/// A signed-in lawyer keeps the selected template when choosing a Project.
+#[tokio::test]
+async fn nevada_formation_start_offers_personal_and_client_projects() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&browser).await;
+    let path = "/notations/nevada-llc-formation/start";
+    browser
+        .goto(&format!("{}{path}", base_url()))
+        .await
+        .unwrap();
+    let project = browser
+        .wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css("select[name='formation_project']"))
+        .await
+        .unwrap();
+    assert_eq!(browser.current_url().await.unwrap().path(), path);
+    assert!(!project
+        .find_all(Locator::Css("option[value]:not([value=''])"))
+        .await
+        .unwrap()
+        .is_empty());
+    let personal = browser
+        .find(Locator::Css("form button.nav-btn--primary"))
+        .await
+        .unwrap();
+    assert!(personal
+        .text()
+        .await
+        .unwrap()
+        .to_lowercase()
+        .contains("personal"));
+    assert_form_csrf(&browser, "form").await;
     browser.close().await.unwrap();
 }
