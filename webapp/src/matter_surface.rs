@@ -179,9 +179,10 @@ pub fn serves(kind: MatterViewerKind, tab: MatterTab) -> bool {
         MatterViewerKind::Lawyer | MatterViewerKind::LawyerDri => {
             MatterTab::WORKBENCH.contains(&tab)
         }
-        MatterViewerKind::ClientDri => tab == MatterTab::Testimonial,
+        MatterViewerKind::ClientDri => matches!(tab, MatterTab::Testimonial | MatterTab::Documents),
+        MatterViewerKind::Client => tab == MatterTab::Documents,
         MatterViewerKind::AdminUnassigned => tab == MatterTab::Participants,
-        MatterViewerKind::None | MatterViewerKind::Client | MatterViewerKind::Clerk => false,
+        MatterViewerKind::None | MatterViewerKind::Clerk => false,
     }
 }
 
@@ -299,12 +300,17 @@ mod tests {
             [
                 MatterTab::Overview,
                 MatterTab::Onboarding,
+                MatterTab::Documents,
                 MatterTab::Testimonial
             ]
         );
         assert_eq!(
             served(K::Client),
-            [MatterTab::Overview, MatterTab::Onboarding]
+            [
+                MatterTab::Overview,
+                MatterTab::Onboarding,
+                MatterTab::Documents
+            ]
         );
         assert_eq!(
             served(K::Clerk),

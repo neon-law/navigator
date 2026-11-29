@@ -10,6 +10,21 @@
 
 use chrono::NaiveDate;
 
+/// The provenance identifier shared by an RFC 822 message's filed attachments.
+#[must_use]
+pub fn eml_provenance_id(message_ref: &str) -> String {
+    message_ref
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
 /// The largest image still read as a signature or inline graphic whatever
 /// its name. A scan or photo of a document is far larger.
 pub const INLINE_IMAGE_MAX_BYTES: usize = 32 * 1024;

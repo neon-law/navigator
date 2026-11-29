@@ -9659,17 +9659,7 @@ async fn file_eml_documents(
     let filed = if parsed.attachments.is_empty() {
         Vec::new()
     } else {
-        let message_id_slug: String = parsed
-            .message_ref
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect();
+        let message_id_slug = store::mail_attachments::eml_provenance_id(&parsed.message_ref);
         let kind = kind.expect("invariant: kind_required returned early without one");
         let skip =
             attachments_on_file(state, project_id, &message_id_slug, parsed, skipped).await?;

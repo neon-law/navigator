@@ -54,6 +54,13 @@ pub const BUILTIN_TAB_TITLES: &[&str] = &[
     "Documents",
     "Participants",
     "Testimonial",
+    "Matter timeline",
+    "Court docket",
+    "Matter notes",
+    "Matter calendar",
+    "Custom fields",
+    "Time & expenses",
+    "Invoices & transactions",
 ];
 
 /// Path segments under `/app/projects/{code}/` that a route already owns.
@@ -84,6 +91,13 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "testimonial",
     "time-entries",
     "timer",
+    "matter-timeline",
+    "court-docket",
+    "matter-notes",
+    "matter-calendar",
+    "matter-fields",
+    "time-expenses",
+    "invoice-transactions",
     "view-as-client",
 ];
 

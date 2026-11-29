@@ -1463,10 +1463,9 @@ async fn the_finances_tab_opens_and_preserves_existing_billing_links() {
             .is_empty(),
         "the Finances tab landed on an error page: {source}"
     );
-    assert!(
-        source.contains("<h2>Finances</h2>"),
-        "missing the Finances heading"
-    );
+    c.find(Locator::XPath("//h2[normalize-space(.)='Finances']"))
+        .await
+        .expect("the Finances heading is visible");
     for text in [
         "No hourly rate is on file",
         "Nothing to invoice yet",
@@ -5105,12 +5104,8 @@ async fn lawyer_uploads_several_documents_at_once_from_the_project_page() {
     login_as_lawyer(&c).await;
     // The upload form and the documents table live on the Documents tab; the
     // workbench opens on Overview (#176).
-    c.goto(&format!(
-        "{}/app/projects/{project_code}/documents",
-        base_url()
-    ))
-    .await
-    .unwrap();
+    let root = format!("{}/app/projects/{project_code}/documents", base_url());
+    c.goto(&format!("{root}?folder=")).await.unwrap();
 
     let picker = c
         .wait()
@@ -5147,33 +5142,37 @@ async fn lawyer_uploads_several_documents_at_once_from_the_project_page() {
     )
     .await;
 
-    // The handler redirects back to the project's Documents tab; every file
-    // in the batch should now be its own row in the documents table.
-    for name in names {
-        wait_for_text(&c, name, Duration::from_secs(20)).await;
-    }
-    wait_for_text(&c, "documents/Costs/", Duration::from_secs(10)).await;
-    let costs = c
-        .find(Locator::XPath(
-            "//tbody[tr/th[normalize-space()='documents/Costs/']]",
-        ))
+    // Wait for the upload redirect before navigating into its destination folder.
+    c.wait()
+        .at_most(Duration::from_secs(20))
+        .for_url(&url::Url::parse(&root).unwrap())
         .await
-        .expect("the Costs group is rendered")
+        .expect("batch upload returns to Documents");
+    scroll_and_js_click(&c, ".document-folders a[href='?folder=Costs']").await;
+    c.wait()
+        .at_most(Duration::from_secs(20))
+        .for_url(&url::Url::parse(&format!("{root}?folder=Costs")).unwrap())
+        .await
+        .expect("open Costs");
+    let files = c
+        .wait()
+        .at_most(Duration::from_secs(20))
+        .for_element(Locator::Css(".project-documents table tbody"))
+        .await
+        .expect("Costs lists its files")
         .text()
         .await
         .unwrap();
     for name in names {
-        assert!(costs.contains(name), "{name} belongs under Costs");
+        assert!(files.contains(name), "{name} belongs under Costs");
     }
     if std::env::var("NAV_COSTS_FOLDER_CAPTURE").as_deref() == Ok("1") {
         c.execute(
-            "Array.from(document.querySelectorAll('th[scope=colgroup]'))
-                .find(heading => heading.textContent.trim() === 'documents/Costs/')
-                .scrollIntoView({block: 'center'});",
+            "document.querySelector('.document-breadcrumb').scrollIntoView({block: 'center'});",
             vec![],
         )
         .await
-        .expect("scroll to the Costs heading");
+        .expect("scroll to the Costs folder");
         let captures = std::path::Path::new("/tmp/navigator-screenshots");
         std::fs::create_dir_all(captures).expect("create screenshot directory");
         std::fs::write(
@@ -5181,14 +5180,6 @@ async fn lawyer_uploads_several_documents_at_once_from_the_project_page() {
             c.screenshot().await.expect("capture document folders"),
         )
         .expect("write folder screenshot");
-    }
-
-    let source = c.source().await.unwrap();
-    for name in names {
-        assert!(
-            source.contains(name),
-            "expected {name} to appear as its own document row"
-        );
     }
 
     std::fs::remove_dir_all(&dir).ok();

@@ -27,6 +27,8 @@ pub struct CommunicationRow {
     pub body: String,
     /// RFC 3339, as the store normalises it.
     pub occurred_at: String,
+    #[serde(default)]
+    pub documents: Vec<(String, String)>,
 }
 
 /// Project the stored thread into the notes and correspondence shapes. Pure:
@@ -36,12 +38,46 @@ pub struct CommunicationRow {
 #[cfg(feature = "server")]
 pub(crate) fn communication_views(
     rows: &[store::communications::Communication],
+    documents: &[store::assets::Asset],
     author_names: &std::collections::HashMap<uuid::Uuid, String>,
 ) -> (Vec<CommunicationRow>, Vec<CommunicationRow>) {
+    let by_id: std::collections::HashMap<_, _> =
+        documents.iter().map(|doc| (doc.id, doc)).collect();
+    let mut by_message = std::collections::HashMap::<&str, Vec<&store::assets::Asset>>::new();
+    for doc in documents {
+        if let Some(id) = doc.source_message_id.as_deref() {
+            by_message.entry(id).or_default().push(doc);
+        }
+    }
     let mut notes = Vec::new();
     let mut correspondence = Vec::new();
     for row in rows {
+        let primary = row.asset_id.and_then(|id| by_id.get(&id).copied());
+        let source = row.source_ref.as_deref().and_then(|s| {
+            if let Some(id) = s.strip_prefix("inbox:") {
+                return Some(id.to_string());
+            }
+            s.strip_prefix("eml:")
+                .map(store::mail_attachments::eml_provenance_id)
+        });
+        let linked = source
+            .as_deref()
+            .and_then(|id| by_message.get(id))
+            .into_iter()
+            .flatten()
+            .copied();
+        let documents = primary
+            .into_iter()
+            .chain(linked.filter(|doc| Some(doc.id) != row.asset_id))
+            .map(|doc| {
+                (
+                    doc.id.to_string(),
+                    doc.filename.clone().unwrap_or_else(|| "Document".into()),
+                )
+            })
+            .collect();
         let view = CommunicationRow {
+            documents,
             id: row.id.to_string(),
             channel: row.channel.clone(),
             direction: row.direction.clone(),
@@ -145,6 +181,9 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
                             p { class: "detail-communication__subject", "{subject}" }
                         }
                         p { class: "detail-communication__body", "{message.body}" }
+                        for (id, name) in &message.documents {
+                            a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}", "{name}" }
+                        }
                     }
                 }
             }
@@ -165,6 +204,7 @@ mod tests {
             counterparty: None,
             author_name: Some("Aries Attorney".to_string()),
             subject: Some(subject.to_string()),
+            documents: vec![],
             body: "The client prefers email; do not call.".to_string(),
             occurred_at: "2026-10-30T12:00:00Z".to_string(),
         }
@@ -206,11 +246,13 @@ mod tests {
                 author_name: None,
                 subject: Some("NEF re D.I. 12".to_string()),
                 body: "Served today.".to_string(),
+                documents: vec![("file-id".into(), "Order.pdf".into())],
                 occurred_at: "2026-10-30T09:00:00Z".to_string(),
             }],
             ..LawyerDetailView::default()
         };
         let html = dioxus_ssr::render_element(communications_tab(&view));
+        assert!(html.contains("Order.pdf</a>"), "{html}");
         assert!(html.contains("inbound"), "{html}");
         assert!(html.contains("clerk@courts.example"), "{html}");
         assert!(html.contains("NEF re D.I. 12"), "{html}");

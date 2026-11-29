@@ -840,7 +840,7 @@ async fn check_two_brand_portal() {
     let detail = request(invited_host, url.path(), &preview).await.unwrap();
     assert_eq!(detail.status(), StatusCode::OK);
     let detail = response_text(detail).await;
-    assert!(detail.contains("Stop viewing as client") && detail.contains("released-welcome.pdf"));
+    assert!(detail.contains("Stop viewing as client") && detail.contains("Work Product"));
     assert!(detail.contains("brand-delete-your-data-tokens.css"));
     for path in [url.path(), &preview_path] {
         let signed_out = fx
@@ -868,7 +868,15 @@ async fn check_two_brand_portal() {
     let html = response_text(page).await;
     assert!(html.contains("brand-delete-your-data-tokens.css"));
     assert!(html.contains("/public/brand/delete-your-data/logo.svg"));
-    assert!(html.contains("released-welcome.pdf"));
+    assert!(html.contains("Work Product") && !html.contains("released-welcome.pdf"));
+    let folder_path = format!("{}/documents?folder=Work%20Product", url.path());
+    for reader in [&client, &preview] {
+        let folder = request(invited_host, &folder_path, reader).await.unwrap();
+        assert_eq!(folder.status(), StatusCode::OK);
+        let folder = response_text(folder).await;
+        assert!(folder.contains("released-welcome.pdf"));
+        assert!(!folder.contains("internal-review.pdf") && !folder.contains("forge.example"));
+    }
     assert!(!html.contains("internal-review.pdf") && !html.contains("forge.example"));
     assert_eq!(
         request("www.neonlaw.com", url.path(), &client)

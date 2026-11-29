@@ -132,6 +132,81 @@ pub fn timeline_events(
     rows.into_iter().map(|(_, _, event)| event).collect()
 }
 
+/// Add dated activity to the docket rows already collected for this matter.
+#[cfg(feature = "server")]
+pub(crate) async fn matter_activity<'a>(
+    db: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+    events: &mut Vec<CalendarEvent>,
+    deadlines: &[store::project_deadlines::Deadline],
+    documents: &[store::assets::Asset],
+    communications: impl Iterator<Item = &'a crate::lawyer_project_communications::CommunicationRow>,
+) -> Result<(), String> {
+    for row in communications {
+        let title = row
+            .subject
+            .as_deref()
+            .or(row.counterparty.as_deref())
+            .unwrap_or(&row.channel);
+        events.push(activity(&row.occurred_at, title, &row.channel));
+    }
+    for doc in documents {
+        events.push(activity(
+            &doc.inserted_at.to_rfc3339(),
+            doc.filename.as_deref().unwrap_or("Document"),
+            "Document filed",
+        ));
+    }
+    for deadline in deadlines {
+        let title = deadline.title.as_deref().unwrap_or(&deadline.authority);
+        events.push(activity(&deadline.inserted_at, title, "Deadline set"));
+        if deadline.status == store::project_deadlines::STATUS_COMPLETE {
+            events.push(activity(&deadline.updated_at, title, "Deadline complete"));
+        }
+    }
+    let notations = store::notations::list_by_project(db, project_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let ids = notations.iter().map(|n| n.id).collect::<Vec<_>>();
+    let signatures = store::signatures::completed_for_notations(db, &ids)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !signatures.is_empty() {
+        let ids = notations.iter().map(|n| n.template_id).collect::<Vec<_>>();
+        let templates = store::templates::find_by_ids(db, &ids)
+            .await
+            .map_err(|e| e.to_string())?;
+        for sig in signatures {
+            if let Some(at) = sig.signed_at {
+                let title = notations
+                    .iter()
+                    .find(|n| n.id == sig.notation_id)
+                    .and_then(|n| templates.iter().find(|t| t.id == n.template_id))
+                    .map_or("Notation", |template| template.title.as_str());
+                events.push(activity(&at, title, "Notation signed"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "server")]
+fn activity(at: &str, title: &str, kind: &str) -> CalendarEvent {
+    let utc = chrono::DateTime::parse_from_rfc3339(at)
+        .ok()
+        .map(|t| t.to_utc());
+    CalendarEvent {
+        date: utc.map_or_else(
+            || at.to_owned(),
+            |t| t.format("%-d %b %y %H:%M UTC").to_string(),
+        ),
+        sort_date: utc.map(|t| t.to_rfc3339()),
+        event: title.to_string(),
+        status: kind.to_string(),
+        ..Default::default()
+    }
+}
+
 #[cfg(feature = "server")]
 pub(crate) fn parse_filed_date(raw: &str) -> Option<chrono::NaiveDate> {
     let raw = raw.trim();
@@ -238,6 +313,60 @@ mod tests {
         );
         assert_eq!(rows[0].event, "D.I. 12 · Entry 12");
         assert_eq!(rows[1].event, "Order setting briefing schedule");
+    }
+
+    #[tokio::test]
+    async fn matter_activity_includes_communications_deadline_changes_and_only_this_matters_signatures(
+    ) {
+        store::test_support::with_required_postgres(async {
+            let db = store::test_support::uninitialized_store();
+            let project =
+                store::test_support::seed_project_on_firm(&db, None, "Synthetic event stream")
+                    .await;
+            let signer = store::test_support::dri_person(&db).await;
+            store::test_support::seed_signed_onboarding(&db, project.id, signer).await;
+            let communication = crate::lawyer_project_communications::CommunicationRow {
+                id: "example".into(),
+                channel: "email_outbound".into(),
+                direction: "outbound".into(),
+                subject: Some("Proposal".into()),
+                author_name: None,
+                counterparty: None,
+                body: String::new(),
+                occurred_at: "2026-01-03T12:00:00-06:00".into(),
+                documents: vec![],
+            };
+            let completed = deadline("2026-01-02T12:00:00Z", "complete");
+            let mut events = Vec::new();
+            super::matter_activity(
+                &db,
+                project.id,
+                &mut events,
+                &[completed],
+                &[],
+                std::iter::once(&communication),
+            )
+            .await
+            .unwrap();
+            assert!(events.iter().any(|e| e.event == "Proposal"
+                && e.sort_date.as_deref() == Some("2026-01-03T18:00:00+00:00")));
+            for status in ["Deadline set", "Deadline complete", "Notation signed"] {
+                assert!(events.iter().any(|e| e.status == status), "{events:?}");
+            }
+            let mut other = vec![];
+            super::matter_activity(
+                &db,
+                Uuid::new_v4(),
+                &mut other,
+                &[],
+                &[],
+                std::iter::empty(),
+            )
+            .await
+            .unwrap();
+            assert!(other.is_empty());
+        })
+        .await;
     }
 
     #[test]

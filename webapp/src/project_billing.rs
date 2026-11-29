@@ -468,6 +468,8 @@ pub fn MatterTimer(code: String, csrf: String, timer: TimerView) -> Element {
 /// invoice list reads the Matter Invoice ledger.
 #[component]
 pub fn BillingTab(
+    #[props(default = crate::sections::page::MatterTab::Billing)]
+    section: crate::sections::page::MatterTab,
     code: String,
     csrf: String,
     /// The `?error=` flash a refused write redirected back with.
@@ -531,7 +533,7 @@ pub fn BillingTab(
     }
     rsx! {
         section { class: "lawyer-detail__section lawyer-detail__billing",
-            h2 { "Finances" }
+            h2 { "{section.label()}" }
             if let Some(error) = error {
                 p { class: "nav-form-error", role: "alert", "{error}"
                     if rate_error {
@@ -539,6 +541,7 @@ pub fn BillingTab(
                     }
                 }
             }
+            if section != crate::sections::page::MatterTab::Transactions {
             section { id: "fee-structure", class: "lawyer-detail__subsection matter-billing-fees",
                 h3 { "Fee structure" }
                 if let Some(rate) = fees.hourly_rate.clone() {
@@ -806,6 +809,8 @@ pub fn BillingTab(
                 }
             }
 
+            }
+            if section != crate::sections::page::MatterTab::TimeExpenses {
             section { class: "lawyer-detail__subsection matter-billing-generate",
                 h3 { "Generate invoice" }
                 if confirming && generate.ready {
@@ -948,6 +953,8 @@ pub fn BillingTab(
                 }
             }
 
+            }
+            if section != crate::sections::page::MatterTab::Transactions {
             section { class: "lawyer-detail__subsection matter-billing-expenses",
                 h3 { "Expenses" }
                 if expenses.is_empty() {
@@ -1027,6 +1034,8 @@ pub fn BillingTab(
                 }
             }
 
+            }
+            if section != crate::sections::page::MatterTab::TimeExpenses {
             if let Some(activity) = &trust.journal_activity {
                 section { class: "lawyer-detail__subsection matter-billing-trust",
                     h3 { "Cleared trust activity" }
@@ -1064,6 +1073,7 @@ pub fn BillingTab(
                         }
                     }
                 }
+            }
             }
         }
     }

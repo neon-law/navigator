@@ -7033,3 +7033,22 @@ a.nav-steps__step:focus-visible {
 }
 
 .billing-dashboard-metrics dd { margin: .3rem 0 0; font-size: 1.15rem; font-weight: 650; }
+
+
+.document-breadcrumb {
+  margin-block: var(--nav-space-3);
+  overflow-wrap: anywhere;
+}
+
+.document-folders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nav-space-2);
+  list-style: none;
+  padding: 0;
+}
+
+.document-folders a {
+  gap: var(--nav-space-2);
+  overflow-wrap: anywhere;
+}
