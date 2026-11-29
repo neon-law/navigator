@@ -48,10 +48,10 @@ bump's `deploy.yml` run proves the full KIND integration suite before it tags. B
    `worktree-env up` creates this worktree's KIND tier and ports, as in [`kind-local-dev`](../kind-local-dev/SKILL.md).
    The `test-postgres` container is the disposable fixture from
    [`docs/test-database.md`](../../../docs/test-database.md), with the pinned image digest given there. It is separate
-   from the KIND database. `build-webapp` stages the WASM
-   bundle that the hydration tests load. It needs `dx` 0.7.10 and takes about five minutes cold. Run it before `neon`
-   starts; restart `neon` if it was already running. `neon` is the web server the suites drive. Leave it running in its
-   own terminal until it answers on `$PORT`. Then, in a second terminal in the same worktree:
+   from the KIND database. `build-webapp` stages the WASM bundle that the hydration tests load. It needs `dx` 0.7.10 and
+   takes about five minutes cold. Run it before `neon` starts; restart `neon` if it was already running. `neon` is the
+   web server the suites drive. Leave it running in its own terminal until it answers on `$PORT`. Then, in a second
+   terminal in the same worktree:
 
    ```bash
    set -a; source .devx/env; set +a
@@ -100,8 +100,8 @@ bump's `deploy.yml` run proves the full KIND integration suite before it tags. B
 6. **Open a ready PR** titled `chore(release): <version>` against `main`, with the `automerge` label and the gate
    results. Follow the [merge gate](../../../docs/gitops.md#merge-gate-integrity-checks-with-auto-merge). The diff is
    the version bump, plus any repair from step 3. The body quotes the browser gate's Nextest summary from step 3. After
-   it merges, report the PR URL, the version, and the proof. Leave tagging and publishing to
-   `deploy.yml`. Keep production coordinates out of the report. Cite Linear as `ENG-1234` only.
+   it merges, report the PR URL, the version, and the proof. Leave tagging and publishing to `deploy.yml`. Keep
+   production coordinates out of the report. Cite Linear as `ENG-1234` only.
 
 ## Fleet sweep
 
