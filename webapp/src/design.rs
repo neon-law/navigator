@@ -73,16 +73,20 @@ pub struct DemoRow {
     pub role: String,
 }
 
-/// The demo table's URL contract: JSON:API `?sort=` plus a 1-indexed `?page=`.
+/// The demo table's URL contract: JSON:API `?sort=` plus `page[offset]`.
 #[derive(Deserialize, Default)]
 pub struct DemoQuery {
     #[serde(default)]
     pub sort: Option<String>,
-    /// 1-indexed page. Parsed leniently: a non-numeric `?page=` degrades to
-    /// `None` (page 1 after the clamp below) instead of failing the whole query
-    /// extraction and blanking the table.
-    #[serde(default, deserialize_with = "deserialize_lenient_page")]
-    pub page: Option<u32>,
+    /// Rows to skip. Parsed leniently: a non-numeric `page[offset]` degrades to
+    /// `None` (offset 0) instead of failing the whole query extraction and
+    /// blanking the table.
+    #[serde(
+        default,
+        rename = "page[offset]",
+        deserialize_with = "crate::components::pagination::deserialize_lenient_u64"
+    )]
+    pub offset: Option<u64>,
     /// A non-authoritative name/email filter for the person-picker example.
     #[serde(default)]
     pub design_person_id_search: Option<String>,
@@ -93,9 +97,8 @@ pub struct DemoQuery {
     pub step: Option<u32>,
 }
 
-/// Deserialize `?page=` leniently: a missing, blank, or non-numeric value
-/// yields `None` (which [`load_demo_table`] clamps to page 1) rather than
-/// failing the `Query` extraction and rendering the table's error state.
+/// Deserialize `?step=` leniently: a missing, blank, or non-numeric value
+/// yields `None` (step 1) rather than failing the `Query` extraction.
 fn deserialize_lenient_page<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -104,8 +107,7 @@ where
     Ok(parse_page(raw.as_deref()))
 }
 
-/// Parse a raw `?page=` value into a 1-indexed page number, or `None` when it
-/// is absent, blank, or not a positive integer.
+/// Parse a raw positive integer, or `None` when it is absent, blank, or not one.
 fn parse_page(raw: Option<&str>) -> Option<u32> {
     raw.and_then(|value| value.trim().parse::<u32>().ok())
 }
@@ -138,8 +140,8 @@ const DEMO_PERSONAS: &[(&str, &str)] = &[
 #[cfg(feature = "server")]
 const DEMO_PAGE_SIZE: usize = 4;
 
-/// Load the demo table for the current request: read `?sort=` / `?page=`, sort
-/// the synthetic rows, and return the requested page. The body runs on the
+/// Load the demo table for the current request: read `?sort=` / `page[offset]`,
+/// sort the synthetic rows, and return the requested page. The body runs on the
 /// server (the `#[server]` macro stubs it for the wasm client); `?sort=` has
 /// already been validated to the advertised keys by the route pre-handler, so
 /// an unknown key never reaches here.
@@ -164,9 +166,13 @@ pub async fn load_demo_table() -> Result<DemoView, ServerFnError> {
     // `400`s them) and contribute no ordering.
     sort_demo_rows(&mut rows, &sort);
 
-    let total_pages = u32::try_from(rows.len().div_ceil(DEMO_PAGE_SIZE).max(1)).unwrap_or(u32::MAX);
-    let page = query.page.unwrap_or(1).clamp(1, total_pages);
-    let start = (page as usize - 1) * DEMO_PAGE_SIZE;
+    let total_rows = u64::try_from(rows.len()).unwrap_or(0);
+    let page_size = u64::try_from(DEMO_PAGE_SIZE).unwrap_or(1);
+    let (offset, page, total_pages) =
+        crate::components::pagination::position(query.offset.unwrap_or(0), page_size, total_rows);
+    let start = usize::try_from(offset).unwrap_or(0);
+    let page = u32::try_from(page).unwrap_or(u32::MAX);
+    let total_pages = u32::try_from(total_pages).unwrap_or(u32::MAX);
     let rows = rows.into_iter().skip(start).take(DEMO_PAGE_SIZE).collect();
 
     Ok(DemoView {
@@ -231,8 +237,8 @@ const FOCUS_SET_STEPS: &[(&str, &str)] = &[
     ("review", "Review"),
 ];
 
-/// Where each step in the focus-set specimen revisits: 1-indexed, like
-/// `?page=`. [`Stepper::step_hrefs`] only ever follows this for an already
+/// Where each step in the focus-set specimen revisits: 1-indexed.
+/// [`Stepper::step_hrefs`] only ever follows this for an already
 /// completed step, so it is safe to hand it one for every step rather than
 /// only the earlier ones.
 fn focus_set_step_hrefs() -> Vec<Option<String>> {
@@ -291,7 +297,7 @@ pub fn ExternalLink(
     },
 ];
 
-/// The demo data table. Server-side rendered from `?sort=` / `?page=` via
+/// The demo data table. Server-side rendered from `?sort=` / `page[offset]` via
 /// [`use_server_future`], so the sorted, paged rows are in the pre-hydration
 /// HTML and the header + pagination anchors work without JS. This is the
 /// reference every list page copies.
@@ -333,6 +339,7 @@ fn DemoTableSection() -> Element {
         Pagination {
             current: view.page,
             total: view.total_pages,
+            page_size: 4,
             base_path: "/design".to_string(),
             extra_query: page_query,
         }
@@ -768,7 +775,7 @@ fn DesignGalleryContent(chrome: PublicChrome) -> Element {
                     "The URL-contract reference: sort state lives in "
                     code { "?sort=" }
                     " and paging in "
-                    code { "?page=" }
+                    code { "page[offset]" }
                     ", both as real anchors, so the table works before hydration and for \
                      crawlers. A click on a sortable header navigates; the server re-sorts \
                      and re-renders. A "
@@ -2524,9 +2531,8 @@ fn SnippetsSection() -> Element {
 mod tests {
     use super::{parse_page, SNIPPETS};
 
-    /// A stray, blank, or absent `?page=` degrades to page 1 (`None`) instead of
-    /// failing the query extraction and blanking the table; a positive integer
-    /// reads through.
+    /// A stray, blank, or absent step degrades to step 1 (`None`) instead of
+    /// failing the query extraction; a positive integer reads through.
     #[test]
     fn parse_page_is_lenient_about_junk() {
         assert_eq!(parse_page(Some("3")), Some(3));

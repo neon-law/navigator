@@ -594,11 +594,15 @@ pub fn LawyerLetters() -> Element {
     render_resource(&resource)
 }
 
-/// The email-log `?page=` query. 1-indexed; defaults to page 1.
+/// The email-log `page[offset]` query. Rows to skip; defaults to the first page.
 #[derive(serde::Deserialize, Default)]
 pub struct EmailLogQuery {
-    #[serde(default)]
-    pub page: Option<u64>,
+    #[serde(
+        default,
+        rename = "page[offset]",
+        deserialize_with = "crate::components::pagination::deserialize_lenient_u64"
+    )]
+    pub offset: Option<u64>,
 }
 
 /// How many `sent_emails` rows the email log shows per page.
@@ -607,7 +611,7 @@ const EMAIL_LOG_PER_PAGE: u64 = 50;
 
 /// Email log — **matter content**, scoped through
 /// [`crate::admin_listing::require_lawyer_in_matters`] to the caller's
-/// participation ledger (ENG-310). A read-only, `?page=`-paginated audit view
+/// participation ledger (ENG-310). A read-only, `page[offset]`-paginated audit view
 /// over `sent_emails`, newest first, metadata only (the body is intentionally
 /// not shown). Unlike the other listings it carries pagination, so it sets
 /// the view's `PageState` after building its rows.
@@ -626,7 +630,7 @@ pub async fn list_email_log() -> Result<AdminListingView, ServerFnError> {
         dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Query<EmailLogQuery>, _>(
         )
         .await?;
-    let requested_page = query.page.unwrap_or(1).max(1);
+    let requested_page = query.offset.unwrap_or(0) / EMAIL_LOG_PER_PAGE.max(1) + 1;
 
     let visible: Option<Vec<uuid::Uuid>> = match &scope {
         crate::admin_listing::MatterScope::Unscoped => None,
@@ -684,6 +688,7 @@ pub async fn list_email_log() -> Result<AdminListingView, ServerFnError> {
     view.pagination = Some(crate::admin_listing::PageState {
         current: u32::try_from(page).unwrap_or(u32::MAX),
         total: u32::try_from(total_pages).unwrap_or(u32::MAX),
+        page_size: u32::try_from(EMAIL_LOG_PER_PAGE).unwrap_or(u32::MAX),
         base_path: "/app/admin/email-log".to_string(),
     });
     Ok(view)

@@ -53,11 +53,15 @@ pub struct Deadline {
     pub calendar_review_pending: bool,
 }
 
-/// One page of upcoming open Deadlines and whether another page exists.
+/// One page of upcoming open Deadlines, the offset actually read, and the
+/// matching total so a table can say "Page X of Y".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeadlinePage {
     pub rows: Vec<Deadline>,
-    pub has_next: bool,
+    /// Rows skipped, snapped to `limit` and clamped to the last page.
+    pub offset: i64,
+    /// Matching open Deadlines, including rows on other pages.
+    pub total: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -524,8 +528,9 @@ pub async fn list_for_projects(project_ids: &[Uuid]) -> Result<Vec<Deadline>, De
     filtered_for_projects(project_ids, &BatchFilter::default()).await
 }
 
-/// Page upcoming open Deadlines across visible Projects. One lookahead row
-/// exposes a next page without counting every matching Deadline.
+/// Page upcoming open Deadlines across visible Projects. `offset` is the
+/// JSON:API `page[offset]` (rows to skip). The read counts the match, snaps
+/// the offset onto a page boundary, and clamps it to the last page.
 pub async fn upcoming_page_for_projects(
     project_ids: &[Uuid],
     today: chrono::NaiveDate,
@@ -535,40 +540,55 @@ pub async fn upcoming_page_for_projects(
     if project_ids.is_empty() {
         return Ok(DeadlinePage {
             rows: Vec::new(),
-            has_next: false,
+            offset: 0,
+            total: 0,
         });
     }
     if !(1..=100).contains(&limit) || offset < 0 {
         return Err(DeadlineError::Invalid("deadline page".into()));
     }
     let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
-    let result: Option<serde_json::Value> = sqlx::query_scalar(
-        "WITH page AS (
+    let result: (i64, i64, Option<serde_json::Value>) = sqlx::query_as(
+        "WITH matching AS (
              SELECT to_jsonb(d) AS row, due_at, id
              FROM project_deadlines d
              WHERE status = 'open' AND project_id = ANY($1::uuid[])
                AND due_at >= ($2::date::timestamp AT TIME ZONE 'UTC')
+         ),
+         bounds AS (
+             SELECT count(*)::bigint AS total,
+                    CASE WHEN count(*) = 0 THEN 0
+                         ELSE LEAST(($4::bigint / $3) * $3, ((count(*) - 1) / $3) * $3)
+                    END AS used_offset
+             FROM matching
+         ),
+         page AS (
+             SELECT row, due_at, id FROM matching
              ORDER BY due_at, id
-             LIMIT $3 OFFSET $4
+             LIMIT $3 OFFSET (SELECT used_offset FROM bounds)
          )
-         SELECT jsonb_agg(row ORDER BY due_at, id) FROM page",
+         SELECT (SELECT total FROM bounds),
+                (SELECT used_offset FROM bounds),
+                (SELECT jsonb_agg(row ORDER BY due_at, id) FROM page)",
     )
     .bind(project_ids)
     .bind(today)
-    // One lookahead row enables Next without counting the entire workload.
-    .bind(limit + 1)
+    .bind(limit)
     .bind(offset)
     .fetch_one(pg.pool())
     .await
     .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
-    let mut rows: Vec<Deadline> = result
+    let (total, used_offset, rows) = result;
+    let rows = rows
         .map(serde_json::from_value)
         .transpose()
         .map_err(crate::postgres::matter::MatterAuthorityError::from)?
         .unwrap_or_default();
-    let has_next = rows.len() > usize::try_from(limit).unwrap_or(usize::MAX);
-    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-    Ok(DeadlinePage { rows, has_next })
+    Ok(DeadlinePage {
+        rows,
+        offset: used_offset,
+        total,
+    })
 }
 
 /// Earliest upcoming open Deadline per Project for the dashboard's compact

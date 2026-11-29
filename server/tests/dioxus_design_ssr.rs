@@ -31,7 +31,7 @@ async fn render_design() -> (StatusCode, String) {
     render_design_at("/design").await
 }
 
-/// Render `DesignGallery` at `uri` (so the demo table's `?sort=` / `?page=`
+/// Render `DesignGallery` at `uri` (so the demo table's `?sort=` / `page[offset]`
 /// query is exercised through the server function during SSR).
 async fn render_design_at(uri: &str) -> (StatusCode, String) {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -296,19 +296,24 @@ async fn demo_table_ssrs_its_rows_with_sort_and_pagination_anchors() {
         html.contains(r#"href="/design?sort=role""#),
         "sort anchor: {html}"
     );
-    // Pagination renders as `?page=` anchors (8 synthetic rows, 4 per page → 2
-    // pages), so page 2 is reachable.
-    assert!(html.contains(r#"page=2""#), "pagination anchor: {html}");
+    // Pagination renders as `page[offset]` anchors (8 synthetic rows, 4 per page
+    // → 2 pages), so offset 4 is reachable.
+    assert!(
+        html.contains(r#"page%5Boffset%5D=4""#),
+        "pagination anchor: {html}"
+    );
+    assert!(html.contains("Page 1 of 2"), "{html}");
+    assert!(html.contains("Offset 0"), "{html}");
     // Default (unsorted) order keeps the source order — Aquarius is on page 1.
     assert!(html.contains("Aquarius"), "{html}");
 }
 
 #[tokio::test]
 async fn demo_table_survives_a_nonnumeric_page() {
-    // A stray, non-numeric `?page=` must not blank the table: the lenient page
-    // parse falls back to page 1 and the rows still SSR (rather than failing the
-    // query extraction and rendering the error state).
-    let (status, html) = render_design_at("/design?page=notanumber").await;
+    // A stray, non-numeric `page[offset]` must not blank the table: the lenient
+    // parse falls back to offset 0 and the rows still SSR (rather than failing
+    // the query extraction and rendering the error state).
+    let (status, html) = render_design_at("/design?page[offset]=notanumber").await;
     assert_eq!(status, StatusCode::OK, "{html}");
     assert!(html.contains("nav-table"), "renders the data table: {html}");
     assert!(!html.contains("Failed to load the demo table"), "{html}");
@@ -652,7 +657,7 @@ async fn focus_set_last_step_renders_finish_instead_of_continue() {
 
 #[tokio::test]
 async fn focus_set_survives_a_nonnumeric_step() {
-    // Same lenient parsing as `?page=`: a stray, non-numeric `?step=` degrades
+    // A stray, non-numeric `?step=` degrades
     // to step 1 rather than failing the query extraction.
     let (status, html) = render_design_at("/design?step=notanumber").await;
     assert_eq!(status, StatusCode::OK, "{html}");

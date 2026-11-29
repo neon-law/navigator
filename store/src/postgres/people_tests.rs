@@ -368,6 +368,13 @@ async fn directory_views_join_firm_names_and_scope_to_visible_people() {
     assert_eq!(ids(&scoped), vec![participant.id, member.id]);
     assert_eq!(scoped.items[1].1, vec!["First Firm"]);
 
+    let numbered = super::directory_page(
+        &pg, &params("filter[name]=Directory&sort=-name&page[size]=1&page[offset]=1"), Some(&[first])
+    ).await.unwrap();
+    assert_eq!(numbered.total, Some(2));
+    assert_eq!(ids(&numbered), vec![member.id]);
+    assert_eq!(numbered.items[0].1, vec!["First Firm"]);
+
     // Filters still apply, match literally, and no Firm admits nobody.
     let filtered = super::directory_page(&pg, &params("filter[name]=PARTICIPANT"), Some(&[first]))
         .await
@@ -384,6 +391,58 @@ async fn directory_views_join_firm_names_and_scope_to_visible_people() {
         .is_empty());
     pg.0.close().await;
     }).await;
+}
+
+/// `page[offset]` counts the directory and returns that slice. A request past
+/// the end lands on the last page.
+#[tokio::test]
+async fn directory_offset_pages_report_the_total_and_the_slice() {
+    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
+        return;
+    };
+    let pg = crate::postgres::fixtures::connect(&options, &database).await;
+    crate::postgres::fixtures::activate_application(&pg).await;
+    PostgresDb::with_test_db(pg.clone(), async {
+        let application_store = crate::application_store::ApplicationStore::uninitialized();
+        for name in [
+            "Row 1", "Row 2", "Row 2", "Row 2", "Row 3", "Row 4", "Row 5",
+        ] {
+            let input = NewPerson::new(name, format!("{}@example.test", Uuid::now_v7()));
+            super::create(&pg, &application_store, &input)
+                .await
+                .unwrap();
+        }
+        let parse = |query: &str| {
+            crate::listing::ListParams::parse(query, &crate::firms::PEOPLE_DIRECTORY).unwrap()
+        };
+        let ids = |page: &crate::listing::Page<(Person, Vec<String>)>| {
+            page.items
+                .iter()
+                .map(|(person, _)| person.id)
+                .collect::<Vec<_>>()
+        };
+        let all =
+            super::directory_page(&pg, &parse("sort=name&page[size]=10&page[offset]=0"), None)
+                .await
+                .unwrap();
+        assert_eq!(all.total, Some(7));
+        assert_eq!(all.items.len(), 7);
+        let middle =
+            super::directory_page(&pg, &parse("sort=name&page[size]=3&page[offset]=3"), None)
+                .await
+                .unwrap();
+        assert_eq!(middle.total, Some(7));
+        assert!(middle.next.is_none() && middle.prev.is_none());
+        assert_eq!(ids(&middle), ids(&all)[3..6]);
+        let past =
+            super::directory_page(&pg, &parse("sort=name&page[size]=3&page[offset]=100"), None)
+                .await
+                .unwrap();
+        assert_eq!(past.total, Some(7));
+        assert_eq!(ids(&past), ids(&all)[6..]);
+        pg.0.close().await;
+    })
+    .await;
 }
 
 /// Keyset pages walk the whole directory forward and back without a gap or a

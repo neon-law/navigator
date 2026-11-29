@@ -6,8 +6,8 @@ use chrono::{DateTime, FixedOffset};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "server")]
-const DEADLINES_PER_PAGE: usize = 10;
+/// Upcoming Deadlines shown on one workbench page.
+pub const PER_PAGE: u64 = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -30,24 +30,24 @@ impl Entry {
     }
 }
 
-/// Upcoming open Deadlines on visible open matters, fetched a page at a time.
+/// Upcoming open Deadlines on visible open matters, one `page[deadline_offset]`
+/// at a time. Returns the rows, the offset actually read, and the match total.
 #[cfg(feature = "server")]
 pub(super) async fn load(
     projects: &[store::projects::Project],
     today: chrono::NaiveDate,
-    page: usize,
-) -> Result<(Vec<Entry>, bool), ServerFnError> {
+    offset: u64,
+) -> Result<(Vec<Entry>, u64, u64), ServerFnError> {
     let open: std::collections::HashMap<uuid::Uuid, &store::projects::Project> = projects
         .iter()
         .filter(|project| project.status == "open")
         .map(|project| (project.id, project))
         .collect();
     let ids: Vec<uuid::Uuid> = open.keys().copied().collect();
-    let offset = page.saturating_sub(1).saturating_mul(DEADLINES_PER_PAGE);
     let page_rows = store::project_deadlines::upcoming_page_for_projects(
         &ids,
         today,
-        i64::try_from(DEADLINES_PER_PAGE).unwrap_or(10),
+        i64::try_from(PER_PAGE).unwrap_or(10),
         i64::try_from(offset).unwrap_or(i64::MAX),
     )
     .await
@@ -93,7 +93,9 @@ pub(super) async fn load(
             notes: notes(row.description.unwrap_or_default()),
         });
     }
-    Ok((entries, page_rows.has_next))
+    let offset = u64::try_from(page_rows.offset).unwrap_or(0);
+    let total = u64::try_from(page_rows.total).unwrap_or(0);
+    Ok((entries, offset, total))
 }
 
 /// A proposal's description is JSON; show only the note a lawyer wrote.
@@ -111,7 +113,7 @@ fn notes(description: String) -> String {
 pub fn WorkbenchDeadlines(
     entries: Vec<Entry>,
     page: u64,
-    has_next: bool,
+    total_pages: u64,
     status: String,
     sort: String,
     dir: String,
@@ -145,7 +147,7 @@ pub fn WorkbenchDeadlines(
                         }
                     }
                 }
-                DeadlinePagination { page, has_next, status, sort, dir, project_page }
+                DeadlinePagination { page, total_pages, status, sort, dir, project_page }
             }
         }
     }
@@ -154,37 +156,28 @@ pub fn WorkbenchDeadlines(
 #[component]
 fn DeadlinePagination(
     page: u64,
-    has_next: bool,
+    total_pages: u64,
     status: String,
     sort: String,
     dir: String,
     project_page: u64,
 ) -> Element {
-    if page <= 1 && !has_next {
-        return rsx! {};
-    }
-    let page = page.max(1);
-    let href = |target: u64| {
-        format!(
-            "/app/lawyer?status={status}&sort={sort}&dir={dir}&page={project_page}&deadline_page={target}"
-        )
-    };
-    let previous = href(page.saturating_sub(1));
-    let next = href(page.saturating_add(1));
-    let summary = format!("Page {page}");
+    let project_offset = project_page
+        .saturating_sub(1)
+        .saturating_mul(super::PROJECTS_PER_PAGE as u64);
     rsx! {
-        nav { class: "nav-pagination", aria_label: "Upcoming deadline pagination",
-            if page > 1 {
-                a { class: "nav-pagination__link", href: "{previous}", "Previous" }
-            } else {
-                span { class: "nav-pagination__link is-disabled", aria_disabled: "true", "Previous" }
-            }
-            span { class: "nav-pagination__status", aria_current: "page", "{summary}" }
-            if has_next {
-                a { class: "nav-pagination__link", href: "{next}", "Next" }
-            } else {
-                span { class: "nav-pagination__link is-disabled", aria_disabled: "true", "Next" }
-            }
+        crate::components::Pagination {
+            current: u32::try_from(page).unwrap_or(u32::MAX),
+            total: u32::try_from(total_pages.max(1)).unwrap_or(u32::MAX),
+            page_size: u32::try_from(PER_PAGE).unwrap_or(u32::MAX),
+            base_path: "/app/lawyer".to_string(),
+            extra_query: vec![
+                ("status".to_string(), status),
+                ("sort".to_string(), sort),
+                ("dir".to_string(), dir),
+                ("page[offset]".to_string(), project_offset.to_string()),
+            ],
+            page_param: Some("page[deadline_offset]".to_string()),
         }
     }
 }
@@ -216,7 +209,7 @@ mod tests {
             WorkbenchDeadlines {
                 entries,
                 page: 1,
-                has_next: true,
+                total_pages: 3,
                 status: "open".to_string(),
                 sort: "project".to_string(),
                 dir: "asc".to_string(),
@@ -226,7 +219,9 @@ mod tests {
         for expected in [
             "Upcoming deadlines",
             "href=\"/app/projects/synthetic-matter/deadlines#deadline-a\"",
-            "href=\"/app/lawyer?status=open&#38;sort=project&#38;dir=asc&#38;page=2&#38;deadline_page=2\"",
+            "Page 1 of 3",
+            "Offset 0",
+            "href=\"/app/lawyer?dir=asc&#38;page%5Boffset%5D=10&#38;sort=project&#38;status=open&#38;page%5Bdeadline_offset%5D=10\"",
             "Synthetic scheduling order",
             "Moves to May 6 if the order is entered.",
         ] {
@@ -237,7 +232,7 @@ mod tests {
     #[test]
     fn no_open_deadlines_names_its_empty_state() {
         let html = dioxus_ssr::render_element(rsx! { WorkbenchDeadlines {
-            entries: vec![], page: 1, has_next: false,
+            entries: vec![], page: 1, total_pages: 1,
             status: "open".to_string(), sort: "date".to_string(),
             dir: "asc".to_string(), project_page: 1,
         } });

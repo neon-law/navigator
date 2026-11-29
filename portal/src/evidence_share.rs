@@ -417,8 +417,8 @@ async fn accept(
 
 #[derive(Deserialize, Default)]
 struct TimelineQuery {
-    #[serde(default)]
-    page: usize,
+    #[serde(default, rename = "page[offset]")]
+    offset: usize,
 }
 
 async fn view(
@@ -474,7 +474,7 @@ async fn view(
         .collect();
     let body = webapp::whatsapp_export::timeline_with_images(
         &text,
-        query.page,
+        query.offset,
         &base,
         &format!("{base}/download"),
         &images,

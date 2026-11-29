@@ -1318,7 +1318,7 @@ pub fn projects_router(
 
 /// The firm dashboard at `/app/lawyer`. The tier gate is the handler's, not
 /// the prefix's. Its
-/// `?sort=`/`?dir=`/`?status=`/`?page=` query is deliberately lenient (an
+/// `?sort=`/`?dir=`/`?status=`/`page[offset]` query is deliberately lenient (an
 /// unrecognised value falls back to the default), so unlike the sortable
 /// listings this route carries no `400` pre-handler.
 pub const LAWYER_DASHBOARD_PATH: &str = "/app/lawyer";
@@ -3071,7 +3071,7 @@ pub const LAWYER_RELATIONSHIP_LOGS_PATH: &str = "/app/lawyer/relationship-logs";
 pub const LAWYER_MAILROOMS_PATH: &str = "/app/admin/mailrooms";
 /// See [`LAWYER_JURISDICTIONS_PATH`].
 pub const LAWYER_LETTERS_PATH: &str = "/app/admin/letters";
-/// See [`LAWYER_JURISDICTIONS_PATH`]. Paginated via `?page=`.
+/// See [`LAWYER_JURISDICTIONS_PATH`]. Paginated via `page[offset]`.
 pub const LAWYER_EMAIL_LOG_PATH: &str = "/app/admin/email-log";
 /// The letter-detail page — a single record keyed by the `{id}` path param, not
 /// a listing, but mounted through the same gated-component factory.

@@ -6,7 +6,7 @@
 //! `#[server]` macro compiles the body only for the server target and generates
 //! an HTTP stub for the wasm client). It parses the request's JSON:API
 //! `filter[...]`, `sort`, and `page[...]` parameters
-//! ([`store::listing::ListParams`]) and reads one keyset page of the shared
+//! ([`store::listing::ListParams`]) and reads one page of the shared
 //! `store` directory. During SSR [`use_server_future`] resolves it so the
 //! page's rows are in the server-rendered HTML — readable before hydration —
 //! with the sort and page links as real anchors that work pre-hydration and
@@ -141,12 +141,15 @@ pub struct PeopleView {
     /// white-label deploy's tab reads its own name.
     #[serde(default)]
     pub firm_name: String,
-    /// The next page's link; `None` on the last page.
+    /// Rows skipped (`page[offset]`).
     #[serde(default)]
-    pub next_href: Option<String>,
-    /// The previous page's link; `None` on the first page.
+    pub offset: u64,
+    /// People matching the filters, including other pages.
     #[serde(default)]
-    pub prev_href: Option<String>,
+    pub total_rows: u64,
+    /// Rows on one page.
+    #[serde(default)]
+    pub page_size: u32,
 }
 
 /// Fetch the people directory for the **admin console** (`/app/admin/people`):
@@ -169,11 +172,14 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
     // when the command refuses the delete; surfaced above the table.
     let error = query.error.filter(|message| !message.is_empty());
     // The route's pre-handler has already answered a refused request with 400.
-    let params = store::listing::ListParams::parse(
+    let mut params = store::listing::ListParams::parse(
         raw.as_deref().unwrap_or(""),
         &store::firms::PEOPLE_DIRECTORY,
     )
     .map_err(|e| ServerFnError::new(e.to_string()))?;
+    if params.cursor.is_none() {
+        params.offset = Some(params.offset.unwrap_or(0));
+    }
     let sort = params.sort_param();
     let filter_name = params.filter("name").to_string();
     let filter_email = params.filter("email").to_string();
@@ -223,8 +229,9 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
                 role,
                 error,
                 csrf_token,
-                next_href: None,
-                prev_href: None,
+                offset: 0,
+                total_rows: 0,
+                page_size: 0,
             });
         };
         scope = store::firms::DirectoryScope::VisibleTo {
@@ -233,22 +240,17 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
         };
     }
 
-    // One keyset page per request — never the whole directory, and never a
+    // One page per request — never the whole directory, and never a
     // membership lookup per row.
     let page = store::firms::people_directory(&application_store, &params, scope)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
-    let link = |member: &str, cursor: &Option<String>| {
-        cursor.as_ref().map(|cursor| {
-            format!(
-                "{}&{member}={}",
-                list_href(&sort, &filter_name, &filter_email, LIST_PATH),
-                encode(cursor)
-            )
-        })
-    };
-    let next_href = link("page[after]", &page.next);
-    let prev_href = link("page[before]", &page.prev);
+    let total_rows = page.total.unwrap_or(0);
+    let (offset, _, _) = crate::components::pagination::position(
+        params.offset.unwrap_or(0),
+        u64::from(params.size),
+        total_rows,
+    );
 
     let rows = page
         .items
@@ -266,8 +268,9 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
         role,
         error,
         csrf_token,
-        next_href,
-        prev_href,
+        offset,
+        total_rows,
+        page_size: params.size,
     })
 }
 
@@ -477,22 +480,43 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
     }
 }
 
-/// Previous / Next anchors for the page's neighbours; nothing on a list that
-/// fits one page.
+/// Page X of Y and the row offset. An empty directory still names offset 0
+/// when the table is on screen; a directory with no rows omits the strip.
 fn people_pager(view: &PeopleView) -> Element {
-    if view.prev_href.is_none() && view.next_href.is_none() {
+    if view.total_rows == 0 && view.rows.is_empty() {
         return rsx! {};
     }
+    let mut extra = vec![("sort".to_string(), view.sort.clone())];
+    if !view.filter_name.is_empty() {
+        extra.push(("filter[name]".to_string(), view.filter_name.clone()));
+    }
+    if !view.filter_email.is_empty() {
+        extra.push(("filter[email]".to_string(), view.filter_email.clone()));
+    }
+    if view.page_size > 0 && view.page_size != store_default_page_size() {
+        extra.push(("page[size]".to_string(), view.page_size.to_string()));
+    }
+    let (_, current, total_pages) = crate::components::pagination::position(
+        view.offset,
+        u64::from(view.page_size.max(1)),
+        view.total_rows,
+    );
     rsx! {
-        nav { class: "people-pages", "aria-label": "People pages",
-            if let Some(href) = view.prev_href.as_ref() {
-                a { class: "nav-link people-prev", rel: "prev", href: "{href}", "Previous" }
-            }
-            if let Some(href) = view.next_href.as_ref() {
-                a { class: "nav-link people-next", rel: "next", href: "{href}", "Next" }
-            }
+        crate::components::Pagination {
+            current: u32::try_from(current).unwrap_or(u32::MAX),
+            total: u32::try_from(total_pages).unwrap_or(u32::MAX),
+            page_size: view.page_size.max(1),
+            base_path: LIST_PATH.to_string(),
+            extra_query: extra,
         }
     }
+}
+
+/// The directory's default page size. Kept here so the pager omits `page[size]`
+/// when the caller left it at the default, without pulling the store into the
+/// client bundle's component tree beyond this number.
+fn store_default_page_size() -> u32 {
+    50
 }
 
 /// The admin console's per-row action cell: the Edit link (always), then — for a

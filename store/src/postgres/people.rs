@@ -223,19 +223,6 @@ pub(crate) async fn directory_page(
         ));
     }
     let limit_bind = firms_bind + usize::from(visible_to_firms.is_some());
-    let cursor_values = params
-        .cursor
-        .as_ref()
-        .map(|c| c.values.as_slice())
-        .unwrap_or_default();
-    if let Some(keyset) = listing::pg_keyset(params, &columns, limit_bind + 1) {
-        clauses.push(keyset);
-    }
-    let filter = if clauses.is_empty() {
-        String::new()
-    } else {
-        format!("WHERE {}", clauses.join(" AND "))
-    };
     let firm_names = match visible_to_firms {
         Some(_) => format!(
             "ARRAY(SELECT f.name FROM person_firm_role r JOIN firm f ON f.id = r.firm_id
@@ -244,13 +231,32 @@ pub(crate) async fn directory_page(
         ),
         None => "firm_names".to_owned(),
     };
+    let read = DirectoryRead {
+        firm_names: &firm_names,
+        columns: &columns,
+        clauses: &clauses,
+        texts: &texts,
+        firms: visible_to_firms,
+    };
+    if let Some(requested) = params.offset {
+        return directory_offset_page(pg, params, &read, limit_bind, requested).await;
+    }
+    if let Some(keyset) = listing::pg_keyset(params, &columns, limit_bind + 1) {
+        clauses.push(keyset);
+    }
+    let cursor_values = params
+        .cursor
+        .as_ref()
+        .map(|cursor| cursor.values.as_slice())
+        .unwrap_or_default();
     let sql = format!(
-        "SELECT {COLUMNS}, {firm_names} AS firm_names FROM person_directory {filter} \
+        "SELECT {COLUMNS}, {firm_names} AS firm_names FROM person_directory {} \
          ORDER BY {} LIMIT ${limit_bind}",
+        filter_sql(&clauses),
         listing::pg_order(params, &columns)
     );
     let mut query = sqlx::query(AssertSqlSafe(sql));
-    for text in texts {
+    for text in &texts {
         query = query.bind(text);
     }
     if let Some(firms) = visible_to_firms {
@@ -261,13 +267,8 @@ pub(crate) async fn directory_page(
         query = query.bind(value);
     }
     let rows = query.fetch_all(&pg.0).await.map_err(database)?;
-    let rows = rows
-        .iter()
-        .map(|row| Ok((person(row)?, row.try_get("firm_names")?)))
-        .collect::<Result<Vec<_>, sqlx::Error>>()
-        .map_err(database)?;
     Ok(Page::from_rows(
-        rows,
+        directory_entries(&rows)?,
         params,
         |(person, _), field| match field {
             "email" => person.email.clone(),
@@ -275,6 +276,79 @@ pub(crate) async fn directory_page(
             _ => person.id.to_string(),
         },
     ))
+}
+
+struct DirectoryRead<'a> {
+    firm_names: &'a str,
+    columns: &'a [(&'a str, &'a str)],
+    clauses: &'a [String],
+    texts: &'a [String],
+    firms: Option<&'a [Uuid]>,
+}
+
+fn filter_sql(clauses: &[String]) -> String {
+    if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", clauses.join(" AND "))
+    }
+}
+
+fn directory_entries(
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<Vec<(Person, Vec<String>)>, PersonError> {
+    rows.iter()
+        .map(|row| Ok((person(row)?, row.try_get("firm_names")?)))
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(database)
+}
+
+async fn directory_offset_page(
+    pg: &PostgresDb,
+    params: &ListParams,
+    read: &DirectoryRead<'_>,
+    limit_bind: usize,
+    requested: u64,
+) -> Result<Page<(Person, Vec<String>)>, PersonError> {
+    let mut count = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT count(*)::bigint FROM person_directory {}",
+        filter_sql(read.clauses)
+    )));
+    for text in read.texts {
+        count = count.bind(text);
+    }
+    if let Some(firms) = read.firms {
+        count = count.bind(firms);
+    }
+    let total: i64 = count.fetch_one(&pg.0).await.map_err(database)?;
+    let total = u64::try_from(total).unwrap_or(0);
+    let (offset, _, _) = listing::position(requested, u64::from(params.size), total);
+    let sql = format!(
+        "SELECT {COLUMNS}, {} AS firm_names FROM person_directory {} ORDER BY {} LIMIT ${limit_bind} OFFSET ${}",
+        read.firm_names,
+        filter_sql(read.clauses),
+        listing::pg_order(params, read.columns),
+        limit_bind + 1
+    );
+    let mut rows_query = sqlx::query(AssertSqlSafe(sql));
+    for text in read.texts {
+        rows_query = rows_query.bind(text);
+    }
+    if let Some(firms) = read.firms {
+        rows_query = rows_query.bind(firms);
+    }
+    let rows = rows_query
+        .bind(i64::from(params.size))
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .fetch_all(&pg.0)
+        .await
+        .map_err(database)?;
+    Ok(Page {
+        items: directory_entries(&rows)?,
+        next: None,
+        prev: None,
+        total: Some(total),
+    })
 }
 
 pub(crate) async fn directory(pg: &PostgresDb) -> Result<Vec<Person>, PersonError> {

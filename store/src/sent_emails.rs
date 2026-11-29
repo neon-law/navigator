@@ -81,7 +81,7 @@ pub struct Page {
     /// as "Page 1 of 1" rather than "Page 1 of 0".
     pub total_pages: u64,
     /// The page actually returned — the request clamped into range, so
-    /// an out-of-range `?page=` yields the final page and says so.
+    /// an out-of-range page yields the final page and says so.
     pub page: u64,
 }
 
