@@ -279,6 +279,18 @@ const BUNDLED: &[FormMeta] = &[
         fee_waiver_code: None,
     },
     FormMeta {
+        code: "ca__substitution_of_attorney",
+        jurisdiction: "CA",
+        title: "Substitution of Attorney—Civil (Without Court Order)",
+        origin_url: "https://www.courts.ca.gov/documents/mc050.pdf",
+        object_path: "forms/united_states/california/california_superior_court/ca__substitution_of_attorney.pdf",
+        sha256_pin: include_str!(
+            "../../templates/notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.sha256"
+        ),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
         code: "ca__gender_identity_name_change_petition",
         jurisdiction: "CA",
         title: "Petition for Change of Name to Conform to Gender Identity",

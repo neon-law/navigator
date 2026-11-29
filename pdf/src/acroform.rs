@@ -1570,6 +1570,43 @@ pub fn reauthor(pdf: &[u8], spec: &ReauthorSpec) -> Result<Vec<u8>, PdfError> {
     Ok(out)
 }
 
+/// Print machine-readable signing anchors at native form lines without changing the printed form.
+pub fn with_signing_lines(bytes: Vec<u8>, lines: &[(&str, i32, i32)]) -> Result<Vec<u8>, PdfError> {
+    if lines.is_empty() {
+        return Ok(bytes);
+    }
+    let mut doc = Document::load_mem(&bytes).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let page = *doc
+        .get_pages()
+        .get(&1)
+        .ok_or_else(|| PdfError::Reauthor("missing first page".into()))?;
+    let resources = ensure_own_resources(&mut doc, page)?;
+    let font = doc.add_object(helvetica_font());
+    add_resource_entry(&mut doc, resources, b"Font", b"NavSigner".to_vec(), font)?;
+    let mut operations = Vec::new();
+    for &(anchor, x, y) in lines {
+        operations.extend([
+            Operation::new("q", vec![]),
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec![Object::Name(b"NavSigner".to_vec()), 2.into()]),
+            Operation::new("g", vec![1.into()]),
+            Operation::new("Td", vec![x.into(), y.into()]),
+            Operation::new("Tj", vec![Object::string_literal(anchor)]),
+            Operation::new("ET", vec![]),
+            Operation::new("Q", vec![]),
+        ]);
+    }
+    let stream = Content { operations }
+        .encode()
+        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    doc.add_page_contents(page, stream)
+        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let mut out = Vec::new();
+    doc.save_to(&mut out)
+        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    Ok(out)
+}
+
 /// Name → id for the top-level fields, refusing a duplicate source `/T`
 /// (which would make every by-name transform ambiguous).
 fn named_fields(

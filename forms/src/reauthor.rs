@@ -81,6 +81,12 @@ const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "ca__substitution_of_attorney",
+        include_str!(
+            "../../templates/notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.fields"
+        ),
+    ),
+    (
         "ca__gender_identity_name_change_petition",
         include_str!(
             "../../templates/notations/forms/united_states/california/california_superior_court/ca__gender_identity_name_change_petition.fields"
@@ -522,6 +528,27 @@ pub(crate) fn resolve_reauthored_with_title_defaults(
         }
     }
     Ok(out)
+}
+
+/// Signing anchors on the first page of the official form: `(anchor, x, baseline y)` in PDF points.
+///
+/// Each anchor's baseline sits 11pt above the line its value belongs on, the same lift a rendered
+/// Notation gives its signature anchor, so the provider's `anchorYOffset` lands the tab on that line.
+/// MC-050's signature rules sit at y 196, 135 and 74. Its `Date:` labels have no rule and a
+/// consent line close above them, so each date anchor takes the gap between the two.
+#[must_use]
+pub fn first_page_signing_lines(code: &str) -> &'static [(&'static str, i32, i32)] {
+    match code {
+        "ca__substitution_of_attorney" => &[
+            ("nlsig-client-signature-1", 340, 207),
+            ("nlsig-client-date-1", 78, 219),
+            ("nlsig-former_attorney-signature-1", 340, 146),
+            ("nlsig-former_attorney-date-1", 78, 159),
+            ("nlsig-firm-signature-1", 340, 85),
+            ("nlsig-firm-date-1", 78, 99),
+        ],
+        _ => &[],
+    }
 }
 
 #[cfg(test)]

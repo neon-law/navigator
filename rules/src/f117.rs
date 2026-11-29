@@ -119,6 +119,20 @@ pub const ALLOWED_CUSTOM_TEXT_ROLES: &[&str] = &[
     "contractor_term",    // e.g. "until the project completes"
     "disputed_reason",    // client's own words for the dispute
     "dissolution_reason", // stated grounds for dissolution
+    // MC-050 requires the literal caption lines, service address and identifiers as filed.
+    "attorney_caption",
+    "attorney_street",
+    "attorney_city",
+    "county",
+    "court_street",
+    "court_mail",
+    "court_city",
+    "branch",
+    "caption",
+    "case_number",
+    "bar_number",
+    "firm_address",
+    "other_role",
     // Filing prose and composed labels that are authored for each case.
     "pleading_venue_facts", // Allegations establishing jurisdiction and venue.
     "pleading_allegations", // Material allegations supplied for the complaint.

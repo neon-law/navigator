@@ -1,0 +1,143 @@
+form_code = "ca__substitution_of_attorney"
+
+[[field]]
+name = "FillText45"
+question = "custom_text__attorney_caption"
+
+[[field]]
+name = "FillText43"
+question = "entity__incoming_firm.name"
+
+[[field]]
+name = "FillText42"
+question = "custom_text__attorney_street"
+
+[[field]]
+name = "FillText41"
+question = "custom_text__attorney_city"
+
+[[field]]
+name = "FillText40"
+question = "custom_phone__attorney_phone"
+
+[[field]]
+name = "FillText38"
+question = "person__firm.email"
+
+[[field]]
+name = "FillText37"
+question = "person__client.name"
+
+[[field]]
+name = "FillText36"
+question = "custom_text__county"
+
+[[field]]
+name = "FillText35"
+question = "custom_text__court_street"
+
+[[field]]
+name = "FillText34"
+question = "custom_text__court_mail"
+
+[[field]]
+name = "FillText33"
+question = "custom_text__court_city"
+
+[[field]]
+name = "FillText32"
+question = "custom_text__branch"
+
+[[field]]
+name = "FillText31"
+question = "custom_text__caption"
+
+[[field]]
+name = "FillText30"
+question = "custom_text__case_number"
+
+[[field]]
+name = "FillText29"
+question = "person__client.name"
+
+[[field]]
+name = "FillText28"
+question = "person__former_attorney.name"
+
+[[field]]
+name = "FillText27"
+question = "person__firm.name"
+
+[[field]]
+name = "FillText26"
+question = "custom_text__bar_number"
+
+[[field]]
+name = "FillText25"
+question = "custom_text__firm_address"
+
+[[field]]
+name = "FillText2555"
+question = "custom_phone__attorney_phone"
+
+[[field]]
+name = "FillText2550"
+question = "custom_text__other_role"
+
+[[field]]
+name = "FillText24"
+question = "person__client.name"
+
+[[field]]
+name = "FillText47"
+question = "person__former_attorney.name"
+
+[[field]]
+name = "FillText46"
+question = "person__firm.name"
+
+[[field]]
+name = "CheckBx11"
+literal = "1"
+
+[[field]]
+name = "CheckBx9"
+literal = "1"
+
+[[field]]
+name = "CheckBox2"
+literal = "1"
+
+[[field]]
+name = "CheckBox1"
+literal = "1"
+
+[[field]]
+name = "CheckBox7"
+question = "custom_single_choice__party_role"
+checked_when = "plaintiff"
+on_state = "1"
+
+[[field]]
+name = "CheckBx7"
+question = "custom_single_choice__party_role"
+checked_when = "defendant"
+on_state = "1"
+
+[[field]]
+name = "ChckBx7"
+question = "custom_single_choice__party_role"
+checked_when = "petitioner"
+on_state = "1"
+
+[[field]]
+name = "CheckB7"
+question = "custom_single_choice__party_role"
+checked_when = "respondent"
+on_state = "1"
+
+[[field]]
+name = "Check7"
+question = "custom_single_choice__party_role"
+checked_when = "other"
+on_state = "1"
