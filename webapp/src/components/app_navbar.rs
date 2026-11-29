@@ -51,7 +51,7 @@ fn destination_icon(label: &str) -> Element {
         "Matters" => IconName::LibraScales,
         "Inbox" => IconName::EnvelopeFill,
         "Contacts" => IconName::ChatDotsFill,
-        "Calendar" | "Documents" | "Forms" => IconName::PencilSquare,
+        "Calendar" | "Documents" | "Notations" => IconName::PencilSquare,
         "Billing" => IconName::Bank2,
         "Reports" => IconName::Diagram3Fill,
         "Content" => IconName::TreeFill,
@@ -116,7 +116,7 @@ pub fn AppNavbar(
         nav { class: "lawyer-nav", "aria-label": "Application",
             div { class: "workspace-links",
                 for (index, link) in workspace.iter().enumerate() {
-                    if matches!(link.label.as_str(), "Billing" | "Forms") && !workspace[..index].iter().any(|previous| previous.label == "Billing") {
+                    if matches!(link.label.as_str(), "Billing" | "Notations") && !workspace[..index].iter().any(|previous| previous.label == "Billing") {
                         span { class: "workspace-group", "Practice" }
                     }
                     if matches!(link.label.as_str(), "Firm" | "Admin") && !workspace[..index].iter().any(|previous| previous.label == "Firm") {
@@ -144,13 +144,15 @@ pub fn AppNavbar(
                     class: "lawyer-nav__brand",
                     href: "{logo.href}",
                     "aria-label": "{logo.brand_name} home",
-                    img {
+                    if logo.src.is_empty() {
+                        span { class: "workspace-firm-name", "{logo.brand_name}" }
+                    } else { img {
                         class: "lawyer-nav__logo",
                         src: "{logo.src}",
                         alt: "",
                         width: "28",
                         height: "28",
-                    }
+                    } }
                 }
             }
         }

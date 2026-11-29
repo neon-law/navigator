@@ -3160,7 +3160,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
             "/app/documents",
             "/app/portal",
             "/app/lawyer",
-            "/app/forms",
+            "/notations",
             "/purchases",
             "/app/profile"
         ]),
@@ -3425,21 +3425,25 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     assert_eq!(state["filterFocused"], true, "{state}");
     assert_eq!(
         state["rows"],
-        serde_json::json!(["/app/projects", "/app/forms", "/purchases", "/app/profile"]),
+        serde_json::json!(["/app/projects", "/notations", "/purchases", "/app/profile"]),
         "the client's palette is not the client's destination set: {state}"
     );
 
     capture_keyboard_screenshot(&c, "palette-portal-open.png").await;
 
-    type_text(&c, "profile").await;
+    type_text(&c, "Notations").await;
     let state = palette_state(&c).await;
     assert_eq!(
-        state["rows"],
-        serde_json::json!(["/app/profile"]),
+        state["selected"],
+        serde_json::json!("/notations"),
         "the filter did not narrow on the portal page: {state}"
     );
     press_enter(&c).await;
-    wait_url_ends(&c, "/app/profile").await;
+    wait_url_ends(&c, "/notations").await;
+    c.wait()
+        .for_element(Locator::Css("#template-results"))
+        .await
+        .expect("Notations opens the browsable catalog");
 
     c.goto(&format!("{}/app/projects", base_url()))
         .await

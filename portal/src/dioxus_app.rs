@@ -299,6 +299,17 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     // is here whether or not this specific route also applies its own
     // per-request layers.
     let path = req.uri().path().to_string();
+    let workspace = req
+        .extensions()
+        .get::<crate::session::SessionData>()
+        .filter(|_| path == "/app" || path.starts_with("/app/"))
+        .map(|s| {
+            if s.role == store::persons::Role::Client || s.viewing_as_dri.is_some() {
+                "client"
+            } else {
+                "staff"
+            }
+        });
     let footer_model = req
         .extensions()
         .get::<webapp::firm_footer::FirmFooterModel>()
@@ -342,12 +353,16 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     let same_day_app = path == views::brand::SAME_DAY_LEGAL_APP_PATH
         && views::brand::brand_key() == views::brand::BrandKey::SameDayLegal;
     let navigator_favicon = if is_navigator_page(&path) && !same_day_app {
-        navigator_favicon_fragment(views::brand::brand_key())
+        navigator_favicon_fragment(if workspace == Some("staff") {
+            views::brand::BrandKey::Neon
+        } else {
+            views::brand::brand_key()
+        })
     } else {
         ""
     };
     let brand_fonts = font_head(views::brand::brand_key());
-    let font_head = if rendered.contains(r#"id="guieb-shook-website""#) {
+    let font_head = if workspace.is_some() || rendered.contains(r#"id="guieb-shook-website""#) {
         String::new()
     } else if brand_fonts.contains("EB Garamond") {
         brand_fonts.to_string()
@@ -357,6 +372,15 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     };
     let viewport = viewport_if_missing(&rendered);
     let html = stamp_html_lang(&rendered, lang);
+    let html = if let Some(workspace) = workspace {
+        html.replacen(
+            "<body",
+            &format!(r#"<body data-navigator-workspace="{workspace}""#),
+            1,
+        )
+    } else {
+        html
+    };
     let html = if same_day_app {
         html
     } else {

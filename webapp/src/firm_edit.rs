@@ -2,7 +2,7 @@
 //!
 //! A descriptive edit on `store::firms::update`: name, status
 //! (`active`/`suspended`/`archived`), the Entity the Firm is, and its Portal
-//! Theme Brand, which supplies the Firm team’s theme. For Owner
+//! Theme Brand, which supplies the Firm website link. For Owner
 //! only, it also offers the Admin DRI picker, which the update handler hands
 //! to `store::firms::appoint_admin_dri` — the designation's only writer. It
 //! never touches any other membership row; those move only through
@@ -231,18 +231,6 @@ pub async fn get_firm_edit_form() -> Result<FirmEditView, ServerFnError> {
         && store::firms::google_drive(id)
             .await
             .map_err(|error| ServerFnError::new(error.to_string()))?;
-    let base = if let Some((_, mark)) =
-        crate::app_chrome::firm_settings_brand(&application_store, &firm).await
-    {
-        FirmEditView {
-            logo: mark.logo,
-            tokens_href: mark.tokens_href,
-            firm_name: mark.firm_name,
-            ..base
-        }
-    } else {
-        base
-    };
     Ok(FirmEditView {
         found: true,
         google_workspace_calendar_owner,
@@ -384,7 +372,7 @@ fn edit_form(view: &FirmEditView) -> Element {
             view.portal_theme_brand_key.clone(),
         )
         .help(
-            "Choose a Firm-owned website for the Firm link and settings styles. An Owner can edit the website URL in Brand settings.",
+            "Choose a Firm-owned website for the Firm link. An Owner can edit the website URL in Brand settings.",
         ),
     ];
     if view.can_appoint_dri {

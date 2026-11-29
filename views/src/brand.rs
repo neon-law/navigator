@@ -1166,13 +1166,6 @@ impl BrandKey {
     pub const LEX_TECNICA_FAMILY: &'static [Self] =
         &[Self::LexTecnica, Self::IepDefenders, Self::SameDayLegal];
 
-    /// Whether signed-in Firm team members on this Brand's host always see its own palette, logo, and name
-    /// even when the Firm selects a [Portal Theme Brand](../../docs/glossary/portal-theme-brand.md).
-    #[must_use]
-    pub fn keeps_own_portal_look(self) -> bool {
-        matches!(self, Self::Daybridge)
-    }
-
     /// The compiled keys whose hosts currently serve a public site. The
     /// remaining registered keys are built and staged, but intentionally stay
     /// out of the footer's link row until their launches are approved.
@@ -2462,15 +2455,6 @@ pub fn deployed_release() -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    /// Daybridge's `/app` pages wear Daybridge, even though its Firm names a
-    /// shared Portal Theme Brand; no other brand opts out.
-    #[test]
-    fn only_daybridge_keeps_its_own_portal_look() {
-        for key in BrandKey::ALL {
-            assert_eq!(key.keeps_own_portal_look(), *key == BrandKey::Daybridge);
-        }
-    }
-
     /// LAW-329: a notation is filled from the Firm's office in its
     /// jurisdiction; a jurisdiction with no office falls back to the one
     /// default office, flagged so the fallback is never silent.

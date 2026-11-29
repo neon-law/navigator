@@ -2591,18 +2591,29 @@ main#letter-detail {
 }
 
 @font-face {
-  font-family: "Inter";
-  src: url("/public/fonts/inter/InterVariable.woff2") format("woff2");
+  font-family: "Plus Jakarta Sans";
+  src: url("/public/fonts/plus-jakarta-sans/PlusJakartaSans-Variable.woff2") format("woff2");
   font-style: normal;
-  font-weight: 100 900;
+  font-weight: 200 800;
   font-display: swap;
 }
 
-body:has(.workspace-links):not(:has(.design-gallery)) {
-  --nav-font-family: "Inter", system-ui, sans-serif;
+body[data-navigator-workspace] {
+  --nav-font-family: "Plus Jakarta Sans", system-ui, sans-serif;
   --brand-font-display: var(--nav-font-family);
   --brand-font-ui: var(--nav-font-family);
+  --nav-font-mono: var(--nav-font-family);
+  font-family: var(--nav-font-family);
   font-variant-numeric: tabular-nums;
+}
+
+body[data-navigator-workspace] :is(h1, h2, h3, h4, h5, h6, input, select, textarea, button, code, pre) {
+  font-family: var(--nav-font-family);
+}
+
+.workspace-firm-name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
 .workspace-links {

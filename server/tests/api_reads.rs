@@ -1029,6 +1029,7 @@ async fn check_two_brand_portal() {
             );
             if path.starts_with("/app/projects") {
                 assert!(body.contains(&format!("brand-{}-tokens.css", visible.brand)));
+                assert!(body.contains(r#"data-navigator-workspace="client""#));
             }
         }
         for path in [
@@ -1050,14 +1051,24 @@ async fn check_two_brand_portal() {
             StatusCode::OK
         );
     }
-    for team_member in [&clerk, &lawyer] {
-        let response = request(invited_host, "/app/projects", team_member)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response_text(response).await;
-        assert!(body.contains("brand-neon-tokens.css"));
-        assert!(body.contains(&project.code) && body.contains(&sibling.code));
+    for role in [
+        &clerk,
+        &lawyer,
+        &login(&fx.participating_admin),
+        &login(&fx.unassigned_owner),
+    ] {
+        for host in ["www.neonlaw.com", invited_host] {
+            let response = request(host, "/app/projects", role).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response_text(response).await;
+            assert!(body.contains(r#"data-navigator-workspace="staff""#));
+            assert!(body.contains("Example Firm home"));
+            assert!(!body.contains("brand-neon-tokens.css"));
+            assert!(!body.contains("brand-delete-your-data-tokens.css"));
+            if matches!(role.role, Role::Clerk | Role::Lawyer) {
+                assert!(body.contains(&project.code) && body.contains(&sibling.code));
+            }
+        }
     }
 }
 

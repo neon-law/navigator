@@ -317,9 +317,8 @@ A missing object is a loud `502`, never a fallback — the same pull-and-verify 
 
 ### DeleteYourData.com's typeface
 
-The `delete-your-data` house brand seeds the closed `plus-jakarta-sans` typeface. Plus Jakarta Sans is OFL-1.1, so it
-carries no `operator_licence_required` flag, but its faces are bucket-served on the same operator-upload lane as GORP's
-rather than committed to this repository.
+The signed-in workspace bundles the OFL-licensed Plus Jakarta Sans variable face. The DeleteYourData.com public site
+uses the same family and serves its Regular and Bold faces from the public assets bucket.
 
 ```bash
 cargo run -p hudson -- ops assets fonts upload --family plus-jakarta-sans \

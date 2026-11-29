@@ -3001,8 +3001,7 @@ fn is_probe_path(path: &str) -> bool {
 /// request's brand: the [`webapp::firm_footer::FirmFooterModel`] every
 /// footer (`/app`'s and the public chrome's) draws from, and the
 /// [`webapp::app_chrome::AppBrandMark`] the `/app` navbar draws from (ENG-590:
-/// preferring an uploaded brand logo over the compiled one). When that Firm
-/// names a Portal Theme Brand, it supplies the firm-side mark. Runs inside
+/// preferring an uploaded brand logo over the compiled one). The host supplies the client mark and its owning Firm names the staff workspace. Runs inside
 /// `host_layer` so the resolved [`views::brand::BrandKey`] is already on the
 /// request, and wraps the whole merged router once rather than per route, so
 /// every per-route layer that reads either extension — `inject_app_brand_mark`
@@ -3021,24 +3020,16 @@ async fn inject_resolved_firm_context(
         .get::<views::brand::BrandKey>()
         .copied()
         .unwrap_or_default();
-    let model = webapp::firm_footer::resolve_firm_footer_model(&application_store, current, {
-        use chrono::Datelike;
-        chrono::Utc::now().year()
-    })
-    .await;
-    let mark = match webapp::app_chrome::firm_portal_theme_brand(&application_store, current).await
-    {
-        Some(theme) => {
-            webapp::app_chrome::resolve_theme_brand_mark(
-                &application_store,
-                current,
-                theme,
-                std::env::var("NAVIGATOR_PUBLIC_HOST").ok().as_deref(),
-            )
-            .await
-        }
-        None => webapp::app_chrome::resolve_app_brand_mark(&application_store, current).await,
-    };
+    let (firm_name, model) =
+        webapp::firm_footer::resolve_firm_identity(&application_store, current, {
+            use chrono::Datelike;
+            chrono::Utc::now().year()
+        })
+        .await;
+    let mark = webapp::app_chrome::resolve_app_brand_mark(&application_store, current).await;
+    request
+        .extensions_mut()
+        .insert(crate::client_portal::WorkspaceFirm(firm_name));
     request.extensions_mut().insert(application_store);
     request.extensions_mut().insert(model);
     request.extensions_mut().insert(mark);

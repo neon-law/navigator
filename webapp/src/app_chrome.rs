@@ -98,7 +98,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
         destinations.push(AppNavLink::new("Billing", crate::billing_dashboard::PATH));
         destinations.push(AppNavLink::new("Reports", APP_LAWYER_HREF));
     }
-    destinations.push(AppNavLink::new("Forms", "/app/forms"));
+    destinations.push(AppNavLink::new("Notations", "/notations"));
     if role.is_admin_tier() {
         destinations.push(AppNavLink::new(
             "Content",
@@ -287,72 +287,6 @@ pub async fn resolve_app_brand_mark(
     }
 }
 
-/// The [Portal Theme Brand](../../docs/glossary/portal-theme-brand.md) of the
-/// Firm wearing `host`: the compiled Brand that Firm picked for its `/app`
-/// pages, re-checked as one the Firm still owns (`brand.firm_id`). `None` when
-/// no Firm wears `host`, the Firm names no theme, the named Brand has moved to
-/// another Firm, it is a runtime-only Brand, or a store read fails — and the
-/// caller then keeps the host's own Brand.
-#[cfg(feature = "server")]
-pub async fn firm_portal_theme_brand(
-    application_store: &store::application_store::ApplicationStore,
-    host: views::brand::BrandKey,
-) -> Option<views::brand::BrandKey> {
-    if host.keeps_own_portal_look() {
-        return None;
-    }
-    let firm_id = store::firms::firm_id_for_brand_key(application_store, host.as_str())
-        .await
-        .ok()??;
-    let theme = store::firms::find_by_id(application_store, firm_id)
-        .await
-        .ok()??
-        .portal_theme_brand_key?;
-    let owner = store::brands::find_by_key(application_store, &theme)
-        .await
-        .ok()??
-        .firm_id;
-    if owner != Some(firm_id) {
-        return None;
-    }
-    views::brand::BrandKey::parse(&theme)
-}
-
-/// The navbar's mark in `theme`'s look — its logo, name, and tokens — on a
-/// request the `host` brand answers: what firm-side pages wear when the
-/// host's Firm names `theme` as its Portal Theme Brand. The logo links to
-/// `theme`'s own home, an absolute URL because the portal's host is not that
-/// brand's. When the two brands are the same this is
-/// [`resolve_app_brand_mark`] unchanged.
-#[cfg(feature = "server")]
-pub async fn resolve_theme_brand_mark(
-    application_store: &store::application_store::ApplicationStore,
-    host: views::brand::BrandKey,
-    key: views::brand::BrandKey,
-    deployment_host: Option<&str>,
-) -> AppBrandMark {
-    if key == host {
-        return resolve_app_brand_mark(application_store, host).await;
-    }
-    let firm = &key.resolve_branding(&views::brand::DEFAULT_BRANDING).firm;
-    let uploaded = store::brands::find_by_key(application_store, key.as_str())
-        .await
-        .ok()
-        .flatten()
-        .and_then(|brand| brand.logo_object_key)
-        .map(|object_key| format!("/assets/{object_key}"));
-    let src = uploaded.unwrap_or_else(|| compiled_app_mark_src(key, firm.logo_href).to_string());
-    AppBrandMark {
-        logo: (!src.is_empty()).then(|| AppLogo {
-            src,
-            href: key.public_home_href_for(deployment_host),
-            brand_name: firm.site_name.to_string(),
-        }),
-        firm_name: firm.site_name.to_string(),
-        tokens_href: crate::brand_style::brand_tokens_href(key.as_str()),
-    }
-}
-
 /// The public website of a Firm-owned Brand, preferring the configured URL.
 #[cfg(feature = "server")]
 pub(crate) fn brand_website_url(brand: &store::brands::Brand) -> Option<String> {
@@ -362,12 +296,12 @@ pub(crate) fn brand_website_url(brand: &store::brands::Brand) -> Option<String> 
     })
 }
 
-/// Use one owned Brand for the Firm website link and the settings presentation.
+/// Resolve the configured website of a Firm from its owned Brands.
 #[cfg(feature = "server")]
-pub(crate) async fn firm_settings_brand(
+pub(crate) async fn firm_website_url(
     application_store: &store::application_store::ApplicationStore,
     firm: &store::firms::Firm,
-) -> Option<(String, AppBrandMark)> {
+) -> Option<String> {
     let brands = store::brands::for_firm(application_store, firm.id)
         .await
         .ok()?;
@@ -381,27 +315,7 @@ pub(crate) async fn firm_settings_brand(
                 .iter()
                 .find(|brand| brand_website_url(brand).is_some())
         })?;
-    let href = brand_website_url(brand)?;
-    let key = views::brand::BrandKey::parse(&brand.key);
-    let compiled = key.map(|key| &key.resolve_branding(&views::brand::DEFAULT_BRANDING).firm);
-    let src = brand
-        .logo_object_key
-        .as_ref()
-        .map(|object_key| format!("/assets/{object_key}"))
-        .or_else(|| {
-            key.zip(compiled)
-                .map(|(key, firm)| compiled_app_mark_src(key, firm.logo_href).to_string())
-        });
-    let mark = AppBrandMark {
-        logo: src.filter(|src| !src.is_empty()).map(|src| AppLogo {
-            src,
-            href: href.clone(),
-            brand_name: brand.name.clone(),
-        }),
-        firm_name: firm.name.clone(),
-        tokens_href: crate::brand_style::brand_tokens_href(&brand.key),
-    };
-    Some((href, mark))
+    brand_website_url(brand)
 }
 
 /// Resolve the navbar's brand mark for the current request.
@@ -503,14 +417,36 @@ mod tests {
     }
 
     #[test]
-    fn matters_and_forms_are_available_to_clients_and_staff_work_requires_the_right_tier() {
+    fn matters_and_notations_are_available_to_clients_and_staff_work_requires_the_right_tier() {
+        for role in [
+            ViewerRole::Client,
+            ViewerRole::Clerk,
+            ViewerRole::Lawyer,
+            ViewerRole::Admin,
+            ViewerRole::Owner,
+        ] {
+            let catalog = app_destinations(role)
+                .into_iter()
+                .find(|link| link.label == "Notations");
+            assert_eq!(
+                catalog.as_ref().map(|link| link.href.as_str()),
+                Some("/notations")
+            );
+        }
         assert_eq!(
             labels(ViewerRole::Client),
-            ["Matters", "Forms", "Profile", "Sign out"]
+            ["Matters", "Notations", "Profile", "Sign out"]
         );
         assert_eq!(
             labels(ViewerRole::Clerk),
-            ["Home", "Matters", "Inbox", "Forms", "Profile", "Sign out"]
+            [
+                "Home",
+                "Matters",
+                "Inbox",
+                "Notations",
+                "Profile",
+                "Sign out"
+            ]
         );
         assert_eq!(
             labels(ViewerRole::Lawyer),
@@ -525,7 +461,7 @@ mod tests {
                 "Documents",
                 "Billing",
                 "Reports",
-                "Forms",
+                "Notations",
                 "Profile",
                 "Sign out"
             ]
@@ -668,7 +604,7 @@ mod tests {
             hrefs,
             [
                 APP_PROJECTS_HREF,
-                "/app/forms",
+                "/notations",
                 "/purchases",
                 APP_PROFILE_HREF
             ]

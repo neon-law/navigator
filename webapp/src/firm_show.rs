@@ -308,15 +308,7 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
         return Ok(base);
     };
 
-    let mut base = base;
-    let website_url = crate::app_chrome::firm_settings_brand(&application_store, &firm)
-        .await
-        .map(|(url, mark)| {
-            base.logo = mark.logo;
-            base.tokens_href = mark.tokens_href;
-            base.firm_name = mark.firm_name;
-            url
-        });
+    let website_url = crate::app_chrome::firm_website_url(&application_store, &firm).await;
     let uri = dioxus_fullstack_core::FullstackContext::extract::<axum::http::Uri, _>().await?;
     if uri.path().ends_with("/finances") {
         let invoices = store::matter_invoices::firm_thirty_day_rollup(
