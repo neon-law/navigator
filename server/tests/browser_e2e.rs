@@ -1463,10 +1463,9 @@ async fn the_finances_tab_opens_and_preserves_existing_billing_links() {
             .is_empty(),
         "the Finances tab landed on an error page: {source}"
     );
-    assert!(
-        source.contains("<h2>Finances</h2>"),
-        "missing the Finances heading"
-    );
+    c.find(Locator::XPath("//h2[normalize-space(.)='Finances']"))
+        .await
+        .expect("the Finances heading is visible");
     for text in [
         "No hourly rate is on file",
         "Nothing to invoice yet",
