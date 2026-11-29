@@ -222,6 +222,9 @@ fn plan(path: &str) -> AuditPlan {
     ) {
         return AuditPlan::Skip("covered by the Guieb & Shook host audit");
     }
+    if path == views::brand::VESTA_PLAN_PATH {
+        return AuditPlan::Skip("requires a private invitation on the Vesta origin");
+    }
     if path == views::brand::SAME_DAY_LEGAL_APP_PATH {
         return AuditPlan::Skip("published on the Same Day Legal origin");
     }
