@@ -1980,6 +1980,14 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
 
+    let application_store = postgres_browser_store()
+        .await
+        .expect("require activated PostgreSQL fixture");
+    let notation = store::notations::find_by_id(&application_store, notation_id)
+        .await
+        .unwrap()
+        .expect("opened retainer");
+
     // --- Steps 1–7: walk the questionnaire -------------------
     // `question_fields` renders a real `<select>` for a `person` question
     // with project-scoped candidates (`person__client` always has at least
@@ -2026,7 +2034,8 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
             if (select) { \
               const options = Array.from(select.options).filter(\
                 o => o.value && !o.disabled); \
-              const chosen = options[0]; \
+              const chosen = options.find(o => o.value === arguments[1]); \
+              if (!chosen) throw new Error('the intake client is missing from the participant choices'); \
               select.value = chosen.value; \
               select.dispatchEvent(new Event('input', {bubbles: true})); \
               select.dispatchEvent(new Event('change', {bubbles: true})); \
@@ -2061,7 +2070,10 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
         let actual = c
             .execute(
                 set_step_answer_and_submit_script,
-                vec![serde_json::Value::String((*value).to_string())],
+                vec![
+                    serde_json::json!(value),
+                    serde_json::json!(notation.person_id),
+                ],
             )
             .await
             .unwrap();
@@ -2088,13 +2100,6 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
         );
     }
 
-    let application_store = postgres_browser_store()
-        .await
-        .expect("require activated PostgreSQL fixture");
-    let notation = store::notations::find_by_id(&application_store, notation_id)
-        .await
-        .unwrap()
-        .expect("opened retainer");
     let project = store::projects::find_by_id(&application_store, notation.project_id)
         .await
         .unwrap()
