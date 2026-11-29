@@ -1157,7 +1157,7 @@ pub fn bootstrap_with_forgejo_oidc(
     )
     .layer(axum::middleware::from_fn(crate::private_chart::no_store));
     let api = api.layer(axum::middleware::from_fn_with_state(
-        crate::private_chart::ChartCalculator::from_env(),
+        crate::private_chart::ChartCalculator::from_env_or_storage(state.storage.clone()),
         crate::private_chart::inject_calculator,
     ));
     // API documentation — the Swagger UI shell (at `/app/api` and its

@@ -23,9 +23,10 @@ kernel bytes plus the conversion settings recorded here. Source coverage dates u
   2050-01-02 TDB. Kernel files stay outside the repository; `ephemeris/manifest.json` pins each file's SHA-256 digest,
   byte size, source URL, retrieval UTC, upstream version, and coverage window.
 - **Loading** — the boot-time loader verifies every file's byte size and SHA-256 before parsing and refuses any
-  mismatch. Storage resolves through the `EphemerisStore` trait; `FilesystemStore` rooted at `$NAVIGATOR_EPHEMERIS_DIR`
-  serves development and tests, and production storage (for example an object store) remains an open decision the trait
-  keeps reversible.
+  mismatch. Storage resolves through the `EphemerisStore` trait. `FilesystemStore` rooted at `$NAVIGATOR_EPHEMERIS_DIR`
+  serves development and tests. A deployment without that directory reads each pinned file at boot from its private
+  documents bucket (`NAVIGATOR_DOCUMENTS_BUCKET`) under `ephemeris/<file name>`, for example `ephemeris/de440.bsp`; the
+  chart doors answer 503 until every file has loaded and verified. Kernels are never placed in the public assets bucket.
 - **Time standard** — normalized civil birth labels before 1972 are UT1. Adding the pinned delta-T model gives physical
   TT. From 1972, hifitime converts UTC→TAI→TT using pinned IERS leap seconds and TT = TAI + 32.184 s; TAI−UTC is 37 s
   from 2017. Both paths convert TT→TDB with the periodic relativistic term, bounded by about 1.7 ms. SPK segments are
