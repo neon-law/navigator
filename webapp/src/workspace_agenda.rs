@@ -1337,10 +1337,8 @@ mod tests {
             let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Home));
             let (_, metric) = html.rsplit_once("Overdue deadlines</a>").unwrap();
             assert!(metric.starts_with("</dt><dd>1</dd>"), "{mode}");
-            assert!(
-                html.contains("status=overdue&amp;assignee=mine")
-                    || html.contains("status=overdue&assignee=mine")
-            );
+            let decoded = html.replace("&#38;", "&").replace("&amp;", "&");
+            assert!(decoded.contains("href=\"/app/deadlines?status=overdue&assignee=mine\""));
         }
     }
 
