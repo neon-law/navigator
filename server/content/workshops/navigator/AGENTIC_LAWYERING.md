@@ -53,7 +53,7 @@ completed step instead of starting over. Watch for that idea; it comes back on a
 We start with one client and one document, open the hood on the workflows that move it, zoom out to the firm, and end
 with why any of it matters.
 
-## I. One matter: an Oregon probate
+## One matter: an Oregon probate
 
 ### An Oregon Probate
 
@@ -95,8 +95,11 @@ to a Project with a participating lawyer or clerk.
 ### Creating the Project
 
 ```bash
-navigator project create --name "Estate of Bigfoot" --code bigfoot-probate-or \
-  --client-email littlefoot@example.com --jurisdiction Oregon --attest
+navigator project create \
+  --name "Estate of Bigfoot" \
+  --code bigfoot-probate-or \
+  --client-email littlefoot@example.com \
+  --jurisdiction Oregon --attest
 ```
 
 - The code is permanent and names the repository.
@@ -163,12 +166,14 @@ Navigator, so switching models changes the prose, not the guardrails.
 ### The agent fills the questionnaire
 
 ```text
-Using the consultation transcript, answer the onboarding questions for Littlefoot. Leave anything he did not tell us
-unanswered.
+Using the consultation transcript, answer the onboarding
+questions for Littlefoot. Leave anything he did not tell
+us unanswered.
 ```
 
 ```bash
-navigator project onboard --delivery emailed --answers-from answers.yaml
+navigator project onboard --delivery emailed \
+  --answers-from answers.yaml
 ```
 
 ---
@@ -198,8 +203,9 @@ DBOS reconciliation also finds onboarding that stalled.
 ### Filing with the court
 
 ```text
-Prepare the Oregon probate packet as a draft notation from the facts Littlefoot gave us. List every fact we still need
-and add the filing deadlines to the Project.
+Prepare the Oregon probate packet as a draft notation
+from the facts Littlefoot gave us. List every fact we
+still need and add the filing deadlines to the Project.
 ```
 
 - `create_notation`, `answer_notation`, and `create_deadline` over MCP.
@@ -243,7 +249,7 @@ pages:
 Each matter declares its Matter Pages in `navigator.yaml`. The lawyer and the client see different lenses on the same
 record. Littlefoot signs in on the Brand he hired and sees his own matter, not a generic dashboard.
 
-## II. Notation workflows on DBOS
+## Notation workflows on DBOS
 
 ### DBOS: the onboarding, drawn
 
@@ -366,7 +372,7 @@ flowchart LR
 
 - No workflow server, no queue broker, no separate cron service.
 - Records, the conflict graph, and workflow checkpoints share one database.
-- PostgreSQL, Apache AGE, and DBOS are all open source.
+- We chose DBOS for its MIT license. We want anyone to be able to run, change, and host the workflow engine.
 
 ---
 
@@ -374,7 +380,16 @@ DBOS is a crate we link, not a cluster we run. Its checkpoints live in Postgres 
 restore drill cover both the records and where every workflow stopped. Documents go to object storage. That is the whole
 durable core a small firm or a legal aid office has to operate.
 
-## III. One firm: firm management
+Our previous engine was Restate. Its server uses the Business Source License 1.1. A firm can run its own workflows under
+that license, but offering a managed service where others register and invoke their own Restate services is restricted.
+Each release converts to Apache 2.0 after four years. With the DBOS Rust library, anyone can build on the same engine we
+ship today, including someone who wants to host it for others.
+
+[DBOS Rust license](https://github.com/dbos-inc/dbos-transact-rust/blob/main/LICENSE)
+
+[Restate server license](https://github.com/restatedev/restate/blob/main/LICENSE)
+
+## One firm: firm management
 
 ### Daily reconciliation (DBOS)
 
@@ -513,7 +528,7 @@ I learned this from Ruby on Rails: shared conventions help the next person find 
 Bigfoot's estate is the first Oregon probate; it should not be the hardest one. Each matter the lawyer reviews leaves
 the next agent run a better place to start.
 
-## IV. The people it is for
+## The people it is for
 
 ### Our north star
 
@@ -539,25 +554,55 @@ The technology is the means. A grieving family deserves a lawyer who has time to
 Nothing on the earlier slides matters if the client feels processed. We automate the paperwork so the conversation can
 be human.
 
-### Why I chose a cofounder
+### Nick Shook
 
 ![Nick Shook](img/guieb-shook/portraits/nick-shook-square.jpg)
-
-![Waleed Amer](img/guieb-shook/portraits/waleed-amer-square.jpg)
-
-- I bring deep technical experience.
-- Waleed brings deep litigation experience.
-- Clients get both at [guiebshook.com](https://guiebshook.com).
 
 ---
 
 My courtroom work has mostly been pro bono, including criminal and civil rights matters, but I have not tried a
-week-long case. Waleed has. Software can draft the paperwork; it cannot stand up in front of a jury. Guieb & Shook is
-where we send clients.
+week-long case.
+
+### Waleed Amer
+
+![Waleed Amer](img/guieb-shook/portraits/waleed-amer-square.jpg)
+
+---
+
+Waleed has tried a week-long case. Software can draft the paperwork; it cannot stand up in front of a jury. Guieb &
+Shook is where we send clients.
+
+### Guieb & Shook’s practice areas
+
+- Dispute Resolution and Business Litigation
+- Corporate & Governance and Startups & Venture
+- Contracts & Commercial and Real Estate
+- Estate Planning & Trusts and Privacy & Data Protection
+
+[Explore our practice areas](https://www.guiebshook.com/#practice)
+
+---
+
+Littlefoot came to us about an estate. A founder might walk through the same door with a financing agreement, or a
+tenant with a disputed lease. The first question is always what the person needs from us.
+
+### How one model helps across practices
+
+- Probate: turn an intake interview into a family tree and a list of missing facts.
+- Contracts: compare two drafts and show which obligations changed.
+- Litigation: build a chronology and link each event to the record.
+
+---
+
+LLMs let us start almost any kind of knowledge work with the material a person already has. We can give the same model
+an interview, two contracts, or a stack of exhibits. What changes is the question we ask and what counts as a good
+answer. In Littlefoot’s matter, we ask which relationships the interview actually establishes. In a contract, we read
+the changed clause. In litigation, we open the exhibit behind each date. The lawyer verifies the result and decides what
+to do with it.
 
 ### Need a lawyer
 
-[![Guieb & Shook](/public/brand/guieb-shook/logo.svg)](https://guiebshook.com)
+[![Guieb & Shook](/public/brand/guieb-shook/favicon.svg)](https://guiebshook.com)
 
 [![Lex Tecnica](/public/brand/lex-tecnica/logo.svg)](https://lextecnica.com)
 
@@ -585,6 +630,74 @@ fictional and does not mean either firm handles Oregon probate.
 Access to justice does not scale one firm at a time. If you know a legal aid office, a clinic, or a solo practitioner in
 another state, send them the repository. Every notation someone else writes is one we did not have to.
 
+### Where the lawyer starts
+
+```text
+~/Projects/
+├── AGENTS.md
+├── .agents/skills/
+└── sample-estate/
+```
+
+- Read `AGENTS.md` for workspace instructions, such as how to find today’s deadlines across matters.
+- Open `.agents/skills/` for procedures the lawyer uses across Projects.
+
+---
+
+Start at the workspace root when the question spans matters. Once Littlefoot calls, open the estate checkout and read
+the instructions and skills pinned there. Navigator checks which matters the signed-in lawyer can access.
+
+### One matter, one Forgejo repository
+
+```text
+~/Projects/sample-estate/
+├── navigator.yaml
+├── AGENTS.md
+├── .agents/skills/
+├── blobs/
+└── documents/
+```
+
+- The private Forgejo repository is named `<firm-slug>/sample-estate`.
+- A pull request changes the matter’s source. Git tracks document pointers in `blobs/`.
+- The local `documents/` folder holds the files and is Git-ignored.
+
+---
+
+To change what Littlefoot sees, edit the Matter Pages declared in this checkout’s navigator.yaml and review the diff in
+Forgejo. A lawyer can trace that change to a commit without putting the signed retainer in Git.
+
+### Inside the Bigfoot repository
+
+![Bigfoot’s Forgejo folder listing on main](/public/workshops/navigator/agentic-lawyering/bigfoot-forgejo-tree.jpg)
+
+---
+
+This is the private Forgejo repository for the demonstration. Open navigator.yaml to see which Project it belongs to,
+.agents/skills for the procedures an agent can follow, and drafts for the onboarding letter.
+
+### The Bigfoot README
+
+![Rendered README for the Estate of Bigfoot](/public/workshops/navigator/agentic-lawyering/bigfoot-forgejo-readme.jpg)
+
+---
+
+The first paragraph gives a new collaborator the facts of the fictional matter. The next link opens that matter on Vesta
+staging for someone with access. The file links below it take the reader directly to the source.
+
+### From time entry to invoice
+
+- Choose a work date and matter. Record the task and the minutes it took.
+- Review the time on the matter before preparing an invoice.
+- Request a retainer separately so the client can distinguish an advance from fees for completed work.
+
+---
+
+[Open the billing dashboard on Vesta staging](https://staging.vestaestateplanning.com/app/portal). Show the date filter
+and Quick entry, then [open the demo matter’s Finances
+tab](https://staging.vestaestateplanning.com/app/projects/bigfoot-probate-or/finances) to review time and invoices. Both
+links require a staging login with access.
+
 ### github.com/neon-law/navigator
 
 If it helps you build something, we’d appreciate a GitHub star.
@@ -603,9 +716,9 @@ I put this in the open so you can point your own agents at it. Browse the repo, 
 
 ![The Brooklyn Bridge on an autumn street](img/guieb-shook/brooklyn-bridge-autumn-street.jpg)
 
-[![Guieb & Shook](/public/brand/guieb-shook/logo.svg)](https://guiebshook.com)
+[![Guieb & Shook](/public/brand/guieb-shook/favicon.svg)](https://guiebshook.com)
 
-[guiebshook.com](https://guiebshook.com) · Attorney advertisement.
+Contact Nick at [nick@guiebshook.com](mailto:nick@guiebshook.com). Attorney advertisement.
 
 ---
 
