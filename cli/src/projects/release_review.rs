@@ -1057,4 +1057,199 @@ mod tests {
         }
         Ok(())
     }
+
+    fn source(full_name: &str, archived: bool, private: bool, push: bool) -> Source {
+        Source {
+            archived,
+            default_branch: "main".into(),
+            full_name: full_name.into(),
+            private,
+            permissions: Some(Permissions { push }),
+        }
+    }
+
+    #[test]
+    fn source_identity_must_match_the_repository_and_the_project_code() {
+        let archived = source("Example/Sample", true, true, true);
+        archived
+            .verify("example/sample")
+            .expect("case-insensitive identity");
+        let error = archived.verify("example/other").unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("forge repository identity differs"));
+        archived.matches_project("sample").expect("project code");
+        let error = archived.matches_project("other").unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("differs from the recorded Project code"));
+        let error = source("sample", false, true, true)
+            .matches_project("sample")
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("differs from the recorded Project code"));
+        let error = archived.writable().unwrap_err();
+        assert!(error.to_string().contains("write access is unconfirmed"));
+        let error = source("example/sample", false, false, true)
+            .writable()
+            .unwrap_err();
+        assert!(error.to_string().contains("must be private"));
+    }
+
+    fn git_identity(dir: &Path) -> Result<()> {
+        let email = format!("{}@{}", "fixture", "example.test");
+        git_text(dir, &["config", "user.email", &email])?;
+        git_text(dir, &["config", "user.name", "Fixture"])?;
+        git_text(dir, &["config", "commit.gpgsign", "false"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn pin_at_requires_the_commit_manifest_to_name_a_release() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        git_text(dir, &["init", "-b", "main"])?;
+        git_identity(dir)?;
+        std::fs::write(dir.join("navigator.yaml"), "project: sample\n")?;
+        git_text(dir, &["add", "navigator.yaml"])?;
+        git_text(dir, &["commit", "-m", "unpinned"])?;
+        let sha = git_text(dir, &["rev-parse", "HEAD"])?;
+        let error = pin_at(dir, &sha).unwrap_err();
+        assert!(error.to_string().contains("must name a release"));
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            "version: '1.0.0'\nproject: sample\n",
+        )?;
+        git_text(dir, &["commit", "-am", "pinned"])?;
+        let sha = git_text(dir, &["rev-parse", "HEAD"])?;
+        assert_eq!(pin_at(dir, &sha)?, "1.0.0");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_reference_is_empty_until_another_destination_has_branches() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let empty = temp.path().join("empty.git");
+        let full = temp.path().join("full.git");
+        let checkout = temp.path().join("checkout");
+        git_text(
+            temp.path(),
+            &["init", "--bare", "-b", "main", empty.to_str().unwrap()],
+        )?;
+        git_text(
+            temp.path(),
+            &["init", "-b", "main", checkout.to_str().unwrap()],
+        )?;
+        git_identity(&checkout)?;
+        std::fs::write(checkout.join("note"), "one\n")?;
+        git_text(&checkout, &["add", "note"])?;
+        git_text(&checkout, &["commit", "-m", "one"])?;
+        git_text(temp.path(), &["init", "--bare", full.to_str().unwrap()])?;
+        git_text(
+            &checkout,
+            &["remote", "add", "full", full.to_str().unwrap()],
+        )?;
+        git_text(&checkout, &["push", "full", "main"])?;
+        let forge = ForgejoForge::new(
+            "https://forge.example.test/",
+            "example/sample",
+            "test".into(),
+        )?;
+        let row = review(
+            &checkout,
+            "1.0.0",
+            &Targets {
+                primary: empty.to_str().unwrap().into(),
+                reference: empty.to_str().unwrap().into(),
+                destinations: vec![empty.to_str().unwrap().into()],
+            },
+            &forge,
+            &source("example/sample", false, true, true),
+            false,
+        )
+        .await?;
+        assert_eq!(row["status"], "empty");
+        let error = review(
+            &checkout,
+            "1.0.0",
+            &Targets {
+                primary: empty.to_str().unwrap().into(),
+                reference: empty.to_str().unwrap().into(),
+                destinations: vec![
+                    empty.to_str().unwrap().into(),
+                    full.to_str().unwrap().into(),
+                ],
+            },
+            &forge,
+            &source("example/sample", false, true, true),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("reference default branch is missing"));
+        assert!(
+            remote_ref(&checkout, empty.to_str().unwrap(), "refs/heads/main")
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proposal_refuses_a_divergent_topic_and_fetches_a_missing_local_one() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("checkout");
+        let origin = temp.path().join("origin.git");
+        let mirror = temp.path().join("mirror.git");
+        git_text(
+            temp.path(),
+            &["init", "--bare", "-b", "main", origin.to_str().unwrap()],
+        )?;
+        git_text(temp.path(), &["init", "--bare", mirror.to_str().unwrap()])?;
+        git_text(temp.path(), &["init", "-b", "main", dir.to_str().unwrap()])?;
+        git_identity(&dir)?;
+        std::fs::write(dir.join("note"), "base\n")?;
+        git_text(&dir, &["add", "note"])?;
+        git_text(&dir, &["commit", "-m", "base"])?;
+        git_text(&dir, &["remote", "add", "origin", origin.to_str().unwrap()])?;
+        git_text(&dir, &["push", "origin", "main"])?;
+        git_text(&dir, &["push", mirror.to_str().unwrap(), "main"])?;
+        git_text(&dir, &["switch", "-c", "release/1.0.0"])?;
+        std::fs::write(dir.join("note"), "topic\n")?;
+        git_text(&dir, &["commit", "-am", "topic"])?;
+        let head = git_text(&dir, &["rev-parse", "HEAD"])?;
+        git_text(&dir, &["push", "origin", "release/1.0.0"])?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+            reference: origin.to_str().unwrap().into(),
+            destinations: vec![
+                origin.to_str().unwrap().into(),
+                mirror.to_str().unwrap().into(),
+            ],
+        };
+        let topic = "refs/heads/release/1.0.0";
+        assert_eq!(
+            proposal(&dir, &targets, topic).await?.as_deref(),
+            Some(head.as_str())
+        );
+        git_text(&dir, &["commit", "--allow-empty", "-m", "diverge"])?;
+        git_text(
+            &dir,
+            &["push", mirror.to_str().unwrap(), "HEAD:release/1.0.0"],
+        )?;
+        git_text(&dir, &["reset", "--hard", &head])?;
+        let error = proposal(&dir, &targets, topic).await.unwrap_err();
+        assert!(error.to_string().contains("divergent release topic"));
+        git_text(&dir, &["switch", "main"])?;
+        git_text(&dir, &["update-ref", "-d", topic])?;
+        git_text(&dir, &["push", mirror.to_str().unwrap(), ":release/1.0.0"])?;
+        assert_eq!(
+            proposal(&dir, &targets, topic).await?.as_deref(),
+            Some(head.as_str())
+        );
+        Ok(())
+    }
 }

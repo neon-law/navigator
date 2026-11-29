@@ -490,6 +490,109 @@ mod firm_copy_tests {
         )
     }
 
+    /// Bands the published catalogs do not use still flatten the words a reader would see.
+    #[test]
+    fn unpublished_band_shapes_flatten_the_words_a_reader_sees() {
+        use webapp::components::StatEntry;
+        use webapp::marketing_page::{AppCheck, TestimonialEntry};
+        use webapp::services_search::{PlanPrice, Service, ServicePackageQuote, ServicesBand};
+
+        let service = Service {
+            item: "100".into(),
+            name: "Formation".into(),
+            category: "Start a business".into(),
+            fee: Some("$500".into()),
+            period: "flat".into(),
+            blurb: "File the company.".into(),
+            includes: vec!["filing".into()],
+            members_only: true,
+            state_fee: true,
+            package: Some(ServicePackageQuote {
+                members: vec!["operating agreement".into()],
+            }),
+            plan_price: Some(PlanPrice {
+                amount: "$100".into(),
+                plan: "aid".into(),
+            }),
+            ..Service::default()
+        };
+        let services = band_text(&Band::Services(Box::new(ServicesBand {
+            overline: "Services".into(),
+            heading: "Schedule".into(),
+            description: Some("Published fees.".into()),
+            search_label: "Search services".into(),
+            search_placeholder: "Search".into(),
+            submit_label: "Search".into(),
+            fee_label: "Fee".into(),
+            includes_label: "Includes".into(),
+            package_badge: "Package".into(),
+            package_members_label: "Includes".into(),
+            members_badge: "Members".into(),
+            state_fee_badge: "State fee".into(),
+            empty: "No match".into(),
+            empty_help: "Try another word.".into(),
+            services: vec![service],
+            ..ServicesBand::default()
+        })));
+        assert!(services.contains("Members"));
+        assert!(services.contains("State fee"));
+        assert!(services.contains("Package operating agreement"));
+        assert!(services.contains("aid $100"));
+
+        let stats = band_text(&Band::Stats {
+            anchor: "stats".into(),
+            overline: "Practice".into(),
+            heading: "At a glance".into(),
+            description: Some("With the qualifier.".into()),
+            items: vec![StatEntry {
+                value: "12".into(),
+                label: "matters".into(),
+                note: "open this year".into(),
+            }],
+        });
+        assert!(stats.contains("12 matters open this year"));
+
+        let reviews = band_text(&Band::Testimonials {
+            anchor: "reviews".into(),
+            overline: "Clients".into(),
+            heading: "What they said".into(),
+            description: None,
+            items: vec![TestimonialEntry {
+                author: "A. Client".into(),
+                when: "2026".into(),
+                body: "The firm wrote back.".into(),
+            }],
+        });
+        assert!(reviews.contains("A. Client 2026 The firm wrote back."));
+
+        let preview = band_text(&Band::AppPreview {
+            anchor: "app".into(),
+            overline: "App".into(),
+            heading: "On the phone".into(),
+            description: Some("The listing.".into()),
+            app_name: "Navigator".into(),
+            app_subtitle: "for the firm".into(),
+            price: "Included".into(),
+            install_label: "Install".into(),
+            checks_heading: "It checks".into(),
+            checks: vec![AppCheck {
+                title: "Deadlines".into(),
+                detail: "on the matter".into(),
+            }],
+            android_heading: "Android".into(),
+            android_items: vec![AppCheck {
+                title: "Inbox".into(),
+                detail: "for the lawyer".into(),
+            }],
+            app_store_label: "App Store".into(),
+            play_store_label: "Play".into(),
+            availability: "For clients of the firm.".into(),
+        });
+        assert!(preview.contains("Deadlines on the matter"));
+        assert!(preview.contains("Inbox for the lawyer"));
+        assert!(preview.contains("For clients of the firm."));
+    }
+
     fn page_text(bands: &[Band]) -> String {
         bands.iter().map(band_text).collect::<Vec<_>>().join(" ")
     }
@@ -834,5 +937,105 @@ mod firm_copy_tests {
             home.contains("$29/mo") && home.contains("$290/year prepaid"),
             "the subscription referral keeps its prices: {home}"
         );
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn assert_catalog(content: webapp::marketing_page::PageContent, title: &str) {
+        assert_eq!(content.title, title);
+        assert!(!content.meta_description.is_empty(), "{title}");
+        if !content.bands.is_empty() {
+            assert!(
+                !page_text(&content.bands).is_empty(),
+                "{title} renders no band text"
+            );
+        }
+    }
+
+    #[test]
+    fn each_firm_page_constructor_loads_its_catalog_title() {
+        let neon = &views::brand::DEFAULT_BRANDING;
+        let host = None;
+        assert_catalog(super::legal_aid(neon), "Legal Aid");
+        assert_catalog(super::lawyers(neon), "Navigator for lawyers");
+        assert_catalog(
+            super::legal_services(&views::brand::GUIEB_SHOOK_BRANDING),
+            "Legal Services",
+        );
+        assert_catalog(
+            super::explainer(&views::brand::VESTA_BRANDING, "explainer-probate"),
+            "Probate",
+        );
+        for (stem, title) in [
+            ("explainer-first-steps", "Before an investigation interview"),
+            ("explainer-process", "How a criminal case moves"),
+            ("explainer-documents", "Reviewing a criminal record"),
+        ] {
+            assert_catalog(super::explainer(&views::brand::AEGIS_BRANDING, stem), title);
+        }
+        for (stem, title) in [
+            ("explainer-first-steps", "Before buying or selling property"),
+            ("explainer-process", "Reading a lease before signing"),
+            ("explainer-documents", "Preparing for a property dispute"),
+        ] {
+            assert_catalog(
+                super::explainer(&views::brand::GROUNDWORK_BRANDING, stem),
+                title,
+            );
+        }
+        for (stem, title) in [
+            ("car-accidents", "Car accident lawyers"),
+            ("cybercrime", "Cybercrime lawyers"),
+            ("theft", "Theft claims"),
+            ("data-theft", "Data theft lawyers"),
+        ] {
+            assert_catalog(
+                super::practice_page(&views::brand::CYBER_INJURY_BRANDING, stem),
+                title,
+            );
+        }
+        assert_catalog(
+            super::delete_your_debt_gateway(neon, host),
+            "Debt relief with PandA Law",
+        );
+        assert_catalog(
+            super::delete_your_data_gateway(neon, host),
+            "Privacy and data removal",
+        );
+        assert_catalog(super::immigration_gateway(neon, host), "Immigration");
+        assert_catalog(
+            super::immigration_family_green_cards(neon, host),
+            "Family green cards",
+        );
+        assert_catalog(super::immigration_citizenship(neon, host), "Citizenship");
+        assert_catalog(
+            super::immigration_employment_visas(neon, host),
+            "Employment visas",
+        );
+        assert_catalog(
+            super::immigration_consular_processing(neon, host),
+            "Consular processing",
+        );
+        assert_catalog(
+            super::immigration_uscis_notices(neon, host),
+            "USCIS notices",
+        );
+        assert_catalog(
+            super::immigration_humanitarian_relief(neon, host),
+            "Humanitarian relief",
+        );
+        assert_catalog(
+            super::immigration_removal_defense(neon, host),
+            "Removal defense",
+        );
+        assert_catalog(super::immigration_free_support(neon, host), "Free support");
+        assert_catalog(
+            super::estate_planning_gateway(neon, host),
+            "Estate planning",
+        );
+        assert_catalog(
+            super::accidents_gateway(neon, host),
+            "Accidents and injury claims",
+        );
+        assert_catalog(super::divorce_gateway(neon, host), "Divorce");
     }
 }

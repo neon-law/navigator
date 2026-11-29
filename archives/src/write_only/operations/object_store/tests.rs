@@ -435,3 +435,474 @@ fn explicit_file_v2_digest_survives_metadata_mode_and_ambiguous_modes_refuse() {
     assert_eq!(serialized["object_store"]["authentication"], "gke_metadata");
     assert!(serialized["object_store"].get("credentials_file").is_none());
 }
+
+fn probe() -> crate::write_only::Capture {
+    let rows = [serde_json::json!({"id": "synthetic", "name": "frozen"})];
+    let batch = crate::batch_from_rows(&rows).unwrap().unwrap();
+    crate::write_only::Capture(
+        crate::postgres::Extracted {
+            cutoff_at: chrono::Utc::now(),
+            snapshot: "synthetic-unit-snapshot".into(),
+            server_version: "synthetic-unit-version".into(),
+            tables: vec![("probe".into(), 1, crate::encode_parquet(&batch).unwrap())],
+        },
+        None,
+    )
+}
+
+struct ScriptedStore {
+    fail_create: bool,
+    generation: u64,
+    size_override: Option<u64>,
+    objects: std::sync::Mutex<std::collections::BTreeMap<String, (u64, Vec<u8>)>>,
+}
+
+#[async_trait::async_trait]
+impl Store for ScriptedStore {
+    async fn read(
+        &self,
+        key: &str,
+        generation: Option<u64>,
+        limit: usize,
+    ) -> Result<Option<VersionedObject>> {
+        let objects = self.objects.lock().unwrap();
+        let Some((version, bytes)) = objects.get(key) else {
+            return Ok(None);
+        };
+        ensure!(
+            bytes.len() <= limit && generation.is_none_or(|wanted| wanted == *version),
+            "source bound/version mismatch"
+        );
+        Ok(Some(VersionedObject {
+            object: cloud::StoredObject {
+                key: key.to_owned(),
+                bytes: bytes.clone(),
+                content_type: "application/octet-stream".into(),
+            },
+            generation: *version,
+        }))
+    }
+
+    async fn create(&self, key: &str, bytes: &[u8], _: &str) -> Result<ImmutableObject> {
+        ensure!(!self.fail_create, "synthetic create failed");
+        self.objects
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), (self.generation.max(1), bytes.to_vec()));
+        Ok(ImmutableObject {
+            generation: self.generation,
+            size_bytes: self.size_override.unwrap_or(bytes.len() as u64),
+        })
+    }
+}
+
+fn object_config() -> Config {
+    configured().object_store.unwrap()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn source_config_refuses_bad_locations_credentials_and_bounds() {
+    let mut store = object_config();
+    store.bucket = "Bad".into();
+    assert!(store
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("sealed source location"));
+    store = object_config();
+    store.prefix = format!("sealed/{}", "p".repeat(130));
+    assert!(store.validate().is_err());
+    store.prefix = "sealed/../outside".into();
+    assert!(store.validate().is_err());
+    store = object_config();
+    store.credentials_file = PathBuf::from("relative.json");
+    assert!(store
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("credentials differ"));
+    store.authentication = Authentication::GkeMetadata;
+    store.credentials_file = PathBuf::from("/still/set.json");
+    assert!(store.validate().is_err());
+    store = object_config();
+    store.max_generation_bytes = 0;
+    assert!(store
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("generation byte"));
+    store.max_generation_bytes = 128 * 1024 * 1024 + 1;
+    assert!(store.validate().is_err());
+    store = object_config();
+    store.max_object_bytes = 0;
+    assert!(store
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("object byte"));
+    store.max_object_bytes = store.max_generation_bytes + 1;
+    assert!(store.validate().is_err());
+    store = object_config();
+    store.max_objects = 0;
+    assert!(store
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("object/row"));
+    store.max_objects = 8193;
+    store.max_rows_per_table = 0;
+    assert!(store.validate().is_err());
+    store.max_rows_per_table = 1_000_001;
+    store.max_objects = 1;
+    assert!(store.validate().is_err());
+
+    store = object_config();
+    assert!(store.key("../outside").is_err());
+    assert!(store.key(&"a".repeat(2000)).is_err());
+    assert_eq!(
+        store.key("attempts/example").unwrap(),
+        "sealed/attempts/example"
+    );
+
+    let config = configured();
+    assert!(super::identity(&config, "")
+        .unwrap_err()
+        .to_string()
+        .contains("capture identity"));
+    assert!(super::identity(&config, &"x".repeat(513)).is_err());
+    let id = super::identity(&config, "same-request").unwrap();
+    assert_eq!(id.len(), 64);
+    assert_eq!(id, super::identity(&config, "same-request").unwrap());
+    assert_ne!(id, super::identity(&config, "other-request").unwrap());
+
+    let local = crate::write_only::operations::Config {
+        format_version: 1,
+        object_store: None,
+        local_root: PathBuf::from("/synthetic-private-archive"),
+        source_project_number: None,
+        source_identity_sha256: "ab".repeat(32),
+        capture: crate::write_only::operations::CaptureScope::RegisteredNavigator,
+        destinations: vec![],
+    };
+    assert!(super::settings(&local)
+        .unwrap_err()
+        .to_string()
+        .contains("object storage configuration required"));
+
+    let inventory = |bytes: usize, count: usize| crate::write_only::Inventory {
+        format_version: 1,
+        cutoff_at: chrono::Utc::now(),
+        snapshot: "synthetic".into(),
+        source_identity_sha256: None,
+        forgejo_identity_sha256: None,
+        local_generation_sha256: None,
+        server_version: "0".into(),
+        objects: (0..count)
+            .map(|index| crate::write_only::ObjectDigest {
+                key: format!("attempts/example/{index}.parquet"),
+                bytes,
+                sha256: "ab".repeat(32),
+            })
+            .collect(),
+        metadata: vec!["gs://example/metadata.json".into()],
+        paired: None,
+        dependencies: crate::write_only::payloads::Dependencies::required(),
+    };
+    store = object_config();
+    store.max_objects = 4;
+    store.max_object_bytes = 8;
+    store.max_generation_bytes = 8;
+    assert!(super::bounds(&store, &inventory(9, 1))
+        .unwrap_err()
+        .to_string()
+        .contains("object byte bound"));
+    assert!(super::bounds(&store, &inventory(1, 5))
+        .unwrap_err()
+        .to_string()
+        .contains("object bound exceeded"));
+    assert!(super::bounds(&store, &inventory(5, 2))
+        .unwrap_err()
+        .to_string()
+        .contains("generation byte bound"));
+}
+
+#[tokio::test]
+async fn exact_and_claim_recover_a_lost_ack_and_refuse_collisions() {
+    let source = Memory::default();
+    source
+        .objects
+        .lock()
+        .unwrap()
+        .insert("sealed/objects/a".into(), (4, b"expected".to_vec()));
+    let recovered = super::exact(&source, "sealed/objects/a", b"expected", "application/json")
+        .await
+        .unwrap();
+    assert_eq!(recovered.generation, 4);
+    assert_eq!(recovered.size_bytes, b"expected".len() as u64);
+    source
+        .objects
+        .lock()
+        .unwrap()
+        .insert("sealed/objects/b".into(), (2, b"other".to_vec()));
+    assert!(
+        super::exact(&source, "sealed/objects/b", b"expected", "application/json")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collision")
+    );
+    source
+        .objects
+        .lock()
+        .unwrap()
+        .insert("sealed/fences/owned".into(), (1, b"someone-else".to_vec()));
+    assert!(!super::claim(&source, "sealed/fences/owned").await.unwrap());
+
+    let unconfirmed = ScriptedStore {
+        fail_create: true,
+        generation: 1,
+        size_override: None,
+        objects: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+    };
+    assert!(super::claim(&unconfirmed, "sealed/fences/missing")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("unconfirmed"));
+    let zero = ScriptedStore {
+        fail_create: false,
+        generation: 0,
+        size_override: None,
+        objects: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+    };
+    assert!(
+        super::exact(&zero, "sealed/objects/c", b"bytes", "application/json")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("invalid sealed source acknowledgement")
+    );
+    assert!(super::claim(&zero, "sealed/fences/zero")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("invalid attempt acknowledgement"));
+    let short = ScriptedStore {
+        fail_create: false,
+        generation: 3,
+        size_override: Some(0),
+        objects: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+    };
+    assert!(
+        super::exact(&short, "sealed/objects/d", b"bytes", "application/json")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn sealed_probe_refuses_bad_manifests_foreign_receipts_and_incomplete_replays() {
+    let config = configured();
+    let source = Memory::default();
+    let saved = prepare(&source, &config, "probe-request", None, || async {
+        Ok(probe())
+    })
+    .await
+    .unwrap();
+    let again = prepare(&source, &config, "probe-request", Some(&saved), || async {
+        panic!("an existing receipt must not extract")
+    })
+    .await
+    .unwrap();
+    assert_eq!(again.inventory_sha256, saved.inventory_sha256);
+
+    let mut filesystem = saved.clone();
+    filesystem.object_store = None;
+    assert!(open(&source, &config, &filesystem)
+        .await
+        .err()
+        .expect("expected error")
+        .to_string()
+        .contains("filesystem receipt"));
+    let mut foreign = saved.clone();
+    foreign.object_store.as_mut().unwrap().bucket = "other-sealed-source".into();
+    assert!(open(&source, &config, &foreign)
+        .await
+        .err()
+        .expect("expected error")
+        .to_string()
+        .contains("foreign object-backed receipt"));
+    foreign = saved.clone();
+    foreign.object_store.as_mut().unwrap().inventory_generation = 0;
+    assert!(open(&source, &config, &foreign).await.is_err());
+    foreign = saved.clone();
+    foreign.root_uri = "gs://example-independent-one".into();
+    assert!(open(&source, &config, &foreign)
+        .await
+        .err()
+        .expect("expected error")
+        .to_string()
+        .contains("sealed URI differs"));
+
+    let full_key = format!("sealed/{}", saved.inventory_key);
+    let original = source
+        .objects
+        .lock()
+        .unwrap()
+        .get(&full_key)
+        .unwrap()
+        .1
+        .clone();
+    let mut value: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let restore = |source: &Memory, bytes: &[u8]| {
+        source.objects.lock().unwrap().get_mut(&full_key).unwrap().1 = bytes.to_vec();
+    };
+    value["format_version"] = serde_json::json!(9);
+    restore(&source, &serde_json::to_vec(&value).unwrap());
+    assert!(open(&source, &config, &saved)
+        .await
+        .err()
+        .expect("expected error")
+        .to_string()
+        .contains("unsupported sealed inventory"));
+    restore(&source, &original);
+
+    value = serde_json::from_slice(&original).unwrap();
+    let generation_key = value["object_generations"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    value["object_generations"][&generation_key] = serde_json::json!(0);
+    restore(&source, &serde_json::to_vec(&value).unwrap());
+    assert!(open(&source, &config, &saved)
+        .await
+        .err()
+        .expect("expected error")
+        .to_string()
+        .contains("invalid source object versions"));
+    restore(&source, &original);
+
+    value = serde_json::from_slice(&original).unwrap();
+    let duplicate = value["inventory"]["objects"][0].clone();
+    value["inventory"]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(duplicate);
+    restore(&source, &serde_json::to_vec(&value).unwrap());
+    assert!(open(&source, &config, &saved).await.is_err());
+    restore(&source, &original);
+
+    value = serde_json::from_slice(&original).unwrap();
+    value["inventory"]["objects"][0]["bytes"] = serde_json::json!(99_999_999);
+    restore(&source, &serde_json::to_vec(&value).unwrap());
+    assert!(open(&source, &config, &saved)
+        .await
+        .err()
+        .expect("expected error")
+        .to_string()
+        .contains("byte bound"));
+    restore(&source, &original);
+
+    value = serde_json::from_slice(&original).unwrap();
+    value["parquet_source"] = serde_json::json!({
+        "inventory_key": "attempts/other/inventory.json",
+        "inventory_generation": 1,
+        "inventory_sha256": "ab".repeat(32)
+    });
+    restore(&source, &serde_json::to_vec(&value).unwrap());
+    assert!(open(&source, &config, &saved)
+        .await
+        .err()
+        .expect("expected error")
+        .to_string()
+        .contains("cannot reference another generation"));
+    restore(&source, &original);
+
+    let parquet = source
+        .objects
+        .lock()
+        .unwrap()
+        .keys()
+        .find(|key| key.ends_with("snapshot.parquet"))
+        .unwrap()
+        .clone();
+    let parquet_bytes = source
+        .objects
+        .lock()
+        .unwrap()
+        .get(&parquet)
+        .unwrap()
+        .1
+        .clone();
+    source.objects.lock().unwrap().get_mut(&parquet).unwrap().1 = b"synthetic corruption".to_vec();
+    assert!(open(&source, &config, &saved)
+        .await
+        .err()
+        .expect("expected error")
+        .to_string()
+        .contains("changed"));
+    source.objects.lock().unwrap().get_mut(&parquet).unwrap().1 = parquet_bytes;
+    assert_eq!(
+        open(&source, &config, &saved).await.unwrap().descriptor,
+        saved.inventory_key
+    );
+
+    assert!(prepare_destination(&source, &config, &saved, 0, 4)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("delivery attempt"));
+    assert!(prepare_destination(&source, &config, &saved, 3, 0)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("unknown destination"));
+    assert!(prepare_destination(&source, &config, &saved, 0, 0)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("incomplete frozen export"));
+    let target = crate::write_only::tests::CreateOnly::default();
+    assert!(upload(
+        &source,
+        &config,
+        &saved,
+        0,
+        &saved.inventory_sha256,
+        &target
+    )
+    .await
+    .unwrap_err()
+    .to_string()
+    .contains("prepared destination"));
+    assert!(target.objects.lock().unwrap().is_empty());
+
+    let junk = ScriptedStore {
+        fail_create: false,
+        generation: 0,
+        size_override: None,
+        objects: std::sync::Mutex::new(std::collections::BTreeMap::from([(
+            "sealed/attempts/example/inventory.json".into(),
+            (0, b"not-json".to_vec()),
+        )])),
+    };
+    assert!(
+        super::read_seal(&junk, &config, "attempts/example/inventory.json", None)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("invalid sealed inventory")
+    );
+
+    let mut missing = object_config();
+    missing.credentials_file = "/no/such/sealed-source-credentials.json".into();
+    assert!(connect(&missing).await.is_err());
+    missing.credentials_file = PathBuf::from("relative.json");
+    assert!(connect(&missing).await.is_err());
+}

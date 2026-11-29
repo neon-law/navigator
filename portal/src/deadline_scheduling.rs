@@ -414,3 +414,478 @@ pub(crate) async fn check_appearance(
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::api::ApiError;
+    use chrono::FixedOffset;
+    use cloud::calendar::{CalendarEvent, EventTiming};
+
+    fn zone() -> Tz {
+        chrono_tz::America::Los_Angeles
+    }
+
+    async fn api_state(
+        db: ApplicationStore,
+        providers: Arc<dyn IntegrationProviders>,
+    ) -> crate::api::ApiState {
+        let app = crate::test_support::app_state(db).await;
+        crate::api::ApiState {
+            jev: None,
+            application_store: app.application_store,
+            email: app.email,
+            bootstrap_owner_email: app.bootstrap_owner_email,
+            bootstrap_company: "Synthetic Firm".into(),
+            questionnaire_runtime: app.questionnaire_runtime,
+            storage: app.storage,
+            workflow_runtime: app.workflow_runtime,
+            assets_storage: app.assets_storage,
+            forms_registry: app.forms_registry,
+            signature_provider: app.signature_provider,
+            contract_reviewer: app.contract_reviewer,
+            integration_providers: providers,
+            billing_provider: app.billing_provider,
+            canonical_base_url: None,
+        }
+    }
+
+    fn event(summary: &str, start: DateTime<FixedOffset>, timing: EventTiming) -> CalendarEvent {
+        CalendarEvent {
+            summary: summary.into(),
+            description: None,
+            location: None,
+            color_id: None,
+            start,
+            timing,
+            sequence: 0,
+            cancelled: false,
+            reminder_minutes: Vec::new(),
+            private_properties: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_and_sync_stop_before_google_when_the_calendar_is_missing() {
+        store::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let providers = crate::integrations::FakeIntegrations::new();
+            let person = Uuid::now_v7();
+            let err = plan(&db, &providers, person, zone(), Utc::now())
+                .await
+                .err()
+                .expect("expected error");
+            assert_eq!(
+                err,
+                "record the attorney's calendar for Deadline scheduling"
+            );
+            let err = sync(&db, &providers, person, zone(), None)
+                .await
+                .err()
+                .expect("expected error");
+            assert_eq!(
+                err,
+                "record the attorney's calendar for Deadline scheduling"
+            );
+
+            let attorney = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Calendar Lawyer",
+                    "deadline-lawyer@calendar.test",
+                    store::persons::Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            store::persons::set_email_confirmed(&db, attorney.id, true)
+                .await
+                .unwrap();
+            let pg = store::attorney_calendars::postgres().await.unwrap();
+            store::attorney_calendars::register(
+                &pg,
+                attorney.id,
+                "deadline-lawyer@calendar.test",
+                store::attorney_calendars::CalendarKind::Primary,
+            )
+            .await
+            .unwrap();
+            let err = plan(&db, &providers, attorney.id, zone(), Utc::now())
+                .await
+                .err()
+                .expect("expected error");
+            assert_eq!(err, "enable Firm Google Calendar for Deadline scheduling");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_project_calendar_is_read_or_named_when_it_cannot_be() {
+        store::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (project, firm) = store::test_support::seed_calendar_project().await;
+            store::firms::set_calendar_owner(
+                &db,
+                store::persons::Role::Owner,
+                None,
+                firm,
+                "owner@calendar.test",
+            )
+            .await
+            .unwrap();
+            let attorney = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Responsible Lawyer",
+                    "responsible@calendar.test",
+                    store::persons::Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            store::persons::set_email_confirmed(&db, attorney.id, true)
+                .await
+                .unwrap();
+            store::firms::add_membership(
+                &db,
+                &store::firms::NewPersonFirmRole {
+                    person_id: attorney.id,
+                    firm_id: firm,
+                    membership: store::firms::FirmMembership::Lawyer,
+                    is_dri: false,
+                },
+            )
+            .await
+            .unwrap();
+            store::participation::add_participant(
+                &db,
+                &store::participation::AddParticipantCommand {
+                    project_id: project,
+                    person_id: attorney.id,
+                    dri: store::participation::DriRequest::Designate(
+                        store::projects::DriSide::Lawyer,
+                    ),
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            let pg = store::attorney_calendars::postgres().await.unwrap();
+            store::attorney_calendars::register(
+                &pg,
+                attorney.id,
+                "responsible@calendar.test",
+                store::attorney_calendars::CalendarKind::Primary,
+            )
+            .await
+            .unwrap();
+            store::projects::set_calendar_id(&db, project, "missing@calendar.test")
+                .await
+                .unwrap();
+            let providers = crate::integrations::FakeIntegrations::new();
+            let err = plan(&db, &providers, attorney.id, zone(), Utc::now())
+                .await
+                .err()
+                .expect("expected error");
+            assert_eq!(err, "a Project Calendar is unavailable");
+
+            let created = providers
+                .calendar
+                .create_calendar("calendar-test", "UTC")
+                .await
+                .unwrap();
+            store::projects::set_calendar_id(&db, project, &created.id)
+                .await
+                .unwrap();
+            providers
+                .attorney_calendars
+                .hide("responsible@calendar.test");
+            let err = plan(&db, &providers, attorney.id, zone(), Utc::now())
+                .await
+                .err()
+                .expect("expected error");
+            assert_eq!(
+                err,
+                "an attorney or Project Calendar could not report availability"
+            );
+
+            let gaps = GapProviders {
+                calendar: providers.calendar.clone(),
+            };
+            let err = plan(&db, &gaps, attorney.id, zone(), Utc::now())
+                .await
+                .err()
+                .expect("expected error");
+            assert!(
+                err.contains("missing required Calendar configuration"),
+                "{err}"
+            );
+
+            let providers = crate::integrations::FakeIntegrations::new();
+            let created = providers
+                .calendar
+                .create_calendar("calendar-test", "UTC")
+                .await
+                .unwrap();
+            store::projects::set_calendar_id(&db, project, &created.id)
+                .await
+                .unwrap();
+            let planned = plan(&db, &providers, attorney.id, zone(), Utc::now())
+                .await
+                .unwrap();
+            assert!(!planned.booked);
+            let synced = sync(
+                &db,
+                &providers,
+                attorney.id,
+                zone(),
+                Some("https://example.test/"),
+            )
+            .await
+            .unwrap();
+            assert!(!synced.booked);
+
+            if std::env::var("NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT")
+                .ok()
+                .is_none_or(|value| value.trim().is_empty())
+            {
+                store::attorney_calendars::register(
+                    &pg,
+                    attorney.id,
+                    &format!("{}@{}", "nav-booking", "group.calendar.google.com"),
+                    store::attorney_calendars::CalendarKind::Booking,
+                )
+                .await
+                .unwrap();
+                let err = sync(&db, &providers, attorney.id, zone(), None)
+                    .await
+                    .err()
+                    .expect("expected error");
+                assert!(
+                    err.contains("missing required Calendar configuration"),
+                    "{err}"
+                );
+                let err = plan(
+                    &db,
+                    &crate::integrations::UnconfiguredIntegrations::default(),
+                    attorney.id,
+                    zone(),
+                    Utc::now(),
+                )
+                .await
+                .err()
+                .expect("expected error");
+                assert!(err.contains("not configured"), "{err}");
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn an_appearance_reports_an_overlapping_calendar_event() {
+        store::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let providers = crate::integrations::FakeIntegrations::new();
+            let state = api_state(db.clone(), Arc::new(providers.clone())).await;
+            let session = crate::session::SessionData::fresh("sub", store::persons::Role::Lawyer);
+            assert!(check_appearance(
+                &state,
+                &session,
+                Uuid::now_v7(),
+                &[],
+                60,
+                model::project_deadlines::SchedulingPolicy::default(),
+                false,
+            )
+            .await
+            .is_ok());
+            let far = DateTime::parse_from_rfc3339("9999-12-31T23:00:00+00:00").unwrap();
+            assert!(check_appearance(
+                &state,
+                &session,
+                Uuid::now_v7(),
+                &[far],
+                u32::MAX,
+                model::project_deadlines::SchedulingPolicy::default(),
+                false,
+            )
+            .await
+            .is_ok());
+
+            let (project, firm) = store::test_support::seed_calendar_project().await;
+            store::firms::set_calendar_owner(
+                &db,
+                store::persons::Role::Owner,
+                None,
+                firm,
+                "owner@calendar.test",
+            )
+            .await
+            .unwrap();
+            let created = providers
+                .calendar
+                .create_calendar("calendar-test", "UTC")
+                .await
+                .unwrap();
+            store::projects::set_calendar_id(&db, project, &created.id)
+                .await
+                .unwrap();
+            let start = (Utc::now() + TimeDelta::days(2)).fixed_offset();
+            let stored = providers
+                .calendar
+                .insert_event(
+                    &created.id,
+                    &event(
+                        "Hearing",
+                        start,
+                        EventTiming::BusyUntil(start + TimeDelta::hours(1)),
+                    ),
+                )
+                .await
+                .unwrap();
+            let err = check_appearance(
+                &state,
+                &session,
+                project,
+                &[start],
+                60,
+                model::project_deadlines::SchedulingPolicy::default(),
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(err, ApiError::DeadlineInvalid(ref message) if message.contains("Hearing")),
+                "expected the hearing overlap"
+            );
+            providers
+                .calendar
+                .delete_event(&created.id, &stored)
+                .await
+                .unwrap();
+            providers
+                .calendar
+                .insert_event(&created.id, &event("Call", start, EventTiming::Instant))
+                .await
+                .unwrap();
+            assert!(check_appearance(
+                &state,
+                &session,
+                project,
+                &[start],
+                60,
+                model::project_deadlines::SchedulingPolicy::default(),
+                false,
+            )
+            .await
+            .is_ok());
+
+            let mut mirrored = event(
+                "Deadline hold",
+                start,
+                EventTiming::BusyUntil(start + TimeDelta::hours(1)),
+            );
+            mirrored.private_properties.insert(
+                store::deadline_calendar::MARKER_KEY.into(),
+                store::deadline_calendar::MARKER_VALUE.into(),
+            );
+            providers
+                .calendar
+                .insert_event(&created.id, &mirrored)
+                .await
+                .unwrap();
+            assert!(check_appearance(
+                &state,
+                &session,
+                project,
+                &[start],
+                60,
+                model::project_deadlines::SchedulingPolicy::default(),
+                true,
+            )
+            .await
+            .is_ok());
+            let err = check_appearance(
+                &state,
+                &session,
+                project,
+                &[start],
+                60,
+                model::project_deadlines::SchedulingPolicy::default(),
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, ApiError::DeadlineInvalid(_)));
+        })
+        .await;
+    }
+
+    struct GapProviders {
+        calendar: cloud::FakeCalendar,
+    }
+
+    #[async_trait::async_trait]
+    impl IntegrationProviders for GapProviders {
+        async fn notion(
+            &self,
+            _application_store: &ApplicationStore,
+            _project_id: Uuid,
+        ) -> Result<Arc<dyn cloud::NotionService>, crate::integrations::IntegrationError> {
+            Err(crate::integrations::IntegrationError::CredentialUnusable)
+        }
+
+        async fn slack(
+            &self,
+            _application_store: &ApplicationStore,
+            _project_id: Uuid,
+        ) -> Result<Arc<dyn cloud::SlackService>, crate::integrations::IntegrationError> {
+            Err(crate::integrations::IntegrationError::CredentialUnusable)
+        }
+
+        async fn calendar(
+            &self,
+            _application_store: &ApplicationStore,
+            _project_id: Uuid,
+        ) -> Result<Arc<dyn cloud::CalendarService>, crate::integrations::IntegrationError>
+        {
+            Ok(Arc::new(self.calendar.clone()))
+        }
+
+        async fn attorney_calendars(
+            &self,
+        ) -> Result<Arc<dyn cloud::AttorneyCalendars>, crate::integrations::IntegrationError>
+        {
+            Ok(Arc::new(GapCalendars))
+        }
+    }
+
+    struct GapCalendars;
+
+    #[async_trait::async_trait]
+    impl cloud::AttorneyCalendars for GapCalendars {
+        async fn free_busy(
+            &self,
+            _attorney_email: &str,
+            _calendar_ids: &[String],
+            _start: DateTime<FixedOffset>,
+            _end: DateTime<FixedOffset>,
+        ) -> Result<Vec<cloud::CalendarWindow>, cloud::CalendarError> {
+            Err(cloud::CalendarError::MissingConfig("synthetic".into()))
+        }
+
+        async fn events(
+            &self,
+            _attorney_email: &str,
+            _calendar_id: &str,
+            _start: DateTime<FixedOffset>,
+            _end: DateTime<FixedOffset>,
+        ) -> Result<cloud::EventRead, cloud::CalendarError> {
+            Err(cloud::CalendarError::MissingConfig("synthetic".into()))
+        }
+    }
+}

@@ -42,7 +42,30 @@ fn only_an_open_invoice_has_a_balance_due() {
         updated_at: Utc::now(),
     };
     assert_eq!(invoice(Status::Sent, 2_500).balance_due_cents(), 7_500);
+    assert_eq!(invoice(Status::Draft, 2_500).balance_due_cents(), 7_500);
     assert_eq!(invoice(Status::Sent, 12_000).balance_due_cents(), 0);
+    assert!(Status::Sent.is_open());
+    assert!(!Status::Draft.is_open());
+    for (status, label) in [
+        (Status::Pending, "pending"),
+        (Status::Draft, "draft"),
+        (Status::Sent, "sent"),
+        (Status::Paid, "paid"),
+        (Status::Void, "void"),
+        (Status::Uncollectible, "uncollectible"),
+    ] {
+        assert_eq!(status.as_str(), label);
+    }
+    for (source, label) in [
+        (Source::Stripe, "stripe"),
+        (Source::InPerson, "in_person"),
+        (Source::Check, "check"),
+        (Source::Wire, "wire"),
+        (Source::Other, "other"),
+        (Source::Imported, "imported"),
+    ] {
+        assert_eq!(source.as_str(), label);
+    }
     let mut replacement = invoice(Status::Sent, 0);
     replacement.amount_cents = 7_500;
     replacement.carried_payment_cents = 2_500;
@@ -57,8 +80,6 @@ fn only_an_open_invoice_has_a_balance_due() {
     ] {
         assert_eq!(invoice(closed, 0).balance_due_cents(), 0, "{closed:?}");
     }
-    assert!(Status::Sent.is_open() && !Status::Draft.is_open());
-    assert_eq!(Source::InPerson.as_str(), "in_person");
 }
 
 #[test]
@@ -259,4 +280,894 @@ async fn replacing_an_invoice_preserves_receipts_and_requires_current_approval()
         (old_status.as_str(), replacement_due, carried),
         ("void", 7500, 2500)
     );
+}
+
+fn manual(source: Source, external_id: &str, status: Status, cents: i64) -> NewRecord {
+    NewRecord {
+        source,
+        external_id: external_id.into(),
+        amount_cents: cents,
+        currency: "USD".into(),
+        status,
+        reference: Some("Synthetic invoice".into()),
+        issued_on: Some(Utc::now().date_naive()),
+        due_on: None,
+        payer: None,
+        memo: None,
+        client_visible: false,
+        receipt_document_id: None,
+    }
+}
+
+fn refused(result: Result<MatterInvoice, MatterInvoiceError>) -> String {
+    result
+        .expect_err("the ledger refuses this record")
+        .to_string()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_empty_scope_and_a_bad_record_never_open_a_row() {
+    let store = crate::application_store::ApplicationStore::uninitialized();
+    assert!(for_projects(&store, &[]).await.unwrap().is_empty());
+    assert_eq!(
+        resolve_project_scope(&store, "Invoice synthetic")
+            .await
+            .unwrap(),
+        None
+    );
+    let project = Uuid::nil();
+    assert_eq!(
+        refused(
+            record(
+                project,
+                None,
+                &manual(Source::Imported, "x", Status::Sent, 1)
+            )
+            .await
+        ),
+        "record the payment source for a new invoice"
+    );
+    assert_eq!(
+        refused(
+            record(
+                project,
+                None,
+                &manual(Source::Check, "100", Status::Pending, 1)
+            )
+            .await
+        ),
+        "a recorded invoice is draft, sent, paid, void, or uncollectible"
+    );
+    assert_eq!(
+        refused(
+            record(
+                project,
+                None,
+                &manual(Source::Check, "100", Status::Sent, -1)
+            )
+            .await
+        ),
+        "amount must be zero or more cents"
+    );
+    let mut currency = manual(Source::Check, "100", Status::Sent, 1);
+    currency.currency = "usd".into();
+    assert_eq!(
+        refused(record(project, None, &currency).await),
+        "currency must be an ISO code like USD"
+    );
+    assert_eq!(
+        refused(record(project, None, &manual(Source::Check, " ", Status::Sent, 1)).await),
+        "check the external id, reference, payer, and memo"
+    );
+    let mut memo = manual(Source::Check, "100", Status::Sent, 1);
+    memo.memo = Some("line\nbreak".into());
+    assert_eq!(
+        refused(record(project, None, &memo).await),
+        "check the external id, reference, payer, and memo"
+    );
+    assert_eq!(
+        refused(
+            record(
+                project,
+                None,
+                &manual(Source::Stripe, "ch_1", Status::Sent, 1)
+            )
+            .await
+        ),
+        "a Stripe invoice's external id is its in_ id"
+    );
+    assert_eq!(
+        record_verified_stripe(
+            project,
+            Uuid::nil(),
+            &manual(Source::Check, "in_1", Status::Sent, 1),
+            "acct_Synthetic"
+        )
+        .await
+        .unwrap_err()
+        .to_string(),
+        "verified record requires Stripe"
+    );
+    let tomorrow = Utc::now().date_naive().succ_opt().unwrap();
+    let mut future = NewPayment {
+        amount_cents: 1,
+        received_on: tomorrow,
+        source: Source::Check,
+        external_id: None,
+        payer: None,
+        memo: None,
+        client_visible: false,
+    };
+    let payment_error = record_payment(project, Uuid::nil(), None, &future)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        payment_error,
+        "a payment is a positive amount received today or earlier, from its own source"
+    );
+    future.received_on = Utc::now().date_naive();
+    future.amount_cents = 0;
+    future.source = Source::Imported;
+    assert_eq!(
+        record_payment(project, Uuid::nil(), None, &future)
+            .await
+            .unwrap_err()
+            .to_string(),
+        payment_error
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, clippy::large_futures)]
+async fn stripe_identity_refresh_status_and_hand_payments_follow_the_ledger() {
+    use crate::postgres::fixtures::{connect, fresh_schema};
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let matter = crate::firm_side::tests::matter(&pg).await;
+    let project = matter.project_id;
+    let today = Utc::now().date_naive();
+    crate::postgres::accounting::with_test_db(pg.clone(), async move {
+        let store = crate::application_store::ApplicationStore::uninitialized();
+        let mut check = manual(Source::Check, "1001", Status::Draft, 10_000);
+        check.reference = None;
+        check.payer = Some(" Synthetic Client ".into());
+        let drafted = record(project, Some(matter.lawyer), &check).await.unwrap();
+        assert_eq!(drafted.reference, "Check 1001");
+        assert_eq!(drafted.payer.as_deref(), Some("Synthetic Client"));
+        let actor: Uuid = sqlx::query_scalar("SELECT created_by FROM matter_invoice WHERE id=$1")
+            .bind(drafted.id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(actor, matter.lawyer);
+        for (source, external, reference) in [
+            (Source::Wire, "wire-1", "Wire wire-1"),
+            (Source::InPerson, "cash-1", "Collected in person cash-1"),
+            (Source::Other, "other-1", "Payment other-1"),
+        ] {
+            let mut input = manual(source, external, Status::Sent, 500);
+            input.reference = None;
+            assert_eq!(
+                record(project, None, &input).await.unwrap().reference,
+                reference
+            );
+        }
+        let sent = set_status(project, drafted.id, Status::Sent, None)
+            .await
+            .unwrap();
+        assert_eq!(sent.status, Status::Sent);
+        assert!(sent.client_visible);
+        let same = set_status(project, drafted.id, Status::Sent, None)
+            .await
+            .unwrap();
+        assert_eq!(same.status_reason, None);
+        assert_eq!(
+            set_status(project, drafted.id, Status::Uncollectible, Some("  "))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "voiding or marking an invoice uncollectible needs a reason"
+        );
+        let uncollectible = set_status(
+            project,
+            drafted.id,
+            Status::Uncollectible,
+            Some("Client closed"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            uncollectible.status_reason.as_deref(),
+            Some("Client closed")
+        );
+        assert!(
+            set_status(project, drafted.id, Status::Void, Some("too late"))
+                .await
+                .is_err()
+        );
+        let paid = set_status(project, drafted.id, Status::Paid, None)
+            .await
+            .unwrap();
+        assert_eq!(paid.status, Status::Paid);
+        assert_eq!(
+            set_status(project, Uuid::new_v4(), Status::Sent, None)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "no such invoice on this Project"
+        );
+
+        let stripe = manual(Source::Stripe, "in_Hand", Status::Sent, 8_000);
+        let verified = record_verified_stripe(project, matter.lawyer, &stripe, "acct_SyntheticA")
+            .await
+            .unwrap();
+        assert_eq!(
+            verified.stripe_account_id.as_deref(),
+            Some("acct_SyntheticA")
+        );
+        assert_eq!(
+            record_verified_stripe(project, matter.lawyer, &stripe, "acct_SyntheticA")
+                .await
+                .unwrap()
+                .id,
+            verified.id
+        );
+        assert!(matches!(
+            record_verified_stripe(project, matter.lawyer, &stripe, "acct_SyntheticB").await,
+            Err(MatterInvoiceError::Conflict("invoice"))
+        ));
+        assert_eq!(
+            by_external(project, Source::Stripe, "in_Hand")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            verified.id
+        );
+        assert_eq!(
+            for_stripe_account("acct_SyntheticA", "in_Hand")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            verified.id
+        );
+        assert!(for_stripe_account("acct_SyntheticA", "in_missing")
+            .await
+            .unwrap()
+            .is_none());
+        let other_project: Uuid = sqlx::query_scalar(
+            "INSERT INTO project (id, code, name, status, entity_id, firm_id) \
+             SELECT $1, code || '-b', name, status, entity_id, firm_id FROM project WHERE id=$2 \
+             RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let duplicate_account =
+            record_verified_stripe(other_project, matter.lawyer, &stripe, "acct_SyntheticA")
+                .await
+                .unwrap_err();
+        assert!(
+            duplicate_account
+                .to_string()
+                .contains("matter_invoice_stripe_identity"),
+            "{duplicate_account}"
+        );
+
+        let aged = manual(Source::Stripe, "in_Aged", Status::Paid, 100);
+        let aged = record_verified_stripe(project, matter.lawyer, &aged, "acct_Aged")
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE matter_invoice SET updated_at = now() - interval '40 days' WHERE id=$1",
+        )
+        .bind(aged.id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let queued = stripe_refresh_queue().await.unwrap();
+        assert!(queued.iter().any(|row| row.1 == verified.id));
+        assert!(queued.iter().all(|row| row.1 != aged.id));
+
+        let draft = manual(Source::Stripe, "in_DraftStatus", Status::Draft, 4_000);
+        let draft = record(project, None, &draft).await.unwrap();
+        reconcile_stripe_status(&draft, Status::Uncollectible)
+            .await
+            .unwrap();
+        reconcile_stripe_status(&draft, Status::Sent).await.unwrap();
+        let still = find(project, draft.id).await.unwrap().unwrap();
+        assert_eq!(still.status, Status::Uncollectible);
+        reconcile_stripe_status(&still, Status::Paid).await.unwrap();
+        assert_eq!(
+            find(project, draft.id).await.unwrap().unwrap().status,
+            Status::Paid
+        );
+        let open = manual(Source::Stripe, "in_Open", Status::Sent, 2_000);
+        let open = record(project, None, &open).await.unwrap();
+        reconcile_stripe_status(&open, Status::Paid).await.unwrap();
+        assert_eq!(
+            find(project, open.id).await.unwrap().unwrap().status,
+            Status::Paid
+        );
+
+        let payable = manual(Source::Check, "2002", Status::Sent, 5_000);
+        let payable = record(project, None, &payable).await.unwrap();
+        let pay = |cents, external| NewPayment {
+            amount_cents: cents,
+            received_on: today,
+            source: Source::Check,
+            external_id: external,
+            payer: Some(" Synthetic ".into()),
+            memo: None,
+            client_visible: false,
+        };
+        let (partial, payment) = record_payment(
+            project,
+            payable.id,
+            Some(matter.lawyer),
+            &pay(1_000, Some("dup".into())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(payment.payer.as_deref(), Some("Synthetic"));
+        assert_eq!(partial.balance_due_cents(), 4_000);
+        assert!(matches!(
+            record_payment(project, payable.id, None, &pay(2_000, Some("dup".into()))).await,
+            Err(MatterInvoiceError::Conflict("payment"))
+        ));
+        let (anonymous, _) = record_payment(project, payable.id, None, &pay(500, None))
+            .await
+            .unwrap();
+        assert_eq!(anonymous.amount_paid_cents, 1_500);
+        assert_eq!(payments(payable.id).await.unwrap().len(), 2);
+        assert!(payments(Uuid::new_v4()).await.unwrap().is_empty());
+        let voided = set_status(project, payable.id, Status::Void, Some("Stopped"))
+            .await
+            .unwrap();
+        assert_eq!(voided.balance_due_cents(), 0);
+        assert_eq!(
+            record_payment(project, payable.id, None, &pay(1, Some("later".into())))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "a void or uncreated invoice takes no payment"
+        );
+        assert_eq!(
+            record_payment(project, Uuid::new_v4(), None, &pay(1, None))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "no such invoice on this Project"
+        );
+        assert!(find_for_allocation(&store, "Check 2002")
+            .await
+            .unwrap()
+            .is_none());
+        let mut named = manual(Source::Wire, "wire-unique", Status::Sent, 100);
+        named.reference = Some("Unique wire reference".into());
+        let named = record(project, None, &named).await.unwrap();
+        assert_eq!(
+            find_for_allocation(&store, "  Unique wire reference  ")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            named.id
+        );
+        assert!(find_for_allocation(&store, "missing reference")
+            .await
+            .unwrap()
+            .is_none());
+
+        let zero = manual(Source::Stripe, "in_ZeroSend", Status::Draft, 0);
+        let zero = record(project, None, &zero).await.unwrap();
+        let hidden = confirm_stripe_send(project, zero.id, false).await.unwrap();
+        assert_eq!(
+            (hidden.status, hidden.client_visible),
+            (Status::Paid, false)
+        );
+        let shown = manual(Source::Stripe, "in_Shown", Status::Draft, 100);
+        let shown = record(project, None, &shown).await.unwrap();
+        let shown = confirm_stripe_send(project, shown.id, true).await.unwrap();
+        assert_eq!((shown.status, shown.client_visible), (Status::Sent, true));
+        assert_eq!(
+            confirm_stripe_send(project, named.id, true)
+                .await
+                .unwrap()
+                .status,
+            Status::Sent
+        );
+        assert_eq!(
+            confirm_stripe_send(project, Uuid::new_v4(), true)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "no such invoice on this Project"
+        );
+    })
+    .await;
+}
+
+fn draft_plan(
+    project: Uuid,
+    person: Uuid,
+    request: Uuid,
+    cents: i64,
+    composition: serde_json::Value,
+) -> DraftPlan {
+    let today = Utc::now().date_naive();
+    DraftPlan {
+        project_id: project,
+        request_id: request,
+        reference: " Synthetic draft ".into(),
+        amount_cents: cents,
+        currency: "USD".into(),
+        issued_on: today,
+        due_on: today,
+        memo: Some(" Reviewed ".into()),
+        composition,
+        destination: "trust",
+        trust_state: Some("NV".into()),
+        stripe_account_id: "acct_SyntheticDraft".into(),
+        destination_approval_id: None,
+        billed_person_id: person,
+        created_by: person,
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, clippy::large_futures)]
+async fn pending_drafts_carry_replacements_credits_and_the_firm_rollup() {
+    use crate::postgres::fixtures::{connect, fresh_schema};
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    crate::postgres::fixtures::activate_application(&pg).await;
+    let matter = crate::firm_side::tests::matter(&pg).await;
+    let project = matter.project_id;
+    let (firm, code): (Uuid, String) =
+        sqlx::query_as("SELECT firm_id, code FROM project WHERE id=$1")
+            .bind(project)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO brand (name, brand_key, firm_id) VALUES ('Synthetic Ledger Brand', 'ledger-brand', $1)",
+    )
+    .bind(firm)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE project SET brand='ledger-brand' WHERE id=$1")
+        .bind(project)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE person_project_role SET is_lawyer_dri=true WHERE person_id=$1 AND project_id=$2",
+    )
+    .bind(matter.lawyer)
+    .bind(project)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    let lawyer_name: String = sqlx::query_scalar("SELECT name FROM person WHERE id=$1")
+        .bind(matter.lawyer)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO project (id, code, name, status, entity_id, firm_id, brand) \
+         SELECT $1, code || '-c', name, status, entity_id, firm_id, 'unknown-brand' FROM project WHERE id=$2 \
+         RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    let admitted = crate::postgres::PostgresDb::with_application_db(pg.clone(), async move {
+        crate::postgres::accounting::with_test_db(pg.clone(), async move {
+            let store = crate::application_store::ApplicationStore::uninitialized();
+            let today = Utc::now().date_naive();
+            let request = Uuid::new_v4();
+            let composition = serde_json::json!({"lines": ["Synthetic"]});
+            let plan = draft_plan(project, matter.client, request, 3_500, composition.clone());
+            let pending = insert_pending(&plan).await.unwrap();
+            assert_eq!(pending.reference, "Synthetic draft");
+            assert_eq!(pending.memo.as_deref(), Some("Reviewed"));
+            assert_eq!(pending.status, Status::Pending);
+            assert_eq!(
+                record_payment(
+                    project,
+                    pending.id,
+                    None,
+                    &NewPayment {
+                        amount_cents: 1,
+                        received_on: today,
+                        source: Source::Check,
+                        external_id: None,
+                        payer: None,
+                        memo: None,
+                        client_visible: false,
+                    },
+                )
+                .await
+                .unwrap_err()
+                .to_string(),
+                "a void or uncreated invoice takes no payment"
+            );
+            assert_eq!(insert_pending(&plan).await.unwrap().id, pending.id);
+            let mut changed = plan.clone();
+            changed.amount_cents = 1;
+            assert!(matches!(
+                insert_pending(&changed).await,
+                Err(MatterInvoiceError::Conflict("request id"))
+            ));
+            assert_eq!(
+                by_request(project, request).await.unwrap().unwrap().id,
+                pending.id
+            );
+            check_draft_composition(project, pending.id, &composition)
+                .await
+                .unwrap();
+            assert!(matches!(
+                check_draft_composition(project, pending.id, &serde_json::json!({"lines": []})).await,
+                Err(MatterInvoiceError::Conflict("request id"))
+            ));
+            assert_eq!(
+                check_draft_composition(project, Uuid::new_v4(), &composition)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "no such invoice on this Project"
+            );
+            let (frozen, attempted_at) = super::composition(project, pending.id).await.unwrap();
+            assert_eq!(frozen, composition);
+            let attempted_at = attempted_at.unwrap();
+            assert_eq!(
+                super::composition(project, pending.id).await.unwrap().1,
+                Some(attempted_at)
+            );
+            assert_eq!(
+                attach_stripe(project, pending.id, "draft_1")
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "a Stripe invoice id starts with in_"
+            );
+            let attached = attach_stripe(project, pending.id, "in_SyntheticDraft")
+                .await
+                .unwrap();
+            assert_eq!(
+                (attached.status, attached.external_id.as_deref()),
+                (Status::Draft, Some("in_SyntheticDraft"))
+            );
+            assert_eq!(
+                attach_stripe(project, pending.id, "in_SyntheticDraft")
+                    .await
+                    .unwrap()
+                    .id,
+                pending.id
+            );
+            assert!(matches!(
+                attach_stripe(project, pending.id, "in_Other").await,
+                Err(MatterInvoiceError::Conflict("Stripe invoice"))
+            ));
+            assert!(require_current_credit(project, pending.id).await.is_ok());
+            assert!(!require_replacement_review(pending.id).await.unwrap());
+
+            let original = record(project, None, &manual(Source::Check, "3003", Status::Sent, 10_000))
+                .await
+                .unwrap();
+            record_payment(
+                project,
+                original.id,
+                None,
+                &NewPayment {
+                    amount_cents: 2_500,
+                    received_on: today,
+                    source: Source::Check,
+                    external_id: Some("3003-a".into()),
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                },
+            )
+            .await
+            .unwrap();
+            let bad = draft_plan(
+                project,
+                matter.client,
+                Uuid::new_v4(),
+                7_000,
+                serde_json::json!({"replaces_invoice_id": original.id, "carried_cents": 2500}),
+            );
+            assert_eq!(
+                insert_pending(&bad).await.unwrap_err().to_string(),
+                "Review the original invoice, payments, and collection status"
+            );
+            let replacement_request = Uuid::new_v4();
+            let replacement = insert_pending(
+                &draft_plan(
+                    project,
+                    matter.client,
+                    replacement_request,
+                    7_500,
+                    serde_json::json!({"replaces_invoice_id": original.id, "carried_cents": 2500}),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                require_replacement_review(replacement.id)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "Review and approve the invoice replacement before sending"
+            );
+            let again = draft_plan(
+                project,
+                matter.client,
+                Uuid::new_v4(),
+                7_500,
+                serde_json::json!({"replaces_invoice_id": original.id, "carried_cents": 2500}),
+            );
+            assert!(matches!(
+                insert_pending(&again).await,
+                Err(MatterInvoiceError::Conflict("invoice replacement"))
+            ));
+            attach_stripe(project, replacement.id, "in_Replacement")
+                .await
+                .unwrap();
+            assert_eq!(
+                approve_replacement(project, replacement.id, matter.lawyer, false)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "Review the original invoice, payments, and collection status"
+            );
+            assert_eq!(
+                approve_replacement(project, Uuid::new_v4(), matter.lawyer, true)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "no such invoice on this Project"
+            );
+            let approved = approve_replacement(project, replacement.id, matter.lawyer, true)
+                .await
+                .unwrap();
+            assert_eq!(approved.carried_payment_cents, 2_500);
+            assert_eq!(approved.reported_total_cents(), 10_000);
+            assert_eq!(approved.reported_paid_cents(), 2_500);
+            assert!(approved.replacement_state.unwrap().approved);
+            assert!(require_replacement_review(replacement.id).await.unwrap());
+            assert_eq!(
+                find(project, original.id).await.unwrap().unwrap().status,
+                Status::Void
+            );
+
+            let legacy = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO matter_invoice (id, project_id, source, reference, status, amount_cents, currency, external_id, composition)
+                 VALUES ($1,$2,'stripe','Synthetic legacy','draft',3500,'USD','in_Legacy',$3)",
+            )
+            .bind(legacy)
+            .bind(project)
+            .bind(serde_json::json!({"line_items": [{"description": "Credit for prior payment — synthetic", "unit_amount_cents": -500}]}))
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(
+                require_current_credit(project, legacy).await.unwrap_err().to_string(),
+                "Create a new draft with a recorded payment or cleared trust transfer for the credit"
+            );
+            let transfer = Uuid::new_v4();
+            let uncleared = Uuid::new_v4();
+            let mut journal = pg.pool().begin().await.unwrap();
+            sqlx::query(
+                "INSERT INTO journal_entry (id, firm_id, command_key, actor_id, occurred_at, memo, payload, digest)
+                 VALUES ($1,$2,$3,$4,now(),'Synthetic','{\"links\":[]}','synthetic')",
+            )
+            .bind(transfer)
+            .bind(firm)
+            .bind(transfer.to_string())
+            .bind(matter.lawyer)
+            .execute(&mut *journal)
+            .await
+            .unwrap();
+            for (position, quantity) in [(1_i32, "100"), (2, "-100")] {
+                sqlx::query(
+                    "INSERT INTO journal_posting (entry_id, firm_id, position, account, unit, quantity, category, ownership, restrictions)
+                     VALUES ($1,$2,$3,'operating','{\"kind\":\"fiat\",\"currency\":\"USD\",\"decimals\":2}',$4::numeric,'operating','firm','[]')",
+                )
+                .bind(transfer)
+                .bind(firm)
+                .bind(position)
+                .bind(quantity)
+                .execute(&mut *journal)
+                .await
+                .unwrap();
+            }
+            journal.commit().await.unwrap();
+            sqlx::query(
+                "INSERT INTO matter_invoice (id, project_id, source, reference, status, amount_cents, currency, external_id)
+                 VALUES ($1,$2,'stripe','Synthetic uncleared','draft',1000,'USD','in_Uncleared')",
+            )
+            .bind(uncleared)
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO matter_invoice_credit (invoice_id, transfer_entry_id, transfer_key, amount_cents)
+                 VALUES ($1,$2,'synthetic-transfer',100)",
+            )
+            .bind(uncleared)
+            .bind(transfer)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(
+                require_current_credit(project, uncleared)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "Review the cleared trust transfer before sending"
+            );
+
+            let operating_request = Uuid::new_v4();
+            let mut operating = draft_plan(
+                project,
+                matter.client,
+                operating_request,
+                1_200,
+                serde_json::json!({"lines": ["Operating"]}),
+            );
+            operating.trust_state = None;
+            let operating_row = insert_pending_operating(&operating, firm, "Collect earned fees", "digest-1")
+                .await
+                .unwrap();
+            assert_eq!(operating_row.destination.as_deref(), Some("operating"));
+            assert_eq!(
+                insert_pending_operating(&operating, firm, "Again", "digest-2")
+                    .await
+                    .unwrap()
+                    .id,
+                operating_row.id
+            );
+            let approvals: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM invoice_destination_approval WHERE project_id=$1",
+            )
+            .bind(project)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(approvals, 1);
+            operating.amount_cents = 5;
+            assert!(matches!(
+                insert_pending_operating(&operating, firm, "Changed", "digest-3").await,
+                Err(MatterInvoiceError::Conflict("request id"))
+            ));
+
+            record(
+                project,
+                None,
+                &manual(Source::Check, "issued-now", Status::Sent, 10_000),
+            )
+            .await
+            .unwrap();
+            let mut uncollectible = manual(Source::Check, "issued-dead", Status::Uncollectible, 2_000);
+            uncollectible.reference = Some("Uncollectible".into());
+            let uncollectible = record(project, None, &uncollectible).await.unwrap();
+            assert_eq!(uncollectible.status, Status::Uncollectible);
+            let mut euros = manual(Source::Wire, "euro-1", Status::Sent, 5_000);
+            euros.currency = "EUR".into();
+            let euros = record(other, None, &euros).await.unwrap();
+            record_payment(
+                other,
+                euros.id,
+                None,
+                &NewPayment {
+                    amount_cents: 5_000,
+                    received_on: today,
+                    source: Source::Wire,
+                    external_id: Some("euro-pay".into()),
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                },
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO matter_invoice (id, project_id, source, external_id, reference, status, amount_cents, currency)
+                 VALUES ($1,$2,'check','old','Old invoice','sent',9000,'USD')",
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            sqlx::query("UPDATE matter_invoice SET issued_on = current_date - 40 WHERE external_id='old'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO matter_invoice (id, project_id, source, external_id, reference, status, amount_cents, currency, issued_on)
+                 VALUES ($1,$2,'check','draft-hidden','Hidden draft','draft',100,'USD',current_date)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+
+            let issued = for_firm_since(&store, firm, today).await.unwrap();
+            assert!(issued.iter().any(|row| row.currency == "EUR" && row.brand == "unknown-brand"));
+            assert!(issued.iter().all(|row| row.invoice_id != pending.id));
+            assert!(for_firm_since(&store, Uuid::new_v4(), today)
+                .await
+                .unwrap()
+                .is_empty());
+            let rollup = firm_thirty_day_rollup(&store, firm, Utc::now()).await.unwrap();
+            let usd = rollup
+                .currencies
+                .iter()
+                .find(|row| row.currency == "USD")
+                .unwrap();
+            assert_eq!(usd.total_invoiced_cents, 12_000);
+            assert_eq!(usd.total_paid_cents, 0);
+            assert!(usd
+                .by_brand
+                .iter()
+                .any(|row| row.label == "Synthetic Ledger Brand" && row.due_cents > 0));
+            assert!(usd
+                .by_lawyer_dri
+                .iter()
+                .any(|row| row.label == lawyer_name));
+            let eur = rollup
+                .currencies
+                .iter()
+                .find(|row| row.currency == "EUR")
+                .unwrap();
+            assert_eq!(eur.by_brand[0].label, "unknown-brand");
+            assert_eq!(eur.by_lawyer_dri[0].label, "Unassigned");
+            assert_eq!(eur.total_paid_cents, 5_000);
+            assert!(firm_thirty_day_rollup(&store, Uuid::new_v4(), Utc::now())
+                .await
+                .unwrap()
+                .currencies
+                .is_empty());
+            assert_eq!(
+                resolve_project_scope(&store, &format!("Matter {project}"))
+                    .await
+                    .unwrap(),
+                Some(project)
+            );
+            assert_eq!(
+                resolve_project_scope(&store, &format!("Matter {code}"))
+                    .await
+                    .unwrap(),
+                Some(project)
+            );
+            assert_eq!(
+                resolve_project_scope(&store, "Matter missing-matter")
+                    .await
+                    .unwrap(),
+                None
+            );
+        })
+        .await;
+    })
+    .await;
+    admitted.unwrap();
 }

@@ -164,3 +164,123 @@ fn run_graph(command: &GraphCmd) -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contract_bytes() -> Vec<u8> {
+        let mut bytes =
+            serde_json::to_vec_pretty(&store::postgres::native_origin::release_contract())
+                .expect("release contract encodes");
+        bytes.push(b'\n');
+        bytes
+    }
+
+    #[test]
+    fn native_origin_contract_writes_the_release_document_and_a_matching_check_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("native-origin.json");
+        assert_eq!(
+            run(PostgresCmd::NativeOriginContract {
+                out: out.clone(),
+                check: false,
+            }),
+            ExitCode::SUCCESS
+        );
+        let written = std::fs::read(&out).unwrap();
+        assert_eq!(written, contract_bytes());
+        let document: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(document["format_version"], 1);
+        assert!(document["schema_contract"].is_array());
+        assert!(document["authority_contract"].is_array());
+        assert_eq!(
+            run(PostgresCmd::NativeOriginContract {
+                out: out.clone(),
+                check: true,
+            }),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), written);
+    }
+
+    #[test]
+    fn native_origin_check_refuses_a_mismatch_or_a_missing_file_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("native-origin.json");
+        assert_eq!(
+            run(PostgresCmd::NativeOriginContract {
+                out: out.clone(),
+                check: true,
+            }),
+            ExitCode::from(UNAVAILABLE)
+        );
+        assert!(!out.exists());
+
+        std::fs::write(&out, b"{}\n").unwrap();
+        assert_eq!(
+            run(PostgresCmd::NativeOriginContract {
+                out: out.clone(),
+                check: true,
+            }),
+            ExitCode::from(UNAVAILABLE)
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), b"{}\n");
+
+        let missing_parent = dir.path().join("missing").join("native-origin.json");
+        assert_eq!(
+            run(PostgresCmd::NativeOriginContract {
+                out: missing_parent.clone(),
+                check: false,
+            }),
+            ExitCode::from(UNAVAILABLE)
+        );
+        assert!(!missing_parent.exists());
+    }
+
+    #[test]
+    fn activation_refuses_unless_both_operator_acknowledgements_are_set() {
+        for (writers, discard) in [(false, true), (true, false), (false, false)] {
+            assert_eq!(
+                run(PostgresCmd::ActivateDbos {
+                    environment: String::new(),
+                    operator_writers_held: writers,
+                    acknowledge_discard: discard,
+                }),
+                ExitCode::from(UNAVAILABLE),
+                "writers={writers} discard={discard}"
+            );
+        }
+    }
+
+    #[test]
+    fn ready_graph_and_activation_fail_closed_when_postgres_is_unconfigured() {
+        if std::env::var_os("NAVIGATOR_POSTGRES_HOST").is_some() {
+            return;
+        }
+        assert_eq!(
+            run(PostgresCmd::Ready { json: false }),
+            ExitCode::from(UNAVAILABLE)
+        );
+        assert_eq!(
+            run(PostgresCmd::Ready { json: true }),
+            ExitCode::from(UNAVAILABLE)
+        );
+        assert_eq!(
+            run(PostgresCmd::ActivateDbos {
+                environment: String::new(),
+                operator_writers_held: true,
+                acknowledge_discard: true,
+            }),
+            ExitCode::from(UNAVAILABLE)
+        );
+        assert_eq!(
+            run(PostgresCmd::Graph(GraphCmd::Parity)),
+            ExitCode::from(UNAVAILABLE)
+        );
+        assert_eq!(
+            run(PostgresCmd::Graph(GraphCmd::Rebuild)),
+            ExitCode::from(UNAVAILABLE)
+        );
+    }
+}

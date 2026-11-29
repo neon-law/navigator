@@ -126,3 +126,541 @@ async fn closed_source_reuses_only_sealed_local_rows_and_never_recaptures_missin
     })
     .await;
 }
+
+fn sha(bytes: &[u8]) -> String {
+    crate::postgres::sha256_hex(bytes)
+}
+
+fn paired_scope(config: &Config) -> Config {
+    let mut paired = config.clone();
+    paired.capture = CaptureScope::Paired {
+        coverage: crate::coverage::ConfiguredCoverage {
+            navigator: crate::coverage::CoverageManifest { relations: vec![] },
+            forgejo: crate::coverage::CoverageManifest { relations: vec![] },
+        },
+        forgejo_identity_sha256: "cd".repeat(32),
+    };
+    paired
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn configuration_refuses_unbound_roots_identities_locations_and_budgets() {
+    let root = Path::new("/synthetic-private-archive");
+    let mut relative = config(root);
+    relative.local_root = PathBuf::from("relative-archive");
+    assert!(relative
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("absolute"));
+    assert!(matches!(
+        relative.digest(),
+        Err(crate::write_only::Error::Configuration)
+    ));
+
+    let mut version = config(root);
+    version.format_version = 3;
+    assert!(version
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported"));
+    version.format_version = 2;
+    version.local_root = PathBuf::new();
+    assert!(version
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported"));
+    version.object_store = Some(object_store::Config {
+        bucket: "example-sealed-source".into(),
+        prefix: "sealed".into(),
+        authentication: object_store::Authentication::CredentialsFile,
+        credentials_file: "/synthetic/source.json".into(),
+        max_generation_bytes: 1024,
+        max_object_bytes: 1024,
+        max_objects: 1,
+        max_rows_per_table: 10,
+    });
+    assert!(version
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("object budget"));
+    version.local_root = root.to_owned();
+    assert!(version
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("local mount"));
+
+    let mut identity = config(root);
+    identity.source_project_number = Some(0);
+    assert!(identity
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("source project"));
+    identity.source_project_number = None;
+    identity.source_identity_sha256 = "AB".repeat(32);
+    assert!(identity
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("SHA256"));
+    identity.source_identity_sha256 = "ab".repeat(31);
+    assert!(identity.validate_inner().is_err());
+
+    let mut forgejo = paired_scope(&config(root));
+    if let CaptureScope::Paired {
+        forgejo_identity_sha256,
+        ..
+    } = &mut forgejo.capture
+    {
+        forgejo_identity_sha256.truncate(8);
+    }
+    assert!(forgejo
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("Forgejo"));
+
+    let mut crowded = config(root);
+    crowded.destinations = (0..5_u64)
+        .map(|index| Destination {
+            project_number: 20 + index,
+            bucket: format!("example-backup-{index}"),
+            location: "us-west4".into(),
+            minimum_retention_seconds: cloud::archives_project::OFFSITE_ARCHIVES_RETENTION_SECONDS,
+        })
+        .collect();
+    assert!(crowded
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("too many"));
+
+    let mut location = config(root);
+    location.destinations[0].location.clear();
+    assert!(location
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("location"));
+    location.destinations[0].location = "us_west4".into();
+    assert!(location.validate_inner().is_err());
+    location.destinations[0].location = "a".repeat(64);
+    assert!(location.validate_inner().is_err());
+
+    let mut projects = config(root);
+    projects.source_project_number = Some(11);
+    assert!(projects
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("independent projects"));
+    projects.source_project_number = None;
+    projects.destinations.push(Destination {
+        project_number: 11,
+        bucket: "example-backup-two".into(),
+        location: "us-west4".into(),
+        minimum_retention_seconds: cloud::archives_project::OFFSITE_ARCHIVES_RETENTION_SECONDS,
+    });
+    assert!(projects
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("independent projects"));
+    projects.destinations[1].project_number = 12;
+    let shared_bucket = projects.destinations[0].bucket.clone();
+    projects.destinations[1].bucket = shared_bucket;
+    assert!(projects
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("distinct"));
+
+    for bucket in ["Bad", "-ab", "ab-", "a", "has space"] {
+        let mut unsafe_bucket = config(root);
+        unsafe_bucket.destinations[0].bucket = bucket.into();
+        assert!(
+            unsafe_bucket.validate_inner().is_err(),
+            "bucket {bucket} must be refused"
+        );
+    }
+
+    let base = config(root);
+    assert!(matches!(
+        provisioning_plan(
+            &base,
+            "serviceAccount:writer@example.iam.gserviceaccount.com",
+            "serviceAccount:writer@example.iam.gserviceaccount.com",
+        ),
+        Err(crate::write_only::Error::Configuration)
+    ));
+    assert!(matches!(
+        provisioning_plan(
+            &base,
+            "user:writer@example.com",
+            "serviceAccount:verifier@example.iam.gserviceaccount.com",
+        ),
+        Err(crate::write_only::Error::Configuration)
+    ));
+
+    let mut request = Request {
+        capture_id: None,
+        delivery_attempt: 4,
+        config: base.clone(),
+        config_sha256: base.digest().unwrap(),
+        reuse_local: None,
+    };
+    assert!(request
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("delivery attempt"));
+    request.delivery_attempt = 0;
+    request.config_sha256 = "ab".repeat(32);
+    assert!(request
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("configuration changed"));
+}
+
+#[tokio::test]
+async fn execute_rejects_a_changed_request_without_opening_a_destination() {
+    let mut request = Request {
+        capture_id: Some("explicit-capture".into()),
+        delivery_attempt: 0,
+        config: config(Path::new("/synthetic-private-archive")),
+        config_sha256: "ab".repeat(32),
+        reuse_local: None,
+    };
+    assert!(matches!(
+        execute(&request).await,
+        Err(crate::write_only::Error::Generation)
+    ));
+    request.config = object_store::tests::configured();
+    request
+        .config
+        .object_store
+        .as_mut()
+        .unwrap()
+        .credentials_file = "/no/such/sealed-source-credentials.json".into();
+    request.config.destinations.clear();
+    request.config_sha256 = request.config.digest().unwrap();
+    assert!(matches!(
+        execute(&request).await,
+        Err(crate::write_only::Error::Generation)
+    ));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn sealed_local_generation_refuses_bad_manifests_checksums_symlinks_and_retargets() {
+    store::test_support::with_postgres(async {
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let identity = database_identity(pg.pool()).await.unwrap();
+        assert_eq!(identity.len(), 64);
+        let storage = tempfile::tempdir().unwrap();
+        let root = storage.path().canonicalize().unwrap();
+        let mut config = config(&root);
+        config.source_identity_sha256 = source_identity(pg.pool()).await.unwrap();
+        assert!(prepare(None, &config, None)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("source PostgreSQL"));
+        let mut wrong = config.clone();
+        wrong.source_identity_sha256 = "cd".repeat(32);
+        assert!(prepare(Some(&pg), &wrong, None)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("source database identity differs"));
+        let capture_error = capture(&pg, &paired_scope(&config))
+            .await
+            .err()
+            .expect("expected error")
+            .to_string();
+        if std::env::var("NAVIGATOR_ARCHIVE_POSTGRES_USER")
+            .ok()
+            .is_none_or(|value| value.is_empty())
+        {
+            assert!(
+                capture_error.contains("required archive reader setting is missing"),
+                "{capture_error}"
+            );
+        }
+        if std::env::var("NAVIGATOR_ARCHIVE_FORGEJO_USER")
+            .ok()
+            .is_none_or(|value| value.is_empty())
+        {
+            assert!(matches!(
+                forgejo_source_identity(&pg).await,
+                Err(crate::write_only::Error::Source)
+            ));
+        }
+
+        let mut receipt = prepare(Some(&pg), &config, None).await.unwrap();
+        let prepared = prepare_destination(&receipt, &config, 0).await.unwrap();
+        assert!(upload(&prepared, &config, 0, &"ab".repeat(32))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("different sealed local generation"));
+        assert!(upload(&prepared, &config, 5, &receipt.inventory_sha256)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("unknown backup destination"));
+        let mut retargeted = config.clone();
+        retargeted.destinations[0].bucket = "example-backup-two".into();
+        assert!(upload(&prepared, &retargeted, 0, &receipt.inventory_sha256)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("prepared destination changed"));
+        assert!(prepare_destination(&receipt, &config, 4)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("unknown backup destination"));
+
+        let mut bare = config.clone();
+        bare.destinations.clear();
+        let request = Request {
+            capture_id: None,
+            delivery_attempt: 0,
+            config_sha256: bare.digest().unwrap(),
+            config: bare,
+            reuse_local: Some(receipt.clone()),
+        };
+        let report = execute(&request).await.unwrap();
+        assert!(report.destinations.is_empty());
+        assert!(report.all_destinations_acknowledged);
+        assert!(!report.catalog_promoted);
+        assert_eq!(report.local.inventory_sha256, receipt.inventory_sha256);
+
+        let bundle = open_local(&receipt, &root).await.unwrap();
+        let mut companion: Inventory =
+            serde_json::from_slice(&serde_json::to_vec(&bundle.inventory).unwrap()).unwrap();
+        companion.forgejo_identity_sha256 = Some("cd".repeat(32));
+        assert!(validate_sources(&companion, &config)
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected companion source"));
+        assert!(validate_sources(&bundle.inventory, &paired_scope(&config))
+            .unwrap_err()
+            .to_string()
+            .contains("scope differs"));
+
+        let inventory_path = root.join(&receipt.inventory_key);
+        let original_inventory = tokio::fs::read(&inventory_path).await.unwrap();
+        let original_sha = receipt.inventory_sha256.clone();
+        let original_tables = receipt.tables;
+        let original_rows = receipt.rows;
+        let original_cutoff = receipt.cutoff_at;
+        let original_root = receipt.root.clone();
+        let rewrite = |receipt: &mut LocalReceipt, inventory: &Inventory| {
+            let encoded = serde_json::to_vec(inventory).unwrap();
+            std::fs::write(&inventory_path, &encoded).unwrap();
+            receipt.inventory_sha256 = sha(&encoded);
+        };
+        let restore_inventory = |receipt: &mut LocalReceipt| {
+            std::fs::write(&inventory_path, &original_inventory).unwrap();
+            receipt.inventory_sha256.clone_from(&original_sha);
+            receipt.tables = original_tables;
+            receipt.rows = original_rows;
+            receipt.cutoff_at = original_cutoff;
+            receipt.root.clone_from(&original_root);
+            receipt.inventory_key = bundle.descriptor.clone();
+            receipt.object_store = None;
+        };
+
+        let mut inventory: Inventory = serde_json::from_slice(&original_inventory).unwrap();
+        inventory.format_version = 9;
+        rewrite(&mut receipt, &inventory);
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("unknown local inventory format"));
+        restore_inventory(&mut receipt);
+
+        receipt.cutoff_at += chrono::TimeDelta::seconds(1);
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("cutoff differs"));
+        restore_inventory(&mut receipt);
+        receipt.tables = 0;
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("row counts differ"));
+        restore_inventory(&mut receipt);
+        receipt.root = PathBuf::from("/tmp/foreign-archive-root");
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("foreign local archive receipt"));
+        restore_inventory(&mut receipt);
+        receipt.object_store = Some(object_store::Receipt {
+            format_version: 2,
+            bucket: "example-sealed-source".into(),
+            prefix: "sealed".into(),
+            inventory_generation: 1,
+        });
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("object-backed receipt"));
+        restore_inventory(&mut receipt);
+
+        let alt = "attempts/not-an-inventory-name.json";
+        tokio::fs::write(root.join(alt), &original_inventory)
+            .await
+            .unwrap();
+        receipt.inventory_key = alt.into();
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("invalid local inventory key"));
+        restore_inventory(&mut receipt);
+
+        inventory = serde_json::from_slice(&original_inventory).unwrap();
+        inventory.metadata.clear();
+        rewrite(&mut receipt, &inventory);
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("no Iceberg tables"));
+        restore_inventory(&mut receipt);
+
+        inventory = serde_json::from_slice(&original_inventory).unwrap();
+        inventory.metadata = vec!["https://example.invalid/foreign.json".into()];
+        rewrite(&mut receipt, &inventory);
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("foreign Iceberg metadata"));
+        restore_inventory(&mut receipt);
+
+        inventory = serde_json::from_slice(&original_inventory).unwrap();
+        inventory.metadata = vec![format!("{}/attempts/not-listed.json", receipt.root_uri)];
+        rewrite(&mut receipt, &inventory);
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("outside the sealed closure"));
+        restore_inventory(&mut receipt);
+
+        inventory = serde_json::from_slice(&original_inventory).unwrap();
+        inventory.objects.push(inventory.objects[0].clone());
+        rewrite(&mut receipt, &inventory);
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("invalid or duplicate"));
+        restore_inventory(&mut receipt);
+
+        inventory = serde_json::from_slice(&original_inventory).unwrap();
+        inventory.objects[0].key = "../outside".into();
+        rewrite(&mut receipt, &inventory);
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("invalid or duplicate"));
+        restore_inventory(&mut receipt);
+
+        let parquet = bundle
+            .files
+            .iter()
+            .find(|(key, _, _)| key.ends_with(".parquet"))
+            .unwrap();
+        let parquet_path = root.join(&parquet.0);
+        let parquet_bytes = tokio::fs::read(&parquet_path).await.unwrap();
+        tokio::fs::write(&parquet_path, b"synthetic corruption")
+            .await
+            .unwrap();
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("object changed"));
+        tokio::fs::remove_file(&parquet_path).await.unwrap();
+        assert!(open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("missing"));
+        let moved = parquet_path.with_extension("parquet.real");
+        tokio::fs::write(&moved, &parquet_bytes).await.unwrap();
+        std::os::unix::fs::symlink(&moved, &parquet_path).unwrap();
+        let symlink_error = open_local(&receipt, &root)
+            .await
+            .err()
+            .expect("expected error");
+        assert!(
+            format!("{symlink_error:#}").contains("symlink"),
+            "{symlink_error:#}"
+        );
+        tokio::fs::remove_file(&parquet_path).await.unwrap();
+        tokio::fs::rename(&moved, &parquet_path).await.unwrap();
+
+        inventory = serde_json::from_slice(&original_inventory).unwrap();
+        let declared = inventory
+            .objects
+            .iter_mut()
+            .find(|object| object.key == parquet.0)
+            .unwrap();
+        declared.bytes = 11;
+        declared.sha256 = sha(b"not parquet");
+        tokio::fs::write(&parquet_path, b"not parquet")
+            .await
+            .unwrap();
+        rewrite(&mut receipt, &inventory);
+        assert!(open_local(&receipt, &root).await.is_err());
+        tokio::fs::write(&parquet_path, &parquet_bytes)
+            .await
+            .unwrap();
+        restore_inventory(&mut receipt);
+        assert_eq!(
+            open_local(&receipt, &root).await.unwrap().descriptor,
+            receipt.inventory_key
+        );
+
+        pg.pool().close().await;
+        assert!(matches!(
+            source_identity(pg.pool()).await,
+            Err(crate::write_only::Error::Source)
+        ));
+    })
+    .await;
+}

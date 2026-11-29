@@ -508,7 +508,7 @@ mod tests {
     }
 
     fn refusal<T>(result: Result<T>) -> String {
-        result.err().expect("refused").to_string()
+        result.err().expect("expected error").to_string()
     }
 
     #[test]
@@ -531,6 +531,9 @@ mod tests {
             "read video duration"
         );
         assert!(refusal(source_plan(&inspected(square, "601"))).contains("between 3 and 600"));
+        let unspecified = r#"{"width":640,"height":360}"#;
+        let duration = source_plan(&inspected(unspecified, "30")).unwrap().0;
+        assert!((duration - 30.0).abs() < 0.001, "{duration}");
     }
 
     #[test]

@@ -2595,6 +2595,23 @@ mod tests {
             outcome = "accepted",
             "CONFIDENTIAL CLIENT AGREEMENT: the party shall indemnify the client."
         );
+        for marker in [
+            "attorney-client privilege",
+            "a contract term",
+            "the document packet",
+            "the defendant answered",
+            "exhibit list",
+            "the plaintiff filed",
+            "the party shall appear",
+            "first line\nsecond line",
+            &"x".repeat(161),
+        ] {
+            tracing::info!(
+                person_id = "opaque-person-id",
+                outcome = "accepted",
+                "{marker}"
+            );
+        }
         tracing::info!(
             person_id = "opaque-person-id",
             outcome = "accepted",
@@ -2613,6 +2630,15 @@ mod tests {
         assert!(!rendered.contains("212"));
         assert!(!rendered.contains("123-45-6789"));
         assert!(!rendered.contains("CONFIDENTIAL CLIENT AGREEMENT"));
+        assert!(!rendered.contains("attorney-client privilege"));
+        assert!(!rendered.contains("a contract term"));
+        assert!(!rendered.contains("the document packet"));
+        assert!(!rendered.contains("the defendant answered"));
+        assert!(!rendered.contains("exhibit list"));
+        assert!(!rendered.contains("the plaintiff filed"));
+        assert!(!rendered.contains("the party shall appear"));
+        assert!(!rendered.contains("second line"));
+        assert!(!rendered.contains(&"x".repeat(161)));
         assert!(!rendered.contains("unsafe source path must not be exported"));
         assert!(rendered.contains("safe source path survives unchanged"));
         assert!(rendered.contains("opaque-person-id"));

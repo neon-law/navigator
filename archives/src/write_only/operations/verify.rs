@@ -336,3 +336,280 @@ pub async fn cloud(
     .await;
     result.map_err(|_| crate::write_only::Error::Verification)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn destination() -> super::super::Destination {
+        super::super::Destination {
+            project_number: 11,
+            bucket: "example-backup-one".into(),
+            location: "us-west4".into(),
+            minimum_retention_seconds: cloud::archives_project::OFFSITE_ARCHIVES_RETENTION_SECONDS,
+        }
+    }
+
+    fn locked_policy() -> serde_json::Value {
+        serde_json::json!({
+            "projectNumber": 11,
+            "location": "us-west4",
+            "iamConfiguration": {
+                "uniformBucketLevelAccess": {"enabled": true},
+                "publicAccessPrevention": "enforced"
+            },
+            "retentionPolicy": {
+                "isLocked": true,
+                "retentionPeriod": cloud::archives_project::OFFSITE_ARCHIVES_RETENTION_SECONDS
+            }
+        })
+    }
+
+    fn empty_inventory() -> Inventory {
+        Inventory {
+            format_version: 1,
+            cutoff_at: chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 1, 2, 0, 0, 0)
+                .unwrap(),
+            snapshot: "synthetic-snapshot".into(),
+            source_identity_sha256: Some("ab".repeat(32)),
+            forgejo_identity_sha256: None,
+            local_generation_sha256: None,
+            server_version: "synthetic".into(),
+            objects: vec![],
+            metadata: vec![],
+            paired: None,
+            dependencies: crate::write_only::payloads::Dependencies::required(),
+        }
+    }
+
+    #[test]
+    fn policy_accepts_numeric_retention_and_refuses_location_and_public_access() {
+        let destination = destination();
+        policy(&locked_policy(), &destination).unwrap();
+        assert_eq!(integer(&serde_json::json!(11)), Some(11));
+        assert_eq!(integer(&serde_json::json!("11")), Some(11));
+        assert_eq!(integer(&serde_json::json!("no")), None);
+        assert_eq!(integer(&serde_json::json!(null)), None);
+        assert_eq!(integer(&serde_json::json!(-1)), None);
+
+        let mut wrong_location = locked_policy();
+        wrong_location["location"] = serde_json::json!("europe-west1");
+        assert!(policy(&wrong_location, &destination)
+            .unwrap_err()
+            .to_string()
+            .contains("location"));
+        let mut public = locked_policy();
+        public["iamConfiguration"]["publicAccessPrevention"] = serde_json::json!("inherited");
+        assert!(policy(&public, &destination)
+            .unwrap_err()
+            .to_string()
+            .contains("public access prevention"));
+        let mut unlocked = locked_policy();
+        unlocked["retentionPolicy"]["retentionPeriod"] = serde_json::json!(1);
+        assert!(policy(&unlocked, &destination)
+            .unwrap_err()
+            .to_string()
+            .contains("retention"));
+    }
+
+    #[test]
+    fn restore_scope_names_the_capture_and_refuses_activation() {
+        let mut inventory = empty_inventory();
+        let registered = restore_scope(&inventory).unwrap();
+        assert_eq!(registered.capture_kind, "registered_navigator");
+        assert!(!registered.target_writes_authorized);
+        assert!(!registered.activation_accepted);
+        assert!(!registered.provider_effect_recovery_accepted);
+        assert!(registered.paired_manifest.is_none());
+        inventory.paired = Some(crate::coverage::PairedManifest {
+            format_version: 1,
+            generation: uuid::Uuid::nil(),
+            databases: vec![],
+            cross_database_atomic: false,
+        });
+        let paired = restore_scope(&inventory).unwrap();
+        assert_eq!(paired.capture_kind, "paired_relational");
+        assert!(paired.paired_manifest.is_some());
+    }
+
+    #[tokio::test]
+    async fn queries_return_no_counts_for_an_empty_manifest_list() {
+        let io = iceberg::io::FileIO::new_with_memory();
+        assert!(queries(io, &empty_inventory()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn local_verification_reads_the_sealed_rows_and_refuses_a_changed_copy() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let storage = tempfile::tempdir().unwrap();
+            let root = storage.path().canonicalize().unwrap();
+            let mut config = super::super::Config {
+                format_version: 1,
+                object_store: None,
+                local_root: root.clone(),
+                source_project_number: None,
+                source_identity_sha256: super::super::source_identity(pg.pool()).await.unwrap(),
+                capture: super::super::CaptureScope::RegisteredNavigator,
+                destinations: vec![destination()],
+            };
+            let receipt = super::super::prepare(Some(&pg), &config, None)
+                .await
+                .unwrap();
+            let verified = local(&receipt, &config).await.unwrap();
+            assert_eq!(verified.inventory_sha256, receipt.inventory_sha256);
+            assert!(!verified.bucket_policy_checked);
+            assert!(!verified.catalog_promoted);
+            assert!(verified.writer_authorization_review_required);
+            assert_eq!(verified.query_counts.len(), receipt.tables);
+            assert_eq!(verified.restore_scope.capture_kind, "registered_navigator");
+            assert!(!verified.restore_scope.target_writes_authorized);
+            assert_eq!(verified.payloads.copied, 0);
+            let sealed_view = sealed(&receipt, &config).await.unwrap();
+            assert_eq!(sealed_view.inventory_sha256, verified.inventory_sha256);
+
+            let bundle = super::super::open_local(&receipt, &root).await.unwrap();
+            let sample = &verified.query_counts[0];
+            let relative = sample
+                .metadata_uri
+                .strip_prefix(&format!("{}/", bundle.root))
+                .unwrap();
+            let table_prefix = relative.trim_end_matches("/metadata/v1.metadata.json");
+            let parquet_key = format!("{table_prefix}/data/snapshot.parquet");
+            let object = bundle
+                .inventory
+                .objects
+                .iter()
+                .find(|object| object.key == parquet_key)
+                .unwrap();
+            let entry = crate::postgres::PostgresTableEntry {
+                table: "public.probe".into(),
+                rows: sample.rows,
+                bytes: object.bytes,
+                key: parquet_key,
+                sha256: object.sha256.clone(),
+            };
+            let metadata = relative.to_owned();
+            let database =
+                |name: &str, physical: &str, sha: String| crate::coverage::DatabaseManifest {
+                    database: name.into(),
+                    database_name: physical.into(),
+                    cutoff_at: bundle.inventory.cutoff_at,
+                    snapshot: bundle.inventory.snapshot.clone(),
+                    server_version: bundle.inventory.server_version.clone(),
+                    extensions: vec![],
+                    column_schema_sha256: "ab".repeat(32),
+                    coverage: crate::coverage::CoverageManifest { relations: vec![] },
+                    tables: vec![crate::postgres::PostgresTableEntry {
+                        sha256: sha,
+                        ..entry.clone()
+                    }],
+                    non_mvcc_relations: vec![],
+                    iceberg_metadata_keys: vec![metadata.clone()],
+                    schemas: vec![],
+                    recovery_plan: None,
+                };
+            let mut paired_bundle = super::super::open_local(&receipt, &root).await.unwrap();
+            paired_bundle.inventory.paired = Some(crate::coverage::PairedManifest {
+                format_version: 1,
+                generation: uuid::Uuid::nil(),
+                databases: vec![
+                    database("navigator", "navigator-physical", entry.sha256.clone()),
+                    database("forgejo", "forgejo-physical", entry.sha256.clone()),
+                ],
+                cross_database_atomic: false,
+            });
+            let paired = from_bundle(paired_bundle, &receipt).await.unwrap();
+            assert_eq!(paired.restore_scope.capture_kind, "paired_relational");
+            assert!(paired.restore_scope.paired_manifest.is_some());
+            assert!(!paired.restore_scope.activation_accepted);
+
+            let mut mismatched = super::super::open_local(&receipt, &root).await.unwrap();
+            mismatched.inventory.paired = Some(crate::coverage::PairedManifest {
+                format_version: 1,
+                generation: uuid::Uuid::nil(),
+                databases: vec![
+                    database("navigator", "navigator-physical", entry.sha256.clone()),
+                    database("forgejo", "forgejo-physical", "cd".repeat(32)),
+                ],
+                cross_database_atomic: false,
+            });
+            assert!(from_bundle(mismatched, &receipt)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("digest differs"));
+
+            let mut atomic = super::super::open_local(&receipt, &root).await.unwrap();
+            atomic.inventory.paired = Some(crate::coverage::PairedManifest {
+                format_version: 1,
+                generation: uuid::Uuid::nil(),
+                databases: vec![],
+                cross_database_atomic: true,
+            });
+            assert!(from_bundle(atomic, &receipt)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("invalid paired"));
+
+            let parquet = root.join(&entry.key);
+            let bytes = tokio::fs::read(&parquet).await.unwrap();
+            tokio::fs::write(&parquet, b"synthetic corruption")
+                .await
+                .unwrap();
+            let err = local(&receipt, &config).await.unwrap_err();
+            assert_eq!(err.to_string(), "archive verification refused");
+            tokio::fs::write(&parquet, bytes).await.unwrap();
+
+            config.local_root = std::path::PathBuf::from("/no/such/private-archive");
+            assert!(matches!(
+                local(&receipt, &config).await,
+                Err(crate::write_only::Error::Verification)
+            ));
+            config.local_root = root;
+            config.object_store = Some(super::super::object_store::Config {
+                bucket: "example-sealed-source".into(),
+                prefix: "sealed".into(),
+                authentication: super::super::object_store::Authentication::CredentialsFile,
+                credentials_file: "/no/such/sealed-source-credentials.json".into(),
+                max_generation_bytes: 1024,
+                max_object_bytes: 1024,
+                max_objects: 8192,
+                max_rows_per_table: 100,
+            });
+            config.format_version = 2;
+            config.local_root = std::path::PathBuf::new();
+            assert!(matches!(
+                sealed(&receipt, &config).await,
+                Err(crate::write_only::Error::Verification)
+            ));
+            assert!(matches!(
+                cloud(
+                    &config,
+                    9,
+                    "attempts/example/inventory.json",
+                    Some(1),
+                    &"ab".repeat(32),
+                    &"cd".repeat(32),
+                )
+                .await,
+                Err(crate::write_only::Error::Verification)
+            ));
+            assert!(matches!(
+                cloud(
+                    &config,
+                    0,
+                    "../outside",
+                    Some(0),
+                    &"ab".repeat(32),
+                    &"cd".repeat(32),
+                )
+                .await,
+                Err(crate::write_only::Error::Verification)
+            ));
+        })
+        .await;
+    }
+}

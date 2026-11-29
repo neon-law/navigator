@@ -48,7 +48,7 @@ cargo install cargo-nextest --locked --version 0.9.140   # pinned by .github/wor
 cargo install cargo-llvm-cov --locked --version 0.8.7    # pinned by .github/workflows/ci.yml
 ```
 
-Use the pinned versions for comparable measurements. The 92.1% line floor on CI's required source scope gates merges.
+Use the pinned versions for comparable measurements. The 94.0% line floor on CI's required source scope gates merges.
 Pass `--locked` when installing `cargo-nextest`.
 
 **To build images and deploy:**

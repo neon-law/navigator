@@ -152,3 +152,271 @@ fn finish(command: &str, result: Result<Value>) -> ExitCode {
     let result = result.map(|value| serde_json::to_string_pretty(&value).unwrap_or_default());
     crate::billing::finish(command, result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+    use wiremock::matchers::{body_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const EMAIL: &str = "lawyer@example.test";
+
+    fn listed() -> RateAction {
+        RateAction::List {
+            attorney: EMAIL.into(),
+        }
+    }
+
+    fn set_rate() -> RateAction {
+        RateAction::Set {
+            attorney: EMAIL.into(),
+            cents_per_hour: 35_000,
+            effective_on: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+        }
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn directory(rows: Value) -> Value {
+        json!({"data": rows})
+    }
+
+    fn person(id: &str, email: &str) -> Value {
+        json!({"id": id, "attributes": {"email": email}})
+    }
+
+    async fn mount_directory(server: &MockServer, rows: Value) {
+        Mock::given(method("GET"))
+            .and(path("/app/api/people"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(directory(rows)))
+            .mount(server)
+            .await;
+    }
+
+    #[test]
+    fn first_line_keeps_only_the_status_line() {
+        assert_eq!(first_line(""), "");
+        assert_eq!(first_line("rate overlap\nmore detail"), "rate overlap");
+    }
+
+    #[test]
+    fn finish_exits_with_the_command_result() {
+        assert_eq!(
+            finish("project rate", Ok(json!({"hourly_rate_cents": 35000}))),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            finish(
+                "firm rate",
+                Err(anyhow!("set Attorney Rate refused: 422 overlap"))
+            ),
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn project_and_firm_fail_before_a_session_is_required() {
+        if let Err(error) = crate::projects::project_target(None, None) {
+            assert!(
+                error
+                    .to_string()
+                    .contains("run in a Project checkout or provide --project"),
+                "{error}"
+            );
+            assert_eq!(project(None, None, listed()).await, ExitCode::FAILURE);
+        }
+
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let path = crate::credentials::default_credentials_path();
+        crate::credentials::save(&path, &crate::credentials::Credentials::default()).unwrap();
+        assert_eq!(
+            firm(None, listed()).await,
+            ExitCode::FAILURE,
+            "firm rate needs a stored login"
+        );
+        assert_eq!(
+            project(Some(&server.uri()), Some("sample-matter"), listed()).await,
+            ExitCode::FAILURE,
+            "project rate reaches login only after the matter is named"
+        );
+        let error = crate::remote::resolve(None).unwrap_err();
+        assert!(error.to_string().contains("no stored logins"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn set_and_list_use_the_matching_attorney_for_each_scope() {
+        let server = MockServer::start().await;
+        let attorney = Uuid::now_v7();
+        let project_id = Uuid::now_v7();
+        mount_directory(
+            &server,
+            json!([
+                person("not-a-uuid", EMAIL),
+                {"attributes": {"email": EMAIL}},
+                person(&attorney.to_string(), "other@example.test"),
+                person(&attorney.to_string(), "Lawyer@Example.test")
+            ]),
+        )
+        .await;
+        let saved = json!({"id": Uuid::now_v7(), "hourly_rate_cents": 35000});
+        Mock::given(method("POST"))
+            .and(path("/app/api/attorney-rates"))
+            .and(body_json(json!({
+                "person_id": attorney,
+                "project_id": null,
+                "hourly_rate_cents": 35000,
+                "effective_on": "2026-04-01",
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(&saved))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let base = server.uri();
+        let created = operate(&base, "test-token", Scope::Firm, set_rate())
+            .await
+            .unwrap();
+        assert_eq!(created, saved);
+
+        server.reset().await;
+        let first = Uuid::now_v7();
+        let second = Uuid::now_v7();
+        mount_directory(
+            &server,
+            json!([
+                person(&first.to_string(), EMAIL),
+                person(&second.to_string(), EMAIL)
+            ]),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/attorney-rates"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"ok": true})))
+            .mount(&server)
+            .await;
+        operate(&base, "test-token", Scope::Firm, set_rate())
+            .await
+            .unwrap();
+        let posted = server.received_requests().await.unwrap();
+        let body: Value = posted
+            .iter()
+            .find(|request| request.method.as_str() == "POST")
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .unwrap();
+        assert_eq!(body["person_id"], json!(first));
+
+        server.reset().await;
+        mount_directory(&server, json!([person(&attorney.to_string(), EMAIL)])).await;
+        let history = json!({"data": [{"hourly_rate_cents": 35000}]});
+        Mock::given(method("GET"))
+            .and(path("/app/api/attorney-rates"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&history))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let listed = operate(&base, "test-token", Scope::Project(project_id), listed())
+            .await
+            .unwrap();
+        assert_eq!(listed, history);
+        let requests = server.received_requests().await.unwrap();
+        let rates = requests
+            .iter()
+            .find(|request| request.url.path() == "/app/api/attorney-rates")
+            .unwrap();
+        let query = rates.url.query().unwrap_or_default();
+        assert!(query.contains(&attorney.to_string()), "{query}");
+        assert!(query.contains(&project_id.to_string()), "{query}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_attorney_or_refused_rate_names_the_failure() {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        for rows in [
+            json!([]),
+            json!([person(&Uuid::now_v7().to_string(), "other@example.test")]),
+        ] {
+            server.reset().await;
+            mount_directory(&server, rows).await;
+            let error = operate(&base, "test-token", Scope::Firm, listed())
+                .await
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("No Attorney matches the requested email"),
+                "{error:#}"
+            );
+        }
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/people"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("unknown attorney\nmore"))
+            .mount(&server)
+            .await;
+        let error = operate(&base, "test-token", Scope::Firm, listed())
+            .await
+            .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("find Attorney refused: 404"), "{message}");
+        assert!(message.contains("unknown attorney"), "{message}");
+        assert!(!message.contains("more"), "{message}");
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/people"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .mount(&server)
+            .await;
+        let error = operate(&base, "test-token", Scope::Firm, set_rate())
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("parse find Attorney response"),
+            "{error:#}"
+        );
+
+        server.reset().await;
+        let attorney = Uuid::now_v7();
+        mount_directory(&server, json!([person(&attorney.to_string(), EMAIL)])).await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/attorney-rates"))
+            .respond_with(ResponseTemplate::new(422).set_body_string("rate overlap"))
+            .mount(&server)
+            .await;
+        let error = operate(
+            &base,
+            "test-token",
+            Scope::Project(Uuid::now_v7()),
+            set_rate(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("set Attorney Rate refused: 422"),
+            "{error:#}"
+        );
+        assert!(error.to_string().contains("rate overlap"), "{error:#}");
+
+        server.reset().await;
+        mount_directory(&server, json!([person(&attorney.to_string(), EMAIL)])).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/attorney-rates"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .mount(&server)
+            .await;
+        let error = operate(&base, "test-token", Scope::Firm, listed())
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("parse list Attorney Rates response"),
+            "{error:#}"
+        );
+
+        let error = operate("not a url", "test-token", Scope::Firm, listed())
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("relative URL"), "{error:#}");
+    }
+}

@@ -980,5 +980,561 @@ mod tests {
             assert!(repository_scope(scope).is_err(), "{scope:?}");
         }
         assert!(repository_scope("example/sample-litigation").is_ok());
+        assert!(repository_scope("example/sample.").is_ok());
+        for scope in ["example/.", "example/..", "./sample"] {
+            assert!(repository_scope(scope).is_err(), "{scope}");
+        }
+    }
+
+    #[test]
+    fn public_destinations_exclude_documentation_benchmark_and_link_local_space() {
+        for address in [
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "192.0.0.1",
+            "192.88.99.1",
+            "198.18.0.1",
+            "169.254.1.1",
+            "240.0.0.1",
+            "100.127.255.255",
+        ] {
+            assert!(public_ipv4(address).is_err(), "{address}");
+        }
+        assert_eq!(
+            public_ipv4("100.128.0.1").unwrap(),
+            Ipv4Addr::new(100, 128, 0, 1)
+        );
+        assert!(egress_destinations(&[], &[]).unwrap().is_empty());
+        for host in ["", " ", "forge example.test"] {
+            let error = egress_destinations(&[], &[host.into()])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("egress host must be a DNS name"), "{error}");
+        }
+        assert_eq!(dns_address("10.1.2.3").unwrap(), Ipv4Addr::new(10, 1, 2, 3));
+        assert!(dns_address("0.1.2.3").is_err());
+        assert!(dns_address("223.255.255.255").is_ok());
+        assert!(dns_address("224.0.0.1").is_err());
+    }
+
+    #[test]
+    fn a_loopback_origin_is_accepted_only_under_test_and_only_without_a_path() {
+        let api = RunnerApi::new(
+            "http://127.0.0.1:9/",
+            "example/sample",
+            "synthetic-operator-token".into(),
+        )
+        .expect("loopback test origin");
+        assert!(api
+            .endpoint
+            .starts_with("http://127.0.0.1:9/api/v1/repos/example/sample"));
+        for origin in [
+            "http://forge.example.test/",
+            "https://forge.example.test/runners",
+            "https://user:secret@forge.example.test/",
+            "https://forge.example.test/?queued=1",
+            "https://forge.example.test/#fragment",
+        ] {
+            let error = RunnerApi::new(origin, "example/sample", "synthetic".into())
+                .err()
+                .expect("expected error")
+                .to_string();
+            assert!(error.contains("HTTPS origin"), "{origin}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_runner_namespace_is_dedicated_and_a_job_name_is_one_uuid() {
+        assert!(validate_namespace("gke", "runners").is_ok());
+        for (context, namespace, text) in [
+            ("", "runners", "Kubernetes context is required"),
+            ("  ", "runners", "Kubernetes context is required"),
+            ("gke", "", "dedicated runner namespace"),
+            ("gke", "navigator", "dedicated runner namespace"),
+            ("gke", "kube-system", "dedicated runner namespace"),
+        ] {
+            let error = validate_namespace(context, namespace)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(text), "{context}/{namespace}: {error}");
+        }
+
+        let id = uuid::Uuid::now_v7();
+        let name = format!("forgejo-job-{}", id.simple());
+        assert!(is_runner_job_name(&name));
+        assert!(!is_runner_job_name("forgejo-job-"));
+        assert!(!is_runner_job_name(&format!(
+            "forgejo-job-{}",
+            "g".repeat(32)
+        )));
+        assert!(!is_runner_job_name(&format!("{name}-extra")));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn registration_rejects_an_incomplete_body_and_status_is_active_or_gone() {
+        let refused = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .expect(1)
+            .mount(&refused)
+            .await;
+        let error = test_api(&refused)
+            .register("proof")
+            .await
+            .err()
+            .expect("expected error")
+            .to_string();
+        assert!(error.contains("registration refused (403"), "{error}");
+
+        for body in [
+            json!({"id": 0, "uuid": "d012e532-c826-4e1d-adb8-58207c520f1b", "token": "synthetic-runner-token"}),
+            json!({"id": 7, "uuid": "00000000-0000-0000-0000-000000000000", "token": "synthetic-runner-token"}),
+            json!({"id": 7, "uuid": "d012e532-c826-4e1d-adb8-58207c520f1b", "token": "  "}),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(201).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let error = test_api(&server)
+                .register("proof")
+                .await
+                .err()
+                .expect("expected error")
+                .to_string();
+            assert!(error.contains("incomplete runner registration"), "{error}");
+        }
+
+        let unread = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": 7, "uuid": "d012e532-c826-4e1d-adb8-58207c520f1b", "token": "synthetic-runner-token"
+            })))
+            .expect(1)
+            .mount(&unread)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&unread)
+            .await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&unread)
+            .await;
+        let error = test_api(&unread)
+            .register("proof")
+            .await
+            .err()
+            .expect("expected error")
+            .to_string();
+        assert!(error.contains("cannot be read back"), "{error}");
+
+        let busy = MockServer::start().await;
+        let endpoint = "/api/v1/repos/example/sample/actions/runners/7";
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&busy)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 7, "uuid": "d012e532-c826-4e1d-adb8-58207c520f1b",
+                "owner_id": 0, "repo_id": 3, "ephemeral": true, "status": "active"
+            })))
+            .up_to_n_times(1)
+            .with_priority(2)
+            .mount(&busy)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 7, "uuid": "d012e532-c826-4e1d-adb8-58207c520f1b",
+                "owner_id": 0, "repo_id": 3, "ephemeral": true, "status": "offline"
+            })))
+            .up_to_n_times(1)
+            .with_priority(3)
+            .mount(&busy)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(500))
+            .with_priority(4)
+            .mount(&busy)
+            .await;
+        let api = test_api(&busy);
+        assert_eq!(api.busy(7).await.unwrap(), None);
+        assert_eq!(api.busy(7).await.unwrap(), Some(true));
+        assert_eq!(api.busy(7).await.unwrap(), Some(false));
+        let error = api.busy(7).await.unwrap_err().to_string();
+        assert!(
+            error.contains("runner status cannot be read (500"),
+            "{error}"
+        );
+    }
+
+    enum JobRead {
+        Missing,
+        Error(&'static str),
+        Object(Value),
+    }
+
+    struct RecordingCluster {
+        jobs: std::sync::Mutex<std::collections::VecDeque<JobRead>>,
+        creates: std::sync::Mutex<Vec<Value>>,
+        fail_create: bool,
+        unsuspended: std::sync::Mutex<Vec<String>>,
+        deleted: std::sync::Mutex<Vec<String>>,
+        namespace_object: Value,
+        policies: Value,
+    }
+
+    impl RecordingCluster {
+        fn with_jobs(jobs: Vec<JobRead>) -> Self {
+            Self {
+                jobs: std::sync::Mutex::new(jobs.into()),
+                creates: std::sync::Mutex::new(Vec::new()),
+                fail_create: false,
+                unsuspended: std::sync::Mutex::new(Vec::new()),
+                deleted: std::sync::Mutex::new(Vec::new()),
+                namespace_object: json!({}),
+                policies: json!({"items": []}),
+            }
+        }
+    }
+
+    impl Cluster for RecordingCluster {
+        fn namespace(&self) -> &'static str {
+            "runners"
+        }
+        fn create(&self, object: &Value) -> Result<()> {
+            if self.fail_create {
+                anyhow::bail!("create refused");
+            }
+            self.creates.lock().expect("creates").push(object.clone());
+            Ok(())
+        }
+        fn job(&self, _name: &str) -> Result<Option<Value>> {
+            match self.jobs.lock().expect("jobs").pop_front() {
+                Some(JobRead::Missing) | None => Ok(None),
+                Some(JobRead::Error(message)) => anyhow::bail!("{message}"),
+                Some(JobRead::Object(value)) => Ok(Some(value)),
+            }
+        }
+        fn unsuspend(&self, name: &str) -> Result<()> {
+            self.unsuspended
+                .lock()
+                .expect("unsuspend")
+                .push(name.to_owned());
+            Ok(())
+        }
+        fn delete_job(&self, name: &str) -> Result<()> {
+            self.deleted.lock().expect("deleted").push(name.to_owned());
+            Ok(())
+        }
+        fn runner_namespace(&self) -> Result<Value> {
+            Ok(self.namespace_object.clone())
+        }
+        fn network_policies(&self) -> Result<Value> {
+            Ok(self.policies.clone())
+        }
+        fn runner_jobs(&self) -> Result<Vec<Value>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn registration() -> Registration {
+        serde_json::from_value(json!({
+            "id": 7,
+            "uuid": "d012e532-c826-4e1d-adb8-58207c520f1b",
+            "token": "synthetic-runner-token"
+        }))
+        .expect("registration")
+    }
+
+    fn observed(uid: &str, succeeded: u64, failed: u64) -> JobRead {
+        JobRead::Object(json!({
+            "metadata": {"uid": uid},
+            "status": {"succeeded": succeeded, "failed": failed}
+        }))
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn one_job_starts_only_after_its_identity_and_stops_on_failure_or_silence() {
+        let registration = registration();
+        let dns = Ipv4Addr::new(169, 254, 20, 10);
+        let ips = [Ipv4Addr::new(8, 8, 8, 8)];
+        let name = format!("forgejo-job-{}", uuid::Uuid::now_v7().simple());
+
+        let mut refused = RecordingCluster::with_jobs(vec![]);
+        refused.fail_create = true;
+        let error = execute(
+            &refused,
+            &name,
+            "example/sample",
+            "https://forge.example.test/",
+            &ips,
+            dns,
+            &registration,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("create refused"), "{error}");
+
+        let unread = RecordingCluster::with_jobs(vec![JobRead::Missing]);
+        let error = execute(
+            &unread,
+            &name,
+            "example/sample",
+            "https://forge.example.test/",
+            &ips,
+            dns,
+            &registration,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("cannot be read back"), "{error}");
+
+        let no_uid =
+            RecordingCluster::with_jobs(vec![JobRead::Object(json!({"metadata": {"uid": ""}}))]);
+        let error = execute(
+            &no_uid,
+            &name,
+            "example/sample",
+            "https://forge.example.test/",
+            &ips,
+            dns,
+            &registration,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("no UID"), "{error}");
+
+        let started =
+            RecordingCluster::with_jobs(vec![observed("uid-1", 0, 0), observed("uid-1", 1, 0)]);
+        execute(
+            &started,
+            &name,
+            "example/sample",
+            "https://forge.example.test/",
+            &ips,
+            dns,
+            &registration,
+        )
+        .expect("succeeded job");
+        assert_eq!(
+            started.unsuspended.lock().expect("unsuspend").clone(),
+            vec![name.clone()]
+        );
+        let created = started.creates.lock().expect("creates").clone();
+        assert_eq!(created.len(), 4);
+        let config = created
+            .iter()
+            .find(|object| object["kind"] == "Secret")
+            .expect("secret")["stringData"]["config.yml"]
+            .as_str()
+            .expect("config");
+        assert!(
+            config.contains("\"level\":\"info\"") || config.contains("level: info"),
+            "{config}"
+        );
+        assert!(config.contains("synthetic-runner-token"), "{config}");
+        assert!(!config.contains("debug"), "{config}");
+
+        let failed =
+            RecordingCluster::with_jobs(vec![observed("uid-1", 0, 0), observed("uid-1", 0, 1)]);
+        let error = execute(
+            &failed,
+            &name,
+            "example/sample",
+            "https://forge.example.test/",
+            &ips,
+            dns,
+            &registration,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("one-job runner failed"), "{error}");
+
+        let gone = RecordingCluster::with_jobs(vec![observed("uid-1", 0, 0), JobRead::Missing]);
+        let error = execute(
+            &gone,
+            &name,
+            "example/sample",
+            "https://forge.example.test/",
+            &ips,
+            dns,
+            &registration,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("disappeared"), "{error}");
+
+        let polling = RecordingCluster::with_jobs(vec![
+            observed("uid-1", 0, 0),
+            JobRead::Error("api blip"),
+            observed("uid-1", 1, 0),
+        ]);
+        execute(
+            &polling,
+            &name,
+            "example/sample",
+            "https://forge.example.test/",
+            &ips,
+            dns,
+            &registration,
+        )
+        .expect("a single read failure is retried");
+
+        let dark = RecordingCluster::with_jobs(vec![
+            observed("uid-1", 0, 0),
+            JobRead::Error("api blip"),
+            JobRead::Error("api blip"),
+            JobRead::Error("api blip"),
+        ]);
+        let error = execute(
+            &dark,
+            &name,
+            "example/sample",
+            "https://forge.example.test/",
+            &ips,
+            dns,
+            &registration,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("three consecutive failures"), "{error}");
+    }
+
+    #[test]
+    fn isolation_refuses_a_policy_that_matches_more_than_one_other_job() {
+        let namespace = json!({"metadata": {"labels": {
+            "navigator.neonlaw.org/runner-network-policy": "enforced",
+            "pod-security.kubernetes.io/enforce": "restricted"
+        }}});
+        let current = format!("forgejo-job-{}", uuid::Uuid::now_v7().simple());
+        let other = format!("forgejo-job-{}", uuid::Uuid::now_v7().simple());
+        let mut cluster = RecordingCluster::with_jobs(vec![]);
+        cluster.namespace_object = namespace.clone();
+        cluster.policies = json!({"items": [{"spec": {"podSelector": {
+            "matchLabels": {"navigator.neonlaw.org/runner-job": other},
+            "matchExpressions": [{"key": "app", "operator": "Exists"}]
+        }}}]});
+        let error = require_isolated(&cluster, &current)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("broad NetworkPolicy"), "{error}");
+
+        cluster.policies = json!({"items": [{"spec": {"podSelector": {
+            "matchLabels": {"navigator.neonlaw.org/runner-job": other, "extra": "true"}
+        }}}]});
+        assert!(require_isolated(&cluster, &current).is_err());
+
+        cluster.policies = json!({"items": []});
+        require_isolated(&cluster, &current).expect("empty inventory is isolated");
+    }
+
+    #[test]
+    fn cleanup_removes_the_registration_and_the_job_or_reports_both_failures() {
+        let name = format!("forgejo-job-{}", uuid::Uuid::now_v7().simple());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let cluster = RecordingCluster::with_jobs(vec![]);
+        let server = runtime.block_on(MockServer::start());
+        let error = cleanup(&cluster, &test_api(&server), &runtime, "not-a-job", 7)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("exact Job name"), "{error}");
+        assert!(cleanup(&cluster, &test_api(&server), &runtime, &name, 0).is_err());
+
+        runtime.block_on(async {
+            Mock::given(method("DELETE"))
+                .respond_with(ResponseTemplate::new(204))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .respond_with(ResponseTemplate::new(403))
+                .with_priority(2)
+                .mount(&server)
+                .await;
+        });
+        cleanup(&cluster, &test_api(&server), &runtime, &name, 7).expect("removed");
+        assert_eq!(
+            cluster.deleted.lock().expect("deleted").clone(),
+            vec![name.clone()]
+        );
+        let error = cleanup(&cluster, &test_api(&server), &runtime, &name, 7)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("remove runner registration"), "{error}");
+        assert_eq!(cluster.deleted.lock().expect("deleted").len(), 2);
+    }
+
+    fn runner_args() -> crate::ForgejoRunnerArgs {
+        crate::ForgejoRunnerArgs {
+            repository: "example/sample".into(),
+            url: "https://forge.example.test/".into(),
+            context: "gke".into(),
+            runner_namespace: "runners".into(),
+            egress_ip: vec!["8.8.8.8".into()],
+            egress_host: Vec::new(),
+            dns_ip: "169.254.20.10".into(),
+            cleanup_registration: None,
+            cleanup_job: None,
+        }
+    }
+
+    #[test]
+    fn run_stops_before_the_cluster_when_the_invocation_is_not_explicit() {
+        struct Token(Option<std::ffi::OsString>);
+        impl Drop for Token {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var("FORGEJO_TOKEN", value),
+                    None => std::env::remove_var("FORGEJO_TOKEN"),
+                }
+            }
+        }
+
+        let mut options = runner_args();
+        options.context = " ".into();
+        let error = run(&options).unwrap_err().to_string();
+        assert!(error.contains("Kubernetes context is required"), "{error}");
+
+        options = runner_args();
+        options.egress_ip = vec!["10.0.0.1".into()];
+        let error = run(&options).unwrap_err().to_string();
+        assert!(error.contains("public IPv4"), "{error}");
+
+        options = runner_args();
+        options.dns_ip = "127.0.0.1".into();
+        let error = run(&options).unwrap_err().to_string();
+        assert!(error.contains("cluster DNS"), "{error}");
+
+        let _token = Token(std::env::var_os("FORGEJO_TOKEN"));
+        std::env::remove_var("FORGEJO_TOKEN");
+        let error = run(&runner_args()).unwrap_err().to_string();
+        assert!(error.contains("FORGEJO_TOKEN"), "{error}");
+
+        std::env::set_var("FORGEJO_TOKEN", "synthetic-operator-token");
+        options = runner_args();
+        options.egress_ip.clear();
+        let error = run(&options).unwrap_err().to_string();
+        assert!(
+            error.contains("explicit public egress destinations are required"),
+            "{error}"
+        );
     }
 }

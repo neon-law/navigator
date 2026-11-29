@@ -628,6 +628,8 @@ fn create(mirror: &Path, output: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn restores_refs_to_relative_output_and_never_overwrites() -> Result<()> {
@@ -1172,6 +1174,533 @@ mod tests {
             .expect_err("unsupported platform must not use a weaker rename");
         assert!(error.to_string().contains("unsupported"));
     }
+
+    struct DivergentStorage {
+        bytes: Vec<u8>,
+        generation: u64,
+    }
+
+    #[async_trait::async_trait]
+    impl cloud::StorageService for DivergentStorage {
+        async fn put(
+            &self,
+            _key: &str,
+            _bytes: &[u8],
+            _content_type: &str,
+        ) -> std::result::Result<(), cloud::StorageError> {
+            Err(cloud::StorageError::Unsupported("overwrite put"))
+        }
+        async fn get(
+            &self,
+            key: &str,
+        ) -> std::result::Result<cloud::StoredObject, cloud::StorageError> {
+            Ok(cloud::StoredObject {
+                key: key.into(),
+                bytes: self.bytes.clone(),
+                content_type: BUNDLE_CONTENT_TYPE.into(),
+            })
+        }
+        async fn delete(&self, _key: &str) -> std::result::Result<(), cloud::StorageError> {
+            Err(cloud::StorageError::Unsupported("delete"))
+        }
+        async fn signed_url(
+            &self,
+            _key: &str,
+            _expires_in: std::time::Duration,
+        ) -> std::result::Result<String, cloud::StorageError> {
+            Err(cloud::StorageError::Unsupported("signed_url"))
+        }
+        async fn get_generation(
+            &self,
+            key: &str,
+            _generation: u64,
+        ) -> std::result::Result<cloud::VersionedObject, cloud::StorageError> {
+            Ok(cloud::VersionedObject {
+                object: self.get(key).await?,
+                generation: self.generation,
+            })
+        }
+    }
+
+    fn saved_receipt(generation: u64, size_bytes: u64, sha256: &str) -> BundleReceipt {
+        BundleReceipt {
+            format: 1,
+            object: "opaque-object-key".into(),
+            generation,
+            size_bytes,
+            sha256: sha256.into(),
+            head: String::new(),
+            refs: String::new(),
+        }
+    }
+
+    #[test]
+    fn git_failures_and_missing_paths_publish_nothing() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let git = text(
+            work.path(),
+            &["rev-parse", "--verify", "refs/does-not-exist"],
+        )
+        .unwrap_err();
+        assert_eq!(git.to_string(), "Git recovery check failed");
+
+        let output = work.path().join("backup.bundle");
+        let missing = create(work.path().join("absent").as_path(), &output).unwrap_err();
+        assert!(
+            missing.to_string().contains("open local mirror"),
+            "{missing}"
+        );
+        assert!(!output.exists());
+
+        text(work.path(), &["init", "--initial-branch=main", "checkout"])?;
+        let checkout = create(&work.path().join("checkout"), &output).unwrap_err();
+        assert!(checkout.to_string().contains("bare mirror"), "{checkout}");
+
+        let mirror = synthetic_mirror(work.path())?;
+        run(&mirror, &work.path().join("verified.bundle"))?;
+        assert!(work.path().join("verified.bundle").is_file());
+        let nested = create(&mirror, &work.path().join("missing/backup.bundle")).unwrap_err();
+        assert!(
+            nested
+                .to_string()
+                .contains("open backup destination directory"),
+            "{nested}"
+        );
+
+        let receipt = BundleReceipt {
+            format: 1,
+            object: "opaque".into(),
+            generation: 1,
+            size_bytes: 0,
+            sha256: String::new(),
+            head: String::new(),
+            refs: String::new(),
+        };
+        let unpublished =
+            write_receipt(&work.path().join("missing/receipt.json"), &receipt).unwrap_err();
+        assert!(
+            unpublished.to_string().contains("open receipt directory"),
+            "{unpublished}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn archive_and_restore_fail_before_a_bucket_or_a_bad_key_is_used() {
+        let key = archive(
+            Path::new("unused"),
+            "not-a-project-key",
+            Path::new("receipt.json"),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            key.to_string(),
+            "use a Firm and Project Git bundle object key"
+        );
+
+        let archived = archive(
+            Path::new("unused"),
+            "opaque-object-key",
+            Path::new("receipt.json"),
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{archived:#}").contains("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET"),
+            "{archived:#}"
+        );
+        let restored = restore(Path::new("receipt.json"), Path::new("restored.git")).unwrap_err();
+        assert!(
+            format!("{restored:#}").contains("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET"),
+            "{restored:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_reports_a_generation_size_or_digest_mismatch() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let receipt = work.path().join("archive.receipt");
+        let output = work.path().join("missing/restored.git");
+        std::fs::write(&receipt, serde_json::to_vec(&saved_receipt(1, 0, ""))?)?;
+        let storage = MemoryStorage::default();
+        let parent = restore_with_storage(&receipt, &output, &storage)
+            .await
+            .unwrap_err();
+        assert!(
+            parent.to_string().contains("open restore directory"),
+            "{parent}"
+        );
+
+        let output = work.path().join("restored.git");
+        std::fs::write(&receipt, serde_json::to_vec(&saved_receipt(23, 0, ""))?)?;
+        let missing = restore_with_storage(&receipt, &output, &storage)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "read the receipt's exact archive generation"
+        );
+        assert!(!output.exists());
+
+        let cases = [
+            (
+                DivergentStorage {
+                    bytes: b"abcd".to_vec(),
+                    generation: 9,
+                },
+                saved_receipt(5, 4, "00"),
+                "archive generation does not match receipt",
+            ),
+            (
+                DivergentStorage {
+                    bytes: b"abcd".to_vec(),
+                    generation: 5,
+                },
+                saved_receipt(5, 9, "00"),
+                "archive size does not match receipt",
+            ),
+            (
+                DivergentStorage {
+                    bytes: b"abcd".to_vec(),
+                    generation: 5,
+                },
+                saved_receipt(5, 4, "00"),
+                "archive digest does not match receipt",
+            ),
+        ];
+        for (storage, saved, expected) in cases {
+            std::fs::write(&receipt, serde_json::to_vec(&saved)?)?;
+            let error = restore_with_storage(&receipt, &output, &storage)
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            assert!(!output.exists());
+        }
+        Ok(())
+    }
+
+    static CREDENTIALS_ENV_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    struct LoginFile {
+        previous: Option<std::ffi::OsString>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl LoginFile {
+        fn host(base: &str) -> Self {
+            let dir = tempfile::tempdir().expect("credentials dir");
+            let path = dir.path().join("navigator.json");
+            let mut creds = cli::credentials::Credentials::default();
+            creds.set(
+                base,
+                cli::credentials::HostCredential {
+                    token: "synthetic-operator".into(),
+                    person_email: None,
+                    role: None,
+                    expires_at: chrono::Utc::now().timestamp() + 3_600,
+                },
+            );
+            cli::credentials::save(&path, &creds).expect("save credentials");
+            let previous = std::env::var_os("NAVIGATOR_CREDENTIALS_FILE");
+            std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", &path);
+            Self {
+                previous,
+                _dir: dir,
+            }
+        }
+    }
+
+    impl Drop for LoginFile {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(value) => std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", value),
+                None => std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE"),
+            }
+        }
+    }
+
+    fn private_dir(path: &Path) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    }
+
+    #[test]
+    fn closed_project_backfill_writes_a_private_report_and_refuses_unverified_rows() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let _credentials = runtime.block_on(CREDENTIALS_ENV_LOCK.lock());
+        let receipts = tempfile::tempdir().expect("receipts");
+        private_dir(receipts.path());
+        let (server, _login) = runtime.block_on(async {
+            let server = MockServer::start().await;
+            let login = LoginFile::host(&server.uri());
+            Mock::given(method("GET"))
+                .and(path("/app/api/project-lifecycle"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"code": "open-matter", "firm_id": null, "status": "open"},
+                    {"code": "sample-estate", "firm_id": null, "status": "closed"},
+                    {"code": "sample-estate", "firm_id": null, "status": "closed"},
+                    {"code": "missing-matter", "firm_id": null, "status": "closed"}
+                ])))
+                .mount(&server)
+                .await;
+            let project = uuid::Uuid::now_v7();
+            Mock::given(method("GET"))
+                .and(path("/app/api/projects"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {
+                        "id": project,
+                        "code": "sample-estate",
+                        "repository_url": null,
+                        "firm_id": null,
+                        "status": "closed"
+                    },
+                    {
+                        "id": uuid::Uuid::now_v7(),
+                        "code": "sample-estate",
+                        "repository_url": null,
+                        "firm_id": null,
+                        "status": "closed"
+                    }
+                ])))
+                .mount(&server)
+                .await;
+            (server, login)
+        });
+        let uri = server.uri();
+        drop(runtime);
+        let previous_bucket = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET");
+        std::env::set_var("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET", "synthetic-archives");
+        let error = backfill_closed(&uri, receipts.path()).unwrap_err();
+        match previous_bucket {
+            Some(value) => std::env::set_var("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET", value),
+            None => std::env::remove_var("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET"),
+        }
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("some closed Projects require review")
+                || message.contains("Git archive"),
+            "{message}"
+        );
+        if !message.contains("some closed Projects require review") {
+            return;
+        }
+        let report = std::fs::read_dir(receipts.path())
+            .expect("report dir")
+            .next()
+            .expect("report file")
+            .expect("entry");
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_reader(std::fs::File::open(report.path()).expect("open report"))
+                .expect("report json");
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().any(|row| row["outcome"] == "ambiguous-project"));
+        assert!(rows
+            .iter()
+            .any(|row| row["outcome"] == "project-inaccessible"));
+        assert!(rows.iter().all(|row| row["outcome"] != "verified"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::items_after_statements)]
+    #[allow(clippy::too_many_lines)]
+    async fn backfill_stops_before_clone_when_github_or_the_documents_do_not_match() {
+        let _credentials = CREDENTIALS_ENV_LOCK.lock().await;
+        let bin = tempfile::tempdir().expect("gh dir");
+        let script = bin.path().join("gh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif [ \"${GH_FAKE_STATUS:-0}\" != 0 ]; then\n  exit \"$GH_FAKE_STATUS\"\nfi\ncat \"$GH_FAKE_BODY\"\n",
+        )
+        .expect("gh script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let previous_path = std::env::var_os("PATH");
+        let previous_status = std::env::var_os("GH_FAKE_STATUS");
+        let previous_body = std::env::var_os("GH_FAKE_BODY");
+        let inherited = previous_path
+            .as_deref()
+            .map(std::ffi::OsStr::to_string_lossy)
+            .unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{inherited}", bin.path().display()));
+        let body = bin.path().join("body.json");
+        std::env::set_var("GH_FAKE_BODY", &body);
+        struct Restore(
+            Option<std::ffi::OsString>,
+            Option<std::ffi::OsString>,
+            Option<std::ffi::OsString>,
+        );
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (key, value) in [
+                    ("PATH", &self.0),
+                    ("GH_FAKE_STATUS", &self.1),
+                    ("GH_FAKE_BODY", &self.2),
+                ] {
+                    match value {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(previous_path, previous_status, previous_body);
+
+        let server = MockServer::start().await;
+        let _login = LoginFile::host(&server.uri());
+        let listed = uuid::Uuid::now_v7();
+        let failing = uuid::Uuid::now_v7();
+        let ambiguous = uuid::Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": listed, "code": "sample-estate", "repository_url": null, "firm_id": null, "status": "closed"},
+                {"id": failing, "code": "docs-fail", "repository_url": null, "firm_id": null, "status": "closed"},
+                {"id": ambiguous, "code": "two-commits", "repository_url": null, "firm_id": null, "status": "closed"}
+            ])))
+            .mount(&server)
+            .await;
+        let document = |sha: &str| {
+            serde_json::json!({
+                "id": uuid::Uuid::now_v7(),
+                "byte_size": 1,
+                "sha256_hex": "ab",
+                "filename": null,
+                "kind": "closed_repository",
+                "visibility": "firm",
+                "slug": null,
+                "inserted_at": "2026-01-01T00:00:00Z",
+                "metadata": {"commit_sha": sha}
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{listed}/documents")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{failing}/documents")))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{ambiguous}/documents")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                document(&"a".repeat(40)),
+                document(&"b".repeat(40))
+            ])))
+            .mount(&server)
+            .await;
+
+        let receipts = tempfile::tempdir().expect("receipts");
+        let storage = MemoryStorage::default();
+        // The owner and repository in the URL must match the project code for the
+        // GitHub check to run. docs-fail and two-commits therefore use their own codes.
+        fn github(code: &str, id: uuid::Uuid) -> ArchiveProject {
+            ArchiveProject {
+                id,
+                code: code.to_owned(),
+                repository_url: Some(format!("https://github.com/example-firm/{code}")),
+                firm_id: None,
+                status: "closed".into(),
+            }
+        }
+
+        std::env::set_var("GH_FAKE_STATUS", "1");
+        assert_eq!(
+            backfill_one(
+                &server.uri(),
+                &github("sample-estate", listed),
+                receipts.path(),
+                &storage
+            )
+            .await,
+            "github-inaccessible"
+        );
+        std::env::remove_var("GH_FAKE_STATUS");
+        std::fs::write(&body, b"{\"archived\":false}").expect("body");
+        assert_eq!(
+            backfill_one(
+                &server.uri(),
+                &github("sample-estate", listed),
+                receipts.path(),
+                &storage
+            )
+            .await,
+            "repository-not-archived"
+        );
+        std::fs::write(&body, b"{").expect("broken");
+        assert_eq!(
+            backfill_one(
+                &server.uri(),
+                &github("sample-estate", listed),
+                receipts.path(),
+                &storage
+            )
+            .await,
+            "github-metadata-unavailable"
+        );
+        std::fs::write(&body, b"{\"archived\":true}").expect("archived");
+        assert_eq!(
+            backfill_one(
+                &server.uri(),
+                &github("missing-matter", uuid::Uuid::now_v7()),
+                receipts.path(),
+                &storage
+            )
+            .await,
+            "project-inaccessible"
+        );
+        assert_eq!(
+            backfill_one(
+                &server.uri(),
+                &github("sample-estate", uuid::Uuid::now_v7()),
+                receipts.path(),
+                &storage
+            )
+            .await,
+            "ambiguous-project"
+        );
+        assert_eq!(
+            backfill_one(
+                &server.uri(),
+                &github("sample-estate", listed),
+                receipts.path(),
+                &storage
+            )
+            .await,
+            "missing-or-ambiguous-close-commit"
+        );
+        assert_eq!(
+            backfill_one(
+                &server.uri(),
+                &github("docs-fail", failing),
+                receipts.path(),
+                &storage
+            )
+            .await,
+            "documents-inaccessible"
+        );
+        assert_eq!(
+            backfill_one(
+                &server.uri(),
+                &github("two-commits", ambiguous),
+                receipts.path(),
+                &storage
+            )
+            .await,
+            "missing-or-ambiguous-close-commit"
+        );
+        assert!(storage.bytes.lock().expect("lock").is_empty());
+        assert_eq!(
+            std::fs::read_dir(receipts.path())
+                .expect("receipts")
+                .count(),
+            0
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1200,5 +1729,12 @@ mod close_tests {
         assert!(verify_close_head(&filed, format!("{filed}\n").as_bytes()));
         assert!(!verify_close_head(&filed, "b".repeat(40).as_bytes()));
         assert!(!verify_close_head("aaaa", b"aaaa\n"));
+        let digest = "ab".repeat(32);
+        assert!(verify_close_head(
+            &digest,
+            format!("{}\n", digest.to_ascii_uppercase()).as_bytes()
+        ));
+        assert!(!verify_close_head(&"g".repeat(40), b"gggg\n"));
+        assert!(!verify_close_head(&filed, b"\xff\n"));
     }
 }

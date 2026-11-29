@@ -237,4 +237,216 @@ mod tests {
         request.key = "SESSION_SECRET".into();
         assert!(validate_requests(&[request], now).is_err());
     }
+
+    fn deployment(root: &Path, name: &str, environment: &str, credential: &str, simulated: &str) {
+        let dir = root.join(TREE).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(CONFIG_FILE),
+            format!(
+                "\
+kms_key = \"projects/example-project/locations/global/keyRings/app/cryptoKeys/sops\"
+
+[env]
+NAVIGATOR_GCP_PROJECT_ID = \"example-project\"
+NAVIGATOR_ENVIRONMENT = \"{environment}\"
+NAVIGATOR_CREDENTIAL_ENVIRONMENT = \"{credential}\"
+NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
+"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(SECRETS_FILE),
+            "EXAMPLE_KEY: ENC[AAAA]\nsops:\n  version: 3.9.0\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn import_names_an_unknown_deployment_and_refuses_a_non_production_target() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(TREE)).unwrap();
+        let request = root.path().join("request.json");
+        let error = import(root.path(), "production", &request).unwrap_err();
+        assert!(
+            error.to_string().contains("no deployment `production`"),
+            "{error}"
+        );
+
+        std::fs::write(&request, b"[]").unwrap();
+        for (name, environment, credential, simulated) in [
+            ("staging", "staging", "production", "false"),
+            ("simulated", "production", "production", "true"),
+            ("development", "production", "development", "false"),
+        ] {
+            deployment(root.path(), name, environment, credential, simulated);
+            let error = import(root.path(), name, &request).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("production deployment without simulated matters"),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn import_rejects_the_request_file_before_any_encryption_call() {
+        let root = tempfile::tempdir().unwrap();
+        deployment(
+            root.path(),
+            "production",
+            "production",
+            "production",
+            "false",
+        );
+        let request = root.path().join("request.json");
+        let error = import(root.path(), "production", &request).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Could not read encrypted request"),
+            "{error:#}"
+        );
+
+        std::fs::write(&request, vec![b'a'; 1024 * 1024 + 1]).unwrap();
+        let error = import(root.path(), "production", &request).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+
+        std::fs::write(&request, b"not json").unwrap();
+        let error = import(root.path(), "production", &request).unwrap_err();
+        assert!(
+            error.to_string().contains("Invalid encrypted request"),
+            "{error}"
+        );
+
+        let mut stale = row();
+        stale.inserted_at = (chrono::Utc::now() - chrono::Duration::hours(25)).to_rfc3339();
+        std::fs::write(&request, serde_json::to_vec(&[stale]).unwrap()).unwrap();
+        let error = import(root.path(), "production", &request).unwrap_err();
+        assert!(error.to_string().contains("expired"), "{error}");
+    }
+
+    #[test]
+    fn request_timestamps_allow_one_day_and_five_minutes_of_skew() {
+        let now = chrono::Utc::now();
+        let mut request = row();
+        request.inserted_at = "not-a-timestamp".into();
+        let error = validate_requests(&[request.clone()], now).unwrap_err();
+        assert!(error.to_string().contains("invalid timestamp"), "{error}");
+
+        request.inserted_at = (now + chrono::Duration::minutes(6)).to_rfc3339();
+        let error = validate_requests(&[request.clone()], now).unwrap_err();
+        assert!(error.to_string().contains("future"), "{error}");
+
+        request.inserted_at = (now + chrono::Duration::minutes(5)).to_rfc3339();
+        assert!(validate_requests(&[request.clone()], now).is_ok());
+
+        request.inserted_at = (now - chrono::Duration::hours(24)).to_rfc3339();
+        assert!(validate_requests(&[request.clone()], now).is_ok());
+
+        request.inserted_at =
+            (now - chrono::Duration::hours(24) - chrono::Duration::seconds(1)).to_rfc3339();
+        assert!(validate_requests(&[request], now).is_err());
+        assert!(validate_requests(&[], now).is_ok());
+    }
+
+    #[test]
+    fn a_failed_config_rename_restores_the_encrypted_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let original_config = "[env]\nEXISTING = \"coordinate\"\n";
+        let original_secret = "EXISTING_SECRET: ENC[ORIGINAL]\n";
+        std::fs::write(dir.path().join(CONFIG_FILE), original_config).unwrap();
+        std::fs::write(dir.path().join(SECRETS_FILE), original_secret).unwrap();
+        let key = "NAVIGATOR_META_APP_SECRET".to_string();
+        let error = stage_values(
+            dir.path(),
+            &[(&key, "synthetic-secret".into())],
+            |path, _, _| {
+                let config = path.parent().unwrap().join(CONFIG_FILE);
+                std::fs::remove_file(&config)?;
+                std::fs::create_dir(&config)?;
+                std::fs::write(config.join("blocker"), b"x")?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("rolled back"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(SECRETS_FILE)).unwrap(),
+            original_secret
+        );
+        assert!(dir.path().join(CONFIG_FILE).join("blocker").is_file());
+    }
+
+    #[test]
+    fn an_unsupported_key_or_unreadable_source_leaves_the_tree_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let original_config = "[env]\nEXISTING = \"coordinate\"\n";
+        let original_secret = "EXISTING_SECRET: ENC[ORIGINAL]\n";
+        std::fs::write(dir.path().join(CONFIG_FILE), original_config).unwrap();
+        std::fs::write(dir.path().join(SECRETS_FILE), original_secret).unwrap();
+        let key = "SESSION_SECRET".to_string();
+        let error =
+            stage_values(dir.path(), &[(&key, "value".into())], |_, _, _| Ok(())).unwrap_err();
+        assert!(error.to_string().contains("Unsupported key"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
+            original_config
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(SECRETS_FILE)).unwrap(),
+            original_secret
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+
+        let bare = tempfile::tempdir().unwrap();
+        std::fs::write(bare.path().join(CONFIG_FILE), original_config).unwrap();
+        let id = "NAVIGATOR_META_APP_ID".to_string();
+        assert!(
+            stage_values(bare.path(), &[(&id, "synthetic-id".into())], |_, _, _| {
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(bare.path().join(CONFIG_FILE)).unwrap(),
+            original_config
+        );
+        assert!(!bare.path().join(SECRETS_FILE).exists());
+
+        std::fs::write(bare.path().join(SECRETS_FILE), original_secret).unwrap();
+        std::fs::write(bare.path().join(CONFIG_FILE), "this = [").unwrap();
+        assert!(
+            stage_values(bare.path(), &[(&id, "synthetic-id".into())], |_, _, _| {
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(bare.path().join(CONFIG_FILE)).unwrap(),
+            "this = ["
+        );
+        assert_eq!(
+            std::fs::read_to_string(bare.path().join(SECRETS_FILE)).unwrap(),
+            original_secret
+        );
+        assert_eq!(std::fs::read_dir(bare.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn set_secret_leaves_the_file_unchanged_when_sops_cannot_update_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SECRETS_FILE);
+        let original = b"EXISTING_SECRET: ENC[ORIGINAL]\n";
+        std::fs::write(&path, original).unwrap();
+        let error = set_secret(&path, "NAVIGATOR_META_APP_SECRET", "synthetic").unwrap_err();
+        let text = error.to_string();
+        assert!(
+            text.contains("Could not start SOPS")
+                || text.contains("SOPS update failed")
+                || text.contains("SOPS stdin unavailable"),
+            "{text}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
 }

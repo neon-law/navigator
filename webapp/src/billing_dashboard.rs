@@ -400,4 +400,82 @@ mod tests {
         assert!(!clerk.contains("/app/projects/example/finances"));
         assert!(!clerk.contains("Save for review"));
     }
+
+    fn render_body(view: &Dashboard) -> String {
+        dioxus_ssr::render_element(dashboard_body(view))
+    }
+
+    #[test]
+    fn billing_dashboard_shows_the_timer_flash_recent_rows_and_an_empty_matter_list() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+        let view = Dashboard {
+            clerk: false,
+            start: day,
+            end: day,
+            day,
+            minutes: 125,
+            today_minutes: 61,
+            week_minutes: 120,
+            recent: vec![RecentEntry {
+                matter_code: "example".into(),
+                matter_name: "Example matter".into(),
+                day,
+                description: "Draft the motion".into(),
+                minutes: 61,
+            }],
+            work_in_progress: 2500,
+            outstanding: 0,
+            csrf: "synthetic-csrf".into(),
+            timer: Some("example".into()),
+            flash: Some("Entry added.".into()),
+            error: Some("Choose a date range of up to one year.".into()),
+            projects: vec![Matter {
+                name: "Example matter".into(),
+                code: "example".into(),
+                minutes: 125,
+            }],
+        };
+        let html = render_body(&view);
+        assert!(html.contains("Open running timer"));
+        assert!(html.contains("/app/projects/example/finances"));
+        assert!(html.contains("Entry added."));
+        assert!(html.contains("Choose a date range of up to one year."));
+        assert!(html.contains("Draft the motion"));
+        assert!(html.contains("1h 1m"));
+        assert!(html.contains("2h 5m recorded"));
+        assert!(html.contains("2h 0m"));
+        assert!(html.contains("synthetic-csrf"));
+        assert!(html.contains("Example matter"));
+
+        let empty = Dashboard {
+            projects: Vec::new(),
+            recent: Vec::new(),
+            timer: None,
+            flash: None,
+            error: None,
+            minutes: 0,
+            today_minutes: 0,
+            week_minutes: 0,
+            ..view
+        };
+        let html = render_body(&empty);
+        assert!(html.contains("No time is recorded in this period."));
+        assert!(html.contains("You have no matters available for billing."));
+        assert!(!html.contains("Add entry"));
+        assert!(!html.contains("Open running timer"));
+    }
+
+    #[test]
+    fn billing_navigation_marks_the_dashboard_or_the_open_matter() {
+        let dashboard = dioxus_ssr::render_element(rsx! { BillingNavigation { matter: None } });
+        assert!(dashboard.contains("aria-current=\"page\""));
+        assert!(dashboard.contains("Billing dashboard"));
+        assert!(dashboard.contains("href=\"/app/projects\""));
+        let matter = dioxus_ssr::render_element(rsx! {
+            BillingNavigation { matter: Some("Example matter".into()) }
+        });
+        assert!(matter.contains("Example matter · Finances"));
+        assert!(matter.contains("href=\"/app/inbox\""));
+        assert!(matter.contains("href=\"/app/team\""));
+    }
 }

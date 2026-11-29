@@ -216,8 +216,15 @@ fn urlencode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{cli_session_ttl_secs_from, is_loopback_redirect, STAGING_CLI_SESSION_TTL_SECS};
-    use crate::session::CLI_SESSION_TTL_SECS;
+    use super::{
+        cli_session_ttl_secs_from, is_loopback_redirect, routes, start_get, urlencode, whoami_get,
+        STAGING_CLI_SESSION_TTL_SECS,
+    };
+    use crate::session::{
+        SessionData, SessionSource, SessionStore, CLI_SESSION_TTL_SECS, SESSION_COOKIE_NAME,
+    };
+    use axum::http::StatusCode;
+    use axum::Extension;
     use store::config::{NAVIGATOR_ENVIRONMENT, NAVIGATOR_SIMULATED_MATTERS, NAVIGATOR_STAGING};
 
     #[test]
@@ -320,5 +327,171 @@ mod tests {
                 "owner={is_owner}, environment={environment:?}, staging={staging:?}, simulated={simulated:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_a_broken_ipv6_literal_and_encodes_callback_values() {
+        assert!(is_loopback_redirect("http://[::1]/cb"));
+        assert!(is_loopback_redirect("http://127.0.0.1?ready=1"));
+        assert!(is_loopback_redirect("http://localhost#done"));
+        assert!(!is_loopback_redirect("http://[::1"));
+        assert!(!is_loopback_redirect("http://[::1/cb"));
+        assert_eq!(urlencode("a b/c?"), "a%20b%2Fc%3F");
+        assert_eq!(
+            super::cli_session_ttl_secs(false),
+            cli_session_ttl_secs_from(false, |key| std::env::var(key).ok())
+        );
+        assert_eq!(
+            super::cli_session_ttl_secs(true),
+            cli_session_ttl_secs_from(true, |key| std::env::var(key).ok())
+        );
+    }
+
+    fn cookie_jar(value: Option<String>) -> tower_cookies::Cookies {
+        let cookies = tower_cookies::Cookies::default();
+        if let Some(value) = value {
+            cookies.add(tower_cookies::Cookie::new(SESSION_COOKIE_NAME, value));
+        }
+        cookies
+    }
+
+    #[tokio::test]
+    #[allow(clippy::items_after_statements)]
+    async fn start_refuses_a_public_redirect_and_returns_a_loopback_token() {
+        use axum::extract::{Query, State};
+        use axum::http::header::LOCATION;
+        let sessions = SessionStore::new("cli-test-key");
+        let refused = start_get(
+            State(sessions.clone()),
+            cookie_jar(None),
+            Query(super::StartQuery {
+                redirect: "http://evil.example/cb".into(),
+                state: "n".into(),
+            }),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+        let anonymous = start_get(
+            State(sessions.clone()),
+            cookie_jar(None),
+            Query(super::StartQuery {
+                redirect: "http://127.0.0.1:9/cb".into(),
+                state: "a b".into(),
+            }),
+        )
+        .await;
+        assert!(anonymous.status().is_redirection());
+        let login = anonymous
+            .headers()
+            .get(LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(login.starts_with("/auth/login?return_to="));
+        assert!(login.contains("a%2520b"), "{login}");
+
+        let mut session = SessionData::fresh("lawyer-sub", store::persons::Role::Lawyer);
+        session.email = Some("lawyer@example.com".into());
+        session.person_id = Some(uuid::Uuid::now_v7());
+        let token = sessions.encode(&session);
+        let minted = start_get(
+            State(sessions.clone()),
+            cookie_jar(Some(token)),
+            Query(super::StartQuery {
+                redirect: "http://127.0.0.1:9/cb?x=1".into(),
+                state: "a b".into(),
+            }),
+        )
+        .await;
+        assert!(minted.status().is_redirection());
+        let location = minted
+            .headers()
+            .get(LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(location.starts_with("http://127.0.0.1:9/cb?x=1&token="));
+        assert!(location.contains("state=a%20b"));
+        let issued = location
+            .split("token=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+        let issued = urlencoding_decode(issued);
+        let decoded = sessions.decode(&issued).expect("minted token");
+        assert_eq!(decoded.source, SessionSource::Cli);
+        assert_eq!(decoded.person_id, session.person_id);
+        assert_eq!(decoded.role, session.role);
+        assert!(decoded.exp > super::now_unix_secs());
+
+        use tower::ServiceExt;
+        let router = routes(sessions.clone());
+        let missing = ServiceExt::oneshot(
+            router,
+            axum::http::Request::builder()
+                .uri("/auth/cli/whoami")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+
+        let bearer = sessions.encode(&session);
+        let identified = ServiceExt::oneshot(
+            routes(sessions),
+            axum::http::Request::builder()
+                .uri("/auth/cli/whoami")
+                .header("authorization", format!("Bearer {bearer}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(identified.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(identified.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["email"], "lawyer@example.com");
+        assert_eq!(body["role"], "lawyer");
+        assert_eq!(body["exp"], session.exp);
+    }
+
+    fn urlencoding_decode(value: &str) -> String {
+        let mut out = Vec::new();
+        let bytes = value.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' && index + 2 < bytes.len() {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap();
+                out.push(u8::from_str_radix(hex, 16).unwrap());
+                index += 3;
+            } else {
+                out.push(bytes[index]);
+                index += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    #[tokio::test]
+    async fn whoami_without_a_session_is_unauthorized() {
+        let response = whoami_get(None).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let present = SessionData::fresh("sub", store::persons::Role::Owner);
+        let response = whoami_get(Some(Extension(present.clone()))).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body["email"].is_null());
+        assert_eq!(body["role"], "owner");
+        assert_eq!(body["exp"], present.exp);
     }
 }

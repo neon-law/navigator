@@ -389,5 +389,21 @@ mod tests {
         assert!(
             validate_interval("2049-12-31".parse().unwrap(), "2050-01-01".parse().unwrap()).is_ok()
         );
+        for (from, to) in [
+            ("2000-01-01", "2051-01-01"),
+            ("2000-01-01", "2050-02-01"),
+            ("2000-01-01", "2050-01-02"),
+        ] {
+            assert_eq!(
+                validate_interval(from.parse().unwrap(), to.parse().unwrap())
+                    .unwrap_err()
+                    .to_string(),
+                "reference interval must contain 1 to 366 days inside 1900-01-01 through 2049-12-31"
+            );
+        }
+        assert_eq!(
+            ReferenceTableError::InvalidSource.to_string(),
+            "eligible reference source declaration is unavailable"
+        );
     }
 }

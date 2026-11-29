@@ -460,6 +460,59 @@ mod tests {
     }
 
     #[test]
+    fn schedule_keeps_only_blocks_inside_the_window_and_sorts_gaps() {
+        let start = at("2026-11-01T15:00:00Z");
+        let end = at("2026-11-01T16:00:00Z");
+        let later = at("2026-11-01T18:00:00Z");
+        let report = schedule(
+            vec![
+                UnreadableCalendar {
+                    email: "z@example.com".into(),
+                    role: "lawyer".into(),
+                    calendar_id: None,
+                    missing: "share",
+                },
+                UnreadableCalendar {
+                    email: "a@example.com".into(),
+                    role: "lawyer".into(),
+                    calendar_id: Some("a@example.com".into()),
+                    missing: "grant",
+                },
+            ],
+            vec![
+                SourceBlock {
+                    source: "Later".into(),
+                    role: "deadline".into(),
+                    calendar_id: None,
+                    start: later,
+                    end: at("2026-11-01T19:00:00Z"),
+                },
+                SourceBlock {
+                    source: "Inside".into(),
+                    role: "deadline".into(),
+                    calendar_id: Some("desk@example.com".into()),
+                    start,
+                    end,
+                },
+            ],
+            &["Status".into(), " status ".into(), "Other".into()],
+            start,
+            end,
+        );
+        assert!(!report.clear);
+        assert_eq!(report.unreadable[0].email, "a@example.com");
+        assert_eq!(report.unreadable[1].email, "z@example.com");
+        assert_eq!(report.busy.len(), 1);
+        assert_eq!(report.busy[0].source, "Inside");
+        assert_eq!(report.duplicates[0].count, 2);
+        assert!(overlaps(start, end, start, end));
+        assert!(!overlaps(later, at("2026-11-01T19:00:00Z"), start, end));
+        assert_eq!(super::CalendarKind::Primary.as_str(), "primary");
+        assert_eq!(super::CalendarKind::FreeBusy.as_str(), "freebusy");
+        assert_eq!(super::CalendarKind::Booking.as_str(), "booking");
+    }
+
+    #[test]
     fn a_link_is_not_a_calendar_id() {
         assert!(
             super::record_primary_if_absent_id("https://calendar.google.com/calendar/r").is_err()
@@ -467,6 +520,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn sign_in_records_one_primary_and_keeps_an_extra_calendar_freebusy() {
         let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
             return;
@@ -520,5 +574,137 @@ mod tests {
         assert!(rows.iter().any(|row| {
             row.kind == super::CalendarKind::FreeBusy && row.calendar_id == "personal@example.com"
         }));
+        assert!(super::listed(&pg, &[]).await.unwrap().is_empty());
+        assert!(matches!(
+            super::register(&pg, person_id, "not an id", super::CalendarKind::FreeBusy).await,
+            Err(super::AttorneyCalendarError::InvalidId)
+        ));
+        assert!(matches!(
+            super::record_primary_if_absent(&pg, person_id, "not an id").await,
+            Err(super::AttorneyCalendarError::InvalidId)
+        ));
+        let booking = format!("{}@{}", "desk-bookings", "group.calendar.google.com");
+        let held = format!("{}@{}", "held", "group.calendar.google.com");
+        assert!(matches!(
+            super::register(
+                &pg,
+                person_id,
+                "ada@example.com",
+                super::CalendarKind::Booking
+            )
+            .await,
+            Err(super::AttorneyCalendarError::InvalidId)
+        ));
+        super::register(&pg, person_id, &held, super::CalendarKind::Primary)
+            .await
+            .unwrap();
+        assert!(matches!(
+            super::register(&pg, person_id, &held, super::CalendarKind::Booking).await,
+            Err(super::AttorneyCalendarError::InvalidId)
+        ));
+        let recorded = super::register(&pg, person_id, &booking, super::CalendarKind::Booking)
+            .await
+            .unwrap();
+        assert_eq!(recorded.kind, super::CalendarKind::Booking);
+        assert!(matches!(
+            super::register(
+                &pg,
+                person_id,
+                &format!("{}@{}", "other-bookings", "group.calendar.google.com"),
+                super::CalendarKind::Booking,
+            )
+            .await,
+            Err(super::AttorneyCalendarError::BookingAlreadyRegistered)
+        ));
+        assert!(matches!(
+            super::register(&pg, person_id, &booking, super::CalendarKind::FreeBusy).await,
+            Err(super::AttorneyCalendarError::InvalidId)
+        ));
+        let colleague = uuid::Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO person (id, name, email, role) VALUES ($1, 'Synthetic Colleague', 'colleague@example.com', 'lawyer')",
+        )
+        .bind(colleague)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert!(matches!(
+            super::register(&pg, colleague, &booking, super::CalendarKind::Booking).await,
+            Err(super::AttorneyCalendarError::BookingAlreadyRegistered)
+        ));
+        assert_eq!(
+            super::booking_candidates(&pg).await.unwrap(),
+            vec![person_id]
+        );
+        assert_eq!(
+            super::booking_calendar(&pg, person_id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(booking.as_str())
+        );
+        assert_eq!(super::booking_calendar(&pg, colleague).await.unwrap(), None);
+        assert!(super::listed(&pg, &[person_id])
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.kind != super::CalendarKind::Booking));
+    }
+
+    #[tokio::test]
+    async fn sign_in_records_a_workspace_mailbox_and_skips_consumer_gmail() {
+        let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
+            return;
+        };
+        let pg = crate::postgres::PostgresDb::connect(options.database(&database))
+            .await
+            .unwrap();
+        let person_id = uuid::Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO person (id, name, email, role) VALUES ($1, 'Synthetic Lawyer', 'ada@example.com', 'lawyer')",
+        )
+        .bind(person_id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        crate::postgres::PostgresDb::with_test_db(pg.clone(), async {
+            assert!(matches!(
+                super::record_sign_in(person_id, "ada@example.com").await,
+                Err(super::AttorneyCalendarError::Unavailable)
+            ));
+            assert!(matches!(
+                super::postgres().await,
+                Err(super::AttorneyCalendarError::Unavailable)
+            ));
+        })
+        .await;
+        crate::postgres::fixtures::activate_application(&pg).await;
+        crate::postgres::PostgresDb::with_application_db(pg.clone(), async move {
+            assert!(matches!(
+                super::record_sign_in(person_id, "not an id").await,
+                Err(super::AttorneyCalendarError::InvalidId)
+            ));
+            super::record_sign_in(person_id, &format!("{}@{}", "ada", "gmail.com"))
+                .await
+                .unwrap();
+            super::record_sign_in(uuid::Uuid::now_v7(), "missing@example.com")
+                .await
+                .unwrap();
+            super::record_sign_in(person_id, "ada@example.com")
+                .await
+                .unwrap();
+            super::record_sign_in(person_id, "other@example.com")
+                .await
+                .unwrap();
+            let rows = super::listed(&pg, &[person_id]).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                (rows[0].calendar_id.as_str(), rows[0].kind),
+                ("ada@example.com", super::CalendarKind::Primary)
+            );
+            assert!(super::postgres().await.is_ok());
+        })
+        .await
+        .unwrap();
     }
 }

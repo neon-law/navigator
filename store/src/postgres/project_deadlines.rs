@@ -395,3 +395,282 @@ pub(crate) async fn persist_on(
     let result = matter::upsert_on(&mut *conn, "project_deadlines", row).await?;
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{persist, Normalized, StoredDeadline};
+    use crate::postgres::fixtures::{connect, fresh_schema};
+    use crate::project_deadlines::DeadlineError;
+    use chrono::DateTime;
+    use model::project_deadlines::{
+        Appearance, DeponentRole, Hearing, PreparationDeadline, TakenBy,
+    };
+    use uuid::Uuid;
+
+    fn normalized(
+        due_at: &str,
+        category: Option<&str>,
+        effort: Option<i32>,
+        hearing: Option<Hearing>,
+    ) -> Normalized {
+        Normalized {
+            title: Some("Synthetic deadline".into()),
+            description: None,
+            due_at: due_at.into(),
+            due_on: None,
+            hearing,
+            effort_minutes: effort,
+            authority_kind: "internal".into(),
+            authority: "Synthetic checklist".into(),
+            source: "lawyer".into(),
+            calendar_role: "firm".into(),
+            category: category.map(str::to_string),
+            internal_lead_days: None,
+            client_lead_days: None,
+            replay_key: None,
+        }
+    }
+
+    fn stored(normalized: &Normalized, owner: Option<Uuid>) -> StoredDeadline<'_> {
+        StoredDeadline {
+            normalized,
+            source_document_id: None,
+            owner_person_id: owner,
+            status: "open",
+            expected_status: None,
+            expected_updated_at: None,
+            inserted_at: "2026-11-01T00:00:00+00:00",
+        }
+    }
+
+    async fn project(pg: &crate::postgres::PostgresDb) -> (Uuid, Uuid) {
+        let firm: Uuid = sqlx::query_scalar(
+            "INSERT INTO firm (id, name, slug, status) VALUES ($1, 'Synthetic Deadline Firm', $2, 'active') RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(format!("dl-{}", Uuid::now_v7().simple()))
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let jurisdiction: Uuid = sqlx::query_scalar(
+            "INSERT INTO jurisdiction (name, code, jurisdiction_type) VALUES ('Deadline State', 'DS', 'state') RETURNING id",
+        )
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let entity_type: Uuid = sqlx::query_scalar(
+            "INSERT INTO entity_type (name) VALUES ('Deadline Entity Type') RETURNING id",
+        )
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let entity: Uuid = sqlx::query_scalar(
+            "INSERT INTO entity (name, entity_type_id, jurisdiction_id) VALUES ('Deadline Entity', $1, $2) RETURNING id",
+        )
+        .bind(entity_type)
+        .bind(jurisdiction)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO project (code, name, status, entity_id, firm_id) VALUES ($1, 'Deadline Matter', 'open', $2, $3) RETURNING id",
+        )
+        .bind(format!("deadline-{}", Uuid::now_v7().simple()))
+        .bind(entity)
+        .bind(firm)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO firm_calendar_settings (firm_id, deadline_effort_defaults) VALUES ($1, '{\"discovery\": 45}')",
+        )
+        .bind(firm)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        (project, firm)
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn preparation_effort_defaults_and_revision_edges_follow_the_stored_row() {
+        let Some((options, database)) = fresh_schema().await else {
+            return;
+        };
+        let pg = connect(&options, &database).await;
+        let (project_id, _) = project(&pg).await;
+        let start = "2026-11-02T17:00:00+00:00";
+        let hearing = Hearing {
+            duration_minutes: Some(std::num::NonZeroU32::new(60).unwrap()),
+            location: Some("Remote".into()),
+            appearance: Some(Appearance::Deposition {
+                deponent_role: DeponentRole::Party,
+                taken_by: TakenBy::Firm,
+            }),
+            prep: Some(vec![PreparationDeadline {
+                title: " Outline ".into(),
+                due_at: DateTime::parse_from_rfc3339("2026-10-20T17:00:00Z").unwrap(),
+                effort_minutes: 30,
+            }]),
+        };
+        let deposition = normalized(start, Some("deposition"), Some(15), Some(hearing));
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO person (id, name, email, role) VALUES ($1, 'Synthetic Owner', $2, 'lawyer') RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(format!("owner-{}@example.com", Uuid::new_v4().simple()))
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        let mut row = stored(&deposition, Some(owner));
+        let created = persist(&pg, Uuid::now_v7(), project_id, &row)
+            .await
+            .unwrap();
+        assert_eq!(created.calendar_sequence, Some(0));
+        let prep: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM project_deadlines WHERE project_id=$1 AND source='appearance_preparation'",
+        )
+        .bind(project_id)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(prep, 1);
+        let replayed = persist(&pg, created.id, project_id, &row).await.unwrap();
+        assert_eq!(replayed.calendar_sequence, Some(0));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM project_deadlines WHERE project_id=$1 AND source='appearance_preparation'",
+            )
+            .bind(project_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap(),
+            1
+        );
+        let title: String = sqlx::query_scalar(
+            "SELECT title FROM project_deadlines WHERE source='appearance_preparation' AND project_id=$1",
+        )
+        .bind(project_id)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(title, "Outline");
+
+        let negative = normalized(start, Some("internal"), Some(-1), None);
+        let negative_row = stored(&negative, None);
+        assert_eq!(
+            persist(&pg, Uuid::now_v7(), project_id, &negative_row)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "effort minutes must be nonnegative"
+        );
+        let discovery = normalized("2026-11-03T17:00:00+00:00", Some("discovery"), None, None);
+        let discovery_row = stored(&discovery, None);
+        let discovered = persist(&pg, Uuid::now_v7(), project_id, &discovery_row)
+            .await
+            .unwrap();
+        assert_eq!(discovered.effort_minutes, 45);
+        let blank_input = normalized("2026-11-04T17:00:00+00:00", None, None, None);
+        let blank_row = stored(&blank_input, None);
+        let blank = persist(&pg, Uuid::now_v7(), project_id, &blank_row)
+            .await
+            .unwrap();
+        assert_eq!(blank.effort_minutes, 0);
+        let unknown = normalized("2026-11-05T17:00:00+00:00", Some("nope"), None, None);
+        let unknown_row = stored(&unknown, None);
+        assert!(matches!(
+            persist(&pg, Uuid::now_v7(), project_id, &unknown_row).await,
+            Err(DeadlineError::Postgres(_))
+        ));
+
+        sqlx::query("UPDATE project_deadlines SET status='cancelled' WHERE id=$1")
+            .bind(blank.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let reopened = blank_normalized();
+        let reopened_row = stored(&reopened, None);
+        assert!(persist(&pg, blank.id, project_id, &reopened_row)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("reopened"));
+
+        sqlx::query("UPDATE project_deadlines SET calendar_sequence=NULL WHERE id=$1")
+            .bind(discovered.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let mut renamed = discovery;
+        renamed.title = Some("Discovery moved".into());
+        let sequenced = {
+            let renamed_row = stored(&renamed, None);
+            persist(&pg, discovered.id, project_id, &renamed_row)
+                .await
+                .unwrap()
+        };
+        let sequence = sequenced.calendar_sequence.unwrap();
+        assert!(sequence > 1_700_000_000, "{sequence}");
+        sqlx::query("UPDATE project_deadlines SET calendar_sequence=2147483647 WHERE id=$1")
+            .bind(discovered.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        renamed.title = Some("Discovery exhausted".into());
+        let exhausted_row = stored(&renamed, None);
+        assert_eq!(
+            persist(&pg, discovered.id, project_id, &exhausted_row)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "calendar revision is exhausted"
+        );
+        row.expected_updated_at = Some("2000-01-01T00:00:00+00:00");
+        assert!(matches!(
+            persist(&pg, created.id, project_id, &row).await,
+            Err(DeadlineError::Conflict)
+        ));
+        row.expected_updated_at = None;
+        row.expected_status = Some("open");
+        assert!(matches!(
+            persist(&pg, Uuid::now_v7(), project_id, &row).await,
+            Err(DeadlineError::Conflict)
+        ));
+
+        let unparsed = normalized("2026-11-02 17:00:00+00", Some("call"), None, None);
+        let unparsed_row = stored(&unparsed, Some(owner));
+        assert_eq!(
+            persist(&pg, Uuid::now_v7(), project_id, &unparsed_row)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "invalid appearance start"
+        );
+        for (due_at, title) in [
+            ("2028-07-12T17:00:00+00:00", "First call"),
+            ("2028-07-12T19:30:00+00:00", "Second call"),
+        ] {
+            let mut call = normalized(due_at, Some("call"), Some(0), None);
+            call.title = Some(title.into());
+            let call_row = stored(&call, Some(owner));
+            persist(&pg, Uuid::now_v7(), project_id, &call_row)
+                .await
+                .unwrap();
+        }
+        let mut middle = normalized("2028-07-12T18:20:00+00:00", Some("call"), Some(0), None);
+        middle.title = Some("Overlapping call".into());
+        let middle_row = stored(&middle, Some(owner));
+        let overlap = persist(&pg, Uuid::now_v7(), project_id, &middle_row)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(overlap.contains("First call"), "{overlap}");
+        assert!(overlap.contains("Second call"), "{overlap}");
+        assert!(overlap.contains(','));
+    }
+
+    fn blank_normalized() -> Normalized {
+        normalized("2026-11-04T17:00:00+00:00", None, None, None)
+    }
+}

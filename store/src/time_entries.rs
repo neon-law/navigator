@@ -907,6 +907,49 @@ mod tests {
             parse_source("stopwatch"),
             Err(TimeEntryError::Invalid("source"))
         ));
+        assert!(matches!(
+            parse_source(TimeEntrySource::Jujutsu.as_str()),
+            Ok(TimeEntrySource::Jujutsu)
+        ));
+    }
+
+    #[test]
+    fn billing_status_requires_the_evidence_its_word_names() {
+        use super::{parse_billing_status, BillingStatus};
+        let invoice = Uuid::now_v7();
+        assert_eq!(
+            parse_billing_status("unbilled", None, None).unwrap(),
+            BillingStatus::Unbilled
+        );
+        assert_eq!(
+            parse_billing_status("reserved", None, None).unwrap(),
+            BillingStatus::Reserved
+        );
+        assert_eq!(
+            parse_billing_status("invoiced", Some(invoice), None).unwrap(),
+            BillingStatus::Invoiced {
+                invoice_id: invoice
+            }
+        );
+        assert_eq!(
+            parse_billing_status("written_off", None, Some("courtesy".into())).unwrap(),
+            BillingStatus::WrittenOff {
+                reason: "courtesy".into()
+            }
+        );
+        for (status, invoice_id, reason) in [
+            ("reserved", Some(invoice), None),
+            ("reserved", None, Some("courtesy".into())),
+            ("invoiced", None, None),
+            ("written_off", None, None),
+            ("draft", None, None),
+        ] {
+            assert!(matches!(
+                parse_billing_status(status, invoice_id, reason),
+                Err(TimeEntryError::Invalid("billing status"))
+            ));
+        }
+        assert_eq!(BillingStatus::Reserved.as_str(), "reserved");
     }
 
     // The remaining assertions need a live PostgreSQL: participant-only
@@ -1554,6 +1597,241 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(staged.stage, Some(stage));
+        }
+
+        #[tokio::test]
+        #[allow(clippy::too_many_lines)]
+        async fn reservation_release_and_invoice_guards_cover_the_remaining_transitions() {
+            use super::super::{
+                find_by_id, for_billing, for_project_period, reserve, unreserve, wip_totals,
+            };
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let actor = person(&pg, "Actor").await;
+
+            assert!(matches!(
+                create(&pg, Uuid::now_v7(), actor, &entry(seed.attorney, 60, true)).await,
+                Err(TimeEntryError::Invalid(
+                    "Project is not mirrored to PostgreSQL"
+                ))
+            ));
+            let mut blank = entry(seed.attorney, 0, true);
+            blank.description = "   ".into();
+            assert!(matches!(
+                create(&pg, seed.project_id, actor, &blank).await,
+                Err(TimeEntryError::Invalid("minutes"))
+            ));
+
+            let mut timed = entry(seed.attorney, 60, true);
+            timed.source = TimeEntrySource::Timer;
+            let timed = create(&pg, seed.project_id, actor, &timed).await.unwrap();
+            assert_eq!(timed.source, TimeEntrySource::Timer);
+            assert_eq!(find_by_id(&pg, timed.id).await.unwrap().id, timed.id);
+            assert!(matches!(
+                find_by_id(&pg, Uuid::now_v7()).await,
+                Err(TimeEntryError::NotFound)
+            ));
+            let other = create(&pg, seed.project_id, actor, &entry(seed.attorney, 30, true))
+                .await
+                .unwrap();
+
+            assert!(matches!(
+                reserve(&pg, &[], actor).await,
+                Err(TimeEntryError::Invalid("entries"))
+            ));
+            assert!(matches!(
+                reserve(&pg, &[Uuid::now_v7()], actor).await,
+                Err(TimeEntryError::NotFound)
+            ));
+            let reserved = reserve(&pg, &[timed.id, other.id], actor).await.unwrap();
+            assert!(reserved
+                .iter()
+                .all(|row| row.billing_status == BillingStatus::Reserved));
+            assert!(matches!(
+                reserve(&pg, &[timed.id], actor).await,
+                Err(TimeEntryError::Conflict)
+            ));
+            let totals = wip_totals(&pg, &[seed.project_id]).await.unwrap();
+            assert_eq!(totals, vec![(seed.project_id, 25_000 + 12_500)]);
+            assert!(wip_totals(&pg, &[]).await.unwrap().is_empty());
+
+            assert!(matches!(
+                unreserve(&pg, &[], actor).await,
+                Err(TimeEntryError::Invalid("entries"))
+            ));
+            assert!(matches!(
+                unreserve(&pg, &[Uuid::now_v7()], actor).await,
+                Err(TimeEntryError::NotFound)
+            ));
+            let released = unreserve(&pg, &[timed.id], actor).await.unwrap();
+            assert_eq!(released[0].billing_status, BillingStatus::Unbilled);
+            assert!(matches!(
+                write_off(&pg, timed.id, actor, "   ").await,
+                Err(TimeEntryError::Invalid("write-off reason"))
+            ));
+            assert!(matches!(
+                write_off(&pg, other.id, actor, "already reserved").await,
+                Err(TimeEntryError::Invalid("entry is already resolved"))
+            ));
+            assert!(matches!(
+                write_off(&pg, Uuid::now_v7(), actor, "missing").await,
+                Err(TimeEntryError::NotFound)
+            ));
+
+            assert!(matches!(
+                mark_invoiced(&pg, &[], actor, Uuid::now_v7(), false).await,
+                Err(TimeEntryError::Invalid("entries"))
+            ));
+            assert!(matches!(
+                mark_invoiced(&pg, &[timed.id], actor, Uuid::now_v7(), false).await,
+                Err(TimeEntryError::Invalid("no such Matter Invoice"))
+            ));
+            let voided: Uuid = sqlx::query_scalar(
+                "INSERT INTO matter_invoice (id,project_id,source,external_id,reference,status,amount_cents,currency)
+                 VALUES ($1,$2,'check',$3,'Matter synthetic','void',1000,'USD') RETURNING id",
+            )
+            .bind(Uuid::now_v7())
+            .bind(seed.project_id)
+            .bind(format!("in_{}", Uuid::now_v7().simple()))
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert!(matches!(
+                mark_invoiced(&pg, &[timed.id], actor, voided, true).await,
+                Err(TimeEntryError::Invalid("the invoice is void"))
+            ));
+            let pending: Uuid = sqlx::query_scalar(
+                "INSERT INTO matter_invoice (id,project_id,source,external_id,reference,status,amount_cents,currency)
+                 VALUES ($1,$2,'stripe',$3,'Matter synthetic','pending',1000,'USD') RETURNING id",
+            )
+            .bind(Uuid::now_v7())
+            .bind(seed.project_id)
+            .bind(format!("in_{}", Uuid::now_v7().simple()))
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert!(matches!(
+                mark_invoiced(&pg, &[timed.id], actor, pending, false).await,
+                Err(TimeEntryError::Invalid("select an issued invoice"))
+            ));
+            let issued = ledger_invoice(&pg, seed.project_id).await;
+            assert!(matches!(
+                mark_invoiced(&pg, &[other.id], actor, issued, false).await,
+                Err(TimeEntryError::Conflict)
+            ));
+            let marked = mark_invoiced(&pg, &[other.id], actor, pending, true)
+                .await
+                .unwrap();
+            assert!(matches!(
+                marked[0].billing_status,
+                BillingStatus::Invoiced { invoice_id } if invoice_id == pending
+            ));
+
+            let other_project: Uuid = sqlx::query_scalar(
+                "INSERT INTO project (id,code,name,status,entity_id)
+                 SELECT $1,$2,'Synthetic Other Matter','open',entity_id FROM project WHERE id=$3
+                 RETURNING id",
+            )
+            .bind(Uuid::now_v7())
+            .bind(format!("time-{}", Uuid::now_v7().simple()))
+            .bind(seed.project_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let elsewhere = ledger_invoice(&pg, other_project).await;
+            assert!(matches!(
+                mark_invoiced(&pg, &[timed.id], actor, elsewhere, false).await,
+                Err(TimeEntryError::Invalid(
+                    "invoice belongs to another Project"
+                ))
+            ));
+            assert!(matches!(
+                mark_invoiced(
+                    &pg,
+                    &[timed.id, timed.id],
+                    actor,
+                    ledger_invoice(&pg, seed.project_id).await,
+                    false
+                )
+                .await,
+                Err(TimeEntryError::NotFound)
+            ));
+
+            let firm: Uuid = sqlx::query_scalar(
+                "INSERT INTO firm (id,name,slug,status) VALUES ($1,'Synthetic Plan Firm',$2,'active') RETURNING id",
+            )
+            .bind(Uuid::now_v7())
+            .bind(format!("plan-{}", Uuid::now_v7().simple()))
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let plan: Uuid = sqlx::query_scalar(
+                "INSERT INTO legal_plan (id,firm_id,name,acceptance_sla_hours,turnaround_sla_days)
+                 VALUES ($1,$2,$3,24,5) RETURNING id",
+            )
+            .bind(Uuid::now_v7())
+            .bind(firm)
+            .bind(format!("Plan {}", Uuid::now_v7().simple()))
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let claimed = create(&pg, seed.project_id, actor, &entry(seed.attorney, 15, true))
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO legal_plan_claim (id,project_id,legal_plan_id,plan_case_number,state)
+                 VALUES ($1,$2,$3,'CASE-1',$4)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(seed.project_id)
+            .bind(plan)
+            .bind(serde_json::json!({"work": {"time_entry_ids": [claimed.id.to_string()]}}))
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert!(matches!(
+                reserve(&pg, &[claimed.id], actor).await,
+                Err(TimeEntryError::Invalid(
+                    "time is allocated to a legal plan claim"
+                ))
+            ));
+            assert_eq!(
+                wip_totals(&pg, &[seed.project_id]).await.unwrap(),
+                vec![(seed.project_id, 25_000)]
+            );
+
+            let day = timed.performed_on;
+            let period = for_project_period(&pg, &[seed.project_id], day, day)
+                .await
+                .unwrap();
+            assert!(period.iter().any(|row| row.id == timed.id));
+            assert!(for_project_period(
+                &pg,
+                &[seed.project_id],
+                day.succ_opt().unwrap(),
+                day.succ_opt().unwrap()
+            )
+            .await
+            .unwrap()
+            .is_empty());
+            let mut connection = pg.pool().acquire().await.expect("a connection");
+            let billed = for_billing(&mut connection, seed.project_id, Some(seed.attorney), day)
+                .await
+                .unwrap();
+            assert!(billed.iter().any(|row| row.id == timed.id));
+            assert!(
+                for_billing(&mut connection, seed.project_id, Some(seed.outsider), day,)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(matches!(
+                set_stage(&pg, Uuid::now_v7(), actor, None).await,
+                Err(TimeEntryError::NotFound)
+            ));
         }
     }
 }

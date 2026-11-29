@@ -1416,4 +1416,293 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn preview_flags_an_invalid_code_a_blank_url_and_a_missing_root() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let missing = temp.path().join("absent");
+        let projects = vec![Project {
+            id: Uuid::now_v7(),
+            code: "Not A Code".into(),
+            status: "open".into(),
+            repository_url: Some(String::new()),
+        }];
+        let report = checkout_preview(&missing, projects)?;
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].checkout, CheckoutState::NeedsAttention);
+        assert!(!report[0].source_repository_configured);
+        let blocked = temp.path().join("blocked");
+        std::fs::create_dir(&blocked)?;
+        let hidden = blocked.join("root");
+        std::fs::create_dir(&hidden)?;
+        std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o0))?;
+        let hidden_from_this_user = std::fs::read_dir(&blocked).is_err();
+        if hidden_from_this_user {
+            let error = checkout_preview(&hidden, Vec::new())
+                .err()
+                .expect("expected error");
+            assert!(
+                format!("{error:#}").contains("inspect checkout root"),
+                "{error:#}"
+            );
+        }
+        std::fs::set_permissions(
+            &blocked,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_unrecognized_or_indistinct_mirror_is_refused() -> Result<()> {
+        let origin = "https://github.com/example/matter";
+        let pending = serde_json::json!({"forgejo_status": "pending"});
+        let error = checkout_mirror(&pending, origin).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("unrecognized Forgejo mirror status"));
+        for forgejo in ["", origin] {
+            let remotes = serde_json::json!({"forgejo_status": "verified", "forgejo": forgejo});
+            let error = checkout_mirror(&remotes, origin).unwrap_err();
+            assert!(error.to_string().contains("no distinct URL"));
+        }
+        let detailed = serde_json::json!({
+            "forgejo_status": "unavailable",
+            "forgejo_issue": {"message": "mirror offline", "remedy": "repair it"}
+        });
+        assert_eq!(
+            checkout_mirror(&detailed, origin)?,
+            FetchRemotes::MirrorUnavailable
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn digest_is_absent_for_a_missing_file_and_errors_for_a_directory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        assert_eq!(digest(&temp.path().join("missing"))?, None);
+        let error = digest(temp.path()).unwrap_err();
+        assert!(
+            error.to_string().to_ascii_lowercase().contains("directory"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_summary_prints_verbose_detail_and_a_quiet_count() {
+        let mut report = super::super::workspace_skills::Report::default();
+        print_workspace(&report, false, false);
+        report.changes.push("linked the firm library".into());
+        report.missing.push("firm library".into());
+        print_workspace(&report, true, false);
+        print_workspace(&report, false, true);
+    }
+
+    #[tokio::test]
+    async fn hydrate_skips_a_missing_pointer_and_refuses_a_mismatched_download() -> Result<()> {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": Uuid::now_v7(), "code": "sample-matter"}
+            ])))
+            .mount(&server)
+            .await;
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        command(root, "git", &["init"]).await?;
+        std::fs::write(root.join(".gitignore"), "/documents/\n")?;
+        let client =
+            DocumentClient::with_credential(server.uri(), "synthetic".into(), "sample-matter")
+                .await?;
+        let mut copies = HashMap::new();
+        std::fs::create_dir_all(root.join("blobs"))?;
+        hydrate(
+            root,
+            Path::new("blobs/missing.pdf.yaml"),
+            &client,
+            &mut copies,
+        )
+        .await?;
+        assert!(copies.is_empty());
+        let relative = Path::new("blobs/exhibits/sample.pdf.yaml");
+        std::fs::create_dir_all(root.join("blobs/exhibits"))?;
+        let asset = Uuid::now_v7();
+        let authority = Uuid::now_v7();
+        std::fs::write(
+            root.join(relative),
+            format!(
+                "kind: \"\"\nvisibility: internal\nauthority_id: {authority}\ncurrent_version:\n  version: 1\n  \
+                 asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 4\n",
+                "ab".repeat(32)
+            ),
+        )?;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/authorities/{authority}/archive")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("nope"))
+            .mount(&server)
+            .await;
+        let error = hydrate(root, relative, &client, &mut copies)
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("does not match the document pointer"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ensure_origin_includes_a_fatal_git_config_error() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        command(root.path(), "git", &["init", "--quiet"]).await?;
+        std::fs::write(root.path().join(".git/config"), "[\n")?;
+        let error = ensure_origin(root.path(), "https://github.com/example/matter")
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("git config --local --get remote.origin.url failed"));
+        Ok(())
+    }
+
+    #[test]
+    fn push_destinations_name_a_checkout_that_is_not_a_git_repository() {
+        let root = tempfile::tempdir().expect("temp");
+        let error = check_push_destinations(root.path(), &["https://github.com/example/matter"])
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("could not inspect origin push URLs"));
+    }
+
+    #[tokio::test]
+    async fn a_symlinked_git_directory_and_unreadable_jj_metadata_are_refused() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let project = listed("sample-matter", Some(GITHUB));
+        let root = dir.join("sample-matter");
+        let fixture = checkout(MANIFEST, Some(GITHUB));
+        std::fs::rename(fixture.path(), &root)?;
+        let saved = dir.join("git-saved");
+        std::fs::rename(root.join(".git"), &saved)?;
+        std::os::unix::fs::symlink(&saved, root.join(".git"))?;
+        let error = update_checkout(&dir, &project, GITHUB, FetchRemotes::Origin, SITE)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Git metadata is a symlink");
+        let blocked = dir.join("blocked");
+        std::fs::create_dir(&blocked)?;
+        std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o0))?;
+        if std::fs::read_dir(&blocked).is_err() {
+            let error = prepare_jj(&blocked).await.unwrap_err();
+            assert!(
+                format!("{error:#}").contains("inspect jj metadata"),
+                "{error:#}"
+            );
+        }
+        std::fs::set_permissions(
+            &blocked,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )?;
+        let missing = command(&dir, "navigator-missing-binary", &["--version"])
+            .await
+            .unwrap_err();
+        assert!(format!("{missing:#}").contains("run navigator-missing-binary"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn visible_projects_rejects_a_malformed_body_and_an_expired_session() -> Result<()> {
+        let empty = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&empty)
+            .await;
+        assert!(visible_projects(&empty.uri(), "synthetic")
+            .await?
+            .is_empty());
+        let malformed = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{"))
+            .mount(&malformed)
+            .await;
+        let error = visible_projects(&malformed.uri(), "synthetic")
+            .await
+            .err()
+            .expect("expected error");
+        assert!(
+            format!("{error:#}").contains("read visible Projects"),
+            "{error:#}"
+        );
+        let expired = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&expired)
+            .await;
+        let error = visible_projects(&expired.uri(), "synthetic")
+            .await
+            .err()
+            .expect("expected error");
+        assert!(error.to_string().contains("has expired"), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_checkouts_only_keeps_going_when_a_project_cannot_sync() {
+        let inventory = json!([
+            {"id": Uuid::now_v7(), "code": "Not A Code", "status": "open"},
+            {"id": Uuid::now_v7(), "code": "sample-matter", "status": "pitch"}
+        ]);
+        let (server, _login) = site(inventory).await;
+        let root = tempfile::tempdir().expect("temp");
+        poll(root.path(), Some(&server.uri()), &mut HashMap::new(), true)
+            .await
+            .expect("poll continues");
+    }
+
+    #[tokio::test]
+    async fn a_cloned_manifest_for_another_host_or_project_is_not_published() -> Result<()> {
+        if !jj_available() {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let host_case = temp.path().join("host");
+        let code_case = temp.path().join("code");
+        std::fs::create_dir(&host_case)?;
+        std::fs::create_dir(&code_case)?;
+        let (project, origin, _) = seed_checkout_forges(&host_case, "other.example.test").await?;
+        let publish = temp.path().join("publish-host");
+        std::fs::create_dir(&publish)?;
+        let error = ensure_checkout_exists(
+            &publish,
+            &project,
+            origin.to_str().expect("origin"),
+            "https://site.example.test",
+        )
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("cloned manifest names a different Navigator host"));
+        assert!(!publish.join("matter").exists());
+        let (project, origin, _) = seed_checkout_forges(&code_case, "site.example.test").await?;
+        let mut other = project;
+        other.code = "other-matter".into();
+        let publish = temp.path().join("publish-code");
+        std::fs::create_dir(&publish)?;
+        let error = ensure_checkout_exists(
+            &publish,
+            &other,
+            origin.to_str().expect("origin"),
+            "https://site.example.test",
+        )
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("cloned manifest names a different Project"));
+        Ok(())
+    }
 }

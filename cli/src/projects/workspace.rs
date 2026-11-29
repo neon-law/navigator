@@ -796,4 +796,301 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("read the Project's repository inventory"));
     }
+
+    fn write_manifest(dir: &Path, contents: &str) {
+        std::fs::write(dir.join("navigator.yaml"), contents).unwrap();
+    }
+
+    #[tokio::test]
+    async fn checkout_binding_fails_before_any_remote_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = verify_checkout_binding(dir.path(), "https://github.com/firm/sample").await;
+        assert!(missing
+            .unwrap_err()
+            .to_string()
+            .contains("this command needs a Project manifest"));
+        write_manifest(dir.path(), ":\n");
+        let invalid = checkout_remotes(dir.path())
+            .await
+            .err()
+            .expect("expected error");
+        assert!(invalid
+            .to_string()
+            .contains("this command needs a Project manifest"));
+        write_manifest(dir.path(), "project: sample-matter\n");
+        let host = checkout_remotes(dir.path())
+            .await
+            .err()
+            .expect("expected error");
+        assert!(
+            host.to_string().contains("manifest needs a host"),
+            "{host:#}"
+        );
+        write_manifest(dir.path(), "host: example.test\n");
+        let code = checkout_remotes(dir.path())
+            .await
+            .err()
+            .expect("expected error");
+        assert!(
+            code.to_string().contains("manifest needs a Project code"),
+            "{code:#}"
+        );
+
+        let server = wiremock::MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let host = server.uri();
+        write_manifest(
+            dir.path(),
+            &format!("version: 26.9.14\nproject:\n  host: \"{host}\"\n  name: sample-matter\n"),
+        );
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            "/app/api/projects",
+            200,
+            serde_json::json!([]),
+        )
+        .await;
+        let unknown = checkout_remotes(dir.path())
+            .await
+            .err()
+            .expect("expected error");
+        assert!(
+            unknown
+                .to_string()
+                .contains("no visible matter with that code"),
+            "{unknown:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_project_that_disagrees_with_the_checkout_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = wiremock::MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let host = server.uri();
+        write_manifest(
+            dir.path(),
+            &format!("version: 26.9.14\nproject:\n  host: \"{host}\"\n  name: sample-matter\n"),
+        );
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            "/app/api/projects",
+            200,
+            serde_json::json!([{"id": project_id, "code": "sample-matter"}]),
+        )
+        .await;
+        let firm = Uuid::now_v7();
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project_id}"),
+            200,
+            serde_json::json!({
+                "code": "other-matter",
+                "status": "open",
+                "firm_id": null,
+                "brand": "sample",
+                "repository_remotes": {
+                    "origin": "https://github.com/firm/sample-matter",
+                    "forgejo": null,
+                    "forgejo_status": "missing"
+                }
+            }),
+        )
+        .await;
+        let renamed = checkout_remotes(dir.path())
+            .await
+            .err()
+            .expect("expected error");
+        assert!(
+            renamed
+                .to_string()
+                .contains("checkout must match the recorded Project code"),
+            "{renamed:#}"
+        );
+
+        server.reset().await;
+        write_manifest(
+            dir.path(),
+            &format!(
+                "version: 26.9.14\nproject:\n  host: \"{host}\"\n  name: sample-matter\n  firm: \"{firm}\"\n  brand: other-brand\n"
+            ),
+        );
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            "/app/api/projects",
+            200,
+            serde_json::json!([{"id": project_id, "code": "sample-matter"}]),
+        )
+        .await;
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project_id}"),
+            200,
+            serde_json::json!({
+                "code": "sample-matter",
+                "status": "open",
+                "firm_id": null,
+                "brand": "sample",
+                "repository_remotes": {
+                    "origin": "https://github.com/firm/sample-matter",
+                    "forgejo": null,
+                    "forgejo_status": "missing"
+                }
+            }),
+        )
+        .await;
+        let ownership = checkout_remotes(dir.path())
+            .await
+            .err()
+            .expect("expected error");
+        assert!(
+            format!("{ownership:#}").contains("differ from the live Project"),
+            "{ownership:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_inventory_or_source_stops_setup() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = wiremock::MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let host = server.uri();
+        write_manifest(
+            dir.path(),
+            &format!("version: 26.9.14\nproject:\n  host: \"{host}\"\n  name: sample-matter\n"),
+        );
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            "/app/api/projects",
+            200,
+            serde_json::json!([{"id": project_id, "code": "sample-matter"}]),
+        )
+        .await;
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project_id}"),
+            200,
+            serde_json::json!({
+                "code": "sample-matter",
+                "status": "open",
+                "firm_id": null,
+                "brand": "sample",
+                "repository_remotes": {
+                    "origin": "https://github.com/firm/sample-matter",
+                    "forgejo": null,
+                    "forgejo_status": "missing"
+                }
+            }),
+        )
+        .await;
+        let origin = verify_checkout_binding(dir.path(), "https://github.com/firm/other").await;
+        assert!(origin
+            .unwrap_err()
+            .to_string()
+            .contains("checkout origin must match the Project's recorded source URL"));
+
+        server.reset().await;
+        let id = Uuid::now_v7();
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            serde_json::json!({}),
+        )
+        .await;
+        let unparsed = finish(&host, "t", id, "sample-matter").await.unwrap_err();
+        assert!(
+            format!("{unparsed:#}").contains("parse Project repository inventory"),
+            "{unparsed:#}"
+        );
+
+        server.reset().await;
+        let origin = format!("{host}/firm/matter.git");
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            serde_json::json!({
+                "code": "sample-matter",
+                "status": "open",
+                "firm_id": null,
+                "brand": "sample",
+                "repository_remotes": {
+                    "origin": origin,
+                    "forgejo": null,
+                    "forgejo_status": "missing"
+                }
+            }),
+        )
+        .await;
+        let unread = finish(&host, "t", id, "sample-matter").await.unwrap_err();
+        assert!(unread.to_string().contains("ls-remote"), "{unread:#}");
+        assert_eq!(
+            observed_main(dir.path(), "ftp://forge.example.test/firm/matter").await,
+            Err("unverified: unsupported repository transport")
+        );
+        assert_eq!(
+            observed_main(dir.path(), &origin).await,
+            Err("unverified: repository could not be read")
+        );
+    }
+
+    #[tokio::test]
+    async fn mirror_sync_and_bootstrap_stop_when_main_is_not_ready() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path();
+        for name in ["source", "mirror"] {
+            git(root, &["init", "--bare", name]).await?;
+        }
+        let source_remote = root.join("source");
+        let mirror = root.join("mirror");
+        let error = sync_mirror(
+            root,
+            source_remote.to_str().unwrap(),
+            mirror.to_str().unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("authoritative main is missing"),
+            "{error:#}"
+        );
+
+        let (ready, origin, _) = source(None).await?;
+        let error = bootstrap_github(
+            ready.path(),
+            "http://127.0.0.1:9",
+            "t",
+            Uuid::now_v7(),
+            "sample-matter",
+            &origin,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("already has refs"), "{error:#}");
+
+        let verify = tempfile::tempdir()?;
+        let error = verify_project_main(
+            verify.path(),
+            "/no/such/navigator-origin",
+            &"ab".repeat(20),
+            BASE,
+            "sample-matter",
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("git fetch"), "{error:#}");
+        Ok(())
+    }
 }

@@ -828,4 +828,213 @@ mod tests {
             .expect("covered");
         assert!(position[0].is_finite());
     }
+
+    fn record_base() -> usize {
+        crate::daf::RECORD_BYTES
+    }
+
+    fn write_f64(bytes: &mut [u8], offset: usize, value: f64) {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn write_i32(bytes: &mut [u8], offset: usize, value: i32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    #[test]
+    fn summary_errors_name_the_broken_control_word() {
+        let file = synthetic_type2(
+            3,
+            0,
+            0.0,
+            DAY,
+            &[(
+                DAY / 2.0,
+                DAY / 2.0,
+                &[1.0, 0.0][..],
+                &[0.0, 0.0][..],
+                &[0.0, 0.0][..],
+            )],
+        );
+        assert!(file.name().starts_with("synthetic-3-2"));
+        assert_eq!(file.coverage(3), Some((0.0, DAY)));
+        assert_eq!(file.coverage(9), None);
+        let mut shifted = SpkFile::from_bytes(file.raw_bytes_for_test(), "copy").unwrap();
+        shifted.segments[0].data_begin = 1;
+        let error = shifted.evaluate(3, 0, DAY / 2.0).unwrap_err();
+        assert!(matches!(
+            error,
+            EphemerisError::MalformedSegment { target: 3, .. }
+        ));
+        shifted.segments[0].spk_type = 9;
+        shifted.segments[0].data_begin = file.segments()[0].data_begin;
+        let error = shifted.evaluate(3, 0, DAY / 2.0).unwrap_err();
+        assert!(matches!(
+            error,
+            EphemerisError::UnsupportedSpkType { spk_type: 9, .. }
+        ));
+        let error = file.evaluate(3, 99, 0.0).unwrap_err();
+        match error {
+            EphemerisError::OutsideCoverage {
+                coverage_start,
+                coverage_end,
+                naif_id: 3,
+                ..
+            } => {
+                assert!(coverage_start.is_infinite() && coverage_start.is_sign_positive());
+                assert!(coverage_end.is_infinite() && coverage_end.is_sign_negative());
+            }
+            other => panic!("empty pair coverage was {other:?}"),
+        }
+
+        let mut bytes = file.raw_bytes_for_test();
+        assert!(matches!(
+            SpkFile::from_bytes(vec![0; 8], "short"),
+            Err(EphemerisError::Truncated { .. })
+        ));
+        assert!(matches!(
+            SpkFile::from_bytes(vec![b'X'; 1024], "foreign"),
+            Err(EphemerisError::NotSpk { .. })
+        ));
+        let mut format = bytes.clone();
+        format[88..96].copy_from_slice(b"NOT-IEEE");
+        assert!(matches!(
+            SpkFile::from_bytes(format, "endian"),
+            Err(EphemerisError::UnsupportedFormat { .. })
+        ));
+
+        let base = record_base();
+        write_f64(&mut bytes, base + 16, 128.0);
+        let error = SpkFile::from_bytes(bytes.clone(), "nsum").unwrap_err();
+        assert!(error.to_string().contains("claims 128"));
+        write_f64(&mut bytes, base + 16, 0.5);
+        let error = SpkFile::from_bytes(bytes.clone(), "nsum").unwrap_err();
+        assert!(error.to_string().contains("claims 0.5"));
+
+        write_f64(&mut bytes, base + 16, 1.0);
+        write_i32(&mut bytes, base + 24 + 24, 2);
+        let error = SpkFile::from_bytes(bytes.clone(), "frame").unwrap_err();
+        assert!(matches!(
+            error,
+            EphemerisError::UnsupportedFrame {
+                frame: 2,
+                target: 3,
+                ..
+            }
+        ));
+        write_i32(&mut bytes, base + 24 + 24, 1);
+        write_i32(&mut bytes, base + 24 + 28, 3);
+        let error = SpkFile::from_bytes(bytes.clone(), "type").unwrap_err();
+        assert!(matches!(
+            error,
+            EphemerisError::UnsupportedSpkType { spk_type: 3, .. }
+        ));
+        write_i32(&mut bytes, base + 24 + 28, 2);
+        write_f64(&mut bytes, base, 1.5);
+        let error = SpkFile::from_bytes(bytes.clone(), "next").unwrap_err();
+        assert!(error.to_string().contains("not a record number"));
+        write_f64(&mut bytes, base, 2.0);
+        let error = SpkFile::from_bytes(bytes, "cycle").unwrap_err();
+        assert!(error.to_string().contains("does not terminate"));
+    }
+
+    #[test]
+    fn two_summaries_widen_coverage_and_a_cycle_stops_resolution() {
+        let file = synthetic_type2(
+            3,
+            0,
+            0.0,
+            DAY,
+            &[(
+                DAY / 2.0,
+                DAY / 2.0,
+                &[1.0, 0.0][..],
+                &[2.0, 0.0][..],
+                &[3.0, 0.0][..],
+            )],
+        );
+        let mut bytes = file.raw_bytes_for_test();
+        let base = record_base();
+        let first = base + 24;
+        let second = first + 40;
+        bytes.copy_within(first..first + 40, second);
+        write_f64(&mut bytes, second, -DAY);
+        write_f64(&mut bytes, base + 16, 2.0);
+        let widened = SpkFile::from_bytes(bytes, "two-summaries").unwrap();
+        assert_eq!(widened.segments().len(), 2);
+        assert_eq!(widened.coverage(3), Some((-DAY, DAY)));
+        let ephemeris = Ephemeris::new(vec![widened]);
+        assert_eq!(ephemeris.files().len(), 1);
+        assert_eq!(
+            ephemeris
+                .barycentric_position(Body::Earth, TdbSeconds(0.0))
+                .unwrap_err()
+                .to_string(),
+            ephemeris
+                .barycentric_position_id(399, TdbSeconds(0.0))
+                .unwrap_err()
+                .to_string()
+        );
+        for body in [
+            Body::Mercury,
+            Body::Venus,
+            Body::Earth,
+            Body::Moon,
+            Body::Mars,
+            Body::Jupiter,
+            Body::Saturn,
+            Body::Uranus,
+            Body::Neptune,
+            Body::Pluto,
+            Body::Sun,
+            Body::Chiron,
+        ] {
+            assert_ne!(body.naif_id(), 0);
+        }
+        assert_eq!(
+            ephemeris
+                .barycentric_position_id(0, TdbSeconds(0.0))
+                .unwrap(),
+            [0.0; 3]
+        );
+        assert_eq!(ephemeris.position_rel(3, 3, 0.0, 0).unwrap(), [0.0; 3]);
+        let error = ephemeris.position_rel(3, 0, 0.0, 9).unwrap_err();
+        assert!(matches!(
+            error,
+            EphemerisError::ResolutionOverflow {
+                depth: 9,
+                naif_id: 3
+            }
+        ));
+
+        let constant = |target, center| {
+            synthetic_type2(
+                target,
+                center,
+                0.0,
+                DAY,
+                &[(
+                    DAY / 2.0,
+                    DAY / 2.0,
+                    &[1.0, 0.0][..],
+                    &[0.0, 0.0][..],
+                    &[0.0, 0.0][..],
+                )],
+            )
+        };
+        let cycled = Ephemeris::new(vec![constant(11, 12), constant(12, 11)]);
+        let error = cycled
+            .barycentric_position_id(11, TdbSeconds(DAY / 2.0))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            EphemerisError::ResolutionOverflow { naif_id: 12, .. }
+        ));
+        let sun = constant(10, 0);
+        let loaded = Ephemeris::new(vec![sun]);
+        let position = loaded
+            .barycentric_position(Body::Sun, TdbSeconds(DAY / 2.0))
+            .unwrap();
+        assert!(position[0].is_finite());
+    }
 }

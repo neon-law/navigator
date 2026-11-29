@@ -1034,6 +1034,10 @@ mod tests {
         opened: Mutex<Vec<ReviewRequest>>,
         deployment_conclusion: String,
         deployment_missing: bool,
+        identity_ok: bool,
+        remote_ok: bool,
+        /// `success`, `failed`, `absent`, `broken`, or `no-jobs`.
+        verification: &'static str,
     }
 
     impl MockForge {
@@ -1052,6 +1056,9 @@ mod tests {
                 opened: Mutex::new(Vec::new()),
                 deployment_conclusion: "success".into(),
                 deployment_missing: false,
+                identity_ok: true,
+                remote_ok: true,
+                verification: "success",
             }
         }
 
@@ -1066,11 +1073,19 @@ mod tests {
     #[async_trait]
     impl Forge for MockForge {
         async fn identity(&self) -> Result<String> {
-            Ok("mock".to_string())
+            if self.identity_ok {
+                Ok("mock".to_string())
+            } else {
+                anyhow::bail!("token rejected")
+            }
         }
 
         async fn remote_reachable(&self) -> Result<()> {
-            Ok(())
+            if self.remote_ok {
+                Ok(())
+            } else {
+                anyhow::bail!("offline")
+            }
         }
 
         async fn open_review(&self, request: ReviewRequest) -> Result<ReviewRef> {
@@ -1129,14 +1144,25 @@ mod tests {
         }
 
         async fn verification(&self, review: &ReviewRef) -> Result<Option<super::DeploymentRun>> {
+            let conclusion = match self.verification {
+                "absent" => return Ok(None),
+                "broken" => anyhow::bail!("lookup refused"),
+                "failed" => "failure",
+                _ => "success",
+            };
+            let jobs = if self.verification == "no-jobs" {
+                Vec::new()
+            } else {
+                vec![crate::projects::forge::DeploymentJob {
+                    name: "ci".into(),
+                    conclusion: Some(conclusion.into()),
+                }]
+            };
             Ok(Some(super::DeploymentRun {
                 url: "https://forge.example/run/7".into(),
                 commit: review.head_sha.clone(),
-                conclusion: Some("success".into()),
-                jobs: vec![crate::projects::forge::DeploymentJob {
-                    name: "ci".into(),
-                    conclusion: Some("success".into()),
-                }],
+                conclusion: Some(conclusion.into()),
+                jobs,
             }))
         }
     }
@@ -1824,5 +1850,233 @@ mod tests {
             .output()
             .unwrap();
         assert!(!branch.status.success(), "a dry run created a branch");
+    }
+
+    #[tokio::test]
+    async fn forge_preflight_names_a_rejected_token_and_a_silent_remote() {
+        let mut forge = MockForge::green_after(1);
+        forge.identity_ok = false;
+        let error = super::run_forge_preflight(&forge).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("forge authentication is missing"),
+            "{error:#}"
+        );
+        forge.identity_ok = true;
+        forge.remote_ok = false;
+        let error = super::run_forge_preflight(&forge).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("push remote did not answer"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn delivery_names_failed_missing_and_jobless_ci_after_a_green_deployment() {
+        let mut forge = MockForge::green_after(1);
+        #[allow(clippy::items_after_statements)]
+        async fn deliver(forge: &MockForge) -> Result<super::LaneReport> {
+            super::finish_delivery(
+                forge,
+                &forge.review,
+                "merge111".into(),
+                Instant::now(),
+                instant_sleep,
+            )
+            .await
+        }
+        forge.verification = "failed";
+        let failed = deliver(&forge).await.unwrap_err();
+        assert!(failed.to_string().contains("delivery CI did not succeed"));
+        forge.verification = "absent";
+        let absent = deliver(&forge).await.unwrap_err();
+        assert!(absent.to_string().contains("unverified stages"));
+        forge.verification = "broken";
+        let broken = deliver(&forge).await.unwrap_err();
+        assert!(broken.to_string().contains("unverified stages"));
+        forge.verification = "no-jobs";
+        let jobless = deliver(&forge).await.unwrap_err();
+        assert!(jobless.to_string().contains("unverified stages"));
+    }
+
+    #[tokio::test]
+    async fn a_pending_check_and_a_stall_during_the_merge_wait_are_named() {
+        let pending = MockForge::stuck(CheckVerdict::Pending);
+        let error =
+            super::merge_commit_within(&pending, &pending.review, Instant::now(), instant_sleep)
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("did not reach a verdict"));
+        let stalled = MockForge::stuck(CheckVerdict::Failed("ci".into()));
+        let error =
+            super::merge_commit_within(&stalled, &stalled.review, Instant::now(), instant_sleep)
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("required check ci failed"));
+    }
+
+    #[test]
+    fn mirror_head_push_urls_and_the_binary_pin_refuse_a_mismatch() {
+        let advertised = "abc\trefs/heads/topic";
+        let error = super::ensure_mirror_head(advertised, "topic", "def").unwrap_err();
+        assert!(error.to_string().contains("Forgejo did not receive"));
+        super::ensure_mirror_head("abc\trefs/heads/topic", "topic", "abc").expect("match");
+        let error = check_version_pin(Some("1.0.0"), "not-a-version").unwrap_err();
+        assert!(error.to_string().contains("this binary's version"));
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).expect("date");
+        assert_eq!(branch_slug("a--b", today), "push/2026-11-29-a-b");
+        let dir = tempfile::tempdir().expect("temp");
+        assert!(super::require_manifest(dir.path()).is_none());
+    }
+
+    #[test]
+    fn signing_accepts_an_uppercase_true_and_a_mirrorless_sync_is_a_no_op() {
+        let checkout = TempCheckout::new();
+        git_sh(Some(checkout.path()), &["config", "commit.gpgsign", "TRUE"]);
+        check_signing(checkout.path()).expect("uppercase true");
+        super::sync_github_mirror(checkout.path(), "topic", "a", "b").expect("no forgejo remote");
+    }
+
+    #[test]
+    fn an_ignored_non_pointer_is_skipped_and_a_broken_repo_cannot_be_inspected() {
+        let dir = tempfile::tempdir().expect("temp");
+        let error = ignored_pointer_paths(dir.path(), &[]).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("could not inspect ignored Project Pointer paths"),
+            "{error:#}"
+        );
+        git_sh(Some(dir.path()), &["init", "--quiet"]);
+        let visible = [super::super::document_check::CheckFix {
+            path: "blobs/visible.pdf.yaml".into(),
+            action: "write".into(),
+        }];
+        assert!(ignored_pointer_paths(dir.path(), &visible)
+            .expect("a tracked path is not ignored")
+            .is_empty());
+        std::fs::write(dir.path().join(".gitignore"), "blobs/\n").expect("gitignore");
+        let blobs = dir.path().join("blobs");
+        std::fs::create_dir_all(&blobs).expect("blobs");
+        std::fs::write(blobs.join("note.txt"), b"note").expect("note");
+        std::fs::write(blobs.join("file.pdf.yaml"), "kind: [\n").expect("pointer");
+        let skipped = [super::super::document_check::CheckFix {
+            path: "notes/file.md".into(),
+            action: "leave".into(),
+        }];
+        let error = ignored_pointer_paths(dir.path(), &skipped).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("inspect ignored Pointer"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_existing_push_branch_is_checked_out_and_a_missing_origin_fails_the_push() {
+        let checkout = TempCheckout::new().with_signing();
+        git_sh(Some(checkout.path()), &["branch", "push/the-change"]);
+        std::fs::write(checkout.path().join("letter.md"), "# A change\n").expect("letter");
+        let forge = MockForge::green_after(1);
+        super::run(
+            checkout.path(),
+            "main",
+            Some("push/the-change"),
+            "the change",
+            None,
+            false,
+            false,
+            &forge,
+            instant_sleep,
+        )
+        .await
+        .expect("existing branch");
+        assert_eq!(forge.opened.lock().expect("opened").len(), 1);
+        let missing = checkout.temp.path().join("missing.git");
+        git_sh(
+            Some(checkout.path()),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                missing.to_str().expect("path"),
+            ],
+        );
+        std::fs::write(checkout.path().join("again.md"), "more\n").expect("again");
+        let error = super::run(
+            checkout.path(),
+            "main",
+            Some("push/another"),
+            "another",
+            None,
+            false,
+            false,
+            &forge,
+            instant_sleep,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("git push failed"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_conflicted_jujutsu_change_is_refused_before_any_forge_call() {
+        let dir = tempfile::tempdir().expect("temp");
+        let selected = serde_json::from_value(serde_json::json!({
+            "commit_id": "abc",
+            "change_id": "stable",
+            "description": "Billing-Time: 1\n",
+            "author": "lawyer",
+            "signed": true,
+            "conflict": true,
+            "divergent": false,
+        }))
+        .expect("change");
+        let forge = MockForge::green_after(1);
+        let error = super::run_jj(dir.path(), selected, false, &forge)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("resolve the selected change"));
+        let divergent = serde_json::from_value(serde_json::json!({
+            "commit_id": "abc",
+            "change_id": "stable",
+            "description": "Billing-Time: 1\n",
+            "author": "lawyer",
+            "signed": true,
+            "conflict": false,
+            "divergent": true,
+        }))
+        .expect("divergent change");
+        let error = super::run_jj(dir.path(), divergent, false, &forge)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("resolve the selected change"));
+        assert!(forge.opened.lock().expect("opened").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_mirror_without_a_project_code_names_the_checkout() {
+        let checkout = TempCheckout::new().with_signing();
+        let mirror = checkout.dual_remote();
+        std::fs::rename(&mirror, mirror.with_extension("offline")).expect("offline");
+        std::fs::write(
+            checkout.path().join("navigator.yaml"),
+            format!(
+                "project: Not A Code\nversion: \"{}\"\n",
+                env!("CARGO_PKG_VERSION")
+            ),
+        )
+        .expect("manifest");
+        let forge = MockForge::green_after(1);
+        let error = super::run(
+            checkout.path(),
+            "main",
+            Some("push/the-change"),
+            "the change",
+            None,
+            false,
+            true,
+            &forge,
+            instant_sleep,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("Project checkout:"), "{error}");
     }
 }

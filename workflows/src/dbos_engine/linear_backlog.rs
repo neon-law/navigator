@@ -495,4 +495,306 @@ mod tests {
         );
         assert_eq!(text.matches("Improve access").count(), 1);
     }
+
+    fn project_json(
+        id: &str,
+        name: &str,
+        url: &str,
+        status: &str,
+        description: Option<&str>,
+        content: Option<&str>,
+        update: Option<(&str, &str)>,
+    ) -> Project {
+        let mut value = serde_json::json!({
+            "id": id,
+            "name": name,
+            "url": url,
+            "description": description,
+            "content": content,
+            "status": {"type": status},
+        });
+        if let Some((health, body)) = update {
+            value["projectUpdates"] =
+                serde_json::json!({"nodes": [{"health": health, "body": body}]});
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn issue_json(kind: &str, priority: &str, team: &str, project: Option<&str>) -> Issue {
+        let mut value = serde_json::json!({
+            "team": {"key": team},
+            "state": {"type": kind},
+            "priorityLabel": priority,
+            "project": null,
+        });
+        if let Some(id) = project {
+            value["project"] = serde_json::json!({"id": id});
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn digest_escapes_labels_skips_closed_work_and_refuses_a_bad_link_or_priority() {
+        assert_eq!(excerpt("a  <b>  &  c", 80), "a &lt;b&gt; &amp; c");
+        assert_eq!(excerpt("abcdef", 3), "abc…");
+        assert_eq!(excerpt("abc", 3), "abc");
+        let text = render(
+            vec![
+                project_json(
+                    "one",
+                    "A|B & C",
+                    "https://linear.app/acme/project/one?x=1|y",
+                    "started",
+                    Some("   "),
+                    Some("Use the <content>"),
+                    Some(("on track", "Shipped <today>")),
+                ),
+                project_json(
+                    "two",
+                    "Later",
+                    "https://linear.app/acme/project/two",
+                    "planned",
+                    None,
+                    None,
+                    None,
+                ),
+            ],
+            vec![
+                issue_json("completed", "Urgent", "ENG", None),
+                issue_json("canceled", "High", "ENG", None),
+                issue_json("started", "Urgent", "LAW &", Some("one")),
+                issue_json("unstarted", "Medium", "LAW &", None),
+                issue_json("backlog", "Low", "ENG", Some("missing")),
+                issue_json("triage", "No priority", "ENG", None),
+            ],
+        )
+        .unwrap();
+        assert!(text.contains("planned 1 · started 1"));
+        assert!(text.contains("LAW &amp; 2"));
+        assert!(text.contains("Urgent 1 · High 0 · Medium 1 · Low 1 · No priority 1"));
+        assert!(text.contains("A¦B &amp; C"));
+        assert!(text.contains("https://linear.app/acme/project/one?x=1%7Cy"));
+        assert!(text.contains("Use the &lt;content&gt;"));
+        assert!(text.contains("Update (on track): Shipped &lt;today&gt;"));
+        assert!(!text.contains("Later"));
+        assert!(text.contains("2 without a project"));
+        assert!(matches!(
+            render(
+                vec![project_json(
+                    "one",
+                    "Example",
+                    "https://linear.app/acme/project/one",
+                    "started",
+                    Some("Purpose"),
+                    None,
+                    None,
+                )],
+                vec![issue_json("started", "Blocker", "ENG", Some("one"))],
+            ),
+            Err(DigestError::Read)
+        ));
+        for url in [
+            "not a url",
+            "http://linear.app/acme/project/one",
+            "https://example.test/project/one",
+        ] {
+            assert!(
+                matches!(
+                    render(
+                        vec![project_json(
+                            "one",
+                            "Example",
+                            url,
+                            "started",
+                            Some("Purpose"),
+                            None,
+                            None,
+                        )],
+                        Vec::new(),
+                    ),
+                    Err(DigestError::Read)
+                ),
+                "{url}"
+            );
+        }
+        let huge = (0..110)
+            .map(|index| {
+                let id = index.to_string();
+                let rationale = "x".repeat(400);
+                project_json(
+                    &id,
+                    "Named",
+                    "https://linear.app/acme/project/named",
+                    "started",
+                    Some(&rationale),
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        assert!(matches!(render(huge, Vec::new()), Err(DigestError::Length)));
+        assert_eq!(retry().max_attempts, 5);
+    }
+
+    #[test]
+    fn delivery_requires_a_channel_and_a_header_safe_key() {
+        let slack = || Arc::new(crate::CapturingSlackBot::new());
+        assert!(Context::from_lookup(slack(), |_| None).unwrap().is_none());
+        assert!(
+            Context::from_lookup(slack(), |key| (key == CHANNEL).then(|| "  ".into()))
+                .unwrap()
+                .is_none()
+        );
+        for channel in ["D012", "c012BACKLOG", "C012 BAD"] {
+            assert!(matches!(
+                Context::from_lookup(slack(), |key| (key == CHANNEL).then(|| channel.into())),
+                Err(super::super::SettingsError::Invalid(CHANNEL))
+            ));
+        }
+        assert!(matches!(
+            Context::from_lookup(slack(), |key| {
+                (key == CHANNEL).then(|| "G012BACKLOG".into())
+            }),
+            Err(super::super::SettingsError::Missing(API_KEY))
+        ));
+        assert!(matches!(
+            Context::from_lookup(slack(), |key| match key {
+                CHANNEL => Some("C012BACKLOG".into()),
+                API_KEY => Some("bad\nkey".into()),
+                _ => None,
+            }),
+            Err(super::super::SettingsError::Invalid(API_KEY))
+        ));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn linear_pages_reject_transport_cursor_and_partial_payloads() {
+        use wiremock::{matchers::body_partial_json, Mock, MockServer, ResponseTemplate};
+        let lookup = |key: &str| match key {
+            CHANNEL => Some("C012BACKLOG".to_owned()),
+            API_KEY => Some("synthetic".to_owned()),
+            _ => None,
+        };
+        let context = |server: &MockServer| {
+            let mut context =
+                Context::from_lookup(Arc::new(crate::CapturingSlackBot::new()), lookup)
+                    .unwrap()
+                    .unwrap();
+            context.endpoint = server.uri();
+            context
+        };
+        let server = MockServer::start().await;
+        Mock::given(body_partial_json(serde_json::json!({"query": PROJECTS})))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            context(&server)
+                .pages::<ProjectId>(PROJECTS, "projects")
+                .await,
+            Err(DigestError::Read)
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(body_partial_json(serde_json::json!({"query": PROJECTS})))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            context(&server)
+                .pages::<ProjectId>(PROJECTS, "projects")
+                .await,
+            Err(DigestError::Read)
+        ));
+
+        let page = |next: bool, cursor: Option<&str>| {
+            serde_json::json!({
+                "data": {
+                    "projects": {
+                        "nodes": [{"id": "row"}],
+                        "pageInfo": {"hasNextPage": next, "endCursor": cursor}
+                    }
+                },
+                "errors": []
+            })
+        };
+        let server = MockServer::start().await;
+        Mock::given(body_partial_json(
+            serde_json::json!({"variables": {"after": null}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(true, Some("again"))))
+        .expect(1)
+        .mount(&server)
+        .await;
+        Mock::given(body_partial_json(
+            serde_json::json!({"variables": {"after": "again"}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(true, Some("again"))))
+        .expect(1)
+        .mount(&server)
+        .await;
+        assert!(matches!(
+            context(&server)
+                .pages::<ProjectId>(PROJECTS, "projects")
+                .await,
+            Err(DigestError::Read)
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(body_partial_json(serde_json::json!({"query": PROJECTS})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page(true, None::<&str>)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            context(&server)
+                .pages::<ProjectId>(PROJECTS, "projects")
+                .await,
+            Err(DigestError::Read)
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(body_partial_json(serde_json::json!({"query": PROJECTS})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": {}})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            context(&server)
+                .pages::<ProjectId>(PROJECTS, "projects")
+                .await,
+            Err(DigestError::Read)
+        ));
+
+        let server = MockServer::start().await;
+        let project = serde_json::json!({
+            "id": "one", "name": "Alpha", "url": "https://linear.app/acme/project/alpha",
+            "description": "Ship it", "status": {"type": "started"}
+        });
+        let issue = serde_json::json!({
+            "team": {"key": "LAW"}, "state": {"type": "unstarted"},
+            "priorityLabel": "Low", "project": {"id": "one"}
+        });
+        Mock::given(body_partial_json(serde_json::json!({"query": PROJECTS})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": {"projects": {"nodes": [project], "pageInfo": {"hasNextPage": false}}}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(body_partial_json(serde_json::json!({"query": ISSUES})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": {"issues": {"nodes": [issue], "pageInfo": {"hasNextPage": false}}}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let text = context(&server).read().await.unwrap();
+        assert!(text.contains("Alpha"));
+        assert!(text.contains("LAW 1"));
+        assert!(text.contains("Ship it"));
+    }
 }

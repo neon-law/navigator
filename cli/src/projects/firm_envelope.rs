@@ -132,8 +132,186 @@ mod tests {
             "not-an-id",
             "https://na4.docusign.net/Member/EmailStart.aspx?a=x",
         ] {
-            assert!(envelope_id_from(input).is_err(), "{input}");
+            let error = envelope_id_from(input).unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains("neither an envelope ID")
+                    || message.contains("carries no envelope ID"),
+                "{input}: {message}"
+            );
         }
+        let missing_query_id =
+            "https://na4.docusign.net/Member/EmailStart.aspx?m=not-a-uuid".to_string();
+        assert!(envelope_id_from(&missing_query_id)
+            .unwrap_err()
+            .to_string()
+            .contains("carries no envelope ID"));
+        assert_eq!(envelope_id_from(&format!("  {id}  ")).unwrap(), expected);
+        assert_eq!(
+            envelope_id_from(&format!(
+                "https://app.docusign.com/documents/details?ENVELOPEID={id}"
+            ))
+            .unwrap(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn read_and_void_fail_before_login_on_a_bad_id() {
+        let error = envelope_id_from("not-an-id").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("neither an envelope ID nor a DocuSign link"),
+            "{error}"
+        );
+        assert_eq!(read(None, "not-an-id").await, ExitCode::FAILURE);
+        assert_eq!(
+            void(None, "not-an-id", "Withdrawn").await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn read_and_void_print_the_envelope_the_site_returns() {
+        let server = MockServer::start().await;
+        let envelope = uuid::Uuid::new_v4();
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let recorded = serde_json::json!({
+            "envelopeId": envelope,
+            "navigator": {"recorded": true, "project": "sample-matter"}
+        });
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/envelopes/{envelope}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&recorded))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let host = server.uri();
+        assert_eq!(
+            request(
+                &host,
+                "test-token",
+                reqwest::Method::GET,
+                &envelope.to_string(),
+                None
+            )
+            .await
+            .unwrap(),
+            recorded
+        );
+        assert_eq!(
+            read(Some(&host), &envelope.to_string()).await,
+            ExitCode::SUCCESS
+        );
+
+        server.reset().await;
+        let unrecorded = serde_json::json!({
+            "envelopeId": envelope,
+            "navigator": {"recorded": false, "project": "sample-matter"}
+        });
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/envelopes/{envelope}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&unrecorded))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            read(Some(&host), &envelope.to_string()).await,
+            ExitCode::SUCCESS
+        );
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/envelopes/{envelope}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "envelopeId": envelope,
+                "navigator": {"recorded": false}
+            })))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            read(Some(&host), &envelope.to_string()).await,
+            ExitCode::SUCCESS
+        );
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/envelopes/{envelope}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .mount(&server)
+            .await;
+        assert!(request(
+            &host,
+            "test-token",
+            reqwest::Method::GET,
+            &envelope.to_string(),
+            None
+        )
+        .await
+        .unwrap()
+        .is_null());
+    }
+
+    #[tokio::test]
+    async fn void_prints_the_result_and_a_bare_refusal() {
+        let server = MockServer::start().await;
+        let envelope = uuid::Uuid::new_v4();
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let host = server.uri();
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/envelopes/{envelope}/void")))
+            .and(header("authorization", "Bearer test-token"))
+            .and(body_json(serde_json::json!({"reason": "Withdrawn"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "envelopeId": envelope,
+                "status": "voided"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            void(Some(&host), &envelope.to_string(), "Withdrawn").await,
+            ExitCode::SUCCESS
+        );
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/envelopes/{envelope}/void")))
+            .respond_with(
+                ResponseTemplate::new(409).set_body_json(serde_json::json!({"error": "closed"})),
+            )
+            .mount(&server)
+            .await;
+        let refused = request(
+            &host,
+            "test-token",
+            reqwest::Method::POST,
+            &format!("{envelope}/void"),
+            Some(serde_json::json!({"reason": "Withdrawn"})),
+        )
+        .await
+        .unwrap_err();
+        let message = refused.to_string();
+        assert!(
+            message.contains("409") && message.contains("refused"),
+            "{message}"
+        );
+
+        let insecure = request(
+            "http://example.test",
+            "test-token",
+            reqwest::Method::GET,
+            &envelope.to_string(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            insecure
+                .to_string()
+                .contains("authenticated transfers require HTTPS"),
+            "{insecure}"
+        );
     }
 
     #[tokio::test]

@@ -3711,4 +3711,83 @@ mod tests {
             }
         }
     }
+
+    /// A provenance section keeps each mark, the ledger, and the note runs.
+    #[test]
+    fn provenance_section_keeps_every_mark_and_the_note() {
+        use views::locales::{
+            CopyRun, ProvenanceLedgerRowCopy, ProvenanceMark, ProvenancePillarCopy,
+            ProvenanceSectionCopy, ProvenanceStepCopy,
+        };
+        use webapp::home::ProvenanceMark as RenderedMark;
+
+        let section = provenance_to_home(ProvenanceSectionCopy {
+            overline: "Record".into(),
+            heading: "How a request moves".into(),
+            heading_accent: "in order".into(),
+            lead: "Each step is kept.".into(),
+            steps: vec![
+                ProvenanceStepCopy {
+                    mark: ProvenanceMark::Request,
+                    label: "Ask".into(),
+                    detail: "The request arrives.".into(),
+                },
+                ProvenanceStepCopy {
+                    mark: ProvenanceMark::Attorney,
+                    label: "Review".into(),
+                    detail: "A lawyer reads it.".into(),
+                },
+                ProvenanceStepCopy {
+                    mark: ProvenanceMark::Chain,
+                    label: "File".into(),
+                    detail: "The record stays.".into(),
+                },
+            ],
+            ledger_heading: "Ledger".into(),
+            ledger_caption: "What followed.".into(),
+            ledger: vec![ProvenanceLedgerRowCopy {
+                label: "Intake".into(),
+                status: "Kept".into(),
+            }],
+            pillars: vec![ProvenancePillarCopy {
+                heading: "Privacy".into(),
+                body: "The file stays with the firm.".into(),
+            }],
+            notes: vec![vec![CopyRun {
+                text: "A lawyer reviews the record.".into(),
+                ..CopyRun::default()
+            }]],
+        });
+        assert_eq!(
+            section
+                .steps
+                .iter()
+                .map(|step| step.mark)
+                .collect::<Vec<_>>(),
+            vec![
+                RenderedMark::Request,
+                RenderedMark::Attorney,
+                RenderedMark::Chain
+            ]
+        );
+        assert_eq!(section.ledger[0].status, "Kept");
+        assert_eq!(section.pillars[0].heading, "Privacy");
+        assert_eq!(section.notes[0][0].text, "A lawyer reviews the record.");
+
+        let Band::Testimonials { items, .. } = testimonials_band(BandCopy::Testimonials {
+            anchor: "reviews".into(),
+            overline: "Clients".into(),
+            heading: "What they said".into(),
+            description: Some("Published reviews.".into()),
+            items: vec![views::locales::TestimonialEntryCopy {
+                author: "A. Client".into(),
+                when: "2026".into(),
+                body: "The firm wrote back.".into(),
+            }],
+        }) else {
+            panic!("testimonials band");
+        };
+        assert_eq!(items[0].author, "A. Client");
+        assert_eq!(items[0].body, "The firm wrote back.");
+    }
 }

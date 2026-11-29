@@ -641,4 +641,251 @@ mod tests {
         let err = r.review("pb", &positions(), "contract").await.unwrap_err();
         assert!(matches!(err, ReviewError::Transport(_)), "got {err:?}");
     }
+
+    fn metadata_reviewer(metadata: &str, vertex: &str) -> GeminiContractReviewer {
+        GeminiContractReviewer {
+            project_id: "p".into(),
+            location: DEFAULT_VERTEX_LOCATION.into(),
+            model: DEFAULT_VERTEX_MODEL.into(),
+            auth: Auth::Metadata(metadata.to_string()),
+            vertex_base_url: vertex.to_string(),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    struct Restore(Vec<(&'static str, Option<String>)>);
+
+    impl Restore {
+        fn set(pairs: &[(&'static str, &str)]) -> Self {
+            let saved = pairs
+                .iter()
+                .map(|(key, value)| {
+                    let previous = std::env::var(key).ok();
+                    std::env::set_var(key, value);
+                    (*key, previous)
+                })
+                .collect();
+            Self(saved)
+        }
+    }
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, previous) in &self.0 {
+                match previous {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    static REVIEW_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn from_env_reads_overrides_and_a_metadata_token() {
+        let _guard = REVIEW_ENV.lock().await;
+        let empty = Restore::set(&[("NAVIGATOR_GCP_PROJECT_ID", "")]);
+        assert!(GeminiContractReviewer::from_env().is_none());
+        drop(empty);
+        let missing = Restore::set(&[("NAVIGATOR_GCP_PROJECT_ID", "")]);
+        std::env::remove_var("NAVIGATOR_GCP_PROJECT_ID");
+        assert!(GeminiContractReviewer::from_env().is_none());
+        drop(missing);
+
+        let metadata = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "ya29.synthetic"
+            })))
+            .mount(&metadata)
+            .await;
+        let configured = Restore::set(&[
+            ("NAVIGATOR_GCP_PROJECT_ID", "synthetic-project"),
+            ("NAVIGATOR_GCP_LOCATION", "us-west4"),
+            ("NAVIGATOR_CONTRACT_REVIEW_MODEL", "gemini-test-model"),
+            ("GOOGLE_METADATA_URL", &metadata.uri()),
+        ]);
+        let reviewer = GeminiContractReviewer::from_env().unwrap();
+        let endpoint = reviewer.endpoint();
+        assert!(endpoint.contains("synthetic-project"));
+        assert!(endpoint.contains("us-west4-aiplatform.googleapis.com"));
+        assert!(endpoint.contains("gemini-test-model"));
+        assert_eq!(reviewer.token().await.unwrap(), "ya29.synthetic");
+        drop(configured);
+
+        let _defaults = Restore::set(&[
+            ("NAVIGATOR_GCP_PROJECT_ID", "synthetic-project"),
+            ("NAVIGATOR_GCP_LOCATION", ""),
+            ("NAVIGATOR_CONTRACT_REVIEW_MODEL", ""),
+            ("GOOGLE_METADATA_URL", ""),
+        ]);
+        std::env::remove_var("NAVIGATOR_GCP_LOCATION");
+        std::env::remove_var("NAVIGATOR_CONTRACT_REVIEW_MODEL");
+        std::env::remove_var("GOOGLE_METADATA_URL");
+        let reviewer = GeminiContractReviewer::from_env().unwrap();
+        let endpoint = reviewer.endpoint();
+        assert!(endpoint.contains(DEFAULT_VERTEX_LOCATION));
+        assert!(endpoint.contains(DEFAULT_VERTEX_MODEL));
+        assert!(endpoint.starts_with("https://aiplatform.googleapis.com/"));
+    }
+
+    #[tokio::test]
+    async fn metadata_errors_stay_on_the_token_request() {
+        let down = metadata_reviewer("http://127.0.0.1:9", "http://127.0.0.1:9");
+        let err = down.token().await.unwrap_err();
+        assert!(
+            matches!(err, ReviewError::Transport(ref message) if message.contains("metadata GET")),
+            "{err}"
+        );
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("down"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let err = metadata_reviewer(&server.uri(), &server.uri())
+            .token()
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ReviewError::Transport(ref message) if message.contains("metadata http")),
+            "{err}"
+        );
+
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+        let err = metadata_reviewer(&server.uri(), &server.uri())
+            .token()
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ReviewError::InvalidResponse(ref message) if message.contains("metadata parse")),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn gemini_reports_a_bad_vertex_body_and_normalises_severity() {
+        let offline = GeminiContractReviewer::for_test(
+            "p",
+            "global",
+            DEFAULT_VERTEX_MODEL,
+            "t",
+            "http://127.0.0.1:9",
+        );
+        let err = offline
+            .review("pb", &positions(), "contract")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ReviewError::Transport(ref message) if message.contains("vertex POST")),
+            "{err}"
+        );
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let reviewer = GeminiContractReviewer::for_test(
+            "p",
+            "global",
+            DEFAULT_VERTEX_MODEL,
+            "t",
+            server.uri(),
+        );
+        let err = reviewer
+            .review("pb", &positions(), "contract")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ReviewError::InvalidResponse(ref message) if message.contains("vertex response parse")),
+            "{err}"
+        );
+
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "candidates": []
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let err = reviewer
+            .review("pb", &positions(), "contract")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ReviewError::InvalidResponse(ref message) if message.contains("no text part")),
+            "{err}"
+        );
+
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "candidates": [{ "content": { "parts": [{ "text": "not-json" }] } }]
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let err = reviewer
+            .review("pb", &positions(), "contract")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ReviewError::InvalidResponse(ref message) if message.contains("report JSON parse")),
+            "{err}"
+        );
+
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "candidates": [{
+                    "content": {
+                        "parts": [
+                            { "text": null },
+                            { "text": "{\"findings\":[{\"severity\":\" low \",\"suggested_redline\":null},{\"severity\":\"nope\"},{\"severity\":\"high\"}]}" }
+                        ]
+                    }
+                }]
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let report = reviewer.review("pb", &[], "contract").await.unwrap();
+        assert_eq!(report.risk_summary, "");
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .map(|finding| finding.severity.as_str())
+                .collect::<Vec<_>>(),
+            [
+                store::playbooks::SEVERITY_LOW,
+                store::playbooks::SEVERITY_MEDIUM,
+                store::playbooks::SEVERITY_HIGH
+            ]
+        );
+        assert!(report.findings[0].suggested_redline.is_none());
+        assert!(report.findings.iter().all(|finding| !finding.accepted));
+    }
+
+    #[tokio::test]
+    async fn a_screen_with_no_high_findings_counts_them_as_zero() {
+        let low = Position {
+            topic: "Notice".into(),
+            preferred: "30 days".into(),
+            fallback: "14 days".into(),
+            walkaway: "None".into(),
+            severity: store::playbooks::SEVERITY_LOW.into(),
+        };
+        let report = StubContractReviewer
+            .review("Notice playbook", &[low], "")
+            .await
+            .unwrap();
+        assert!(report.risk_summary.contains("0 high, 0 medium"));
+        assert!(report.risk_summary.contains("over 0 characters"));
+    }
 }

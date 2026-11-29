@@ -1405,4 +1405,150 @@ mod artifact_tests {
             }
         }
     }
+
+    #[test]
+    fn labels_cells_and_coverage_refuse_the_shapes_a_table_cannot_publish() {
+        let error = label(&1).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("reference label is not a string"));
+        let missing = Float64Array::from(vec![None::<f64>]);
+        assert_eq!(cell(&missing, 0).unwrap(), "");
+        let flags = arrow::array::BooleanArray::from(vec![true]);
+        assert!(cell(&flags, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported reference column type"));
+        let from = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
+        let through = NaiveDate::from_ymd_opt(2050, 1, 1).unwrap();
+        assert!(valid_coverage(
+            NaiveDate::from_ymd_opt(2049, 12, 31).unwrap(),
+            through
+        ));
+        assert!(!valid_coverage(from, through));
+        assert!(!valid_coverage(from, from));
+        assert!(!valid_coverage(
+            NaiveDate::from_ymd_opt(1899, 12, 31).unwrap(),
+            from
+        ));
+        assert!(!valid_coverage(
+            from,
+            NaiveDate::from_ymd_opt(2050, 1, 2).unwrap()
+        ));
+        assert!(!valid_coverage(
+            from,
+            NaiveDate::from_ymd_opt(2051, 1, 1).unwrap()
+        ));
+        assert!(!valid_coverage(
+            from,
+            from.checked_add_days(chrono::Days::new(367)).unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::err_expect)]
+    async fn bundle_checks_fail_closed_before_a_source_read() {
+        let manifest = crate::ephemeris_download::expected_manifest().unwrap();
+        let from = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
+        let to = NaiveDate::from_ymd_opt(1900, 1, 2).unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let error = publish(
+            parent.path(),
+            &manifest,
+            from,
+            from,
+            &parent.path().join("out"),
+            false,
+            TableOperation::Generate(None),
+        )
+        .await
+        .err()
+        .expect("invalid interval");
+        assert!(error
+            .to_string()
+            .contains("invalid bounded reference interval"));
+        let error = publish(
+            parent.path(),
+            &manifest,
+            from,
+            to,
+            &parent.path().join("missing"),
+            false,
+            TableOperation::Verify(None),
+        )
+        .await
+        .err()
+        .expect("missing bundle");
+        assert!(error
+            .to_string()
+            .contains("promotion requires an existing complete bundle"));
+
+        let file = parent.path().join("not-a-directory");
+        std::fs::write(&file, b"x").unwrap();
+        let error = existing_manifest(&file, from, to, b"{}", false, false)
+            .err()
+            .expect("not a directory");
+        assert!(error.to_string().contains("not an ordinary directory"));
+        assert!(
+            existing_manifest(&parent.path().join("absent"), from, to, b"{}", false, false)
+                .expect("absent directory")
+                .is_none()
+        );
+
+        let oversized = parent.path().join("oversized");
+        std::fs::write(&oversized, vec![1_u8; 8]).unwrap();
+        let error = read_bounded(&oversized, 4).unwrap_err();
+        assert!(error.to_string().contains("byte bound"));
+
+        let batch = batch(&rows()).unwrap();
+        let files = files(&batch);
+        let dir = parent.path().join("completed");
+        publish_new(&dir, &files, content(&batch, &files), &batch, None, None)
+            .await
+            .unwrap();
+        for name in [
+            crate::ephemeris_duckdb::RECEIPT,
+            crate::ephemeris_duckdb::QUERY,
+            crate::ephemeris_duckdb::DATABASE,
+        ] {
+            std::fs::write(dir.join(name), b"synthetic").unwrap();
+        }
+        let observed = storage_observation(&dir, &files[1].1, false).unwrap();
+        assert_eq!(observed.files, 7);
+        assert_eq!(observed.parquet_row_groups, 1);
+        assert!(observed.parquet_bytes > 0);
+        assert!(observed.csv_bytes > 0);
+        assert_eq!(observed.duckdb_bytes, 9);
+        let error =
+            verify_existing_files(&dir, &[("reference.csv", b"different".to_vec())]).unwrap_err();
+        assert!(error.to_string().contains("differs from its checksum"));
+        let error = existing_manifest(&dir, from, to, b"different-source", false, true)
+            .err()
+            .expect("identity");
+        assert!(error.to_string().contains("semantics or identity differ"));
+    }
+
+    #[test]
+    fn a_replaced_source_size_is_not_read() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("de440.bsp");
+        std::fs::write(&path, b"0123456789abcdef").unwrap();
+        let store = PinnedSource {
+            file: Mutex::new(open_regular(&path).unwrap()),
+            bytes: 16,
+        };
+        std::fs::write(&path, b"0123456789abcdefXXXX").unwrap();
+        let error = store.read("de440.bsp").unwrap_err();
+        assert!(
+            error.to_string().contains("source size differs from pin"),
+            "{error}"
+        );
+        let error = store.read("other").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("only the pinned DE440 source is eligible"),
+            "{error}"
+        );
+    }
 }

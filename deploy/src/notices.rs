@@ -554,8 +554,8 @@ pub fn run(out_path: &Path, check: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        absent_source_error, collect, is_notice_file, registry_crates, render, wrap, Crate,
-        Undeclared, WRAP_WIDTH,
+        absent_source_error, collect, declared_license, is_notice_file, list, list_or,
+        registry_crates, registry_src_roots, render, wrap, Crate, Undeclared, WRAP_WIDTH,
     };
     use std::path::Path;
     use views::brand::{BrandKey, DEFAULT_BRANDING};
@@ -940,5 +940,155 @@ source = "git+https://example.invalid/repo"
         let long = wrap(&"word ".repeat(40));
         assert!(long.lines().all(|line| line.len() <= WRAP_WIDTH), "{long}");
         assert_eq!(long.lines().count(), 3, "{long}");
+        let wide = "x".repeat(WRAP_WIDTH + 5);
+        assert_eq!(wrap(&format!("hi {wide}")), format!("hi\n{wide}"));
+    }
+
+    #[test]
+    fn registry_rows_need_a_name_a_version_and_a_registry_source() {
+        assert!(registry_crates("package = []").is_empty());
+        assert!(registry_crates("[workspace]\nmembers = []\n").is_empty());
+        let lock = r#"
+[[package]]
+name = "nameless-version-only"
+source = "registry+https://example.test/index"
+
+[[package]]
+name = "versionless"
+source = "registry+https://example.test/index"
+
+[[package]]
+name = "dup"
+version = "1.0.0"
+source = "registry+https://example.test/index"
+
+[[package]]
+name = "dup"
+version = "1.0.0"
+source = "registry+https://example.test/index"
+
+[[package]]
+name = "git-dep"
+version = "1.0.0"
+source = "git+https://example.test/repo"
+"#;
+        let crates = registry_crates(lock);
+        assert_eq!(
+            crates,
+            vec![Crate {
+                name: "dup".into(),
+                version: "1.0.0".into(),
+            }]
+        );
+        assert_eq!(crates[0].to_string(), "dup 1.0.0");
+    }
+
+    #[test]
+    fn lists_name_zero_one_or_two_items() {
+        let none: [&str; 0] = [];
+        assert_eq!(list(&none), "");
+        assert_eq!(list(&["only"]), "only");
+        assert_eq!(list(&["alpha", "beta"]), "alpha and beta");
+        assert_eq!(list_or(&["alpha", "beta"]), "alpha or beta");
+    }
+
+    #[test]
+    fn blank_or_non_utf8_notices_are_skipped_and_the_first_root_wins() {
+        assert!(!is_notice_file("license.TOML"));
+        assert!(is_notice_file("COPYING.rst"));
+
+        let first = tempfile::tempdir().expect("first root");
+        let second = tempfile::tempdir().expect("second root");
+        let krate = Crate {
+            name: "shared".into(),
+            version: "1.0.0".into(),
+        };
+        let earlier = first.path().join("shared-1.0.0");
+        let later = second.path().join("shared-1.0.0");
+        std::fs::create_dir_all(&earlier).expect("first crate");
+        std::fs::create_dir_all(&later).expect("second crate");
+        std::fs::write(earlier.join("LICENSE"), "  \n").expect("blank");
+        std::fs::write(earlier.join("NOTICE"), [0xff, 0xfe]).expect("binary");
+        std::fs::write(earlier.join("LICENSE-MIT"), "First licence text\n").expect("first text");
+        std::fs::write(later.join("LICENSE"), "Second licence text\n").expect("second text");
+        std::fs::write(earlier.join("Cargo.toml"), "this is not a manifest [\n")
+            .expect("broken manifest");
+        std::fs::write(
+            later.join("Cargo.toml"),
+            "[package]\nname = \"shared\"\nlicense-file = \"COPYING\"\n",
+        )
+        .expect("license-file manifest");
+
+        let notices = collect(
+            &[first.path().to_path_buf(), second.path().to_path_buf()],
+            &[krate.clone(), krate.clone()],
+        );
+        assert!(notices.gaps.is_empty());
+        assert!(notices.absent.is_empty());
+        let (text, crates) = notices.by_text.iter().next().expect("one text");
+        assert_eq!(text, "First licence text");
+        assert_eq!(crates, &vec![krate]);
+        assert!(!render(&notices).contains("Second licence text"));
+
+        let declared = Crate {
+            name: "file-only".into(),
+            version: "0.1.0".into(),
+        };
+        assert_eq!(
+            declared_license(
+                &[first.path().to_path_buf(), second.path().to_path_buf()],
+                &Crate {
+                    name: "shared".into(),
+                    version: "1.0.0".into(),
+                },
+            )
+            .as_deref(),
+            Some("see bundled COPYING")
+        );
+        std::fs::create_dir(first.path().join("file-only-0.1.0")).expect("empty crate");
+        std::fs::write(
+            first.path().join("file-only-0.1.0/Cargo.toml"),
+            "license = \"MIT\"\n",
+        )
+        .expect("no package table");
+        assert_eq!(
+            declared_license(&[first.path().to_path_buf()], &declared),
+            None
+        );
+    }
+
+    #[test]
+    fn registry_roots_are_the_directories_under_the_cargo_home_index() {
+        struct CargoHome {
+            previous: Option<std::ffi::OsString>,
+        }
+        impl CargoHome {
+            fn set(path: &std::path::Path) -> Self {
+                let previous = std::env::var_os("CARGO_HOME");
+                std::env::set_var("CARGO_HOME", path);
+                Self { previous }
+            }
+        }
+        impl Drop for CargoHome {
+            fn drop(&mut self) {
+                match &self.previous {
+                    Some(value) => std::env::set_var("CARGO_HOME", value),
+                    None => std::env::remove_var("CARGO_HOME"),
+                }
+            }
+        }
+
+        let home = tempfile::tempdir().expect("cargo home");
+        let _guard = CargoHome::set(home.path());
+        assert!(registry_src_roots().is_empty());
+        std::fs::create_dir_all(home.path().join("registry")).expect("registry");
+        std::fs::write(home.path().join("registry/src"), b"not a directory").expect("file src");
+        assert!(registry_src_roots().is_empty());
+        std::fs::remove_file(home.path().join("registry/src")).expect("remove file");
+        let src = home.path().join("registry/src");
+        std::fs::create_dir(&src).expect("src");
+        std::fs::write(src.join("not-a-directory"), b"file").expect("file");
+        std::fs::create_dir(src.join("index.example.test")).expect("index");
+        assert_eq!(registry_src_roots(), vec![src.join("index.example.test")]);
     }
 }

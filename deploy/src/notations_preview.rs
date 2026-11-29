@@ -564,8 +564,9 @@ fn slug_for(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        code_for, embedded, lint, normalized_stem, open_browser, read_project_manifest,
-        resolve_template, router, run_offline_lint, slug_for, PUBLIC_CSS, PUBLIC_JS,
+        client_bundle_dir, code_for, embedded, lint, local_doc, normalized_stem, open_browser,
+        read_project_manifest, render_summary, resolve_template, router, run, run_offline_lint,
+        slug_for, template_kind_matches, PUBLIC_CSS, PUBLIC_JS, PUBLIC_PATH_ENV,
     };
     use axum::http::StatusCode;
     use std::path::Path;
@@ -1024,5 +1025,152 @@ mod tests {
             code_for(Path::new("templates/acme_co__engagement_letter.md")),
             "acme_co__engagement_letter"
         );
+        assert_eq!(code_for(Path::new("/")), "");
+        assert_eq!(slug_for(Path::new("/")), views::slug::to_url(""));
+        assert_eq!(normalized_stem(Path::new("/")), "");
+    }
+
+    #[test]
+    fn a_blank_name_a_non_markdown_blueprint_and_a_kind_lookup_are_refused_or_resolved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blank = resolve_template(dir.path(), Path::new("")).unwrap_err();
+        assert!(blank.to_string().contains("names no template"), "{blank}");
+
+        assert!(!template_kind_matches(
+            Path::new("notations/neon_law/firm/onboarding__legalease.md"),
+            "---\nkind: onboarding\n---\n",
+            "onboarding",
+        ));
+        assert!(template_kind_matches(
+            Path::new("notations/neon_law/basic_will.md"),
+            "---\nkind: will\n---\n",
+            "will",
+        ));
+        assert!(!template_kind_matches(
+            Path::new("notations/neon_law/basic_will.md"),
+            "no frontmatter",
+            "will",
+        ));
+
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  name: sample\n",
+        )
+        .expect("manifest");
+        std::fs::create_dir(dir.path().join("templates")).expect("templates");
+        std::fs::write(dir.path().join("templates/notes.txt"), "hello").expect("notes");
+        let markdown = resolve_template(dir.path(), Path::new("notes")).unwrap_err();
+        assert!(
+            markdown.to_string().contains("must be Markdown"),
+            "{markdown}"
+        );
+
+        std::fs::remove_file(dir.path().join("templates/notes.txt")).expect("remove notes");
+        let by_kind = dir.path().join("templates/other.md");
+        std::fs::write(&by_kind, "---\nkind: sample-letter\n---\n\nBody.\n").expect("kind");
+        let found = resolve_template(dir.path(), Path::new("sample-letter")).expect("kind match");
+        assert_eq!(found.path, by_kind);
+        assert!(!found.bundled);
+    }
+
+    #[test]
+    fn a_firm_template_is_not_selected_by_kind_and_the_bundled_copy_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let firm = dir.path().join("templates/notations/neon_law/firm");
+        std::fs::create_dir_all(&firm).expect("firm dir");
+        std::fs::write(
+            firm.join("only_firm.md"),
+            "---\nkind: memo\n---\n\nFirm only.\n",
+        )
+        .expect("firm template");
+        let found = resolve_template(dir.path(), Path::new("memo")).expect("bundled memo");
+        assert!(found.bundled);
+        assert!(!found.path.ends_with("only_firm.md"));
+        let violations = lint(&found);
+        assert!(violations
+            .iter()
+            .all(|violation| !violation.message.is_empty()));
+        let summary = render_summary(&local_doc(&found, "memo"), &found, None);
+        assert!(summary.contains("(bundled in this binary)"), "{summary}");
+    }
+
+    #[test]
+    fn the_local_document_uses_the_project_manifest_beside_the_template() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "version: 26.9.17\nproject:\n  host: www.neonlaw.com\n  name: acme\n",
+        )
+        .expect("manifest");
+        let file = dir.path().join("sample_letter.md");
+        std::fs::write(&file, TEMPLATE).expect("template");
+        let found = resolve_template(dir.path(), &file).expect("path");
+        let doc = local_doc(&found, "sample-letter");
+        assert!(doc
+            .firm_legal_name
+            .as_deref()
+            .is_some_and(|name| !name.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn scripts_are_served_from_the_compiled_in_copy() {
+        use tower::ServiceExt;
+
+        let doc = portal::notation_preview_doc::from_markdown("s", "/tmp/s.md", TEMPLATE);
+        let response = router(doc)
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/public/js/copy-code.js")
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/javascript; charset=utf-8")
+        );
+    }
+
+    #[test]
+    fn the_client_bundle_directory_follows_the_explicit_path_then_the_checkout() {
+        let previous = std::env::var_os(PUBLIC_PATH_ENV);
+        let dir = tempfile::tempdir().expect("bundle dir");
+        std::env::set_var(PUBLIC_PATH_ENV, dir.path());
+        assert!(client_bundle_dir().is_none());
+        std::fs::write(dir.path().join("index.html"), b"<html></html>").expect("index");
+        assert_eq!(client_bundle_dir().as_deref(), Some(dir.path()));
+        match previous {
+            Some(value) => std::env::set_var(PUBLIC_PATH_ENV, value),
+            None => std::env::remove_var(PUBLIC_PATH_ENV),
+        }
+
+        let staged =
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../server/public"))
+                .join("dioxus");
+        assert_eq!(
+            client_bundle_dir().is_some(),
+            staged.join("index.html").is_file()
+        );
+    }
+
+    #[tokio::test]
+    async fn run_lints_offline_and_refuses_a_push_outside_a_project_repository() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("Sample-Letter.md");
+        std::fs::write(&file, TEMPLATE).expect("write");
+        let offline = run(&file, true, 0, None).await.unwrap_err();
+        assert!(
+            offline.to_string().contains("blocking rule violation"),
+            "{offline}"
+        );
+        let pushed = run(&file, false, 0, Some("preview.example.test"))
+            .await
+            .unwrap_err();
+        assert!(pushed.to_string().contains("--offline"), "{pushed}");
     }
 }

@@ -950,4 +950,231 @@ mod tests {
             assert!(minutes >= floor, "ship job timeout {minutes} < {floor}");
         }
     }
+
+    #[test]
+    fn domain_sets_annotations_and_a_missing_certificate_fail_closed() {
+        let desired: BTreeSet<String> = hosts(&["a.test"]).into_iter().collect();
+        let unreadable = serde_json::json!({"spec": {"domains": "a.test"}});
+        assert!(issued_for(&unreadable, &desired)
+            .unwrap_err()
+            .to_string()
+            .contains("no spec.domains"));
+        let mixed = serde_json::json!({"spec": {"domains": ["a.test", 2]}});
+        assert!(issued_for(&mixed, &desired)
+            .unwrap_err()
+            .to_string()
+            .contains("non-string domain"));
+
+        let spaced = serde_json::json!({
+            "metadata": {"annotations": {MANAGED_CERTIFICATES_ANNOTATION: " a , , b "}}
+        });
+        assert_eq!(attached_certificates(&spaced), ["a", "b"]);
+        assert!(attached_certificates(&serde_json::json!({})).is_empty());
+
+        let target = name(&["a.test"]);
+        let missing = "metadata: {}\n";
+        assert!(annotation_keeping(missing, &target, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("has no networking.gke.io/managed-certificates"));
+        let unreadable_line = format!("    {MANAGED_CERTIFICATES_ANNOTATION}=other\n");
+        assert!(annotation_keeping(&unreadable_line, &target, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("unreadable rendered annotation"));
+        let other = format!("    {MANAGED_CERTIFICATES_ANNOTATION}: other\n");
+        assert!(annotation_keeping(&other, &target, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("does not attach"));
+
+        let dir = tempfile::tempdir().unwrap();
+        for roll in [
+            Roll::Serving,
+            Roll::FirstDeployment,
+            Roll::Issuing { keep: vec![] },
+        ] {
+            keep_attached(dir.path(), &target, &roll).unwrap();
+        }
+        let unread = keep_attached(
+            dir.path(),
+            &target,
+            &Roll::Issuing {
+                keep: hosts(&["navigator-firm"]),
+            },
+        )
+        .unwrap_err();
+        assert!(unread.to_string().contains("read"), "{unread}");
+    }
+
+    struct FailingCluster {
+        fail_list: bool,
+    }
+
+    impl Cluster for FailingCluster {
+        fn get_json(&mut self, kind: &str, _name: &str) -> Result<Option<serde_json::Value>> {
+            if kind == "managedcertificate" && !self.fail_list {
+                anyhow::bail!("cluster unavailable");
+            }
+            Ok(None)
+        }
+        fn list_names(&mut self, _kind: &str) -> Result<Vec<String>> {
+            anyhow::bail!("list unavailable");
+        }
+        fn apply(&mut self, _document: &str) -> Result<()> {
+            Ok(())
+        }
+        fn delete(&mut self, _kind: &str, _name: &str) -> Result<()> {
+            Ok(())
+        }
+        fn annotate_ingress(&mut self, _ingress: &str, _key: &str, _value: &str) -> Result<()> {
+            Ok(())
+        }
+        fn tls_trusted(&mut self, _host: &str, _max: Duration) -> bool {
+            false
+        }
+        fn sleep(&mut self, _duration: Duration) {}
+        fn elapsed(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    #[test]
+    fn a_cluster_read_failure_stops_the_roll_before_it_writes() {
+        let mut failing = FailingCluster { fail_list: false };
+        let error = begin_with(&mut failing, NAMESPACE, &hosts(&["a.test"]), false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cluster unavailable"), "{error}");
+
+        let mut failing = FailingCluster { fail_list: true };
+        let error = finish_with(
+            &mut failing,
+            &hosts(&["a.test"]),
+            &Roll::Serving,
+            HOUR,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("list unavailable"), "{error}");
+    }
+
+    #[test]
+    fn the_wait_stops_when_the_certificate_or_the_ingress_disappears() {
+        let mut fake = cluster("navigator-firm", &["old.test"]);
+        let desired = hosts(&["a.test"]);
+        let target = name(&["a.test"]);
+        let roll = begin_with(&mut fake, NAMESPACE, &desired, false).unwrap();
+        fake.objects
+            .remove(&("managedcertificate".into(), target.clone()));
+        let error = finish_with(&mut fake, &desired, &roll, HOUR, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("disappeared mid-roll"), "{error}");
+
+        let mut fake = cluster("navigator-firm", &["old.test"]);
+        fake.statuses
+            .insert(target.clone(), VecDeque::from([active(&["a.test"])]));
+        let roll = begin_with(&mut fake, NAMESPACE, &desired, false).unwrap();
+        assert_eq!(
+            roll,
+            Roll::Issuing {
+                keep: hosts(&["navigator-firm"])
+            }
+        );
+        fake.objects
+            .remove(&("ingress".into(), INGRESS_NAME.into()));
+        fake.log.clear();
+        let error = finish_with(&mut fake, &desired, &roll, HOUR, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("ingress navigator-web-gke is missing"),
+            "{error}"
+        );
+        assert!(fake.log.is_empty(), "{:?}", fake.log);
+    }
+
+    #[test]
+    fn an_issuing_certificate_with_nothing_to_keep_is_still_the_only_survivor() {
+        let mut fake = cluster("navigator-firm", &["a.test"]);
+        fake.statuses.insert(
+            "navigator-firm".into(),
+            VecDeque::from([provisioning(&["a.test"])]),
+        );
+        let desired = hosts(&["b.test"]);
+        let target = name(&["b.test"]);
+        fake.statuses
+            .insert(target.clone(), VecDeque::from([active(&["b.test"])]));
+        let roll = begin_with(&mut fake, NAMESPACE, &desired, false).unwrap();
+        assert_eq!(roll, Roll::Issuing { keep: vec![] });
+        fake.log.clear();
+        finish_with(&mut fake, &desired, &roll, HOUR, false).unwrap();
+        assert_eq!(fake.log, ["delete navigator-firm"]);
+    }
+
+    #[test]
+    fn pre_roll_attaches_nothing_when_the_certificate_already_serves_or_the_run_is_dry() {
+        let desired = hosts(&["a.test", "b.test"]);
+        let target = name(&["a.test", "b.test"]);
+        let mut fake = cluster(&target, &["b.test", "a.test"]);
+        fake.objects.insert(
+            ("managedcertificate".into(), "navigator-firm".into()),
+            certificate("navigator-firm", &["a.test"]),
+        );
+        let roll = pre_roll_with(&mut fake, NAMESPACE, &desired, HOUR, false).unwrap();
+        assert_eq!(roll, Roll::Serving);
+        assert_eq!(fake.log, ["delete navigator-firm"]);
+
+        let mut dry = cluster("navigator-firm", &["a.test", "gone.test"]);
+        let roll = pre_roll_with(&mut dry, NAMESPACE, &hosts(&["a.test"]), HOUR, true).unwrap();
+        assert!(matches!(roll, Roll::Issuing { .. }));
+        assert!(dry.log.is_empty(), "{:?}", dry.log);
+        assert_eq!(dry.slept, Duration::ZERO);
+    }
+
+    #[test]
+    fn attaching_to_the_live_ingress_refuses_a_missing_or_full_list_and_skips_a_duplicate() {
+        let mut missing = FakeCluster::default();
+        let error = attach_live(&mut missing, "navigator-firm-next")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("is missing"), "{error}");
+
+        let target = name(&["a.test"]);
+        let mut present = cluster(&target, &["a.test"]);
+        attach_live(&mut present, &target).unwrap();
+        assert!(present.log.is_empty(), "{:?}", present.log);
+
+        let full = (0..TARGET_PROXY_CERTIFICATE_LIMIT)
+            .map(|index| format!("cert-{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut fake = FakeCluster::default();
+        fake.objects.insert(
+            ("ingress".into(), INGRESS_NAME.into()),
+            serde_json::json!({
+                "metadata": {"annotations": {MANAGED_CERTIFICATES_ANNOTATION: full}}
+            }),
+        );
+        let error = attach_live(&mut fake, &target).unwrap_err().to_string();
+        assert!(error.contains("at most 15"), "{error}");
+        assert!(fake.log.is_empty(), "{:?}", fake.log);
+    }
+
+    #[test]
+    fn resolving_a_deployment_fails_before_the_cluster_is_contacted() {
+        let project = pre_roll_for_deployment("example", None, Some("NOPE"), 1, true)
+            .unwrap_err()
+            .to_string();
+        assert!(project.contains("GCP project ID"), "{project}");
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("deployments")).unwrap();
+        let missing = pre_roll_for_deployment("missing-row", Some(root.path()), None, 1, true)
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("no deployment"), "{missing}");
+    }
 }

@@ -1609,4 +1609,44 @@ mod tests {
         );
         assert!(violations.is_empty(), "{violations:?}");
     }
+
+    #[test]
+    fn large_roman_markers_and_parenthetical_edges_are_named() {
+        assert_eq!(
+            super::roman_or_arabic(super::Scheme::Roman, 1994),
+            "MCMXCIV."
+        );
+        assert_eq!(super::roman_or_arabic(super::Scheme::Roman, 444), "CDXLIV.");
+        assert_eq!(super::roman_or_arabic(super::Scheme::Roman, 50), "L.");
+        assert_eq!(super::roman_or_arabic(super::Scheme::Roman, 500), "D.");
+        assert_eq!(super::letter_marker(27), "27.");
+        assert_eq!(super::paren_marker(0), "(0)");
+        assert_eq!(super::paren_marker(27), "(27)");
+        assert!(!super::decimal_in_sequence(None, 2, 1));
+        assert!(super::decimal_in_sequence(Some((1, 2)), 2, 1));
+        assert!(!super::decimal_in_sequence(Some((1, 2)), 1, 4));
+
+        let skipped = titled("## 1.1 Grant\n\n## 1.3 Payment\n\n> **(c) Late.** Text.\n");
+        let violations = lint("agreement", &skipped);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.message.contains("out of sequence")),
+            "{violations:?}"
+        );
+        let lettered = titled("## 1.1 Grant\n\n> **A. Scope.** Text.\n\n### Amount\n");
+        let violations = lint("agreement", &lettered);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.message.contains("expected `> **(a)**`")),
+            "{violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.message.contains("carries no `(a)` subsection marker")),
+            "{violations:?}"
+        );
+    }
 }

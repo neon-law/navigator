@@ -954,6 +954,126 @@ pub async fn run_mail(action: SiteMailAction) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+
+    use super::*;
+    use crate::commands::HostOpt;
+
+    fn evidence(source: Option<&str>) -> EvidenceArgs {
+        EvidenceArgs {
+            dated_at: source.map(|_| chrono::NaiveDate::from_ymd_opt(2026, 3, 4).unwrap()),
+            source: source.map(str::to_owned),
+            confidence: source.map(|_| model::documents::EvidenceConfidence::Exact),
+            supports: source.map(|_| vec!["¶ 12".into()]).unwrap_or_default(),
+        }
+    }
+
+    fn execution(
+        receipt: Option<model::documents::ReceiptMetadata>,
+        signed: bool,
+    ) -> ExecutionArgs {
+        ExecutionArgs {
+            receipt,
+            signing_method: signed.then_some(model::documents::SigningMethod::WetInk),
+            signed_on: signed.then_some(chrono::NaiveDate::from_ymd_opt(2026, 3, 4).unwrap()),
+            envelope_id: None,
+            notarization: Vec::new(),
+            evidence: evidence(None),
+        }
+    }
+
+    #[test]
+    fn receipt_and_exhibit_metadata_are_recorded_only_when_they_parse() {
+        let missing = read_receipt_metadata("/tmp/navigator-no-such-receipt.yaml").unwrap_err();
+        assert!(missing.contains("read receipt metadata"), "{missing}");
+        let dir = tempfile::tempdir().unwrap();
+        let invalid = dir.path().join("receipt.yaml");
+        std::fs::write(&invalid, ":").unwrap();
+        assert_eq!(
+            read_receipt_metadata(invalid.to_str().unwrap()).unwrap_err(),
+            "invalid receipt metadata YAML"
+        );
+        let unpaid = dir.path().join("unpaid.yaml");
+        std::fs::write(
+            &unpaid,
+            "amount_cents: 0\ncurrency: USD\npayee: Clerk\ncategory: court_filing_fee\ntransaction_id: txn-1\n",
+        )
+        .unwrap();
+        let unpaid = read_receipt_metadata(unpaid.to_str().unwrap()).unwrap_err();
+        assert!(
+            unpaid.contains("positive amount and a three-letter uppercase currency"),
+            "{unpaid}"
+        );
+        let valid = dir.path().join("valid.yaml");
+        std::fs::write(
+            &valid,
+            "amount_cents: 2500\ncurrency: USD\npayee: Clerk\ncategory: court_filing_fee\ntransaction_id: txn-1\n",
+        )
+        .unwrap();
+        let receipt = read_receipt_metadata(valid.to_str().unwrap()).unwrap();
+        assert_eq!(receipt.amount_cents, 2500);
+        assert_eq!(receipt.payee, "Clerk");
+
+        assert!(evidence(None).record().is_none());
+        let recorded = evidence(Some("the client")).record().unwrap();
+        assert_eq!(recorded.source.as_deref(), Some("the client"));
+        assert_eq!(recorded.supports, vec!["¶ 12".to_owned()]);
+        assert_eq!(
+            recorded.confidence,
+            Some(model::documents::EvidenceConfidence::Exact)
+        );
+
+        let unsigned = execution(None, false).record();
+        assert!(unsigned.receipt.is_none());
+        assert!(unsigned.signing.is_none());
+        assert!(unsigned.evidence.is_none());
+        let signed = execution(Some(receipt), true).record();
+        assert_eq!(
+            signed.receipt.unwrap().transaction_id.as_deref(),
+            Some("txn-1")
+        );
+        assert_eq!(
+            signed.signing.unwrap().method,
+            model::documents::SigningMethod::WetInk
+        );
+    }
+
+    #[tokio::test]
+    async fn offboarding_refuses_an_answers_file_before_opening_a_notation() {
+        for template in ["offboarding", "offboarding__letter"] {
+            let code = run_notation(NotationAction::Create {
+                template_code: template.into(),
+                host: HostOpt { host: None },
+                client_email: "client@example.test".into(),
+                project: "sample-matter".into(),
+                answers_from: Some(PathBuf::from("answers.json")),
+            })
+            .await;
+            assert_eq!(code, ExitCode::FAILURE, "{template}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upload_without_a_file_or_directory_stops() {
+        let code = run_document(DocumentAction::Upload {
+            host: HostOpt { host: None },
+            project: "sample-matter".into(),
+            file: None,
+            dir: None,
+            kind: "memo".into(),
+            visibility: "internal".into(),
+            description: None,
+            content_type: None,
+            slug: None,
+            folder: None,
+            quality: None,
+            execution: execution(None, false),
+        })
+        .await;
+        assert_eq!(code, ExitCode::from(2));
+    }
+
     #[test]
     fn answers_help_prints_the_full_single_choice_shape() {
         let mut command = crate::concise_help(crate::navigator_command());

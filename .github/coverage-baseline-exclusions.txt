@@ -1,4 +1,4 @@
-# Files outside the required 92% line coverage scope on main at d2f76b9.
+# Files outside the required 94% line coverage scope on main at d2f76b9.
 # Listed paths remain in the test run and expanded coverage report.
 # Remove entries as coverage grows. New source paths enter the required report.
 archives/src/write_only/tests.rs

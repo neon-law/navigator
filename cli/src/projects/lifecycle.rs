@@ -731,10 +731,10 @@ pub fn github_owner_name(remote: &str) -> Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        checkout_draft, ensure_archive_ready, github_owner_name, has_signed_pointer,
-        project_coordinates, require_template_matches_main, run_offboard, run_open, scaffold_draft,
-        template_code, template_path, template_relative, write_template_stub, OFFBOARDING,
-        ONBOARDING,
+        archive_forge_repository, checkout_draft, ensure_archive_ready, github_owner_name,
+        github_token, has_signed_pointer, project_coordinates, require_template_matches_main,
+        run_offboard, run_open, scaffold_draft, template_code, template_path, template_relative,
+        write_template_stub, OFFBOARDING, ONBOARDING,
     };
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode};
@@ -756,6 +756,85 @@ mod tests {
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// A Forgejo origin never reaches GitHub. The archive request is not sent.
+    #[tokio::test]
+    async fn archive_refuses_a_non_github_origin_before_any_request() {
+        let root = tempfile::tempdir().expect("tempdir");
+        git_ok(root.path(), &["init", "--quiet"]);
+        git_ok(
+            root.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://forge.example.test/firm/matter.git",
+            ],
+        );
+        let error = archive_forge_repository(root.path()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("origin must be a GitHub repository URL"),
+            "{error}"
+        );
+    }
+
+    /// The environment token wins. A blank one falls through to `gh`, which a
+    /// stand-in can refuse, leave empty, or answer.
+    #[test]
+    fn github_token_prefers_the_environment_and_reports_a_missing_cli_token() {
+        struct Restore {
+            key: &'static str,
+            previous: Option<String>,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var(self.key, value),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+        fn hold(key: &'static str) -> Restore {
+            Restore {
+                key,
+                previous: std::env::var(key).ok(),
+            }
+        }
+        let _gh = hold("GH_TOKEN");
+        let _github = hold("GITHUB_TOKEN");
+        let _path = hold("PATH");
+
+        std::env::set_var("GH_TOKEN", "synthetic-env-token");
+        std::env::remove_var("GITHUB_TOKEN");
+        assert_eq!(github_token().unwrap(), "synthetic-env-token");
+
+        std::env::set_var("GH_TOKEN", "  ");
+        std::env::set_var("GITHUB_TOKEN", "synthetic-github-token");
+        assert_eq!(github_token().unwrap(), "synthetic-github-token");
+
+        std::env::remove_var("GH_TOKEN");
+        std::env::remove_var("GITHUB_TOKEN");
+        let bin = tempfile::tempdir().expect("gh bin");
+        let script = bin.path().join("gh");
+        std::fs::write(&script, "#!/bin/sh\nexit 1\n").expect("gh script");
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("gh mode");
+        std::env::set_var("PATH", bin.path());
+        let missing = github_token().unwrap_err();
+        assert!(missing.to_string().contains("gh auth login"), "{missing}");
+
+        std::fs::write(&script, "#!/bin/sh\nprintf '\\n'\n").expect("blank gh");
+        let blank = github_token().unwrap_err();
+        assert!(
+            blank.to_string().contains("returned no GitHub token"),
+            "{blank}"
+        );
+
+        std::fs::write(&script, "#!/bin/sh\nprintf 'synthetic-cli-token\\n'\n").expect("token gh");
+        assert_eq!(github_token().unwrap(), "synthetic-cli-token");
     }
 
     fn write_manifest(root: &Path) {
@@ -1643,5 +1722,117 @@ The Firm will represent the client.
             super::template_path(root, "onboarding").unwrap(),
             root.join("drafts/onboarding__letter.md")
         );
+    }
+
+    #[test]
+    fn retyping_preserves_crlf_and_declines_a_letter_with_no_kind_line() {
+        let original = "---\r\nkind: agreement\r\n---\r\nBody.\r\n";
+        let retyped = super::retyped_kind(original, ONBOARDING).expect("kind line");
+        assert!(retyped.contains("kind: onboarding"));
+        assert!(retyped.contains("\r\n"));
+        assert!(retyped.contains("Body."));
+        assert!(super::retyped_kind("---\ntitle: letter\n---\n", ONBOARDING).is_none());
+        assert!(super::retyped_kind("no frontmatter", ONBOARDING).is_none());
+    }
+
+    #[test]
+    fn ssh_aliases_and_the_ssh_github_port_resolve_an_owner_and_name() {
+        assert_eq!(
+            super::ssh_origin_parts("git@github.com:firm/matter.git"),
+            Some(("github.com".into(), "firm/matter.git".into()))
+        );
+        assert!(super::ssh_origin_parts("https://github.com/firm/matter").is_none());
+        assert!(super::ssh_origin_parts("ssh://").is_none());
+        assert_eq!(
+            github_owner_name("ssh://git@ssh.github.com:443/firm/matter.git").expect("ssh port"),
+            ("firm".to_string(), "matter".to_string())
+        );
+    }
+
+    #[test]
+    #[allow(clippy::items_after_statements)]
+    fn a_non_utf8_draft_name_and_an_unreadable_draft_directory_are_refused() {
+        let root = tempfile::tempdir().expect("temp");
+        let drafts = root.path().join("drafts");
+        std::fs::create_dir(&drafts).expect("drafts");
+        use std::os::unix::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_vec({
+            let mut bytes = b"letter-".to_vec();
+            bytes.push(0xff);
+            bytes.extend_from_slice(b".md");
+            bytes
+        });
+        std::fs::write(
+            drafts.join(&name),
+            "---\nkind: offboarding\n---\nAuthored.\n",
+        )
+        .expect("write");
+        let error = template_relative(root.path(), OFFBOARDING).unwrap_err();
+        assert!(error.to_string().contains("non-UTF-8 filename"), "{error}");
+        std::fs::remove_file(drafts.join(name)).expect("remove");
+        std::fs::set_permissions(&drafts, std::os::unix::fs::PermissionsExt::from_mode(0o0))
+            .expect("hide");
+        if std::fs::read_dir(&drafts).is_err() {
+            let error = template_relative(root.path(), OFFBOARDING).unwrap_err();
+            assert!(format!("{error:#}").contains("read"), "{error:#}");
+        }
+        std::fs::set_permissions(&drafts, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("restore");
+    }
+
+    #[test]
+    fn git_text_includes_the_failed_command() {
+        let root = tempfile::tempdir().expect("temp");
+        let error = super::git_text(root.path(), &["rev-parse", "HEAD"]).unwrap_err();
+        assert!(
+            error.to_string().contains("git rev-parse HEAD failed"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_signed_pointer_directory_that_cannot_be_read_fails_closed() {
+        let root = tempfile::tempdir().expect("temp");
+        assert!(!super::has_signed_pointer(root.path(), ONBOARDING).expect("absent"));
+        let folder = root.path().join("blobs").join(ONBOARDING);
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::create_dir(folder.join("retainer_signed.pdf.yaml")).expect("not a file");
+        let error = super::has_signed_pointer(root.path(), ONBOARDING).unwrap_err();
+        assert!(format!("{error:#}").contains("read"), "{error:#}");
+    }
+
+    #[test]
+    fn checkout_draft_refuses_an_ambiguous_directory_and_an_unsafe_code() {
+        let root = tempfile::tempdir().expect("temp");
+        std::fs::write(
+            root.path().join("navigator.yaml"),
+            "project:\n  name: sample-matter\n  host: site.example.test\n",
+        )
+        .expect("manifest");
+        assert!(checkout_draft(root.path(), "other-matter", "letter")
+            .expect("other project")
+            .is_none());
+        std::fs::create_dir(root.path().join("drafts")).expect("drafts");
+        std::fs::create_dir(root.path().join("templates")).expect("templates");
+        let error = checkout_draft(root.path(), "sample-matter", "letter").unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("choose one Project Draft directory"));
+        std::fs::remove_dir(root.path().join("templates")).expect("one directory");
+        let error = checkout_draft(root.path(), "sample-matter", "bad code").unwrap_err();
+        assert!(error.to_string().contains("expected a Draft code"));
+        assert!(checkout_draft(root.path(), "sample-matter", "letter")
+            .expect("missing file")
+            .is_none());
+    }
+
+    #[test]
+    fn writing_a_stub_creates_a_missing_parent_directory() {
+        let root = tempfile::tempdir().expect("temp");
+        let path = root.path().join("drafts/onboarding__letter.md");
+        write_template_stub(&path, ONBOARDING).expect("stub");
+        let contents = std::fs::read_to_string(&path).expect("read stub");
+        assert!(super::is_unedited_stub(&contents));
+        assert!(contents.contains("kind: onboarding"));
     }
 }

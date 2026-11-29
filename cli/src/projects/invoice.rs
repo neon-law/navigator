@@ -677,4 +677,622 @@ mod tests {
         .unwrap();
         assert_eq!(operating["operating_reason"], "Earned");
     }
+
+    fn draft_args(lines: &[&str]) -> DraftArgs {
+        DraftArgs {
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            line_discount: Vec::new(),
+            write_off: Vec::new(),
+            discount: None,
+            discount_reason: None,
+            coupon: None,
+            credit: None,
+            credit_reason: None,
+            credit_payment: None,
+            credit_transfer: None,
+            terms: Terms::OnReceipt,
+            replaces_invoice: None,
+            due_on: None,
+            memo: None,
+            advance: false,
+            account: Account::Trust,
+            reason: None,
+            request_id: None,
+        }
+    }
+
+    #[test]
+    fn amounts_lines_and_discounts_name_the_problem() {
+        assert_eq!(cents("1.").unwrap(), 100);
+        for text in ["", "$", ".50", "12.3a", "no"] {
+            let error = cents(text).unwrap_err();
+            assert!(
+                error.to_string().contains("is not an amount like 25.00"),
+                "{text}: {error}"
+            );
+        }
+        let overflow = cents("92233720368547759").unwrap_err();
+        assert!(
+            overflow.to_string().contains("amount too large"),
+            "{overflow}"
+        );
+
+        assert_eq!(
+            discount("10%", "Courtesy").unwrap(),
+            json!({"percent_bps": 1000, "reason": "Courtesy"})
+        );
+        assert!(discount("no%", "Courtesy").is_err());
+        assert!(line("Retainer")
+            .unwrap_err()
+            .to_string()
+            .contains("a line is"));
+        assert!(line("Call=20xmany")
+            .unwrap_err()
+            .to_string()
+            .contains("quantity"));
+        assert!(numbered("line:why", 1)
+            .unwrap_err()
+            .to_string()
+            .contains("a line number"));
+        let missing = numbered("0:why", 1).unwrap_err();
+        assert!(
+            missing.to_string().contains("there is no line 0"),
+            "{missing}"
+        );
+
+        let mut percent = draft_args(&["Retainer=25"]);
+        percent.discount = Some("12.5%".into());
+        percent.discount_reason = Some("Referral".into());
+        percent.terms = Terms::Net15;
+        percent.due_on = Some("2026-12-01".parse().unwrap());
+        percent.memo = Some("Review".into());
+        percent.advance = true;
+        percent.request_id = Some(Uuid::from_u128(9));
+        percent.replaces_invoice = Some(Uuid::from_u128(8));
+        percent.line_discount = vec!["1:25.00:Referral".into()];
+        let sent = percent.draft().unwrap();
+        assert_eq!(sent["discount"]["percent_bps"], 1250);
+        assert_eq!(sent["lines"][0]["discount"]["amount_cents"], 2500);
+        assert_eq!(sent["terms"], "net_15");
+        assert_eq!(sent["due_on"], "2026-12-01");
+        assert_eq!(sent["memo"], "Review");
+        assert!(sent["advance"].as_bool().unwrap());
+        assert_eq!(sent["request_id"], json!(Uuid::from_u128(9)));
+        assert_eq!(sent["replaces_invoice_id"], json!(Uuid::from_u128(8)));
+        assert_eq!(sent["account"], "trust");
+
+        let mut transfer = draft_args(&["Retainer=25"]);
+        transfer.credit = Some("10".into());
+        transfer.credit_reason = Some("Trust".into());
+        transfer.credit_transfer = Some(Uuid::from_u128(4));
+        assert_eq!(
+            transfer.draft().unwrap()["credit"]["transfer_entry_id"],
+            json!(Uuid::from_u128(4))
+        );
+        transfer.credit_transfer = None;
+        let credit = transfer.draft().unwrap_err();
+        assert!(
+            credit
+                .to_string()
+                .contains("a credit needs one payment or cleared trust transfer"),
+            "{credit}"
+        );
+        transfer.credit_payment = Some(Uuid::from_u128(4));
+        transfer.credit_transfer = Some(Uuid::from_u128(5));
+        assert!(transfer.draft().is_err());
+
+        let mut discount_shape = draft_args(&["Retainer=25"]);
+        discount_shape.line_discount = vec!["1:10".into()];
+        let shape = discount_shape.draft().unwrap_err();
+        assert!(
+            shape
+                .to_string()
+                .contains("a line discount is `<line>:<10% or 25.00>:<reason>`"),
+            "{shape}"
+        );
+        let mut reasoned = draft_args(&["Retainer=25"]);
+        reasoned.reason = Some("Earned".into());
+        let paired = reasoned.draft().unwrap_err();
+        assert!(
+            paired
+                .to_string()
+                .contains("--account operating and --reason go together"),
+            "{paired}"
+        );
+    }
+
+    #[test]
+    fn every_invoice_verb_names_its_route() {
+        let id = Uuid::from_u128(1);
+        let entry = Uuid::from_u128(2);
+        let (method, path, body) = InvoiceCmd::List.request().unwrap();
+        assert_eq!(
+            (method, path.as_str(), body.is_none()),
+            (reqwest::Method::GET, "invoices", true)
+        );
+        let (method, path, body) = (InvoiceCmd::Send { id }).request().unwrap();
+        assert_eq!(method, reqwest::Method::POST);
+        assert_eq!(path, format!("invoices/{id}/send"));
+        assert!(body.is_none());
+        let (_method, path, body) = (InvoiceCmd::Void {
+            id,
+            reason: "Duplicate".into(),
+        })
+        .request()
+        .unwrap();
+        assert_eq!(path, format!("invoices/{id}/void"));
+        assert_eq!(body.unwrap()["reason"], "Duplicate");
+        let (_method, path, body) = (InvoiceCmd::Uncollectible {
+            id,
+            reason: "Closed".into(),
+        })
+        .request()
+        .unwrap();
+        assert_eq!(path, format!("invoices/{id}/uncollectible"));
+        assert_eq!(body.unwrap()["reason"], "Closed");
+        let (method, path, body) = (InvoiceCmd::LinkCost {
+            invoice: id,
+            cost: entry,
+        })
+        .request()
+        .unwrap();
+        assert_eq!(method, reqwest::Method::POST);
+        assert_eq!(path, format!("costs/{entry}/invoice"));
+        assert_eq!(body.unwrap()["matter_invoice_id"], json!(id));
+    }
+
+    #[test]
+    fn payment_record_and_import_name_the_ledger_fields() {
+        let id = Uuid::from_u128(1);
+        for (source, method) in [
+            ("in_person", Method::InPerson),
+            ("check", Method::Check),
+            ("wire", Method::Wire),
+            ("other", Method::Other),
+        ] {
+            let (_method, path, body) = (InvoiceCmd::Payment {
+                id,
+                amount: "25.00".into(),
+                received_on: "2026-11-29".parse().unwrap(),
+                method,
+                reference: Some("1001".into()),
+                reason: "Received".into(),
+            })
+            .request()
+            .unwrap();
+            assert_eq!(path, format!("invoices/{id}/payments"));
+            let body = body.unwrap();
+            assert_eq!(body["source"], source);
+            assert_eq!(body["amount_cents"], 2500);
+            assert_eq!(body["external_id"], "1001");
+        }
+        let (_method, _path, body) = (InvoiceCmd::Payment {
+            id,
+            amount: "1".into(),
+            received_on: "2026-11-29".parse().unwrap(),
+            method: Method::Check,
+            reference: None,
+            reason: "Received".into(),
+        })
+        .request()
+        .unwrap();
+        assert!(body.unwrap()["external_id"].is_null());
+        let (_method, path, body) = (InvoiceCmd::ApproveReplacement {
+            id,
+            original_inactive: false,
+        })
+        .request()
+        .unwrap();
+        assert_eq!(path, format!("invoices/{id}/replacement"));
+        assert!(!body.unwrap()["original_inactive"].as_bool().unwrap());
+        for (account, operating) in [(Account::Trust, false), (Account::Operating, true)] {
+            let (_method, path, body) = (InvoiceCmd::ImportStripe {
+                external_id: "in_1".into(),
+                account,
+            })
+            .request()
+            .unwrap();
+            assert_eq!(path, "invoices/stripe-records");
+            assert_eq!(body.unwrap()["operating"], operating);
+        }
+        for (paid, status) in [(true, "paid"), (false, "sent")] {
+            let (_method, path, body) = (InvoiceCmd::Record {
+                method: Method::Wire,
+                external_id: "wire-1".into(),
+                amount: "10".into(),
+                issued_on: "2026-11-01".parse().unwrap(),
+                paid,
+                memo: None,
+            })
+            .request()
+            .unwrap();
+            assert_eq!(path, "invoices/records");
+            let body = body.unwrap();
+            assert_eq!(body["status"], status);
+            assert_eq!(body["source"], "wire");
+            assert!(body["memo"].is_null());
+        }
+        assert!((InvoiceCmd::Payment {
+            id,
+            amount: "nope".into(),
+            received_on: "2026-11-29".parse().unwrap(),
+            method: Method::Other,
+            reference: None,
+            reason: "Received".into(),
+        })
+        .request()
+        .is_err());
+    }
+
+    #[test]
+    fn invoice_text_names_balances_payments_and_the_draft() {
+        let empty = render(&json!([])).unwrap();
+        assert_eq!(empty, "No invoices\n");
+        let listed = render(&json!([{
+            "id": "inv",
+            "status": "sent",
+            "source": "stripe",
+            "amount_cents": -150,
+            "amount_paid_cents": 0,
+            "destination": "trust",
+            "external_id": "in_1"
+        }]))
+        .unwrap();
+        assert!(
+            listed.contains("inv · sent · stripe · -$1.50 · balance $0.00 · trust in_1"),
+            "{listed}"
+        );
+        let draft = render(&json!({
+            "invoice": {
+                "id": "draft",
+                "status": "draft",
+                "source": "stripe",
+                "amount_cents": "pending",
+                "destination": null
+            },
+            "line_items": [{"unit_amount_cents": 2500, "description": "Retainer"}],
+            "coupon": "SPRING"
+        }))
+        .unwrap();
+        assert!(draft.contains("$0.00"), "{draft}");
+        assert!(draft.contains("Retainer"), "{draft}");
+        assert!(
+            draft.contains("coupon SPRING, applied by Stripe"),
+            "{draft}"
+        );
+        assert!(draft.contains("Draft only: review it"), "{draft}");
+        let replacement = render(&json!({
+            "id": "next",
+            "status": "draft",
+            "amount_cents": 1000,
+            "replacement": {
+                "original_total_cents": 5000,
+                "carried_cents": 2500,
+                "replacement_due_cents": 2500
+            }
+        }))
+        .unwrap();
+        assert!(
+            replacement.contains("Original total  $50.00"),
+            "{replacement}"
+        );
+        assert!(
+            replacement.contains("Payments carried  $25.00"),
+            "{replacement}"
+        );
+        assert!(
+            replacement.contains("Replacement due  $25.00"),
+            "{replacement}"
+        );
+        assert!(
+            replacement.contains("invoice approve-replacement"),
+            "{replacement}"
+        );
+        assert!(!replacement.contains("Draft only"), "{replacement}");
+
+        assert_eq!(
+            render_payments(&json!([])).unwrap(),
+            "No payments recorded\n"
+        );
+        let missing = render_payments(&json!([{"received_on": "2026-11-29"}])).unwrap_err();
+        assert!(
+            missing.to_string().contains("missing payment ID"),
+            "{missing}"
+        );
+        assert!(render_payments(&json!({"id": "not-a-list"})).is_err());
+    }
+
+    async fn mount(
+        server: &wiremock::MockServer,
+        project_id: Uuid,
+        verb: &str,
+        suffix: &str,
+        status: u16,
+        body: Value,
+    ) {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        Mock::given(method(verb))
+            .and(path(format!("/app/api/projects/{project_id}/{suffix}")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(server)
+            .await;
+    }
+
+    async fn mount_successful_invoice(
+        server: &wiremock::MockServer,
+        project_id: Uuid,
+        invoice: Uuid,
+        entry: Uuid,
+        missing_link: Uuid,
+    ) {
+        mount(
+            server,
+            project_id,
+            "GET",
+            "invoices",
+            200,
+            json!([{"id": "inv", "status": "sent", "amount_cents": 100}]),
+        )
+        .await;
+        mount(
+            server,
+            project_id,
+            "GET",
+            &format!("invoices/{invoice}/payments"),
+            200,
+            json!([]),
+        )
+        .await;
+        mount(
+            server,
+            project_id,
+            "POST",
+            &format!("time-entries/{entry}/invoice"),
+            200,
+            json!({"id": entry}),
+        )
+        .await;
+        mount(
+            server,
+            project_id,
+            "POST",
+            &format!("time-entries/{missing_link}/invoice"),
+            200,
+            json!({}),
+        )
+        .await;
+        mount(
+            server,
+            project_id,
+            "POST",
+            "invoices/drafts",
+            200,
+            json!({"id": "draft", "status": "draft", "amount_cents": 100}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn invoice_run_prints_the_site_answer_and_a_refusal() {
+        if let Err(error) = crate::projects::project_target(None, None) {
+            assert!(
+                error
+                    .to_string()
+                    .contains("run in a Project checkout or provide --project"),
+                "{error}"
+            );
+            assert_eq!(
+                run(None, None, false, InvoiceCmd::List).await,
+                ExitCode::FAILURE
+            );
+        }
+
+        let server = wiremock::MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let invoice = Uuid::now_v7();
+        let entry = Uuid::now_v7();
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let missing_link = Uuid::now_v7();
+        mount_successful_invoice(&server, project_id, invoice, entry, missing_link).await;
+        let host = Some(server.uri());
+        let project = Some(project_id.to_string());
+        assert_eq!(
+            run(host.as_deref(), project.as_deref(), true, InvoiceCmd::List).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(host.as_deref(), project.as_deref(), false, InvoiceCmd::List).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(
+                host.as_deref(),
+                project.as_deref(),
+                false,
+                InvoiceCmd::Payments { id: invoice }
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(
+                host.as_deref(),
+                project.as_deref(),
+                false,
+                InvoiceCmd::LinkTime { invoice, entry }
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(
+                host.as_deref(),
+                project.as_deref(),
+                false,
+                InvoiceCmd::LinkTime {
+                    invoice,
+                    entry: missing_link
+                }
+            )
+            .await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            run(
+                host.as_deref(),
+                project.as_deref(),
+                false,
+                InvoiceCmd::Create(Box::new(draft_args(&["Retainer=25"])))
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_invoice_names_the_status_and_the_reason() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        let server = wiremock::MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let invoice = Uuid::now_v7();
+        let route = format!("{}/app/api/projects/{project_id}", server.uri());
+        mount(
+            &server,
+            project_id,
+            "POST",
+            &format!("invoices/{invoice}/void"),
+            403,
+            json!({"error": "invoice_generation_refused", "reason": "Needs a lawyer"}),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/invoices/{invoice}/uncollectible"
+            )))
+            .respond_with(ResponseTemplate::new(400).set_body_string("nope"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/invoices/{invoice}/send"
+            )))
+            .respond_with(
+                ResponseTemplate::new(409)
+                    .set_body_json(json!({"error": "closed", "reason": "ignored"})),
+            )
+            .mount(&server)
+            .await;
+
+        let refused = send(
+            &route,
+            "test-token",
+            &InvoiceCmd::Void {
+                id: invoice,
+                reason: "Duplicate".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        let refused_message = refused.to_string();
+        assert!(
+            refused_message.contains("refused (403") && refused_message.contains("Needs a lawyer"),
+            "{refused_message}"
+        );
+        let raw = send(
+            &route,
+            "test-token",
+            &InvoiceCmd::Uncollectible {
+                id: invoice,
+                reason: "Closed".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        let raw_message = raw.to_string();
+        assert!(
+            raw_message.contains("refused (400") && raw_message.contains("nope"),
+            "{raw_message}"
+        );
+        let named = send(&route, "test-token", &InvoiceCmd::Send { id: invoice })
+            .await
+            .unwrap_err();
+        assert!(named.to_string().contains("closed"), "{named}");
+        assert!(!named.to_string().contains("ignored"), "{named}");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_invoice_response_names_the_parse_failure() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        let server = wiremock::MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let route = format!("{}/app/api/projects/{project_id}", server.uri());
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/invoices/records"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/invoices/stripe-records"
+            )))
+            .respond_with(
+                ResponseTemplate::new(422)
+                    .set_body_json(json!({"error": "invoice_generation_refused"})),
+            )
+            .mount(&server)
+            .await;
+        let unparsed = send(
+            &route,
+            "test-token",
+            &InvoiceCmd::Record {
+                method: Method::Check,
+                external_id: "1001".into(),
+                amount: "10".into(),
+                issued_on: "2026-11-01".parse().unwrap(),
+                paid: true,
+                memo: Some("Check".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{unparsed:#}").contains("parse the invoice response"),
+            "{unparsed:#}"
+        );
+        let generated = send(
+            &route,
+            "test-token",
+            &InvoiceCmd::ImportStripe {
+                external_id: "in_1".into(),
+                account: Account::Trust,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            generated.to_string().contains("invoice_generation_refused"),
+            "{generated}"
+        );
+        let unreachable = send("http://127.0.0.1:9", "test-token", &InvoiceCmd::List)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{unreachable:#}").contains("send the invoice request"),
+            "{unreachable:#}"
+        );
+        let insecure = send("http://example.test", "test-token", &InvoiceCmd::List)
+            .await
+            .unwrap_err();
+        assert!(
+            insecure
+                .to_string()
+                .contains("authenticated transfers require HTTPS"),
+            "{insecure}"
+        );
+    }
 }

@@ -260,4 +260,102 @@ mod tests {
         std::fs::remove_file(dir.path().join("neon/src/main.rs")).unwrap();
         assert!(snapshot(dir.path()).unwrap().0.is_empty());
     }
+
+    #[test]
+    fn snapshots_count_catalogs_and_public_assets_and_skip_tooling_trees() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "navigator.yaml",
+            "config.yml",
+            "README.md",
+            "store/schema.surql",
+            "notes/ignore.txt",
+            "server/public/app.js",
+            "server/public/logo",
+            "server/public/home.rs",
+            "target/debug/lib.rs",
+            ".git/config",
+            ".worktrees/a/lib.rs",
+            "node_modules/pkg/index.js",
+            ".devx/env",
+        ] {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, "x").unwrap();
+        }
+        let (source, assets) = snapshot(dir.path()).unwrap();
+        let names = |map: &Snapshot| -> Vec<String> {
+            map.keys()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            names(&source),
+            [
+                "Cargo.lock",
+                "Cargo.toml",
+                "README.md",
+                "config.yml",
+                "navigator.yaml",
+                "store/schema.surql",
+            ]
+        );
+        assert_eq!(
+            names(&assets),
+            [
+                "server/public/app.js",
+                "server/public/home.rs",
+                "server/public/logo",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_longer_source_file_changes_the_snapshot_and_a_missing_root_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("neon")).unwrap();
+        let file = dir.path().join("neon/lib.rs");
+        std::fs::write(&file, "a").unwrap();
+        let first = snapshot(dir.path()).unwrap().0;
+        std::fs::write(&file, "abcd").unwrap();
+        let second = snapshot(dir.path()).unwrap().0;
+        assert_eq!(first.get(Path::new("neon/lib.rs")).unwrap().1, 1);
+        assert_eq!(second.get(Path::new("neon/lib.rs")).unwrap().1, 4);
+        let missing = dir.path().join("absent");
+        let error = snapshot(&missing).unwrap_err();
+        assert!(format!("{error:#}").contains("absent"), "{error:#}");
+    }
+
+    #[test]
+    fn the_preview_trims_one_trailing_slash_and_rejects_a_non_loopback_host() {
+        assert_eq!(
+            preview_url(Some("http://localhost:3001/".to_owned()), None).unwrap(),
+            "http://localhost:3001"
+        );
+        assert_eq!(
+            preview_url(Some("http://127.0.0.1:9/app/".to_owned()), None).unwrap(),
+            "http://127.0.0.1:9/app"
+        );
+        for base in ["http://[::1]:3001/", "http://0.0.0.0:3001", "not a url", ""] {
+            assert!(preview_url(Some(base.to_owned()), None).is_err(), "{base}");
+        }
+    }
+
+    #[test]
+    fn a_revision_stamp_needs_a_directory_and_serve_stops_without_a_worktree_env() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".devx"), "not a directory").unwrap();
+        assert!(revision(dir.path()).is_err());
+
+        let root = super::super::orchestrate::workspace_root().expect("workspace");
+        if root.join(".devx/env").is_file() {
+            return;
+        }
+        let message = run().unwrap_err().to_string();
+        assert!(message.contains("hudson dev worktree-env up"), "{message}");
+        let message = run_opening(true).unwrap_err().to_string();
+        assert!(message.contains("hudson dev worktree-env up"), "{message}");
+    }
 }
