@@ -307,12 +307,6 @@ pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<Page
             .iter()
             .flat_map(|tab| {
                 let mut tabs = vec![tab.page_tab(code)];
-                if *tab == MatterTab::Onboarding {
-                    tabs.push(PageTab {
-                        label: "Timeline".into(),
-                        href: format!("/app/projects/{code}/deadlines?sort=date&dir=asc"),
-                    });
-                }
                 if *tab == MatterTab::Documents {
                     tabs.push(PageTab {
                         label: "Contacts".into(),
@@ -350,17 +344,7 @@ pub fn matter_tabs(
 ) -> Vec<PageTab> {
     let mut tabs = vec![MatterTab::Overview.page_tab(code)];
     tabs.extend(page_links(code, pages, lens_for_viewer(viewer)));
-    let builtins = builtin_tabs(code, viewer);
-    for tab in builtins {
-        if tab.label == "Timeline"
-            && tabs
-                .iter()
-                .any(|existing| existing.href == format!("/app/projects/{code}/timeline"))
-        {
-            continue;
-        }
-        tabs.push(tab);
-    }
+    tabs.extend(builtin_tabs(code, viewer));
     tabs
 }
 
@@ -1510,6 +1494,13 @@ mod tests {
                 "/app/projects/m/documents",
                 "/app/contacts?project=m",
                 "/app/projects/m/participants",
+                "/app/projects/m/matter-timeline",
+                "/app/projects/m/court-docket",
+                "/app/projects/m/matter-notes",
+                "/app/projects/m/matter-calendar",
+                "/app/projects/m/matter-fields",
+                "/app/projects/m/time-expenses",
+                "/app/projects/m/invoice-transactions",
             ];
             assert_eq!(hrefs(MatterViewer::Lawyer), workbench);
             assert_eq!(hrefs(MatterViewer::LawyerDri), workbench);
@@ -1531,8 +1522,8 @@ mod tests {
                 hrefs(MatterViewer::Client),
                 [
                     "/app/projects/m",
-                    "/app/projects/m/documents",
-                    "/app/projects/m/timeline"
+                    "/app/projects/m/timeline",
+                    "/app/projects/m/documents"
                 ]
             );
         }

@@ -1300,12 +1300,6 @@ pub fn LawyerProjectDetail() -> Element {
                 }
             }
 
-            nav { class: "lawyer-detail__actions", aria_label: "Project records",
-                for tab in [MatterTab::Timeline, MatterTab::Docket, MatterTab::Communications, MatterTab::Notes,
-                    MatterTab::Documents, MatterTab::Calendar, MatterTab::Tasks, MatterTab::TimeExpenses, MatterTab::Transactions, MatterTab::Fields, MatterTab::Participants] {
-                    a { href: tab.href(&view.code), aria_current: (view.active_tab == tab).then_some("page"), "{tab.label()}" }
-                }
-            }
             {
                 match view.active_tab {
                     MatterTab::Overview => rsx! {
