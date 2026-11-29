@@ -324,6 +324,11 @@ async fn connect_chatgpt(
         ))
         .await
         .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::SEE_OTHER,
+        "consent for Project {project:?}"
+    );
     let redirect = url::Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
     let pairs: std::collections::HashMap<_, _> = redirect.query_pairs().collect();
     assert_eq!(pairs["iss"], issuer);
@@ -536,6 +541,7 @@ async fn formation_journey() {
         &store::projects::NewProject {
             code: "example-company".into(),
             name: "Example Company".into(),
+            status: "open".into(),
             entity_id: store::test_support::seed_entity_with_parents(&db).await,
             firm_id: store::firms::firm_id_for_brand_key(&db, "neon")
                 .await
