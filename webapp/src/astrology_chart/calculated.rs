@@ -1,7 +1,7 @@
 //! Provider-derived chart rendering and calculation provenance.
 
 use super::{AstrologyChart, BodyPosition};
-use crate::ephemeris_labels::{body_display_name, body_symbol, line_body_named};
+use crate::ephemeris_labels::{body_symbol, line_body_named};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -119,11 +119,7 @@ fn display_position(
     if body.spk_body().map(ephemeris::Body::naif_id) != position.source_id {
         return Err(ephemeris::ChartError::InvalidBodySelection);
     }
-    let name = if body == ephemeris::lines::LineBody::MeanNode {
-        "Mean North Node"
-    } else {
-        body_display_name(body)
-    };
+    let name = crate::ephemeris_labels::chart_body_label(body);
     Ok(BodyPosition {
         name: name.to_owned(),
         glyph: body_symbol(body).to_owned(),

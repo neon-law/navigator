@@ -459,7 +459,13 @@ fn body_reflection(body: LineBody) -> &'static str {
         LineBody::Chiron => {
             "Mentoring and mending. What have you learned that could guide someone else?"
         }
-        LineBody::MeanNode => "Direction and connection. Which encounters pull your story onward?",
+        LineBody::MeanNode
+        | LineBody::TrueNode
+        | LineBody::MeanSouthNode
+        | LineBody::TrueSouthNode
+        | LineBody::MeanLilith => {
+            "Direction and connection. Which encounters pull your story onward?"
+        }
     }
 }
 

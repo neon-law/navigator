@@ -36,9 +36,6 @@ pub(crate) fn chart_angles(
     {
         return Err(ChartError::InvalidGeometry);
     }
-    if *houses == HouseSystem::Placidus {
-        return Err(ChartError::UnsupportedSetting("house system"));
-    }
     if latitude_deg.abs() >= 90.0 {
         return Ok(None);
     }
@@ -76,7 +73,13 @@ pub(crate) fn chart_angles(
             }
             Some(cusps)
         }
-        HouseSystem::Placidus => return Err(ChartError::UnsupportedSetting("house system")),
+        HouseSystem::Placidus => Some(placidus(
+            armc_deg,
+            latitude_deg,
+            obliquity_deg,
+            ascendant_deg,
+            midheaven_deg,
+        )?),
     };
     Ok(Some(ChartAngles {
         ascendant_deg,
@@ -85,6 +88,77 @@ pub(crate) fn chart_angles(
         imum_coeli_deg: (midheaven_deg + 180.0).rem_euclid(360.0),
         house_cusps_deg,
     }))
+}
+
+/// Placidus cusps: each intermediate cusp is the ecliptic point whose hour
+/// angle is a third or two thirds of its own semi-diurnal (houses 11, 12) or
+/// semi-nocturnal (houses 2, 3) arc. Solved by fixed-point iteration on right
+/// ascension. Inside a polar circle some ecliptic points never rise or set,
+/// so Placidus is undefined there and is refused rather than replaced.
+fn placidus(
+    armc_deg: f64,
+    latitude_deg: f64,
+    obliquity_deg: f64,
+    ascendant_deg: f64,
+    midheaven_deg: f64,
+) -> Result<[f64; 12], ChartError> {
+    const POLAR: ChartError =
+        ChartError::UnsupportedSetting("Placidus houses inside a polar circle");
+    if latitude_deg.abs() >= 90.0 - obliquity_deg {
+        return Err(POLAR);
+    }
+    let (sin_eps, cos_eps) = obliquity_deg.to_radians().sin_cos();
+    let tan_phi = latitude_deg.to_radians().tan();
+    // `diurnal` cusps sit above the horizon between MC and ASC; `fraction` is
+    // the share of the semi-arc measured from the meridian.
+    let cusp = |fraction: f64, diurnal: bool| -> Result<f64, ChartError> {
+        let ra_of = |ascensional_difference: f64| {
+            if diurnal {
+                armc_deg + fraction * (90.0 + ascensional_difference)
+            } else {
+                armc_deg + 180.0 - fraction * (90.0 - ascensional_difference)
+            }
+        };
+        let mut ra = ra_of(0.0);
+        for _ in 0..100 {
+            let (sin_ra, cos_ra) = ra.to_radians().sin_cos();
+            let longitude = sin_ra.atan2(cos_ra * cos_eps);
+            let sin_dec = sin_eps * longitude.sin();
+            let product = tan_phi * sin_dec / (1.0 - sin_dec * sin_dec).sqrt();
+            if !product.is_finite() || product.abs() >= 1.0 {
+                return Err(POLAR);
+            }
+            let next = ra_of(product.asin().to_degrees());
+            if ((next - ra + 180.0).rem_euclid(360.0) - 180.0).abs() < 1e-11 {
+                let (sin_ra, cos_ra) = next.to_radians().sin_cos();
+                return Ok(sin_ra
+                    .atan2(cos_ra * cos_eps)
+                    .to_degrees()
+                    .rem_euclid(360.0));
+            }
+            ra = next;
+        }
+        Err(ChartError::InvalidGeometry)
+    };
+    let eleventh = cusp(1.0 / 3.0, true)?;
+    let twelfth = cusp(2.0 / 3.0, true)?;
+    let second = cusp(2.0 / 3.0, false)?;
+    let third = cusp(1.0 / 3.0, false)?;
+    let opposite = |longitude: f64| (longitude + 180.0).rem_euclid(360.0);
+    Ok([
+        ascendant_deg,
+        second,
+        third,
+        opposite(midheaven_deg),
+        opposite(eleventh),
+        opposite(twelfth),
+        opposite(ascendant_deg),
+        opposite(second),
+        opposite(third),
+        midheaven_deg,
+        eleventh,
+        twelfth,
+    ])
 }
 
 #[cfg(test)]
@@ -158,5 +232,81 @@ mod tests {
                 "a geographic pole has no unique rising angle"
             );
         }
+    }
+
+    /// The Placidus definition, checked directly: every intermediate cusp's
+    /// hour angle is the stated fraction of its own diurnal or nocturnal
+    /// semi-arc, and the cusps run in zodiac order from the ascendant.
+    #[test]
+    fn placidus_cusps_trisect_their_own_semi_arcs() {
+        let obliquity = 23.44_f64;
+        let (sin_eps, cos_eps) = obliquity.to_radians().sin_cos();
+        for latitude in [-55.0_f64, -33.9, 0.0, 19.43, 40.7, 51.5, 60.0] {
+            for armc in [0.0_f64, 47.0, 133.0, 181.5, 269.0, 333.3] {
+                let angles = chart_angles(armc, latitude, obliquity, &HouseSystem::Placidus)
+                    .expect("supported latitude")
+                    .expect("nonpolar");
+                let cusps = angles.house_cusps_deg.expect("placidus cusps");
+                for (house, fraction, diurnal) in [
+                    (11, 1.0 / 3.0, true),
+                    (12, 2.0 / 3.0, true),
+                    (2, 2.0 / 3.0, false),
+                    (3, 1.0 / 3.0, false),
+                ] {
+                    let longitude = cusps[house - 1].to_radians();
+                    let ra = (longitude.sin() * cos_eps)
+                        .atan2(longitude.cos())
+                        .to_degrees();
+                    let dec = (sin_eps * longitude.sin()).asin();
+                    let ad = (latitude.to_radians().tan() * dec.tan())
+                        .asin()
+                        .to_degrees();
+                    let hour_angle_east = difference(ra, armc);
+                    let expected = if diurnal {
+                        fraction * (90.0 + ad)
+                    } else {
+                        180.0 - fraction * (90.0 - ad)
+                    };
+                    assert!(
+                        difference(hour_angle_east, expected).abs() < 1e-8,
+                        "house {house} at latitude {latitude}, ARMC {armc}"
+                    );
+                }
+                for pair in 0..12 {
+                    let step = (cusps[(pair + 1) % 12] - cusps[pair]).rem_euclid(360.0);
+                    assert!(step > 0.0 && step < 180.0, "cusps run in zodiac order");
+                }
+                assert!(difference(cusps[0], angles.ascendant_deg).abs() < 1e-12);
+                assert!(difference(cusps[9], angles.midheaven_deg).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn placidus_at_the_equator_divides_right_ascension_evenly() {
+        let obliquity = 23.44_f64;
+        let cusps = chart_angles(100.0, 0.0, obliquity, &HouseSystem::Placidus)
+            .expect("equator")
+            .expect("nonpolar")
+            .house_cusps_deg
+            .expect("cusps");
+        let ra = 130_f64.to_radians();
+        let expected = ra
+            .sin()
+            .atan2(ra.cos() * obliquity.to_radians().cos())
+            .to_degrees()
+            .rem_euclid(360.0);
+        assert!(difference(cusps[10], expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn placidus_is_refused_inside_the_polar_circles() {
+        for latitude in [66.6, -70.0, 89.0] {
+            assert!(matches!(
+                chart_angles(10.0, latitude, 23.44, &HouseSystem::Placidus),
+                Err(ChartError::UnsupportedSetting(_))
+            ));
+        }
+        assert!(chart_angles(10.0, 66.6, 23.44, &HouseSystem::Equal).is_ok());
     }
 }

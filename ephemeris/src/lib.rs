@@ -29,7 +29,8 @@ mod spk;
 mod time;
 
 pub use apparent::{
-    apparent_geocentric, apparent_geocentric_state, mean_node, ApparentPosition, ApparentState,
+    apparent_geocentric, apparent_geocentric_state, mean_lilith, mean_node, opposite, true_node,
+    ApparentPosition, ApparentState,
 };
 pub use error::EphemerisError;
 pub use loader::{

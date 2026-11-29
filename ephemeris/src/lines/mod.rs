@@ -72,6 +72,15 @@ pub enum LineBody {
     /// The Moon's mean ascending node (North Node), IERS 2003 longitude
     /// referred to the true equinox of date.
     MeanNode,
+    /// The Moon's osculating ascending node (true North Node) on the
+    /// ecliptic of date. Chart-only; never drawn as a line.
+    TrueNode,
+    /// The mean descending node (South Node), opposite [`LineBody::MeanNode`].
+    MeanSouthNode,
+    /// The true descending node, opposite [`LineBody::TrueNode`].
+    TrueSouthNode,
+    /// Lilith: the Moon's mean apogee, projected onto the ecliptic of date.
+    MeanLilith,
 }
 
 impl LineBody {
@@ -91,7 +100,11 @@ impl LineBody {
             LineBody::Neptune => Some(Body::Neptune),
             LineBody::Pluto => Some(Body::Pluto),
             LineBody::Chiron => Some(Body::Chiron),
-            LineBody::MeanNode => None,
+            LineBody::MeanNode
+            | LineBody::TrueNode
+            | LineBody::MeanSouthNode
+            | LineBody::TrueSouthNode
+            | LineBody::MeanLilith => None,
         }
     }
 
@@ -111,6 +124,10 @@ impl LineBody {
             LineBody::Pluto => "pluto",
             LineBody::Chiron => "chiron",
             LineBody::MeanNode => "mean_node",
+            LineBody::TrueNode => "true_node",
+            LineBody::MeanSouthNode => "mean_south_node",
+            LineBody::TrueSouthNode => "true_south_node",
+            LineBody::MeanLilith => "mean_lilith",
         }
     }
 }
@@ -130,6 +147,27 @@ pub const LINE_BODIES: [LineBody; 12] = [
     LineBody::Pluto,
     LineBody::Chiron,
     LineBody::MeanNode,
+];
+
+/// Every body an Astrology Chart may request, in stable order: the line
+/// bodies, then the chart-only lunar points.
+pub const CHART_BODIES: [LineBody; 16] = [
+    LineBody::Sun,
+    LineBody::Moon,
+    LineBody::Mercury,
+    LineBody::Venus,
+    LineBody::Mars,
+    LineBody::Jupiter,
+    LineBody::Saturn,
+    LineBody::Uranus,
+    LineBody::Neptune,
+    LineBody::Pluto,
+    LineBody::Chiron,
+    LineBody::MeanNode,
+    LineBody::TrueNode,
+    LineBody::MeanSouthNode,
+    LineBody::TrueSouthNode,
+    LineBody::MeanLilith,
 ];
 
 /// The four astrocartography angles.

@@ -81,7 +81,7 @@ pub enum HouseSystem {
     Equal,
     /// Thirty-degree houses starting at the ascendant's zodiac sign.
     WholeSign,
-    /// Placidus; unsupported by this provider.
+    /// Placidus semi-arc houses; refused inside the polar circles.
     Placidus,
 }
 
@@ -172,7 +172,7 @@ impl AstrologyChartRequest {
         {
             return Err(ChartError::InvalidLocation);
         }
-        if self.bodies.len() > crate::lines::LINE_BODIES.len()
+        if self.bodies.len() > crate::lines::CHART_BODIES.len()
             || self
                 .bodies
                 .iter()
@@ -234,9 +234,6 @@ impl ChartSettings {
         if self.frame != CoordinateFrame::TrueOfDate {
             return Err(ChartError::UnsupportedSetting("coordinate frame"));
         }
-        if self.houses == HouseSystem::Placidus {
-            return Err(ChartError::UnsupportedSetting("house system"));
-        }
         Ok(())
     }
 }
@@ -283,10 +280,6 @@ mod tests {
             },
             ChartSettings {
                 refraction: AtmosphericRefraction::Standard,
-                ..ChartSettings::default()
-            },
-            ChartSettings {
-                houses: HouseSystem::Placidus,
                 ..ChartSettings::default()
             },
             ChartSettings {

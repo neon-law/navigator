@@ -360,8 +360,16 @@ fn position_label(degrees: f64) -> String {
     Longitude::new(degrees).map_or_else(
         || "Unavailable".to_owned(),
         |longitude| {
+            // Truncated whole minutes, the chart-wheel convention: 11°57′
+            // stays 11°57′ until the 58th minute begins.
             let (sign, degree) = longitude.zodiac();
-            format!("{degree:.1}° {sign} ({:.1}° longitude)", longitude.0)
+            let total_minutes = (degree * 60.0).floor();
+            let whole_degrees = (total_minutes / 60.0).floor();
+            let minutes = total_minutes - whole_degrees * 60.0;
+            format!(
+                "{whole_degrees:.0}°{minutes:02.0}′ {sign} ({:.1}° longitude)",
+                longitude.0
+            )
         },
     )
 }
@@ -398,6 +406,16 @@ mod tests {
         }
         assert!(Longitude::new(f64::NAN).is_none());
         assert!(Longitude::new(f64::INFINITY).is_none());
+    }
+
+    #[test]
+    fn positions_read_in_truncated_degrees_and_minutes() {
+        assert_eq!(position_label(161.956_4), "11°57′ Virgo (162.0° longitude)");
+        assert_eq!(position_label(29.999_9), "29°59′ Aries (30.0° longitude)");
+        assert_eq!(
+            position_label(240.0),
+            "0°00′ Sagittarius (240.0° longitude)"
+        );
     }
 
     #[test]
@@ -499,7 +517,7 @@ mod tests {
         assert!(html.contains("Illustrative design · synthetic positions"));
         assert!(html.contains("aria-labelledby=\"chart-wheel-title chart-wheel-description\""));
         assert!(html.contains("Synthetic ecliptic longitudes · tropical zodiac"));
-        assert!(html.contains("15.0° Aries (15.0° longitude)"));
+        assert!(html.contains("15°00′ Aries (15.0° longitude)"));
         assert!(html.contains("aria-pressed=\"true\""));
         assert!(html.contains("<table"));
         assert!(html.contains("Sun–Moon: Trine"));

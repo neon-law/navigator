@@ -69,15 +69,15 @@ impl Runtime {
         ticket: Ticket,
         payload: serde_json::Value,
         csrf: String,
-        project: uuid::Uuid,
+        endpoint: String,
     ) {
         self.cancel();
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-        web::submit(&self.request, state, ticket, payload, csrf, project);
+        web::submit(&self.request, state, ticket, payload, csrf, &endpoint);
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         {
             let mut state = state;
-            let _ = project;
+            drop(endpoint);
             drop(payload);
             drop(csrf);
             state
@@ -188,7 +188,7 @@ mod web {
         ticket: Ticket,
         payload: serde_json::Value,
         csrf: String,
-        project: uuid::Uuid,
+        endpoint: &str,
     ) {
         let Ok(controller) = web_sys::AbortController::new() else {
             state.write().complete(
@@ -198,16 +198,15 @@ mod web {
             return;
         };
         let signal = controller.signal();
-        let request =
-            gloo_net::http::Request::post(&format!("/app/api/projects/{project}/astrology-chart"))
-                .header("x-csrf-token", &csrf)
-                .credentials(web_sys::RequestCredentials::SameOrigin)
-                .mode(web_sys::RequestMode::SameOrigin)
-                .cache(web_sys::RequestCache::NoStore)
-                .redirect(web_sys::RequestRedirect::Error)
-                .referrer_policy(web_sys::ReferrerPolicy::NoReferrer)
-                .abort_signal(Some(&signal))
-                .json(&payload);
+        let request = gloo_net::http::Request::post(endpoint)
+            .header("x-csrf-token", &csrf)
+            .credentials(web_sys::RequestCredentials::SameOrigin)
+            .mode(web_sys::RequestMode::SameOrigin)
+            .cache(web_sys::RequestCache::NoStore)
+            .redirect(web_sys::RequestRedirect::Error)
+            .referrer_policy(web_sys::ReferrerPolicy::NoReferrer)
+            .abort_signal(Some(&signal))
+            .json(&payload);
         drop(payload);
         drop(csrf);
         let Ok(request) = request else {
