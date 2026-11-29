@@ -1298,6 +1298,11 @@
   object-fit: contain;
 }
 
+.workshop-slide .material-body a > img[src$="/favicon.svg"] {
+  width: 3rem;
+  height: 3rem;
+}
+
 /* A render-demo slide pairs the command with its document output. Put the two
    side by side so a portrait PDF page can use the full canvas height instead
    of shrinking into the short row left beneath a wide code block. */
