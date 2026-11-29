@@ -22,6 +22,11 @@ pub struct TestimonialsPageView {
 /// Resolve the public testimonials that belong to the current house brand.
 #[server]
 pub async fn testimonials_page_view() -> Result<TestimonialsPageView, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(testimonials_page_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn testimonials_page_data() -> Result<TestimonialsPageView, ServerFnError> {
     let injected =
         crate::public_chrome::copy_from_request_or_context(consume_context::<InjectedTestimonials>)
             .await;

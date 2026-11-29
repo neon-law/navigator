@@ -55,10 +55,13 @@ fn main() {
         // hydration: dynamic document scripts are rejected by the nonce CSP.
         let workspace = web_sys::window().and_then(|window| {
             let path = window.location().pathname().ok()?;
-            let rendered = window
-                .document()?
-                .get_element_by_id("workspace-main")
-                .is_some();
+            let document = window.document()?;
+            let rendered = document.get_element_by_id("workspace-main").is_some()
+                || document
+                    .query_selector("[data-workspace-projects]")
+                    .ok()
+                    .flatten()
+                    .is_some();
             workspace_root(&path, rendered)
         });
         let root = if let Some(root) = workspace {
@@ -105,6 +108,7 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         return None;
     }
     Some(match path {
+        "/app/projects" => webapp::project_list::LawyerProjects,
         "/app/home" => workspace_agenda::WorkspaceHome,
         "/app/calendar" => workspace_agenda::WorkspaceCalendar,
         "/app/deadlines" => workspace_agenda::WorkspaceDeadlines,

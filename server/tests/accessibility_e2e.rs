@@ -491,6 +491,22 @@ async fn assert_visible_scope_passes_axe(
     scope: &str,
     scheme: ColorScheme,
 ) {
+    // Chromium generates its own error page when the origin fails to respond.
+    // Its viewport disables zoom, so auditing that page misattributes a network
+    // or fixture failure to the application's accessibility.
+    let browser_error = c
+        .execute(
+            "return document.documentURI.startsWith('chrome-error:') ? \
+         {status: performance.getEntriesByType('navigation')[0]?.responseStatus, \
+          code: document.querySelector('.error-code')?.textContent} : null;",
+            vec![],
+        )
+        .await
+        .expect("identify the loaded document");
+    assert!(
+        browser_error.is_null(),
+        "Chrome rendered an error page on {route}: {browser_error}"
+    );
     let report = axe_report(c, scope).await;
 
     if !report.incomplete.is_empty() {
@@ -628,15 +644,29 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             .unwrap()
             .contains("width=device-width"));
         c.set_window_size(390, 844).await.expect("mobile viewport");
+        let clear = c.execute(
+            "const trigger = document.querySelector('.workspace-mobile summary'); \
+             const rect = trigger.getBoundingClientRect(); \
+             trigger.addEventListener('click', event => { \
+               if (event.isTrusted) trigger.parentElement.dataset.nativeOpen = 'true'; \
+             }, {once: true}); \
+             return trigger.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));",
+            vec![],
+        ).await.unwrap();
+        assert_eq!(clear, true, "the More target is unobstructed");
         c.find(Locator::Css(".workspace-mobile summary"))
             .await
             .unwrap()
             .click()
             .await
             .unwrap();
-        c.find(Locator::Css(".workspace-mobile details[open]"))
+        c.wait()
+            .at_most(Duration::from_secs(5))
+            .for_element(Locator::Css(
+                ".workspace-mobile details[open][data-native-open]",
+            ))
             .await
-            .expect("mobile destinations are visible");
+            .expect("a trusted pointer action opens More");
         let current = c
             .find_all(Locator::Css(r#".workspace-mobile a[aria-current="page"]"#))
             .await
@@ -647,13 +677,21 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             "one current destination in the open mobile navigation"
         );
         assert_visible_scope_passes_axe(&c, "mobile navigation", DOCUMENT_AXE_SCOPE, scheme).await;
-        let dismissed = c.execute(
-            "const menu = document.querySelector('.workspace-mobile details'); \
-             const link = menu.querySelector('a'); link.focus(); \
-             link.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true})); \
+        let link = c
+            .find(Locator::Css(".workspace-mobile details[open] a"))
+            .await
+            .unwrap();
+        link.send_keys("\u{e00c}")
+            .await
+            .expect("send Escape to the open menu");
+        let dismissed = c
+            .execute(
+                "const menu = document.querySelector('.workspace-mobile details'); \
              return !menu.open && document.activeElement === menu.querySelector('summary');",
-            vec![],
-        ).await.unwrap();
+                vec![],
+            )
+            .await
+            .unwrap();
         assert_eq!(dismissed, true, "Escape returns focus to More");
         c.find(Locator::Css("[data-nav-palette-open]"))
             .await

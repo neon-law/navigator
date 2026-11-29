@@ -748,7 +748,7 @@ pub fn LawyerProjects() -> Element {
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
-        main { id: "projects", tabindex: "-1", class: "nav-theme",
+        main { id: "projects", "data-workspace-projects": "true", tabindex: "-1", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Projects" }
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/projects/new", "Add project" } }
