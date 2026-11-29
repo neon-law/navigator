@@ -41,6 +41,7 @@ pub mod profit_digest;
 pub mod project_calendar;
 pub mod project_recovery;
 pub mod purchase_activation;
+pub mod relationship_graph;
 pub mod release_maintenance;
 pub mod retention_purge;
 pub mod source_imports;
@@ -206,6 +207,7 @@ pub struct Schedules {
     pub plan_retainers: Option<Arc<dyn plan_retainers::Source>>,
     pub project_calendar: Option<Arc<dyn project_calendar::Source>>,
     pub purchase_activation: Option<purchase_activation::Context>,
+    pub relationship_graph: Option<relationship_graph::Context>,
     pub stripe_invoice_reconciliation: Option<Arc<dyn invoice_reconciliation::Source>>,
     pub billing_canary: Option<billing_canary::Context>,
     pub billing_digest: Option<billing_digest::Context>,
@@ -236,6 +238,7 @@ impl Schedules {
             plan_retainers: application.plan_retainers,
             project_calendar: application.project_calendar,
             purchase_activation: application.purchase_activation,
+            relationship_graph: application.relationship_graph,
             stripe_invoice_reconciliation: application.stripe_invoice_reconciliation,
             ceo_digest: application.ceo_digest,
         }
@@ -529,6 +532,11 @@ impl Executor {
             schedules.purchase_activation,
             purchase_activation::register,
         )?;
+        let relationship_graph = register_optional(
+            &dbos,
+            schedules.relationship_graph,
+            relationship_graph::register,
+        )?;
         let stripe_invoices = register_optional(
             &dbos,
             schedules.stripe_invoice_reconciliation,
@@ -602,6 +610,7 @@ impl Executor {
                 mirror,
                 activation,
                 imports,
+                relationship_graph,
             },
         ));
         timed_jobs.spawn(&stop, &mut loops);
@@ -633,7 +642,7 @@ impl Executor {
     }
 }
 
-/// The registered-but-unlaunched starters for the seven built-in family
+/// The registered-but-unlaunched starters for the eight built-in family
 /// schedules, in the engine's fixed family order.
 struct FamilyStarters {
     nag: Option<general_nag::GeneralNagWorkflow>,
@@ -643,6 +652,7 @@ struct FamilyStarters {
     mirror: Option<deadline_mirror::DeadlineMirrorWorkflow>,
     activation: Option<purchase_activation::PurchaseActivationWorkflow>,
     imports: Option<source_imports::SourceImportWorkflow>,
+    relationship_graph: Option<relationship_graph::RelationshipGraph>,
 }
 
 /// Spawn each registered family's schedule loop onto the runtime,
@@ -659,6 +669,7 @@ fn spawn_family_loops(
         mirror,
         activation,
         imports,
+        relationship_graph,
     } = starters;
     let mut loops = Vec::new();
     if let Some(nag) = nag {
@@ -707,6 +718,13 @@ fn spawn_family_loops(
         loops.push(tokio::spawn(source_imports::schedule(
             imports,
             source_imports::system_clock(),
+            stop.clone(),
+        )));
+    }
+    if let Some(graph) = relationship_graph {
+        loops.push(tokio::spawn(relationship_graph::schedule(
+            graph,
+            relationship_graph::system_clock(),
             stop.clone(),
         )));
     }

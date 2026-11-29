@@ -348,15 +348,15 @@ fn add_relationship_log_operation(document: &mut Value) {
     document["paths"]["/app/api/graph/relationship-log"]["post"] = json!({
         "operationId":"recordRelationshipLog","tags":["Graph"],
         "summary":"Record a Relationship Log observation",
-        "description":"The session supplies the author. Project scope takes a Project id; attorney and Firm scopes take a Firm id.",
+        "description":"The session supplies the author. Observations are recorded on a Project; the lawyer and Firm graphs derive from Project rows.",
         "requestBody":{"required":true,"content":{"application/json":{"schema":{
             "type":"object","additionalProperties":false,
-            "required":["request_id","scope","subject","subject_id","action","detail"],
+            "required":["request_id","scope","project_id","subject","subject_id","action","detail"],
             "properties":{
                 "request_id":{"type":"string","format":"uuid"},
-                "scope":{"type":"string","enum":["project","attorney","firm"]},
-                "firm_id":{"type":["string","null"],"format":"uuid"},
-                "project_id":{"type":["string","null"],"format":"uuid"},
+                "scope":{"type":"string","enum":["project"]},
+                "firm_id":{"type":"null"},
+                "project_id":{"type":"string","format":"uuid"},
                 "subject":{"type":"string","enum":["person","entity"]},
                 "subject_id":{"type":"string","format":"uuid"},
                 "action":{"type":"string","maxLength":48},

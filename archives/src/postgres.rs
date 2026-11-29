@@ -142,6 +142,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "answer",
     "template",
     "relationship_log",
+    "derived_relationship_log",
     "clause",
     "authority",
     "glossary_term",

@@ -3001,13 +3001,92 @@ async fn onboarding_agreements(
     Ok(Json(rows).into_response())
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Default)]
 struct DeadlineProjectQuery {
-    #[serde(default)]
     include_pitch: bool,
-    #[serde(default)]
     include_deadlines: bool,
     deadline_schedule_timezone: Option<chrono_tz::Tz>,
+    /// Deadline statuses to include; repeatable, defaulting to open.
+    status: Vec<String>,
+    /// Inclusive lower due-instant bound (ISO 8601).
+    due_from: Option<chrono::DateTime<chrono::Utc>>,
+    /// Exclusive upper due-instant bound (ISO 8601).
+    due_to: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl DeadlineProjectQuery {
+    /// Parsed by hand instead of through `Query<...>`: `serde_urlencoded`
+    /// cannot collect a repeated key into a sequence, and the status filter
+    /// is repeatable by contract. Repeated keys accumulate, single-valued
+    /// keys keep their first occurrence, and unknown keys are ignored — the
+    /// CLI/server version-skew story depends on that last rule.
+    fn parse(raw: &str) -> Result<Self, Response> {
+        let mut query = Self::default();
+        for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+            match key.as_ref() {
+                "include_pitch" => query.include_pitch = value == "true",
+                "include_deadlines" => query.include_deadlines = value == "true",
+                "deadline_schedule_timezone" => {
+                    if query.deadline_schedule_timezone.is_none() {
+                        query.deadline_schedule_timezone =
+                            Some(value.parse::<chrono_tz::Tz>().map_err(|_| {
+                                bad_request(
+                                    "invalid_timezone",
+                                    "deadline_schedule_timezone must be an IANA time zone",
+                                )
+                            })?);
+                    }
+                }
+                "status" => query.status.push(value.into_owned()),
+                "due_from" | "due_to" => {
+                    let instant = chrono::DateTime::parse_from_rfc3339(value.as_ref())
+                        .map_err(|_| {
+                            bad_request(
+                                "invalid_due_window",
+                                &format!("{key} must be an ISO 8601 instant"),
+                            )
+                        })?
+                        .with_timezone(&chrono::Utc);
+                    if key == "due_from" {
+                        query.due_from.get_or_insert(instant);
+                    } else {
+                        query.due_to.get_or_insert(instant);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(query)
+    }
+}
+
+/// The batch filter for the request's status and due-window parameters, or
+/// the 400 message when a status is not one of the three supported.
+fn deadline_batch_filter(
+    statuses: Vec<String>,
+    due_from: Option<chrono::DateTime<chrono::Utc>>,
+    due_to: Option<chrono::DateTime<chrono::Utc>>,
+) -> std::result::Result<store::project_deadlines::BatchFilter, &'static str> {
+    let statuses = if statuses.is_empty() {
+        vec![store::project_deadlines::STATUS_OPEN.to_owned()]
+    } else {
+        statuses
+    };
+    for status in &statuses {
+        if !matches!(
+            status.as_str(),
+            store::project_deadlines::STATUS_OPEN
+                | store::project_deadlines::STATUS_COMPLETE
+                | store::project_deadlines::STATUS_CANCELLED
+        ) {
+            return Err("status must be open, complete, or cancelled.");
+        }
+    }
+    Ok(store::project_deadlines::BatchFilter {
+        statuses: Some(statuses),
+        due_from,
+        due_to,
+    })
 }
 
 /// The dashboard inventory for deadline and readiness reporting.
@@ -3016,8 +3095,12 @@ struct DeadlineProjectQuery {
 async fn lawyer_deadline_projects(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
-    Query(query): Query<DeadlineProjectQuery>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Result<Response, ApiError> {
+    let query = match DeadlineProjectQuery::parse(raw.as_deref().unwrap_or("")) {
+        Ok(query) => query,
+        Err(response) => return Ok(response),
+    };
     let mut projects = store::access::visible_projects_as_lawyer(
         &state.application_store,
         lawyer.0.person_id,
@@ -3071,7 +3154,11 @@ async fn lawyer_deadline_projects(
         })
         .collect::<Vec<_>>();
     if query.include_deadlines {
-        let deadlines = store::project_deadlines::list_for_projects(&project_ids)
+        let filter = match deadline_batch_filter(query.status, query.due_from, query.due_to) {
+            Ok(filter) => filter,
+            Err(message) => return Ok(bad_request("invalid_status", message)),
+        };
+        let deadlines = store::project_deadlines::filtered_for_projects(&project_ids, &filter)
             .await
             .map_err(|error| ApiError::Db(error.to_string()))?;
         let scheduling_policy = store::project_deadlines::scheduling_policy(Some(firm_id))
@@ -12692,7 +12779,9 @@ async fn project_section_counts_door(
 #[cfg(test)]
 mod tests {
     use super::NotationStepResponse;
-    use super::{api_operation_table, documented_api_operations, routes, ApiError};
+    use super::{
+        api_operation_table, documented_api_operations, routes, ApiError, DeadlineProjectQuery,
+    };
 
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
@@ -12748,6 +12837,25 @@ mod tests {
             Some(current),
             &brands
         ));
+    }
+
+    #[test]
+    fn deadline_query_collects_repeated_statuses_and_ignores_unknown_keys() {
+        let query = DeadlineProjectQuery::parse(
+            "include_deadlines=true&status=open&status=complete&bogus=1\
+             &due_from=2028-05-02T00:00:00Z&due_from=2029-01-01T00:00:00Z",
+        )
+        .unwrap();
+        assert!(query.include_deadlines);
+        assert_eq!(query.status, ["open", "complete"]);
+        assert_eq!(
+            query.due_from.map(|bound| bound.to_rfc3339()),
+            Some("2028-05-02T00:00:00+00:00".to_owned())
+        );
+        assert!(query.due_to.is_none());
+        let empty = DeadlineProjectQuery::parse("").unwrap();
+        assert!(empty.status.is_empty());
+        assert!(!empty.include_pitch);
     }
 
     #[tokio::test]

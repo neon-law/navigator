@@ -23,44 +23,44 @@ const LOCAL_FORMAT: &str = "%Y-%m-%d %H:%M %:z";
 const BANDS: [&str; 4] = ["Overdue", "Today", "Next 7 days", "Next 30 days"];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct Project {
-    id: Uuid,
-    code: String,
-    name: String,
-    status: String,
+pub(super) struct Project {
+    pub(super) id: Uuid,
+    pub(super) code: String,
+    pub(super) name: String,
+    pub(super) status: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct Deadline {
-    id: Uuid,
-    project_id: Uuid,
-    due_at: String,
-    due_on: Option<model::project_deadlines::DueOn>,
-    status: String,
+pub(super) struct Deadline {
+    pub(super) id: Uuid,
+    pub(super) project_id: Uuid,
+    pub(super) due_at: String,
+    pub(super) due_on: Option<model::project_deadlines::DueOn>,
+    pub(super) status: String,
     #[serde(default)]
-    title: Option<String>,
+    pub(super) title: Option<String>,
     #[serde(default)]
-    description: Option<String>,
+    pub(super) description: Option<String>,
     #[serde(default)]
-    authority: String,
+    pub(super) authority: String,
     #[serde(default)]
-    authority_kind: String,
+    pub(super) authority_kind: String,
     #[serde(default)]
-    source: String,
+    pub(super) source: String,
     #[serde(default)]
-    source_document_id: Option<Uuid>,
+    pub(super) source_document_id: Option<Uuid>,
     #[serde(default)]
-    owner_person_id: Option<Uuid>,
+    pub(super) owner_person_id: Option<Uuid>,
     #[serde(default)]
-    calendar_role: String,
+    pub(super) calendar_role: String,
     #[serde(default)]
-    category: Option<String>,
-    hearing: Option<Hearing>,
-    replay_key: Option<String>,
+    pub(super) category: Option<String>,
+    pub(super) hearing: Option<Hearing>,
+    pub(super) replay_key: Option<String>,
     #[serde(default)]
-    effort_minutes: i32,
+    pub(super) effort_minutes: i32,
     #[serde(default)]
-    scheduling_policy: SchedulingPolicy,
+    pub(super) scheduling_policy: SchedulingPolicy,
 }
 
 #[derive(Clone, Debug)]
@@ -70,9 +70,9 @@ struct ReadFailure {
 }
 
 #[derive(Default, Deserialize)]
-struct DeadlineBatch {
-    projects: Vec<Project>,
-    deadlines: Vec<Deadline>,
+pub(super) struct DeadlineBatch {
+    pub(super) projects: Vec<Project>,
+    pub(super) deadlines: Vec<Deadline>,
     #[serde(default)]
     scheduling_policy: SchedulingPolicy,
     #[serde(default)]
@@ -87,7 +87,7 @@ fn validate_deadlines(rows: Vec<Deadline>) -> Result<Vec<Deadline>> {
     Ok(rows)
 }
 
-fn partition_batch(batch: DeadlineBatch) -> Result<Vec<(Project, Vec<Deadline>)>> {
+pub(super) fn partition_batch(batch: DeadlineBatch) -> Result<Vec<(Project, Vec<Deadline>)>> {
     let mut by_project = batch
         .projects
         .into_iter()
@@ -198,7 +198,7 @@ fn title(row: &Deadline) -> &str {
         .unwrap_or("Deadline")
 }
 
-fn due_utc(row: &Deadline) -> Option<DateTime<Utc>> {
+pub(super) fn due_utc(row: &Deadline) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(&row.due_at)
         .ok()
         .map(|due| due.with_timezone(&Utc))
@@ -587,7 +587,7 @@ fn render_console(
     lines.join("\n")
 }
 
-fn format_due(row: &Deadline, zone: Tz) -> String {
+pub(super) fn format_due(row: &Deadline, zone: Tz) -> String {
     local_due(row, zone).unwrap_or_else(|| row.due_at.clone())
 }
 
@@ -773,8 +773,18 @@ async fn render_host(
     zone: Tz,
     as_json: bool,
 ) -> Result<(String, bool)> {
-    let (successful, failures, schedule) =
-        read_host(base, token, filters.project.as_deref(), zone).await?;
+    let (successful, failures, schedule) = read_host(
+        base,
+        token,
+        filters.project.as_deref(),
+        zone,
+        if filters.overdue {
+            "open"
+        } else {
+            filters.status.as_str()
+        },
+    )
+    .await?;
     let rows = collect_rows(&successful, &failures, filters, now, zone);
     let mut report = make_report(
         base,
@@ -805,11 +815,15 @@ async fn read_host(
     token: &str,
     project: Option<&str>,
     zone: Tz,
+    status: &str,
 ) -> Result<(Vec<(Project, Vec<Deadline>)>, Vec<ReadFailure>, Value)> {
     let client = reqwest::Client::new();
+    // The effective status rides on the request so a server that filters
+    // (defaulting to open) cannot pre-remove rows the client filter expects;
+    // servers that ignore the parameter leave the client pass in charge.
     let mut batch: DeadlineBatch = list(
         &client,
-        format!("{base}{INVENTORY_PATH}?include_deadlines=true&deadline_schedule_timezone={zone}"),
+        format!("{base}{INVENTORY_PATH}?include_deadlines=true&deadline_schedule_timezone={zone}&status={status}"),
         token,
     )
     .await
@@ -839,7 +853,7 @@ pub(super) async fn agenda_rows(
         due_by: Some(day),
         ..Filters::default()
     };
-    let (successful, failures, schedule) = read_host(base, token, None, zone).await?;
+    let (successful, failures, schedule) = read_host(base, token, None, zone, "open").await?;
     let rows = collect_rows(&successful, &failures, &filters, now, zone);
     let upcoming = Filters {
         status: "open".to_owned(),

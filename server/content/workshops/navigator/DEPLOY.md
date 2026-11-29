@@ -1076,6 +1076,7 @@ The web application hosts DBOS and its authenticated ingress. These switches ena
 | `NAVIGATOR_DBOS_DEADLINE_MIRROR_ENABLED` | Registers the DBOS deadline mirror in web. |
 | `NAVIGATOR_DBOS_PROJECT_RECOVERY_ENABLED` | Registers project recovery in web. |
 | `NAVIGATOR_DBOS_PURCHASE_ACTIVATION_ENABLED` | Registers purchase activation in web. |
+| `NAVIGATOR_DBOS_RELATIONSHIP_GRAPH_ENABLED` | On by default. `false` stops deriving the lawyer and Firm graphs. |
 | `NAVIGATOR_DBOS_RETENTION_PURGE_ENABLED` | Registers the retention purge in web. Requires Firm authority config. |
 | `NAVIGATOR_DBOS_SENT_EMAIL_EXPORT_ENABLED` | Registers the sent email export in web. |
 | `NAVIGATOR_DBOS_SOURCE_IMPORT_ENABLED` | Registers source import in web. |

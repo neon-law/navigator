@@ -1,7 +1,7 @@
 use std::{path::Path, process::ExitCode, time::Duration};
 
 use anyhow::{Context, Result};
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -9,30 +9,17 @@ use crate::{projects, remote};
 
 #[derive(Subcommand)]
 pub(super) enum Command {
-    /// Append an observation about a Person or Entity.
+    /// Append an observation about a Person or Entity to a Project. The
+    /// lawyer and Firm graphs derive from Project observations.
     Add(Add),
-}
-
-#[derive(Clone, Copy, ValueEnum, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Scope {
-    Project,
-    Attorney,
-    Firm,
 }
 
 #[derive(Args)]
 #[command(group(clap::ArgGroup::new("subject").args(["person", "entity"]).required(true)))]
 pub(super) struct Add {
-    /// Where the relationship was observed.
-    #[arg(long)]
-    scope: Scope,
-    /// Project code. Defaults to the current checkout's Project for project scope.
+    /// Project code. Defaults to the current checkout's Project.
     #[arg(long)]
     project: Option<String>,
-    /// Firm ID, required for attorney and firm scope.
-    #[arg(long, conflicts_with = "project")]
-    firm: Option<Uuid>,
     /// ID of an existing Person.
     #[arg(long)]
     person: Option<Uuid>,
@@ -55,9 +42,8 @@ pub(super) struct Add {
 #[derive(Serialize)]
 struct ObservationInput<'a> {
     request_id: Uuid,
-    scope: Scope,
-    firm_id: Option<Uuid>,
-    project_id: Option<Uuid>,
+    scope: &'static str,
+    project_id: Uuid,
     subject: &'static str,
     subject_id: Uuid,
     action: &'a str,
@@ -88,31 +74,20 @@ async fn add(args: Add) -> Result<Receipt> {
         .host
         .host
         .or_else(|| manifest.as_ref().and_then(|m| m.host.clone()));
-    let project = match (args.scope, args.project, args.firm) {
-        (Scope::Project, project, None) => Some(
-            project
-                .or_else(|| manifest.and_then(|m| m.project))
-                .context("pass --project or run from a Project checkout")?,
-        ),
-        (Scope::Attorney | Scope::Firm, None, Some(_)) => None,
-        _ => {
-            anyhow::bail!("use --project with project scope or --firm with attorney and firm scope")
-        }
-    };
+    let project = args
+        .project
+        .or_else(|| manifest.and_then(|m| m.project))
+        .context("pass --project or run from a Project checkout")?;
     let (subject, subject_id) = match (args.person, args.entity) {
         (Some(id), None) => ("person", id),
         (None, Some(id)) => ("entity", id),
         _ => anyhow::bail!("pass exactly one of --person or --entity"),
     };
     let (base, token) = remote::resolve(host.as_deref())?;
-    let project_id = match project {
-        Some(code) => Some(projects::surfaces::resolve_project_id(&base, &token, &code).await?),
-        None => None,
-    };
+    let project_id = projects::surfaces::resolve_project_id(&base, &token, &project).await?;
     let request = ObservationInput {
         request_id: args.request_id.unwrap_or_else(Uuid::now_v7),
-        scope: args.scope,
-        firm_id: args.firm,
+        scope: "project",
         project_id,
         subject,
         subject_id,
@@ -157,9 +132,8 @@ mod tests {
         let server = MockServer::start().await;
         let request = ObservationInput {
             request_id: Uuid::now_v7(),
-            scope: Scope::Project,
-            firm_id: None,
-            project_id: Some(Uuid::now_v7()),
+            scope: "project",
+            project_id: Uuid::now_v7(),
             subject: "person",
             subject_id: Uuid::now_v7(),
             action: "witness",
@@ -168,7 +142,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/app/api/graph/relationship-log"))
             .and(body_json(serde_json::json!({
-                "request_id": request.request_id, "scope": "project", "firm_id": null,
+                "request_id": request.request_id, "scope": "project",
                 "project_id": request.project_id, "subject": "person", "subject_id": request.subject_id,
                 "action": "witness", "detail": "Observed the signing",
             })))

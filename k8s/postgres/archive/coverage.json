@@ -515,6 +515,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "derived_relationship_log",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "disclosure",
         "kind": "table",
         "accessible": true
