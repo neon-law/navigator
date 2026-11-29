@@ -146,7 +146,7 @@ pub fn StartDoorPage(
                     form { method: "post", action: "{content.action}",
                         input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
                         label { r#for: "formation-project", "Client Project" }
-                        select { id: "formation-project", name: "formation_project", required: true,
+                        select { class: "nav-select", id: "formation-project", name: "formation_project", required: true,
                             option { value: "", "Choose a Project" }
                             for project in &content.formation_projects {
                                 option { value: "{project.id}", "{project.name}" }
