@@ -50,11 +50,24 @@ struct Entry {
     overdue: bool,
     date: Option<NaiveDate>,
     kind: String,
+    #[serde(default)]
+    deadline: Option<DeadlineDetails>,
     category: Option<String>,
     title: String,
     project: String,
     href: String,
     state: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct DeadlineDetails {
+    owner: String,
+    effort_minutes: i32,
+    authority: String,
+    authority_kind: String,
+    source_href: Option<String>,
+    cutoff: String,
+    awaiting_review: bool,
 }
 
 impl Entry {
@@ -420,6 +433,18 @@ async fn recorded_agenda_entries(
     let appearances = store::cases::current_appearances_for_projects(db, ids)
         .await
         .map_err(server_error)?;
+    let owner_ids: Vec<_> = deadlines
+        .iter()
+        .filter_map(|d| d.owner_person_id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let owners: std::collections::HashMap<_, _> = store::persons::find_by_ids(db, &owner_ids)
+        .await
+        .map_err(server_error)?
+        .into_iter()
+        .map(|person| (person.id, person.name))
+        .collect();
     let mut entries = Vec::new();
     for d in deadlines {
         let Some(p) = by_id.get(&d.project_id) else {
@@ -432,6 +457,29 @@ async fn recorded_agenda_entries(
             mine: actor.is_some() && actor == d.owner_person_id,
             date: Some(date),
             kind: "Deadline".into(),
+            deadline: Some(DeadlineDetails {
+                owner: d.owner_person_id.map_or_else(
+                    || "Unassigned".into(),
+                    |id| {
+                        owners
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_else(|| "Owner name unavailable".into())
+                    },
+                ),
+                effort_minutes: d.effort_minutes,
+                authority: d.authority,
+                authority_kind: crate::project_deadlines::authority_kind_label(&d.authority_kind)
+                    .into(),
+                source_href: d
+                    .source_document_id
+                    .map(|id| format!("/app/projects/{}/documents/{id}/download", p.code)),
+                cutoff: d.due_on.map_or(d.due_at, |day| match day.cutoff {
+                    Some(_) => day.display_date(),
+                    None => format!("{} · {}", day.display_date(), day.timezone),
+                }),
+                awaiting_review: d.calendar_review_pending,
+            }),
             category: d.category,
             title: d.title.unwrap_or_else(|| "Deadline".into()),
             project: p.name.clone(),
@@ -448,6 +496,7 @@ async fn recorded_agenda_entries(
             mine: actor.is_some() && actor == t.assignee_id,
             date: t.due_on,
             kind: "Task".into(),
+            deadline: None,
             category: None,
             title: t.title,
             project: p.name.clone(),
@@ -464,6 +513,7 @@ async fn recorded_agenda_entries(
             mine: true,
             date: Some(a.scheduled_on.date_naive()),
             kind: "Court date".into(),
+            deadline: None,
             category: None,
             title: a.title,
             project: p.name.clone(),
@@ -514,18 +564,22 @@ fn calendar_rows(
 ) -> Vec<Entry> {
     let mut rows = Vec::<Entry>::new();
     let mut occurrences = std::collections::HashMap::new();
+    let mut intervals = std::collections::BTreeMap::new();
     for event in events {
         let timed = |value: &cloud::calendar::ProjectCalendarEventTime| {
             chrono::DateTime::parse_from_rfc3339(value.date_time.as_deref()?).ok()
         };
         // A recurring event shares an iCalUID across occurrences. A moved time
         // stays visible until the lawyer resolves the conflicting records.
+        let interval = timed(&event.start)
+            .zip(timed(&event.end))
+            .filter(|(start, end)| start < end);
+        let busy = event.transparency.as_deref() != Some("transparent");
         let key = event
             .ical_uid
             .clone()
             .filter(|uid| !uid.is_empty())
-            .zip(timed(&event.start))
-            .zip(timed(&event.end));
+            .zip(interval);
         let private = matches!(
             event.visibility.as_deref(),
             Some("private" | "confidential")
@@ -536,6 +590,9 @@ fn calendar_rows(
         if let Some(key) = key {
             match occurrences.entry(key) {
                 std::collections::hash_map::Entry::Occupied(existing) => {
+                    if let Some(interval) = interval.filter(|_| busy) {
+                        intervals.insert(*existing.get(), interval);
+                    }
                     if private {
                         rows[*existing.get()] = row;
                     }
@@ -546,7 +603,30 @@ fn calendar_rows(
                 }
             }
         }
+        if let Some(interval) = interval.filter(|_| busy) {
+            intervals.insert(rows.len(), interval);
+        }
         rows.push(row);
+    }
+    let mut ordered: Vec<_> = intervals.into_iter().collect();
+    ordered.sort_by_key(|(_, interval)| *interval);
+    let mut latest_end = None;
+    let mut ends = std::collections::BTreeSet::new();
+    let starts: std::collections::BTreeSet<_> = ordered.iter().map(|(_, (s, _))| *s).collect();
+    for (position, &(row, (start, end))) in ordered.iter().enumerate() {
+        let overlap = latest_end.is_some_and(|prior| prior > start)
+            || ordered
+                .get(position + 1)
+                .is_some_and(|(_, (next, _))| *next < end);
+        let adjacent = ends.contains(&start) || starts.contains(&end);
+        match (overlap, adjacent) {
+            (true, true) => rows[row].state = "Overlapping commitment · Zero-minute buffer".into(),
+            (true, false) => rows[row].state = "Overlapping commitment".into(),
+            (false, true) => rows[row].state = "Zero-minute buffer".into(),
+            (false, false) => {}
+        }
+        latest_end = Some(latest_end.map_or(end, |prior| std::cmp::max(prior, end)));
+        ends.insert(end);
     }
     rows
 }
@@ -585,6 +665,7 @@ fn calendar_entry(
         mine: false,
         date: Some(date),
         kind: "Project Calendar".into(),
+        deadline: None,
         category: None,
         title,
         project: name.into(),
@@ -937,6 +1018,16 @@ fn agenda_list(rows: &[&Entry]) -> Element {
                 span { "{row.kind} · {row.project}" }
                 a { href: "{row.href}", {row.link_title().as_ref()} }
                 span { "{row.date.map_or_else(|| String::from(\"No due date\"), |d| d.to_string())} · {row.state}" }
+                if let Some(deadline) = &row.deadline {
+                    details { summary { "Deadline details for {row.title}" }
+                        p { "Owner · {deadline.owner}" }
+                        p { "Estimated work · {deadline.effort_minutes} min" }
+                        p { "{deadline.authority_kind} · {deadline.cutoff}" }
+                        if deadline.awaiting_review { p { "Awaiting lawyer review" } }
+                        if !deadline.authority.is_empty() { p { "{deadline.authority}" } }
+                        if let Some(href) = &deadline.source_href { a { href, "Open source document" } }
+                    }
+                }
             } }
         }
     }
@@ -971,7 +1062,12 @@ fn calendar_grid(day: NaiveDate, week: bool, rows: Vec<&Entry>) -> Element {
                             span { class: "nav-visually-hidden", {date.format("%A, %B %-d, %Y").to_string()} }
                         }
                         if let Some(events) = by_day.get(&date) {
-                            for event in events {a {href:"{event.href}",{event.link_title().as_ref()}}}
+                            for event in events {
+                                a {href:"{event.href}",{event.link_title().as_ref()}}
+                                if event.kind == "Project Calendar" && event.state != "scheduled" {
+                                    span { "{event.state}" }
+                                }
+                            }
                         }
                     }
                 }
@@ -1033,6 +1129,13 @@ mod tests {
                 "2026-12-01T09:45:00-06:00",
             ),
             event(
+                "handoff",
+                "adjacent",
+                "Next consultation",
+                "2026-12-01T16:00:00Z",
+                "2026-12-01T16:30:00Z",
+            ),
+            event(
                 "later",
                 "series",
                 "Hearing",
@@ -1041,6 +1144,20 @@ mod tests {
             ),
         ];
         let rows = calendar_rows("synthetic", "Synthetic matter", events);
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.title == "Consultation")
+                .unwrap()
+                .state,
+            "Overlapping commitment"
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.title == "Next consultation")
+                .unwrap()
+                .state,
+            "Zero-minute buffer"
+        );
         assert_eq!(rows.iter().filter(|row| row.title == "Hearing").count(), 2);
         assert_eq!(
             rows.iter()
@@ -1087,6 +1204,7 @@ mod tests {
             mine: true,
             date: today.pred_opt(),
             kind: "Deadline".into(),
+            deadline: None,
             category: Some("court".into()),
             title: "Review fixture motion".into(),
             project: "Sample litigation".into(),
@@ -1118,6 +1236,31 @@ mod tests {
                 status: Some("overdue".into()),
                 ..Default::default()
             },
+        }
+    }
+
+    #[test]
+    fn deadline_review_shows_the_owner_estimate_and_document_behind_the_cutoff() {
+        let mut view = sample_agenda();
+        view.entries[0].deadline = Some(DeadlineDetails {
+            owner: "Example Lawyer".into(),
+            effort_minutes: 180,
+            authority: "Signed scheduling order, page 2".into(),
+            authority_kind: "Court order".into(),
+            source_href: Some("/app/projects/sample-litigation/documents/example/download".into()),
+            cutoff: "2026-11-28T16:30:00-08:00".into(),
+            awaiting_review: true,
+        });
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        for expected in [
+            "Example Lawyer",
+            "180 min",
+            "Signed scheduling order, page 2",
+            "2026-11-28T16:30:00-08:00",
+            "Awaiting lawyer review",
+            "/documents/example/download",
+        ] {
+            assert!(html.contains(expected), "{expected}");
         }
     }
 

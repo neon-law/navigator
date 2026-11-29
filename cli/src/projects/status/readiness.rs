@@ -90,20 +90,51 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
     });
     let mut blockers = BTreeMap::new();
     let mut complete = agreements.is_ok();
+    let mut week = Vec::new();
+    let today = now.date_naive();
     for row in &rows {
-        for field in ["status", "billing", "calendar", "deadlines"] {
+        for deadline in row["deadlines"].as_array().into_iter().flatten() {
+            let day = deadline["due_on"]["date"]
+                .as_str()
+                .and_then(|value| value.parse().ok())
+                .or_else(|| {
+                    deadline["due_at"]
+                        .as_str()?
+                        .parse::<DateTime<Utc>>()
+                        .ok()
+                        .map(|at| at.date_naive())
+                });
+            if let Some(day) =
+                day.filter(|day| *day >= today && *day < today + chrono::Days::new(7))
+            {
+                week.push((day, deadline));
+            }
+        }
+        for field in ["status", "billing", "calendar", "deadlines", "draft_index"] {
             if row[field].get("error").is_some() {
                 complete = false;
                 *blockers.entry(format!("{field} read failed")).or_insert(0) += 1;
             }
         }
         if let Some(missing) = row["calendar"]["project_calendar"]["missing"].as_str() {
+            complete = false;
             *blockers
                 .entry(format!("Project calendar {missing}"))
                 .or_insert(0) += 1;
         }
     }
+    week.sort_by_key(|(day, row)| {
+        (
+            *day,
+            row["due_at"]
+                .as_str()
+                .and_then(|value| value.parse::<DateTime<Utc>>().ok()),
+            row["project_code"].as_str(),
+            row["id"].as_str(),
+        )
+    });
     Ok(json!({
+        "week_deadlines": week.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
         "host": base,
         "as_of": now,
         "complete": complete,
@@ -134,7 +165,7 @@ async fn read_project(
             return row;
         }
     };
-    let (billing, calendar, open) = tokio::join!(
+    let (billing, calendar, open, inventory) = tokio::join!(
         deadlines::list::<Value>(client, format!("{route}/billing"), token),
         calendar::post(
             base,
@@ -151,13 +182,27 @@ async fn read_project(
             &project.name,
             now
         ),
+        deadlines::list::<Vec<remote::ProjectNotationRow>>(
+            client,
+            format!("{route}/notation-inventory"),
+            token
+        ),
     );
     let envelopes =
         agreements.map(|agreements| engagement_envelopes(&status, &project.code, agreements));
     row["status"] = json!({
         "onboarding": status["onboarding"],
+        "agreements": agreements.map(|all| all.iter().filter(|row| row.project == project.code).collect::<Vec<_>>()),
         "engagement_envelopes": envelopes,
     });
+    row["draft_index"] = read_result(inventory.map(|rows| Value::Array(rows.into_iter().filter_map(|draft| {
+        let id = draft.notation_id?;
+        Some(json!({
+            "notation_id": id, "template": draft.template_code, "current_state": draft.current_state,
+            "state_entered_at": draft.state_entered_at, "last_transition_at": draft.last_transition_at,
+            "href": format!("{base}/app/lawyer/notations/{id}/review")
+        }))
+    }).collect())));
     row["billing"] = read_result(billing);
     row["calendar"] = read_result(calendar);
     row["deadlines"] = read_result(open.map(Value::Array));
@@ -361,6 +406,29 @@ fn print(report: &Value) {
         ]);
     }
     println!("{table}");
+    println!("\nDeadlines in the next seven days");
+    for due in report["week_deadlines"].as_array().into_iter().flatten() {
+        println!(
+            "  {} · {} · {}",
+            due["project_code"].as_str().unwrap_or_default(),
+            due["due_local"].as_str().unwrap_or_default(),
+            due["title"].as_str().unwrap_or("Deadline")
+        );
+    }
+    println!("\nDraft index");
+    for project in report["projects"].as_array().into_iter().flatten() {
+        let code = project["code"].as_str().unwrap_or_default();
+        for draft in project["draft_index"].as_array().into_iter().flatten() {
+            println!(
+                "  {code} · {} · {} · {}",
+                draft["template"].as_str().unwrap_or_default(),
+                draft["current_state"]
+                    .as_str()
+                    .unwrap_or("State unavailable"),
+                draft["href"].as_str().unwrap_or_default()
+            );
+        }
+    }
     println!("\nDaily billing exceptions");
     if exceptions.is_empty() {
         println!("  None");
@@ -420,14 +488,36 @@ mod tests {
                 {"id": revoked, "code": "sample-revoked", "name": "Sample Revoked", "status": "open"}
             ]})))
             .mount(&server).await;
+        let agreement = Uuid::new_v4();
+        let proposed = Uuid::new_v4();
+        let due = Utc::now() + chrono::Days::new(2);
+        let upcoming = json!({"id": Uuid::new_v4(), "project_id": open,
+            "due_at": due, "status": "open", "title": "Review supporting order"});
+        let notation_rows = json!([
+            {"template_code":"second-scope","notation_id":proposed,"current_state":"lawyer_review",
+             "workflow_states":["lawyer_review"],"state_entered_at":{}}
+        ]);
         for (route, body) in [
-            ("/app/api/onboarding-agreements".into(), json!([])),
+            (
+                "/app/api/onboarding-agreements".into(),
+                json!([
+                    {"project":"sample-open","title":"First engagement","state":"executed","document_id":agreement},
+                    {"project":"sample-open","title":"Additional scope","state":"lawyer_review","notation_id":proposed}
+                ]),
+            ),
+            (
+                format!("/app/api/projects/{open}/notation-inventory"),
+                notation_rows,
+            ),
             (
                 format!("/app/api/projects/{open}/status"),
                 json!({"onboarding": {"status": "pitch"}}),
             ),
             (format!("/app/api/projects/{open}/billing"), json!({})),
-            (format!("/app/api/projects/{open}/deadlines"), json!([])),
+            (
+                format!("/app/api/projects/{open}/deadlines"),
+                json!([upcoming]),
+            ),
         ] {
             Mock::given(method("GET"))
                 .and(path(route))
@@ -440,23 +530,36 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "project_calendar": {"readable": false, "missing": "unrecorded"}
             })))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
-        let report = read_report(&server.uri(), "fixture-token").await.unwrap();
-        assert_eq!(report["complete"], false);
-        assert_eq!(report["blockers"]["Project calendar unrecorded"], 1);
-        assert_eq!(report["projects"][0]["code"], "sample-revoked");
-        assert!(report["projects"][0]["status"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("404"));
-        assert_eq!(report["projects"][1]["deadlines"], json!([]));
-        assert_eq!(
-            report["projects"][1]["status"]["onboarding"]["status"],
-            "pitch"
-        );
-        assert_eq!(server.received_requests().await.unwrap().len(), 7);
+        for _ in 0..2 {
+            let report = read_report(&server.uri(), "fixture-token").await.unwrap();
+            assert_eq!(report["complete"], false);
+            assert_eq!(report["blockers"]["Project calendar unrecorded"], 1);
+            assert_eq!(report["projects"][0]["code"], "sample-revoked");
+            assert!(report["projects"][0]["status"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("404"));
+            assert_eq!(
+                report["week_deadlines"][0]["title"],
+                "Review supporting order"
+            );
+            assert_eq!(report["week_deadlines"], report["projects"][1]["deadlines"]);
+            assert_eq!(
+                report["projects"][1]["status"]["onboarding"]["status"],
+                "pitch"
+            );
+            let scopes = &report["projects"][1]["status"]["agreements"];
+            assert_eq!(scopes[0]["document_id"], agreement.to_string());
+            assert_eq!(scopes[0]["state"], "executed");
+            assert_eq!(scopes[1]["state"], "lawyer_review");
+            let draft = &report["projects"][1]["draft_index"][0];
+            assert_eq!(draft["notation_id"], proposed.to_string());
+            assert_eq!(draft["current_state"], "lawyer_review");
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 16);
     }
 
     #[test]
