@@ -55,6 +55,8 @@ use crate::lawyer_project_participation::to_participation_rows;
 #[derive(Deserialize, Default)]
 pub struct MatterQuery {
     #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
     pub flash: Option<String>,
@@ -189,11 +191,44 @@ impl DeadlineTabView {
     }
 }
 
+/// The questionnaire value shown in the lawyer's matter fields table.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct MatterAnswerRow {
+    pub notation: String,
+    pub respondent: String,
+    pub question: String,
+    pub step: Option<String>,
+    pub value: String,
+    pub source: String,
+}
+
+#[cfg(feature = "server")]
+impl From<store::answers::MatterAnswer> for MatterAnswerRow {
+    fn from(row: store::answers::MatterAnswer) -> Self {
+        Self {
+            notation: row.notation,
+            respondent: row.respondent,
+            question: row.question,
+            step: row.step,
+            value: row.value,
+            source: row.source,
+        }
+    }
+}
+
 /// The rendered lawyer workbench — every field wasm-safe (plain scalars; no
 /// `store`/`SeaORM`/`cloud`/`repos` type crosses to the client build).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent facts about one matter page.
 pub struct LawyerDetailView {
+    #[serde(default)]
+    pub document_folder: String,
+    #[serde(default)]
+    pub record_sort: String,
+    #[serde(default)]
+    pub record_dir: String,
+    #[serde(default)]
+    pub matter_answers: Vec<MatterAnswerRow>,
     /// The matter's one tab strip: Overview, its synced `pages:` through the
     /// lawyer lens, then the workbench built-ins.
     pub page_tabs: Vec<crate::sections::page::PageTab>,
@@ -620,7 +655,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     );
 
     let pg = dashboard_postgres().await.map_err(server_error)?;
-    let trust = if active_tab == MatterTab::Billing {
+    let trust = if active_tab.is_financial() {
         let position = store::trust::position_for_project(&application_store, id)
             .await
             .map_err(server_error)?;
@@ -708,7 +743,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     // deployment is a 500.
     let (billing_annotations, billing_entries, billing_fees, billing_invoices, billing_expenses) =
         match (active_tab, pg.as_ref()) {
-            (MatterTab::Billing, Some(pg)) => {
+            (tab, Some(pg)) if tab.is_financial() => {
                 let reads =
                     crate::project_billing::read_billing(&application_store, pg, id, person_id)
                         .await?;
@@ -734,7 +769,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             _ => Default::default(),
         };
     let (billing_plan_linked, billing_claims) =
-        match pg.as_ref().filter(|_| active_tab == MatterTab::Billing) {
+        match pg.as_ref().filter(|_| active_tab.is_financial()) {
             Some(pg) => {
                 crate::project_billing::read_claims(
                     &application_store,
@@ -754,7 +789,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         }
         _ => None,
     };
-    let invoice_generate = match pg.as_ref().filter(|_| active_tab == MatterTab::Billing) {
+    let invoice_generate = match pg.as_ref().filter(|_| active_tab.is_financial()) {
         Some(pg) => {
             crate::project_billing::read_generate(&application_store, pg, &project, query.through)
                 .await?
@@ -835,12 +870,10 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 .cloned()
                 .collect();
             let path = group.current.documents_path();
-            let folder = path.split('/').next().unwrap_or_default().to_string();
             LawyerDocRow {
                 id: group.current.id.to_string(),
                 filename: group.current.filename.unwrap_or_default(),
                 path,
-                folder,
                 visibility: visibility_word(&group.current.visibility),
                 revisions: group
                     .revisions
@@ -914,9 +947,21 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     let docket = store::cases::docket_for_project(&application_store, id)
         .await
         .map_err(server_error)?;
-    let calendar_events = crate::project_timeline::timeline_events(
+    let docket = if active_tab == MatterTab::Calendar {
+        store::cases::calendar_docket_entries(&docket)
+            .filter(|e| e.is_appearance() && e.scheduled_on.is_some())
+            .cloned()
+            .collect()
+    } else {
+        docket
+    };
+    let mut calendar_events = crate::project_timeline::timeline_events(
         &docket,
-        &stored_deadlines,
+        if matches!(active_tab, MatterTab::Timeline | MatterTab::Docket) {
+            &[]
+        } else {
+            &stored_deadlines
+        },
         &project.name,
         entity_name.as_deref().unwrap_or_default(),
     );
@@ -927,7 +972,10 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     // The Communications tab reads the
     // firm-visible thread once; the projection splits notes from
     // correspondence so the render never matches channel discriminators.
-    let (notes, correspondence) = if active_tab == MatterTab::Communications {
+    let (notes, correspondence) = if matches!(
+        active_tab,
+        MatterTab::Communications | MatterTab::Notes | MatterTab::Timeline
+    ) {
         let thread = store::communications::for_project(&application_store, id)
             .await
             .map_err(server_error)?;
@@ -942,11 +990,27 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 .into_iter()
                 .map(|person| (person.id, person.name))
                 .collect();
-        crate::lawyer_project_communications::communication_views(&thread, &authors)
+        crate::lawyer_project_communications::communication_views(
+            &thread,
+            &onboarding_files,
+            &authors,
+        )
     } else {
         (Vec::new(), Vec::new())
     };
 
+    if active_tab == MatterTab::Timeline {
+        crate::project_timeline::matter_activity(
+            &application_store,
+            id,
+            &mut calendar_events,
+            &stored_deadlines,
+            &onboarding_files,
+            notes.iter().chain(&correspondence),
+        )
+        .await
+        .map_err(server_error)?;
+    }
     // The summary grid's correspondence tile: unread Inbox conversations on
     // this matter, a read-only count over the Inbox's own read-state. The
     // reader's participation is already resolved by the `matter_viewer` seam
@@ -965,6 +1029,22 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     let integrations = crate::project_resources::firm_integrations(project.firm_id).await;
 
     Ok(LawyerDetailView {
+        matter_answers: if active_tab == MatterTab::Fields {
+            store::answers::current_for_project(&application_store, id)
+                .await
+                .map_err(server_error)?
+                .into_iter()
+                .map(MatterAnswerRow::from)
+                .collect()
+        } else {
+            Vec::new()
+        },
+        document_folder: query.folder,
+        record_sort: crate::project_calendar::sort_field(
+            calendar_query.sort.as_deref(),
+            crate::project_calendar::MATTER_COLUMNS,
+        ),
+        record_dir: crate::project_calendar::sort_dir(calendar_query.dir.as_deref()),
         client_preview_new_tab: crate::brand_website::client_preview_elsewhere(&project).await,
         page_tabs,
         onboarding,
@@ -1148,8 +1228,8 @@ pub fn LawyerProjectDetail() -> Element {
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
-        div { class: if view.active_tab == MatterTab::Billing { "billing-dashboard-shell" } else { "" },
-            if view.active_tab == MatterTab::Billing {
+        div { class: if view.active_tab.is_financial() { "billing-dashboard-shell" } else { "" },
+            if view.active_tab.is_financial() {
                 crate::billing_dashboard::BillingNavigation { matter: Some(view.name.clone()) }
             }
         main { id: "lawyer-project", class: "nav-theme lawyer-detail",
@@ -1211,13 +1291,19 @@ pub fn LawyerProjectDetail() -> Element {
                     Toast { message: flash.clone(), tone: ToastTone::Success }
                 }
                 // The editable sections render their errors beside the form.
-                if !(matches!(view.active_tab, MatterTab::Tasks | MatterTab::Billing) || view.active_tab == MatterTab::Overview && has_stage) {
+                if !(view.active_tab == MatterTab::Tasks || view.active_tab.is_financial() || view.active_tab == MatterTab::Overview && has_stage) {
                     if let Some(error) = view.error.as_ref() {
                         p { class: "nav-form-error", role: "alert", "{error}" }
                     }
                 }
             }
 
+            nav { class: "lawyer-detail__actions", aria_label: "Project records",
+                for tab in [MatterTab::Timeline, MatterTab::Docket, MatterTab::Communications, MatterTab::Notes,
+                    MatterTab::Documents, MatterTab::Calendar, MatterTab::Tasks, MatterTab::TimeExpenses, MatterTab::Transactions, MatterTab::Fields, MatterTab::Participants] {
+                    a { href: tab.href(&view.code), aria_current: (view.active_tab == tab).then_some("page"), "{tab.label()}" }
+                }
+            }
             {
                 match view.active_tab {
                     MatterTab::Overview => rsx! {
@@ -1236,11 +1322,6 @@ pub fn LawyerProjectDetail() -> Element {
                         crate::sections::page::CustomPagePanels { tabs: view.page_tabs.clone() }
                         details { open: view.error.is_some(),
                             summary { "Project details" }
-                            nav { class: "lawyer-detail__actions", aria_label: "Project records",
-                                for tab in [MatterTab::Tasks, MatterTab::Documents, MatterTab::Communications, MatterTab::Participants] {
-                                    a { href: tab.href(&view.code), "{tab.label()}" }
-                                }
-                            }
                             p { class: "nav-muted",
                                 "{brand_disp}"
                                 if let Some(entity) = &view.entity_name { " · {entity}" }
@@ -1354,7 +1435,56 @@ pub fn LawyerProjectDetail() -> Element {
                             error: view.error.clone(),
                         }
                     },
-                    MatterTab::Communications => rsx! { {communications_tab(&view)} {notes_tab(&view)} },
+                    MatterTab::Communications => communications_tab(&view),
+                    MatterTab::Notes => notes_tab(&view),
+                    MatterTab::Calendar | MatterTab::Docket | MatterTab::Timeline => rsx! {
+                        if view.active_tab == MatterTab::Calendar {
+                            for resource in &view.resources.resources {
+                                if resource.kind == crate::project_resources::ResourceKind::ProjectCalendar {
+                                    section { "data-matter-calendar": "{view.code}", "data-csrf": "{csrf}",
+                                        h2 { "Scheduled events · next 30 days" }
+                                        a { class: "nav-link", href: "{resource.url}", "Open Google Calendar" }
+                                        p { role: "status", "Loading scheduled events…" }
+                                        ul {}
+                                    }
+                                    document::Script { src: "/public/js/matter-calendar.js", defer: true }
+                                }
+                            }
+                        }
+                        crate::project_calendar::ProjectCalendar {
+                            section_class: "lawyer-detail__section".to_string(),
+                            heading: view.active_tab.label().to_string(),
+                            empty_message: "No recorded events.".to_string(),
+                            columns: crate::project_calendar::MATTER_COLUMNS.to_vec(),
+                            path: current_page.clone(), query_prefix: String::new(),
+                            sort: view.record_sort.clone(), dir: view.record_dir.clone(), events: view.calendar_events.clone()
+                        }
+                    },
+                    MatterTab::Fields => rsx! {
+                        h2 { "Custom fields" }
+                        if view.matter_answers.is_empty() {
+                            p { "No questionnaire answers recorded for this matter." }
+                        } else {
+                            div { class: "nav-table-wrap",
+                                table { class: "nav-table",
+                                    thead { tr {
+                                        for heading in ["Notation", "Respondent", "Question", "Answer", "Source"] { th { scope: "col", "{heading}" } }
+                                    } }
+                                    tbody {
+                                        for answer in &view.matter_answers {
+                                            tr {
+                                                td { "{answer.notation}" }
+                                                td { "{answer.respondent}" }
+                                                td { "{answer.question}" if let Some(step) = &answer.step { small { " ({step})" } } }
+                                                td { "{answer.value}" }
+                                                td { "{answer.source}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
                     MatterTab::Documents => rsx! {
                         ProjectNotationBoard { rows: view.notations.clone() }
                         if !view.envelopes.is_empty() {
@@ -1426,8 +1556,8 @@ pub fn LawyerProjectDetail() -> Element {
                                         .help("Optional. Applies to every file in this batch."),
                                     Field::select("Visibility", "visibility",
                                         vec![
-                                            crate::components::Choice::new("internal", "Internal (lawyer only)"),
-                                            crate::components::Choice::new("client", "Client-visible"),
+                                            crate::components::Choice::new("internal", "Internal"),
+                                            crate::components::Choice::new("client", "Shared with client"),
                                         ],
                                         Some("internal".to_string()))
                                         .help("Applies to every file in this batch. Internal work product — memos, drafts — stays internal."),
@@ -1435,8 +1565,9 @@ pub fn LawyerProjectDetail() -> Element {
                             }
                         }
                     },
-                    MatterTab::Billing => rsx! {
+                    MatterTab::Billing | MatterTab::TimeExpenses | MatterTab::Transactions => rsx! {
                         BillingTab {
+                            section: view.active_tab,
                             code: view.code.clone(),
                             csrf: csrf.clone(),
                             error: view.error.clone(),

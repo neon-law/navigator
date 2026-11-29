@@ -220,6 +220,8 @@ const TESTIMONIAL_CONSENT: &str = "You can keep this testimonial private or requ
 /// `store`/`SeaORM`/`cloud` type crosses to the client build).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct ProjectDetailView {
+    #[serde(default)]
+    pub document_folder: String,
     /// The matter's page strip from its synced `pages:`, client lens.
     pub page_tabs: Vec<crate::sections::page::PageTab>,
     pub id: String,
@@ -472,13 +474,13 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         .await
         .unwrap_or_default();
     // The testimonial save's `?error=` flash, rendered above its form.
-    let error = dioxus_fullstack_core::FullstackContext::extract::<
+    let query = dioxus_fullstack_core::FullstackContext::extract::<
         axum::extract::Query<crate::lawyer_project_detail::MatterQuery>,
         _,
     >()
     .await
-    .ok()
-    .and_then(|axum::extract::Query(query)| query.error);
+    .map(|axum::extract::Query(query)| query)
+    .unwrap_or_default();
     let testimonial = if can_edit_testimonial {
         store::testimonials::for_person_project(
             &application_store,
@@ -682,7 +684,8 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         testimonial,
         can_edit_testimonial,
         selected_tab,
-        error,
+        document_folder: query.folder,
+        error: query.error,
     })
 }
 
@@ -1043,32 +1046,6 @@ fn testimonial_fields(view: &ProjectDetailView) -> Vec<Field> {
     ]
 }
 
-/// The client's shared documents grouped by top folder, folders and the
-/// names below them in alphabetical order, each name with its asset id. Only
-/// a folder holding a shared document appears: the client never sees the
-/// shape of the internal tree.
-fn shared_document_folders(documents: &[SharedDocument]) -> Vec<(String, Vec<(String, String)>)> {
-    let mut groups: std::collections::BTreeMap<String, Vec<(String, String)>> =
-        std::collections::BTreeMap::new();
-    for document in documents {
-        let (folder, name) = document
-            .path
-            .split_once('/')
-            .unwrap_or(("", &document.path));
-        groups
-            .entry(folder.to_string())
-            .or_default()
-            .push((name.to_string(), document.id.clone()));
-    }
-    groups
-        .into_iter()
-        .map(|(folder, mut names)| {
-            names.sort();
-            (folder, names)
-        })
-        .collect()
-}
-
 /// A stored lifecycle word (`open`) as a client reads it (`Open`).
 fn capitalized(word: &str) -> String {
     let mut chars = word.chars();
@@ -1083,6 +1060,13 @@ fn capitalized(word: &str) -> String {
 #[component]
 pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
     let has_documents = !view.documents.is_empty();
+    let folder = crate::document_folder::Folder::open(
+        &view.document_folder,
+        &[],
+        view.documents
+            .iter()
+            .map(|doc| (doc.path.as_str(), &doc.id)),
+    );
     let has_review_docs = !view.review_docs.is_empty();
     let testimonial_selected =
         view.can_edit_testimonial && view.selected_tab == MatterTab::Testimonial;
@@ -1107,6 +1091,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                 tabs: view.page_tabs.clone(),
                 current: view.selected_tab.href(&view.code),
             }
+            if view.selected_tab != MatterTab::Documents {
             p { class: "portal-detail__actions",
                 span { class: "status-chip", "{capitalized(&view.status)}" }
                 if matches!(view.onboarding_status.as_str(), "pitch" | "official") {
@@ -1288,6 +1273,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                 }
             }
 
+            }
             if testimonial_selected {
                 if let Some(error) = view.error.as_ref() {
                     p { class: "nav-form-error", role: "alert", "{error}" }
@@ -1313,30 +1299,13 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                     }
                 }
                 section { class: "portal-detail__section",
-                    h2 { "Your documents" }
+                    h2 { "Shared with you" }
                     if has_documents {
-                        div { class: "nav-table-wrap",
-                            table { class: "nav-table",
-                                thead {
-                                    tr { th { scope: "col", "Document" } }
-                                }
-                                for (folder, names) in shared_document_folders(&view.documents) {
-                                    tbody {
-                                        if !folder.is_empty() {
-                                            tr { th { scope: "colgroup", "documents/{folder}/" } }
-                                        }
-                                        for (name, id) in names {
-                                            tr {
-                                                td {
-                                                    a {
-                                                        class: "nav-link",
-                                                        href: "/app/projects/{view.code}/documents/{id}/download",
-                                                        "{name}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                        {folder.navigation()}
+                        if !folder.files.is_empty() {
+                            ul { aria_label: "Files",
+                                for (name, id) in &folder.files {
+                                    li { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}/download", "{name}" } }
                                 }
                             }
                         }
@@ -1509,7 +1478,7 @@ mod render_tests {
         );
         assert!(!html.contains("portal-form"), "{html}");
         assert!(!html.contains("testimonial-form"), "{html}");
-        assert!(!html.contains("Your documents"), "{html}");
+        assert!(!html.contains("Shared with you"), "{html}");
     }
 
     #[test]
@@ -1525,24 +1494,20 @@ mod render_tests {
             ],
             ..ProjectDetailView::default()
         });
-        let docket = html
-            .find("documents/Docket Filings/")
-            .expect("docket folder");
-        let work = html
-            .find("documents/Work Product/")
-            .expect("work product folder");
-        let onboarding = html
-            .find("documents/onboarding/")
-            .expect("onboarding folder");
-        assert!(docket < work && work < onboarding, "{html}");
+        assert!(html.contains(">Docket Filings<"), "{html}");
+        assert!(html.contains(">Work Product<"), "{html}");
+        assert!(!html.contains(">Discovery<"), "{html}");
+        assert!(!html.contains("complaint.pdf"), "{html}");
+        let nested = render_page(ProjectDetailView {
+            code: "acme".into(),
+            document_folder: "Docket Filings/pleadings".into(),
+            documents: vec!["Docket Filings/pleadings/complaint.pdf".into()],
+            ..ProjectDetailView::default()
+        });
         assert!(
-            html.contains(
-                r#"href="/app/projects/acme/documents/00000000-0000-0000-0000-0000000000aa/download">pleadings/complaint.pdf</a>"#
-            ),
-            "each shared document downloads on its own: {html}"
+            nested.contains(r#"/download">complaint.pdf</a>"#),
+            "{nested}"
         );
-        assert!(!html.contains("documents/Discovery/"), "{html}");
-        assert!(!html.contains("documents/Client Production/"), "{html}");
     }
 
     #[test]
@@ -1555,7 +1520,7 @@ mod render_tests {
             ..ProjectDetailView::default()
         });
         let intake = html.find("Continue intake").expect("intake action");
-        let documents = html.find("Your documents").expect("documents");
+        let documents = html.find("Shared with you").expect("documents");
         assert!(intake < documents, "{html}");
         assert!(
             html.contains(r#"<span class="status-chip">Open</span>"#),
@@ -1577,7 +1542,7 @@ mod render_tests {
             documents: vec!["retainer.pdf".into()],
             ..ProjectDetailView::default()
         });
-        assert!(html.contains("Your documents"), "{html}");
+        assert!(html.contains("Shared with you"), "{html}");
         assert!(html.contains("retainer.pdf"), "{html}");
         assert!(!html.contains("nav-form-card"), "{html}");
     }
@@ -1592,7 +1557,7 @@ mod render_tests {
             documents: vec!["retainer.pdf".into()],
             ..ProjectDetailView::default()
         });
-        assert!(html.contains("Your documents"), "{html}");
+        assert!(html.contains("Shared with you"), "{html}");
         assert!(!html.contains("Share your experience"), "{html}");
     }
 

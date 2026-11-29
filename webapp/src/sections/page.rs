@@ -142,11 +142,18 @@ pub enum MatterTab {
     Billing,
     Participants,
     Testimonial,
+    Timeline,
+    Docket,
+    Notes,
+    Calendar,
+    Fields,
+    TimeExpenses,
+    Transactions,
 }
 
 impl MatterTab {
     /// Every built-in with its own path, which the show-page mount routes.
-    pub const ROUTED: [Self; 8] = [
+    pub const ROUTED: [Self; 15] = [
         Self::Onboarding,
         Self::Deadlines,
         Self::Billing,
@@ -155,11 +162,18 @@ impl MatterTab {
         Self::Documents,
         Self::Participants,
         Self::Testimonial,
+        Self::Timeline,
+        Self::Docket,
+        Self::Notes,
+        Self::Calendar,
+        Self::Fields,
+        Self::TimeExpenses,
+        Self::Transactions,
     ];
 
     /// The firm workbench's built-ins, in strip order after the declared
     /// pages.
-    pub const WORKBENCH: [Self; 7] = [
+    pub const WORKBENCH: [Self; 14] = [
         Self::Onboarding,
         Self::Deadlines,
         Self::Billing,
@@ -167,7 +181,22 @@ impl MatterTab {
         Self::Communications,
         Self::Documents,
         Self::Participants,
+        Self::Timeline,
+        Self::Docket,
+        Self::Notes,
+        Self::Calendar,
+        Self::Fields,
+        Self::TimeExpenses,
+        Self::Transactions,
     ];
+
+    #[must_use]
+    pub const fn is_financial(self) -> bool {
+        matches!(
+            self,
+            Self::Billing | Self::TimeExpenses | Self::Transactions
+        )
+    }
 
     /// The path segment under `/app/projects/{code}`; empty for Overview.
     #[must_use]
@@ -182,6 +211,13 @@ impl MatterTab {
             Self::Billing => "finances",
             Self::Participants => "participants",
             Self::Testimonial => "testimonial",
+            Self::Timeline => "matter-timeline",
+            Self::Docket => "court-docket",
+            Self::Notes => "matter-notes",
+            Self::Calendar => "matter-calendar",
+            Self::Fields => "matter-fields",
+            Self::TimeExpenses => "time-expenses",
+            Self::Transactions => "invoice-transactions",
         }
     }
 
@@ -199,6 +235,13 @@ impl MatterTab {
             Self::Billing => "Finances",
             Self::Participants => "Participants",
             Self::Testimonial => "Testimonial",
+            Self::Timeline => "Matter timeline",
+            Self::Docket => "Court docket",
+            Self::Notes => "Matter notes",
+            Self::Calendar => "Matter calendar",
+            Self::Fields => "Custom fields",
+            Self::TimeExpenses => "Time & expenses",
+            Self::Transactions => "Invoices & transactions",
         }
     }
 
@@ -268,8 +311,11 @@ pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<Page
             ]
         }
         MatterViewer::Clerk => vec![project_communications_tab(code)],
-        MatterViewer::ClientDri => vec![MatterTab::Testimonial.page_tab(code)],
-        MatterViewer::Client => Vec::new(),
+        MatterViewer::ClientDri => vec![
+            MatterTab::Documents.page_tab(code),
+            MatterTab::Testimonial.page_tab(code),
+        ],
+        MatterViewer::Client => vec![MatterTab::Documents.page_tab(code)],
     }
 }
 
@@ -1449,13 +1495,18 @@ mod tests {
                 hrefs(MatterViewer::ClientDri),
                 [
                     "/app/projects/m",
+                    "/app/projects/m/documents",
                     "/app/projects/m/testimonial",
                     "/app/projects/m/timeline"
                 ]
             );
             assert_eq!(
                 hrefs(MatterViewer::Client),
-                ["/app/projects/m", "/app/projects/m/timeline"]
+                [
+                    "/app/projects/m",
+                    "/app/projects/m/documents",
+                    "/app/projects/m/timeline"
+                ]
             );
         }
 

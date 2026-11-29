@@ -72,6 +72,7 @@ pub mod catalog_slide_body;
 pub mod catalog_slides;
 pub mod catalog_step;
 pub mod deployment_keys;
+mod document_folder;
 #[cfg(feature = "server")]
 pub mod error_pages;
 pub mod expunge_document;

@@ -233,6 +233,51 @@ pub async fn latest_for_state(
     Ok(rows.into_iter().next())
 }
 
+/// A current questionnaire answer on a matter, with the respondent and
+/// questionnaire step that distinguish repeated uses of the same Question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatterAnswer {
+    pub notation: String,
+    pub respondent: String,
+    pub question: String,
+    pub step: Option<String>,
+    pub value: String,
+    pub source: String,
+}
+
+/// Read the latest answer per respondent and questionnaire step through the
+/// Notation's Project. Person-scoped answers have no matter attribution.
+pub async fn current_for_project(
+    _db: &ApplicationStore,
+    project_id: Uuid,
+) -> Result<Vec<MatterAnswer>, AnswerError> {
+    let pg = matter::authority_for(TABLE).await?;
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, Json, String)>(
+        "SELECT t.title, p.name, q.prompt, a.state_name, a.value, a.source
+         FROM (
+           SELECT DISTINCT ON (a.notation_id, a.person_id, a.question_id, a.state_name) a.*
+           FROM answer a JOIN notation n ON n.id=a.notation_id
+           WHERE n.project_id=$1
+           ORDER BY a.notation_id,a.person_id,a.question_id,a.state_name,a.inserted_at DESC,a.id DESC
+         ) a JOIN notation n ON n.id=a.notation_id JOIN template t ON t.id=n.template_id
+         JOIN person p ON p.id=a.person_id JOIN question q ON q.id=a.question_id
+         ORDER BY t.title,n.id,p.name,p.id,q.prompt,q.id,a.state_name"
+    ).bind(project_id).fetch_all(pg.pool()).await.map_err(matter::MatterAuthorityError::from)?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(notation, respondent, question, step, value, source)| MatterAnswer {
+                notation,
+                respondent,
+                question,
+                step,
+                value: display_value(&value),
+                source,
+            },
+        )
+        .collect())
+}
+
 /// Every answer collected by one Notation, oldest first — the transcript
 /// read. Ascending because a later row supersedes an earlier one, so a
 /// consumer folding this into a map ends holding the latest per key.
@@ -802,6 +847,38 @@ mod tests {
                     .expect("each state holds its own answer");
                 assert_eq!(display_value(&found.value), expected);
             }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn matter_fields_show_current_answers_only_from_this_project() {
+        crate::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let person = a_person(&db).await;
+            let question = a_question(&db, "matter_fields_question").await;
+            let notation = a_notation(&db, person).await;
+            let other = a_notation(&db, person).await;
+            for (id, value) in [
+                (notation, "Earlier"),
+                (other, "Elsewhere"),
+                (notation, "Current"),
+            ] {
+                record(
+                    &db,
+                    &NewAnswer::new(question, person, primitive(value)).in_notation(id, "name"),
+                )
+                .await
+                .unwrap();
+            }
+            let project = crate::notations::find_by_id(&db, notation)
+                .await
+                .unwrap()
+                .unwrap()
+                .project_id;
+            let rows = super::current_for_project(&db, project).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].value, "Current");
         })
         .await;
     }

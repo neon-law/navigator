@@ -25,5 +25,8 @@ against the same source revision.
 > `navigator project sync`. Sync uploads each staged file, writes its Pointer, and keeps the local copy. Neither folder
 > is part of the portal bundle or a second document store. Raw legal-document bytes never enter Project Git.
 
+The Documents tab opens one folder at a time. Follow the breadcrumbs to return to a parent folder. The lawyer sees
+**Internal** or **Shared with client** on each revision. The client sees folders containing shared files.
+
 - Schema: [`asset` in the PostgreSQL schema](../../store/postgres/schema.sql) Queries:
   [`store::assets`](../../store/src/assets.rs) Model: the PostgreSQL `asset` table

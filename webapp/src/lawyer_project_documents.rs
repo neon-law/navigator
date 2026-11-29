@@ -38,10 +38,6 @@ pub struct LawyerDocRow {
     /// project sync` writes.
     #[serde(default)]
     pub path: String,
-    /// The top folder of [`Self::path`]: a matter folder such as `Work
-    /// Product`, or a sibling folder such as `onboarding`.
-    #[serde(default)]
-    pub folder: String,
     /// Newest-first revisions for a slugged document. Empty for one-off assets.
     pub revisions: Vec<LawyerDocRevision>,
     /// The Service recorded on any revision of this document, one
@@ -163,37 +159,37 @@ pub(crate) fn asset_kind_choices() -> Vec<(String, String)> {
         .collect()
 }
 
-/// The documents table: either the empty notice or
-/// the grouped table with its Visibility column — the operative revision's
-/// value in the row. Documents are grouped under the folders of a checkout's
-/// `documents/`, every matter folder listed even while empty. A chain with
-/// earlier revisions expands into a Previous versions table giving each
-/// one's created-at time and its own visibility.
+/// Browse the current folder and each file's revision history.
 pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
-    let groups = document_groups(&view.document_folders, &view.documents);
+    let folder = crate::document_folder::Folder::open(
+        &view.document_folder,
+        &view.document_folders,
+        view.documents.iter().map(|doc| {
+            let path = if doc.path.is_empty() {
+                &doc.filename
+            } else {
+                &doc.path
+            };
+            (path.as_str(), doc)
+        }),
+    );
     rsx! {
-        if view.documents.is_empty() {
+        {folder.navigation()}
+        if folder.files.is_empty() && folder.directories.is_empty() {
             p { class: "projects-empty", "No documents yet." }
-        } else {
+        } else if !folder.files.is_empty() {
             div { class: "nav-table-wrap",
                 table { class: "nav-table",
                     thead {
                         tr {
                             th { scope: "col", "Filename" }
-                            th { scope: "col", "Visibility" }
+                            th { scope: "col", "Client portal access" }
                             th { scope: "col", "Revisions" }
                             th { scope: "col", "Download" }
                         }
                     }
-                    for (folder, docs) in groups.iter() {
-                        tbody {
-                            tr {
-                                th { scope: "colgroup", colspan: "4", "documents/{folder}/" }
-                            }
-                            if docs.is_empty() {
-                                tr { td { colspan: "4", class: "nav-muted", "Empty" } }
-                            }
-                            for (name, doc) in docs.iter() {
+                    tbody {
+                        for (name, doc) in &folder.files {
                             tr {
                                 td {
                                     if doc.revisions.len() < 2 {
@@ -209,7 +205,7 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
                                                     tr {
                                                         th { scope: "col", "Filename" }
                                                         th { scope: "col", "Created at" }
-                                                        th { scope: "col", "Visibility" }
+                                                        th { scope: "col", "Client portal access" }
                                                         th { scope: "col", "Download" }
                                                     }
                                                 }
@@ -219,7 +215,7 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
                                                         tr {
                                                             td { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{revision.id}", "{revision.filename}" } }
                                                             td { "{revision.created_at}" }
-                                                            td { "{revision.visibility}" }
+                                                            td { {access_label(&revision.visibility)} }
                                                             td { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{revision.id}/download", "Download" } }
                                                         }
                                                     }
@@ -229,7 +225,7 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
                                     }
                                 }
                                 td {
-                                    "{doc.visibility}"
+                                    {access_label(&doc.visibility)}
                                     if !doc.service.is_empty() {
                                         ul { class: "project-documents__service",
                                             for line in doc.service.iter() {
@@ -249,7 +245,6 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
                                 }
                                 td { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{doc.id}/download", "Download" } }
                             }
-                            }
                         }
                     }
                 }
@@ -258,46 +253,12 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
     }
 }
 
-/// The documents table's folders, in order: every matter folder the view
-/// names, then any other top folder a document sits in (a sibling folder
-/// such as `onboarding`), alphabetically. Each folder's documents are sorted
-/// by path and paired with the path below that folder they are shown as.
-fn document_groups<'a>(
-    folders: &[String],
-    documents: &'a [LawyerDocRow],
-) -> Vec<(String, Vec<(String, &'a LawyerDocRow)>)> {
-    let mut names: Vec<String> = folders.to_vec();
-    let mut others: Vec<String> = documents
-        .iter()
-        .map(|doc| doc.folder.clone())
-        .filter(|folder| !names.contains(folder))
-        .collect();
-    others.sort();
-    others.dedup();
-    names.extend(others);
-    names
-        .into_iter()
-        .map(|folder| {
-            let mut docs: Vec<&LawyerDocRow> = documents
-                .iter()
-                .filter(|doc| doc.folder == folder)
-                .collect();
-            docs.sort_by(|a, b| a.path.cmp(&b.path));
-            let docs = docs
-                .into_iter()
-                .map(|doc| {
-                    let name = doc
-                        .path
-                        .strip_prefix(&format!("{folder}/"))
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or(&doc.filename)
-                        .to_string();
-                    (name, doc)
-                })
-                .collect();
-            (folder, docs)
-        })
-        .collect()
+fn access_label(visibility: &str) -> &'static str {
+    if visibility == "shared" {
+        "Shared with client"
+    } else {
+        "Internal"
+    }
 }
 
 #[cfg(test)]
@@ -330,11 +291,10 @@ mod tests {
             filename: "memo.pdf".to_string(),
             visibility: "internal".to_string(),
             path: String::new(),
-            folder: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
         }]);
-        assert!(html.contains("<td>internal</td>"), "{html}");
+        assert!(html.contains("<td>Internal</td>"), "{html}");
     }
 
     #[test]
@@ -344,11 +304,10 @@ mod tests {
             filename: "retainer.pdf".to_string(),
             visibility: "shared".to_string(),
             path: String::new(),
-            folder: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
         }]);
-        assert!(html.contains("<td>shared</td>"), "{html}");
+        assert!(html.contains("<td>Shared with client</td>"), "{html}");
     }
 
     /// LAW-124: a document's Service lines print beside its visibility,
@@ -360,7 +319,6 @@ mod tests {
             filename: "motion.pdf".into(),
             visibility: "internal".into(),
             path: String::new(),
-            folder: String::new(),
             revisions: Vec::new(),
             service: vec![
                 "Served by mail on 2026-03-05 on Example Counsel, counsel for Defendant (D.I. 12)"
@@ -376,7 +334,6 @@ mod tests {
             filename: "letter.pdf".into(),
             visibility: "internal".into(),
             path: String::new(),
-            folder: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
         }]);
@@ -392,12 +349,11 @@ mod tests {
             filename: "inbound-attachment.pdf".to_string(),
             visibility: "internal".to_string(),
             path: String::new(),
-            folder: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
         }]);
-        assert!(html.contains("Visibility"), "{html}");
-        assert!(html.contains("<td>internal</td>"), "{html}");
+        assert!(html.contains("Client portal access"), "{html}");
+        assert!(html.contains("<td>Internal</td>"), "{html}");
     }
 
     #[test]
@@ -408,7 +364,6 @@ mod tests {
             // The operative (newest) revision is shared…
             visibility: "shared".to_string(),
             path: String::new(),
-            folder: String::new(),
             revisions: vec![
                 LawyerDocRevision {
                     id: "00000000-0000-0000-0000-0000000000aa".to_string(),
@@ -426,10 +381,10 @@ mod tests {
             ],
             service: Vec::new(),
         }]);
-        assert!(html.contains("<td>shared</td>"), "{html}");
+        assert!(html.contains("<td>Shared with client</td>"), "{html}");
         assert!(html.contains("Previous versions"), "{html}");
         assert!(html.contains("<td>1 Nov 26 14:30 UTC</td>"), "{html}");
-        assert!(html.contains("<td>internal</td>"), "{html}");
+        assert!(html.contains("<td>Internal</td>"), "{html}");
         assert!(
             !html.contains("<td>2 Nov 26 09:00 UTC</td>"),
             "the operative revision is the row, not a previous version: {html}"
@@ -443,7 +398,6 @@ mod tests {
             filename: "agreement.pdf".to_string(),
             visibility: "internal".to_string(),
             path: String::new(),
-            folder: String::new(),
             revisions: vec![LawyerDocRevision {
                 id: "00000000-0000-0000-0000-0000000000aa".to_string(),
                 filename: "agreement.pdf".to_string(),
@@ -463,7 +417,6 @@ mod tests {
             filename: path.rsplit('/').next().unwrap().to_string(),
             visibility: "internal".to_string(),
             path: path.to_string(),
-            folder: path.split('/').next().unwrap().to_string(),
             revisions: Vec::new(),
             service: Vec::new(),
         };
@@ -481,19 +434,18 @@ mod tests {
             ])
         };
         let html = dioxus_ssr::render_element(documents_table(&view));
-        let docket = html
-            .find("documents/Docket Filings/")
-            .expect("docket folder");
-        let work = html
-            .find("documents/Work Product/")
-            .expect("work product folder");
-        let onboarding = html.find("documents/onboarding/").expect("sibling folder");
-        assert!(docket < work && work < onboarding, "{html}");
-        assert!(html.contains(">pleadings/motion.pdf<"), "{html}");
-        assert!(html.contains(">engagement.pdf<"), "{html}");
-        assert!(
-            html.contains("Empty"),
-            "the empty folder is still listed: {html}"
-        );
+        let docket = html.find(">Docket Filings<").unwrap();
+        let onboarding = html.find(">onboarding<").unwrap();
+        let work = html.find(">Work Product<").unwrap();
+        assert!(docket < onboarding && onboarding < work, "{html}");
+        assert!(!html.contains("motion.pdf"), "{html}");
+        let nested = LawyerDetailView {
+            document_folder: "Docket Filings/pleadings".into(),
+            ..view
+        };
+        let html = dioxus_ssr::render_element(documents_table(&nested));
+        assert!(html.contains(">motion.pdf<"), "{html}");
+        assert!(html.contains("?folder=Docket%20Filings"), "{html}");
+        assert!(!html.contains("engagement.pdf"), "{html}");
     }
 }
