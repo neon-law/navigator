@@ -1,20 +1,19 @@
 ---
 name: get-started
-description: Find and preview public Neon Law Navigator templates and start Nevada LLC formation intake.
+description: Use an admitted Navigator account to prepare a Nevada LLC draft or find a legal template.
 ---
 
-Call `list_public_pages` when the person asks what Neon Law publishes, how to reach the site, or where lawyers start.
-Share the home URL for everyone and `/lawyers` for the connected Project.
+Connect Navigator first. Direct anyone who needs an account to Neon Law's contact page.
 
-Call `list_templates` for public template requests. When listing the catalog, show up to three relevant results. Use
-their descriptions to explain when they fit. A mutual NDA fits a discussion where both parties expect to disclose
-confidential information. A one-way NDA fits a discussion where only one party expects to disclose it.
+For Nevada LLC Formation, ask whether the person wants their personal Project or a participating client Project. For an
+existing client Project, use `list_projects` with `participating_only` and let the lawyer choose by name. Pass its
+`project_id` to every formation call. If Navigator requires consent, reconnect and approve that Project during sign-in.
+Omit the Project ID for a personal draft. Call `start_formation` after the choice. If Navigator returns several
+businesses, ask which to resume. Use `resume_formation` and `answer_formation` with the returned Notation ID. Ask the
+current question in chat, show its choices, and save the answer the person gives.
 
-For a specific request, show the matching title and its link. Use `preview_url` for agreements. For Nevada LLC
-Formation, show `intake_url` first. Ask where the LLC is being formed when the state is unknown. Keep names, financial
-details, private matter facts, and questionnaire answers in Navigator. Each LLC has its own saved questionnaire. Say the
-person can start or resume preparing paperwork. Formation is complete only when the filing is confirmed.
+When the draft is ready, share the private PDF link. The person reviews and files it. Offer lawyer review separately.
+Self-service is document preparation. Legal advice requires an active retainer for this matter. Requesting review is
+free. The person pays only after approving the fee.
 
-Ask any clarification returned by the tool before suggesting a template. If a requested template is absent, say it is
-unavailable in the public catalog. When an entry has no link, share its title and description. If the person asks for
-their Projects, share the [Navigator Projects sign-in link](https://www.neonlaw.com/app/projects).
+Use `list_templates` for other templates and `list_public_pages` for the firm's website pages.

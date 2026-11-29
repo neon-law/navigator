@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Request as HttpRequest, State};
-use axum::http::{header, StatusCode};
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Extension, Json, Router};
@@ -26,6 +26,7 @@ use crate::tools::{self, ToolError};
 /// the admin HTML form does).
 #[derive(Clone)]
 pub struct McpState {
+    pub site_origin: String,
     /// The store. `persons` lives here, so every tool that resolves a
     /// person — and the lawyer-tier gate on the side-effecting tools —
     /// reads it.
@@ -78,6 +79,7 @@ impl McpState {
         questionnaire_runtime: Arc<dyn StateMachineRuntime>,
     ) -> Self {
         Self {
+            site_origin: tools::list_templates::public_site_href(),
             application_store,
             questionnaire_runtime,
             storage: None,
@@ -101,37 +103,32 @@ pub fn build_router(state: McpState) -> Router {
         .with_state(state)
 }
 
+/// Restricts the catalog to formation and discovery for a client account or a `ChatGPT` OAuth token.
+#[derive(Clone)]
+pub struct PersonalCatalog;
+
+fn personal_tool(name: &str) -> bool {
+    matches!(
+        name,
+        tools::formation::START
+            | tools::formation::STEP
+            | tools::formation::ANSWER
+            | "list_projects"
+            | "list_templates"
+            | "list_public_pages"
+    )
+}
+
 async fn rpc_handler(
     State(state): State<McpState>,
     principal: Option<Extension<Principal>>,
+    personal: Option<Extension<PersonalCatalog>>,
     body: String,
 ) -> impl IntoResponse {
     let principal = principal.map(|Extension(p)| p);
     let response = match parse_request(&body) {
         Ok(request) if request.id.is_none() => return StatusCode::ACCEPTED.into_response(),
-        Ok(request) => dispatch(&state, principal.as_ref(), &request).await,
-        Err(response) => *response,
-    };
-    (StatusCode::OK, Json(serialize(response))).into_response()
-}
-
-/// Handle anonymous discovery on the shared MCP endpoint.
-pub async fn public_discovery(request: HttpRequest) -> axum::response::Response {
-    // Public connectors call from their server. Browser origins are not supported.
-    if request.headers().contains_key(header::ORIGIN) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Ok(body) = axum::body::to_bytes(request.into_body(), 16 * 1024).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    };
-    let Ok(body) = std::str::from_utf8(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let response = match parse_request(body) {
-        Ok(request) => match request.id {
-            Some(id) => dispatch_public(id, &request.method, &request.params),
-            None => return StatusCode::ACCEPTED.into_response(),
-        },
+        Ok(request) => dispatch(&state, principal.as_ref(), &request, personal.is_some()).await,
         Err(response) => *response,
     };
     (StatusCode::OK, Json(serialize(response))).into_response()
@@ -163,7 +160,12 @@ fn parse_request(body: &str) -> Result<Request, Box<Response>> {
     Ok(request)
 }
 
-fn initialize(id: Value) -> Response {
+fn initialize(id: Value, formation: bool) -> Response {
+    let mut instructions = tools::list_templates::site_instructions();
+    if formation {
+        instructions.push_str(" For Nevada LLC Formation, offer a personal Project or a participating client Project. Use list_projects to help choose, then start_formation. Ask each returned question in this chat and save the user's reply with answer_formation. Return the authenticated draft PDF for the user to review. Lawyer review is optional. Legal advice requires an active retainer for the matter.");
+    }
+
     Response::ok(
         id,
         json!({
@@ -173,44 +175,9 @@ fn initialize(id: Value) -> Response {
                 "name": "navigator-mcp",
                 "version": env!("CARGO_PKG_VERSION")
             },
-            "instructions": tools::list_templates::site_instructions(),
+            "instructions": instructions,
         }),
     )
-}
-
-fn dispatch_public(id: Value, method: &str, params: &Value) -> Response {
-    match method {
-        "initialize" => initialize(id),
-        "ping" => Response::ok(id, json!({})),
-        "tools/list" => Response::ok(
-            id,
-            json!({ "tools": [
-                tools::list_public_pages::descriptor(),
-                tools::list_templates::descriptor()
-            ] }),
-        ),
-        "tools/call" => {
-            let Some(name) = params.get("name").and_then(Value::as_str) else {
-                return Response::err(id, codes::INVALID_PARAMS, "`name` is required");
-            };
-            let empty = json!({});
-            let arguments = params.get("arguments").unwrap_or(&empty);
-            let result = match name {
-                "list_public_pages" => tools::list_public_pages::call(arguments),
-                "list_templates" => tools::list_templates::call(arguments),
-                _ => Err(ToolError::Unknown(name.to_owned())),
-            };
-            Response::ok(
-                id,
-                result.unwrap_or_else(|error| tool_error_payload(&error)),
-            )
-        }
-        _ => Response::err(
-            id,
-            codes::METHOD_NOT_FOUND,
-            format!("method not found: {method}"),
-        ),
-    }
 }
 
 fn serialize(resp: Response) -> Value {
@@ -218,15 +185,30 @@ fn serialize(resp: Response) -> Value {
     serde_json::to_value(resp).expect("Response is always serializable")
 }
 
-async fn dispatch(state: &McpState, principal: Option<&Principal>, req: &Request) -> Response {
+async fn dispatch(
+    state: &McpState,
+    principal: Option<&Principal>,
+    req: &Request,
+    personal: bool,
+) -> Response {
     let id = req.id.clone().unwrap_or(Value::Null);
     match req.method.as_str() {
-        "initialize" => initialize(id),
+        "initialize" => initialize(id, personal),
         // The advertised catalog, NOT the whole one: the confirmation-gated
         // tools are withheld from every model client. See
         // `tools::advertised_catalog` for why the two differ.
-        "tools/list" => Response::ok(id, json!({ "tools": tools::advertised_catalog() })),
-        "tools/call" => handle_tools_call(state, principal, id, &req.params).await,
+        "tools/list" => {
+            let mut catalog = tools::advertised_catalog();
+            if personal {
+                catalog.retain(|tool| tool["name"].as_str().is_some_and(personal_tool));
+                for tool in &mut catalog {
+                    tool["securitySchemes"] =
+                        json!([{"type":"oauth2","scopes":["navigator.formation"]}]);
+                }
+            }
+            Response::ok(id, json!({"tools":catalog}))
+        }
+        "tools/call" => handle_tools_call(state, principal, id, &req.params, personal).await,
         "ping" => Response::ok(id, json!({})),
         other => Response::err(
             id,
@@ -241,15 +223,19 @@ async fn handle_tools_call(
     principal: Option<&Principal>,
     id: Value,
     params: &Value,
+    personal: bool,
 ) -> Response {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return Response::err(id, codes::INVALID_PARAMS, "`name` is required");
     };
-    let arguments = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-
+    let arguments = if personal && name == "list_projects" {
+        json!({"participating_only":true})
+    } else {
+        params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    };
     // An unknown name is client input. Only catalog identifiers belong in telemetry.
     let tool_label = if tools::is_known_tool(name) {
         name
@@ -261,9 +247,15 @@ async fn handle_tools_call(
     // on both protocol surfaces. Identifiers and counts only: the span and the
     // metric carry the tool NAME and the OUTCOME enum, never `arguments` (which
     // can hold a client name, email, or answer body) and never the result body.
-    let result = tools::call_http_tool(state, principal, name, &arguments)
-        .instrument(tracing::info_span!("mcp.tool.call", tool = tool_label))
-        .await;
+    let result = tools::call_http_tool(
+        state,
+        principal,
+        name,
+        &arguments,
+        !personal || personal_tool(name),
+    )
+    .instrument(tracing::info_span!("mcp.tool.call", tool = tool_label))
+    .await;
     telemetry::record_mcp_tool_called(tool_label, tool_call_outcome(&result));
 
     match result {

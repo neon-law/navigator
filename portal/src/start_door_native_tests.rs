@@ -22,6 +22,7 @@ async fn personal_formations_resume_independently_without_a_lawyer() {
                 template_code: store::personal_projects::FORMATION.into(),
             }])),
         };
+        check_lawyer_personal_draft(&door).await;
         let start = |seen| {
             post_start(
                 State(door.clone()),
@@ -91,6 +92,33 @@ async fn personal_formations_resume_independently_without_a_lawyer() {
     })
     .await;
 }
+
+async fn check_lawyer_personal_draft(door: &DoorState) {
+    let lawyer = store::persons::create(
+        &door.app.application_store,
+        &store::persons::NewPerson::with_role(
+            "Firm founder",
+            "firm-founder@example.com",
+            store::persons::Role::Lawyer,
+        ),
+    )
+    .await
+    .unwrap();
+    let mut lawyer_session = session(&lawyer);
+    lawyer_session.role = store::persons::Role::Lawyer;
+    let personal = post_start(
+        State(door.clone()),
+        Extension(lawyer_session),
+        Path("nevada-llc-formation".into()),
+        axum::http::HeaderMap::new(),
+        Form(StartForm::default()),
+    )
+    .await;
+    assert!(
+        location(&personal).starts_with(&format!("/app/projects/navigator-{}/intake/", lawyer.id))
+    );
+}
+
 async fn check_founder_and_onboarding(
     db: &store::application_store::ApplicationStore,
     project_id: Uuid,

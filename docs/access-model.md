@@ -11,6 +11,11 @@ a session. It defaults to `true` for ordinary and historical rows. Discarding a 
 the retained client row has no remaining Project participation; it does not change the person's role, participation
 history, or conflict record.
 
+MCP also checks `person.mcp_access` on each request. An Owner grants or revokes access on the Person’s admin page. With
+no override, lawyer-tier accounts have access and clients and clerks require an invitation. ChatGPT consent binds a
+short-lived credential to the deployment’s MCP endpoint. A lawyer can authorize drafting for one participating client
+Project during consent. The server rechecks participation on each client Project draft call.
+
 The lawyer-led service start is one path where a client gains Project participation. The handler accepts only the
 signed-in session's own Person, adds the configured lawyer DRI, and keeps the same conflict and lawyer-review gates as
 every other intake path. Compensation on a refused start removes the new Project and its notation without withdrawing

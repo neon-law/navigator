@@ -224,6 +224,13 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# The Nevada formation door keeps the chosen template through Project selection.
+route_allow if {
+    input.path == ["notations", "nevada-llc-formation", "start"]
+    input.method in {"GET", "POST"}
+    input.session.role in {"client", "lawyer", "admin", "owner"}
+}
+
 # Every signed-in Person can manage their own purchases, including after a
 # role change. New purchases remain client-only; handlers enforce ownership.
 route_allow if {
@@ -472,7 +479,18 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "invoices"
-    input.path[6] in {"send", "payments", "void", "uncollectible"}
+    input.path[6] == "payments"
+    count(input.path) == 7
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "invoices"
+    input.path[6] in {"send", "payments", "void", "uncollectible", "replacement"}
     count(input.path) == 7
     input.method == "POST"
     is_lawyer(input.session)
@@ -1358,11 +1376,11 @@ route_allow if {
     is_clerk(input.session)
 }
 
-# MCP (LibreChat-driven tool calls) requires a Lawyer or admin —
-# the tools mutate the same CRM tables.
+# The admitted account's role and Project participation scope each MCP tool.
 route_allow if {
-    input.path[0] == "mcp"
-    is_lawyer(input.session)
+    input.path == ["mcp"]
+    input.method == "POST"
+    is_authenticated(input.session)
 }
 
 # A2A JSON-RPC dispatches to the same MCP tool registry — same

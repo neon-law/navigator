@@ -20,6 +20,8 @@
 pub struct Principal {
     pub email: String,
     pub person_id: Option<uuid::Uuid>,
+    /// Client Project the lawyer explicitly authorized at browser consent.
+    pub formation_project: Option<uuid::Uuid>,
 }
 
 impl Principal {
@@ -27,6 +29,7 @@ impl Principal {
     pub fn new(email: impl Into<String>) -> Self {
         Self {
             email: email.into(),
+            formation_project: None,
             person_id: None,
         }
     }

@@ -1601,6 +1601,51 @@ async fn admin_person_update(
     }
 }
 
+/// Browser downloads and the Owner's access form share the ordinary signed-in page boundary.
+pub(crate) fn formation_routes(app: &crate::AppState, state: AdminState) -> Router {
+    let routes = Router::new()
+        .route(
+            "/app/projects/{project_code}/intake/{notation_id}/draft.pdf",
+            get(crate::intake::formation_draft),
+        )
+        .route(
+            "/app/lawyer/notations/{id}/formation-draft.pdf",
+            get(crate::intake::lawyer_formation_draft),
+        )
+        .route(
+            "/app/admin/people/{id}/mcp-access",
+            post(person_mcp_access).layer(middleware::from_fn_with_state(
+                (app.sessions.clone(), crate::csrf::CsrfMode::Strict),
+                crate::csrf::require_csrf,
+            )),
+        )
+        .with_state(state);
+    crate::gated(app, routes)
+}
+
+#[derive(serde::Deserialize)]
+struct McpAccessForm {
+    allowed: bool,
+}
+
+async fn person_mcp_access(
+    session: Option<Extension<SessionData>>,
+    Path(id): Path<Uuid>,
+    Form(form): Form<McpAccessForm>,
+) -> Response {
+    let Some(Extension(actor)) = session.filter(|s| s.role == store::persons::Role::Owner) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    match store::mcp_authorization_codes::set_access(id, form.allowed).await {
+        Ok(true) => {
+            tracing::info!(target:"audit",event="mcp.access.changed",actor=?actor.person_id,person=%id,allowed=form.allowed);
+            Redirect::to(&format!("/app/admin/people/{id}")).into_response()
+        }
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
 /// The public profile-avatar formats. The extension comes from the trusted
 /// content type, never the uploaded filename, so its public object key has a
 /// predictable JPEG or PNG suffix.

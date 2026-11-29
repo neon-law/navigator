@@ -41,6 +41,8 @@ pub struct BootstrapOwnerEmail(pub Option<String>);
 /// The prefilled fields of the person being edited.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct PersonFields {
+    #[serde(default)]
+    pub mcp_access: bool,
     pub name: String,
     pub email: String,
     /// The role token (`owner` / `admin` / `lawyer` / `clerk` / `client`).
@@ -296,6 +298,9 @@ async fn load_person_show(role: ViewerRole) -> Result<PersonShowView, ServerFnEr
         firm_name: crate::app_chrome::firm_name_from_context().await,
         id: id.to_string(),
         fields: Some(PersonFields {
+            mcp_access: store::mcp_authorization_codes::allowed(id)
+                .await
+                .map_err(|e| ServerFnError::new(e.to_string()))?,
             name: p.name,
             role: p.role.as_str().to_string(),
             email: p.email,
@@ -614,6 +619,16 @@ fn render_person_show(resource: &Resource<Result<PersonShowView, ServerFnError>>
                             fields: form_fields,
                         }
                         p { a { href: "{LIST_PATH}", "← Cancel" } }
+                        if view.role == ViewerRole::Owner {
+                            form { method: "post", action: "{DETAIL_PATH}/{view.id}/mcp-access",
+                                input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                                button {
+                                    class: "nav-btn nav-btn--secondary", r#type: "submit", name: "allowed",
+                                    value: if fields.mcp_access { "false" } else { "true" },
+                                    if fields.mcp_access { "Revoke Navigator MCP access" } else { "Grant Navigator MCP access" }
+                                }
+                            }
+                        }
                         {person_phones_card(fields)}
                         if view.edit_lock != EditLock::HigherRank {
                             {avatar_upload_card(&view, fields)}
@@ -644,6 +659,7 @@ mod tests {
 
     fn sample_view(avatar_url: Option<String>) -> (PersonShowView, PersonFields) {
         let fields = PersonFields {
+            mcp_access: false,
             name: "Gemini Twin".to_string(),
             email: "gem@example.com".to_string(),
             role: "lawyer".to_string(),

@@ -50,6 +50,7 @@ const WELCOME_TO_NEON_LAW: &str = "server/content/workshops/navigator/WELCOME_TO
 /// Every deck the loader publishes, so another cannot be added without
 /// deciding what it owes.
 const DECKS: &[&str] = &[
+    "server/content/workshops/navigator/MUTUAL_NDA.md",
     README,
     CONTRIBUTE,
     DEPLOY,

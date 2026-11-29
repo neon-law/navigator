@@ -961,6 +961,13 @@ async fn dbos_schedules(
     } else {
         None
     };
+    let relationship_graph = workflows::dbos_engine::relationship_graph::enabled(lookup)
+        .context("read NAVIGATOR_DBOS_RELATIONSHIP_GRAPH_ENABLED")?
+        .then(|| {
+            dbos_engine::relationship_graph::Context::new(Arc::new(
+                dbos_engine::relationship_graph::StoreSource,
+            ))
+        });
     let (slack, _) = deployment_slack(rt, lookup)?;
     let linear_backlog = dbos_engine::linear_backlog::Context::from_lookup(slack, lookup)?;
     let daily_cost_export = workflows::flags::daily_cost_export(lookup)?;
@@ -993,6 +1000,7 @@ async fn dbos_schedules(
             )) as Arc<dyn dbos_engine::invoice_reconciliation::Source>
         }),
         purchase_activation,
+        relationship_graph,
         ceo_digest: ceo_digest_schedule(rt, lookup).await?,
         ..Default::default()
     })

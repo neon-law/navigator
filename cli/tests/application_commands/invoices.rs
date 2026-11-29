@@ -234,12 +234,28 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
         let item_accounts = writes(&server, "invoiceitems").await;
         assert!(item_accounts.iter().all(|(account, _)| account.as_deref() == Some("acct_Trust")));
 
+        let today = Utc::now().date_naive().to_string();
+        // Record a check with $300 available above the invoiced amount.
+        let check = site.json(&[
+            "invoice", "record", "--method", "check", "--external-id", "2002", "--amount", "75",
+            "--issued-on", &today,
+        ]);
+        let check_id = check["id"].as_str().unwrap();
+        let receipt = site.json(&[
+            "invoice", "payment", check_id, "--amount", "375", "--received-on", &today,
+            "--method", "check", "--reference", "2003", "--reason", "Advance for additional work",
+        ]);
+        assert_eq!((receipt["invoice"]["source"].as_str(), receipt["invoice"]["status"].as_str()), (Some("check"), Some("paid")));
+        let payments = site.json(&["invoice", "payments", check_id]);
+        let payment_id = payments[0]["id"].as_str().unwrap();
+        assert_eq!(receipt["payment"]["id"], payment_id);
+
         // A credited invoice: the write-off and discounts show as reasoned
         // lines, and the client's Stripe Customer is reused.
         let credited = site.json(&[
             "invoice", "create", "--line", "Consultation=500", "--line", "Prep=100x2",
             "--write-off", "2:Courtesy", "--discount", "10%", "--discount-reason", "Referral",
-            "--credit", "100", "--credit-reason", "Deposit received",
+            "--credit", "100", "--credit-reason", "Deposit received", "--credit-payment", payment_id,
         ]);
         assert_eq!(credited["amount_cents"], 35_000, "{credited:#}");
         let lines: Vec<_> = credited["line_items"]
@@ -249,18 +265,25 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
             .map(|line| line["description"].as_str().unwrap().to_owned())
             .collect();
         assert!(lines.contains(&"Write-off: Prep — Courtesy".to_owned()), "{lines:?}");
-        assert!(lines.contains(&"Credit for prior payment — Deposit received".to_owned()));
+        assert!(lines.contains(&"Credit already received — Deposit received".to_owned()));
         assert_eq!(stripe.0.lock().unwrap().customers, 1, "the client's Customer is reused");
 
         // A zero-balance invoice finalizes as a record and is never sent.
         let zero = site.json(&[
             "invoice", "create", "--line", "Advice=200", "--credit", "200", "--credit-reason",
-            "Paid at the consultation",
+            "Paid at the consultation", "--credit-payment", payment_id,
         ]);
         assert_eq!(zero["amount_cents"], 0);
         let zero_id = zero["id"].as_str().unwrap().to_owned();
         assert_eq!(site.json(&["invoice", "send", &zero_id])["status"], "paid");
         assert!(writes(&server, "invoices/in_3/send").await.is_empty());
+
+        refused(
+            &site,
+            &["invoice", "create", "--line", "Work=100", "--credit", "1", "--credit-reason",
+              "Additional work", "--credit-payment", payment_id],
+            "enough unapplied funds",
+        );
 
         // A coupon is applied by Stripe from its promotion code.
         let request = Uuid::now_v7().to_string();
@@ -282,7 +305,6 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
         assert_eq!(writes(&server, "invoices/in_1/send").await.len(), 1);
 
         // A partial payment by check, then a void with its reason.
-        let today = Utc::now().date_naive().to_string();
         let paid = site.json(&[
             "invoice", "payment", &retainer_id, "--amount", "500", "--received-on", &today,
             "--method", "check", "--reference", "1001", "--reason", "Partial payment by check",
@@ -294,13 +316,6 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
         assert_eq!(void["status"], "void");
         assert_eq!(void["status_reason"], "Reissued as two invoices");
         assert_eq!(writes(&server, "invoices/in_1/void").await.len(), 1);
-
-        // Money collected outside Stripe sits on the same ledger.
-        let check = site.json(&[
-            "invoice", "record", "--method", "check", "--external-id", "2002", "--amount", "75",
-            "--issued-on", &today, "--paid",
-        ]);
-        assert_eq!((check["source"].as_str(), check["status"].as_str()), (Some("check"), Some("paid")));
         let listed = site.json(&["invoice", "list"]);
         assert_eq!(listed.as_array().unwrap().len(), 5, "{listed:#}");
 

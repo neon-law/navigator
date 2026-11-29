@@ -41,6 +41,17 @@ test_owner_bypass_reaches_unrouted_path if {
 
 # ---------- /start/{service_id} ----------
 
+test_formation_door_allows_project_selection if {
+    path := ["notations", "nevada-llc-formation", "start"]
+    every role in [client_session, lawyer_session] {
+        every method in ["GET", "POST"] {
+            authz.allow with input as {"path": path, "method": method, "session": role}
+        }
+    }
+    not authz.allow with input as {"path": path, "method": "POST", "session": clerk_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": null}
+}
+
 test_authenticated_roles_reach_the_start_door if {
 	authz.allow with input as {"path": ["start", "llc-file"], "method": "GET", "session": client_session}
 	authz.allow with input as {"path": ["start", "llc-file"], "method": "POST", "session": lawyer_session}
@@ -425,7 +436,6 @@ test_anonymous_denied_on_the_workshops_catalog if {
 test_the_reading_grant_does_not_reach_the_application if {
 	not authz.allow with input as {"path": ["lawyer"], "method": "GET", "session": client_session}
 	not authz.allow with input as {"path": ["clerk"], "method": "GET", "session": client_session}
-	not authz.allow with input as {"path": ["mcp"], "method": "POST", "session": client_session}
 }
 
 # ---------- /workshops/* certificate claim ----------
@@ -462,18 +472,18 @@ test_lawyer_denied_old_portal_admin if {
 	not authz.allow with input as {"path": ["portal", "admin", "people"], "method": "GET", "session": lawyer_session}
 }
 
-# ---------- /mcp (lawyer tier only) ----------
+# ---------- /mcp (admitted bearer required by the portal) ----------
 
 test_lawyer_reaches_mcp if {
 	authz.allow with input as {"path": ["mcp"], "method": "POST", "session": lawyer_session}
 }
 
-test_client_denied_on_mcp if {
-	not authz.allow with input as {"path": ["mcp"], "method": "POST", "session": client_session}
+test_client_reaches_personal_mcp if {
+	authz.allow with input as {"path": ["mcp"], "method": "POST", "session": client_session}
 }
 
-test_clerk_denied_on_mcp if {
-	not authz.allow with input as {"path": ["mcp"], "method": "POST", "session": clerk_session}
+test_clerk_reaches_personal_mcp if {
+	authz.allow with input as {"path": ["mcp"], "method": "POST", "session": clerk_session}
 }
 
 # ---------- /app/api/mcp/rpc (lawyer tier only) ----------
@@ -3663,11 +3673,16 @@ test_time_entry_proposals_require_lawyer_tier if {
 
 test_matter_invoice_verbs_require_lawyer_tier if {
     base := ["app", "api", "projects", "sample", "invoices"]
+    payment_lookup := array.concat(base, ["invoice", "payments"])
+    authz.allow with input as {"path": payment_lookup, "method": "GET", "session": lawyer_session}
+    not authz.allow with input as {"path": payment_lookup, "method": "GET", "session": client_session}
+    not authz.allow with input as {"path": payment_lookup, "method": "GET", "session": clerk_session}
     writes := [
         {"path": base, "method": "POST"},
         {"path": array.concat(base, ["drafts"]), "method": "POST"},
         {"path": array.concat(base, ["records"]), "method": "POST"},
         {"path": array.concat(base, ["invoice", "send"]), "method": "POST"},
+        {"path": array.concat(base, ["invoice", "replacement"]), "method": "POST"},
         {"path": array.concat(base, ["invoice", "payments"]), "method": "POST"},
         {"path": array.concat(base, ["invoice", "void"]), "method": "POST"},
         {"path": array.concat(base, ["invoice", "uncollectible"]), "method": "POST"},

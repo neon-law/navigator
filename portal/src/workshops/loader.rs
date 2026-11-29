@@ -32,6 +32,15 @@ const NAVIGATOR_FOLDER: &str = "navigator";
 const NAVIGATOR_MANIFEST: &[ManifestEntry] = &[
     ManifestEntry {
         category: "workshops",
+        slug: "mutual-nda",
+        title: "Explore a Mutual NDA",
+        description: "Follow a pair of fictional businesses through Navigator’s Mutual Non-Disclosure Agreement template.",
+        audience: "For business owners and their collaborators",
+        benefit: "Trace the parties, purpose, and signers from the questionnaire into the agreement, then share the example with a colleague.",
+        filename: "MUTUAL_NDA.md",
+    },
+    ManifestEntry {
+        category: "workshops",
         slug: "use-the-navigator",
         title: "Using Neon Law Navigator",
         description: "A single hands-on workshop for Lawyer users of the application. \
@@ -113,7 +122,7 @@ const NAVIGATOR_MANIFEST: &[ManifestEntry] = &[
         category: "presentations",
         slug: "agentic-lawyering",
         title: "Agentic Lawyering",
-        description: "Follow a fictional Oregon probate from retainer to court filing as Claude works through Navigator's MCP tools.",
+        description: "Follow a fictional Oregon probate from retainer to court filing as an agent works through Navigator's MCP tools, on durable DBOS workflows.",
         audience: "For lawyers and engineers building with agents",
         benefit: "See how lawyer-reviewed work becomes the templates, playbooks, and automation the next agent run starts from.",
         filename: "AGENTIC_LAWYERING.md",

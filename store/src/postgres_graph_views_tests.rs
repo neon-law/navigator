@@ -468,11 +468,30 @@ async fn views_render_an_empty_neighborhood_for_an_unprojected_seed() {
     assert_eq!(firm.edges.len(), 0);
 }
 
+/// A Relationship Log row written at the attorney or Firm scope before
+/// writes became Project-only.
+async fn legacy_observation(pg: &PostgresDb, scope: &str, f: &Fixture) -> uuid::Uuid {
+    let id = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO relationship_log (id, graph_scope, firm_id, actor_person_id, subject_type, \
+         subject_id, action, detail) VALUES ($1, $2, $3, $4, 'person', $5, 'referral_source', 'x')",
+    )
+    .bind(id)
+    .bind(scope)
+    .bind(f.firm_a)
+    .bind(f.lead)
+    .bind(f.client)
+    .execute(&pg.0)
+    .await
+    .unwrap();
+    id
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One fixture checks visibility, replay and ownership changes end to end.
 async fn manual_relationship_log_follows_its_project_author_and_firm() {
     use crate::relationship_logs::scoped::{
-        append, for_graph, Append, AppendResult, Scope, Subject,
+        append, derive, for_graph, Append, AppendResult, Scope, Subject,
     };
     use uuid::Uuid;
 
@@ -489,9 +508,8 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         .unwrap();
     let input = Append {
         request_id: Uuid::now_v7(),
-        scope: Scope::Project,
         firm_id: f.firm_a,
-        project_id: Some(f.matter_one),
+        project_id: f.matter_one,
         actor_id: f.lead,
         subject: Subject::Entity,
         subject_id: f.entity,
@@ -555,6 +573,7 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         append(&pg, &wrong_firm).await.unwrap(),
         AppendResult::ScopeOrSubjectUnavailable
     );
+    derive(&pg, f.matter_one).await.unwrap();
 
     for (scope, id) in [
         (Scope::Project, f.matter_one),
@@ -567,6 +586,7 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         assert_eq!(rows[0].source, id);
         assert_eq!(rows[0].subject_id, f.entity);
         assert_eq!(rows[0].action, "witness");
+        assert_eq!(rows[0].project_id, Some(f.matter_one));
         assert!(!serde_json::to_value(&rows[0])
             .unwrap()
             .to_string()
@@ -607,23 +627,14 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
     .await
     .unwrap();
 
-    let private = Append {
-        request_id: Uuid::now_v7(),
-        scope: Scope::Attorney,
-        project_id: None,
-        subject: Subject::Person,
-        subject_id: f.client,
-        action: "referral_source",
-        ..input
-    };
-    assert_eq!(append(&pg, &private).await.unwrap(), AppendResult::Recorded);
+    let private = legacy_observation(&pg, "attorney", &f).await;
     let rows = for_graph(&pg, Scope::Attorney, f.lead, f.lead)
         .await
         .unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows
         .iter()
-        .any(|row| row.id == private.request_id && row.subject_id == f.client));
+        .any(|row| row.id == private && row.subject_id == f.client && row.project_id.is_none()));
     assert_eq!(
         for_graph(&pg, Scope::Firm, f.firm_a, f.lead)
             .await
@@ -631,20 +642,7 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
             .len(),
         1
     );
-    assert_eq!(
-        for_graph(&pg, Scope::Project, f.matter_one, f.lead)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-
-    let firm = Append {
-        request_id: Uuid::now_v7(),
-        scope: Scope::Firm,
-        ..private
-    };
-    assert_eq!(append(&pg, &firm).await.unwrap(), AppendResult::Recorded);
+    let firm = legacy_observation(&pg, "firm", &f).await;
     assert_eq!(
         for_graph(&pg, Scope::Firm, f.firm_a, f.lead)
             .await
@@ -687,7 +685,7 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         .unwrap();
     let historical_owner: Uuid =
         sqlx::query_scalar("SELECT firm_id FROM relationship_log WHERE id = $1")
-            .bind(firm.request_id)
+            .bind(firm)
             .fetch_one(&pg.0)
             .await
             .unwrap();
@@ -696,4 +694,150 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         .await
         .unwrap()
         .is_empty());
+}
+
+/// The derived rows, sorted, as `(source, project, scope, anchor)`.
+async fn derived_rows(pg: &PostgresDb) -> Vec<(uuid::Uuid, uuid::Uuid, String, uuid::Uuid)> {
+    sqlx::query_as(
+        "SELECT source_log_id, project_id, graph_scope, anchor_id FROM derived_relationship_log \
+         ORDER BY 1, 2, 3, 4",
+    )
+    .fetch_all(&pg.0)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One fixture walks write, derive, replay, removal and rebuild.
+async fn project_rows_derive_the_lawyer_and_firm_graphs() {
+    use crate::relationship_logs::scoped::{
+        append, derive, drifted_projects, for_graph, Append, AppendResult, Derivation, Scope,
+        Subject,
+    };
+    use uuid::Uuid;
+
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let f = seed(&pg).await;
+    sqlx::query("UPDATE project SET firm_id = $1 WHERE id = $2")
+        .bind(f.firm_a)
+        .bind(f.matter_one)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+    // Co-counsel is the Lawyer DRI; Firm B's lawyer also works the matter
+    // firm-side, and Firm B must see none of Firm A's graph.
+    for (person, dri) in [(f.counsel, true), (f.opposing, false)] {
+        sqlx::query(
+            "INSERT INTO person_project_role (person_id, project_id, participation, is_lawyer_dri) \
+             VALUES ($1, $2, 'lawyer', $3)",
+        )
+        .bind(person)
+        .bind(f.matter_one)
+        .bind(dri)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+    }
+    let adverse = Append {
+        request_id: Uuid::now_v7(),
+        firm_id: f.firm_a,
+        project_id: f.matter_one,
+        actor_id: f.lead,
+        subject: Subject::Person,
+        subject_id: f.opposing,
+        action: "adverse_to",
+        detail: "Opposing party on the matter",
+    };
+    assert_eq!(append(&pg, &adverse).await.unwrap(), AppendResult::Recorded);
+
+    // Until the derivation runs, only the Project graph shows the row.
+    assert_eq!(drifted_projects(&pg).await.unwrap(), vec![f.matter_one]);
+    assert!(for_graph(&pg, Scope::Firm, f.firm_a, f.lead)
+        .await
+        .unwrap()
+        .is_empty());
+
+    assert_eq!(
+        derive(&pg, f.matter_one).await.unwrap(),
+        Derivation {
+            added: 3,
+            removed: 0
+        }
+    );
+    for (scope, seed, viewer) in [
+        (Scope::Attorney, f.lead, f.lead),
+        (Scope::Attorney, f.counsel, f.counsel),
+        (Scope::Firm, f.firm_a, f.counsel),
+    ] {
+        let rows = for_graph(&pg, scope, seed, viewer).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].id, rows[0].project_id, rows[0].action.as_str()),
+            (adverse.request_id, Some(f.matter_one), "adverse_to")
+        );
+    }
+    for (scope, seed) in [(Scope::Attorney, f.opposing), (Scope::Firm, f.firm_b)] {
+        assert!(for_graph(&pg, scope, seed, f.opposing)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    // Replay writes nothing; a rebuild reproduces the same rows.
+    assert_eq!(
+        derive(&pg, f.matter_one).await.unwrap(),
+        Derivation::default()
+    );
+    assert!(drifted_projects(&pg).await.unwrap().is_empty());
+    let derived = derived_rows(&pg).await;
+    sqlx::query("DELETE FROM derived_relationship_log")
+        .execute(&pg.0)
+        .await
+        .unwrap();
+    for project in drifted_projects(&pg).await.unwrap() {
+        derive(&pg, project).await.unwrap();
+    }
+    assert_eq!(derived_rows(&pg).await, derived);
+
+    // A change of Lawyer DRI moves the lawyer graph with it.
+    sqlx::query("DELETE FROM person_project_role WHERE person_id = $1 AND project_id = $2")
+        .bind(f.counsel)
+        .bind(f.matter_one)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+    assert!(for_graph(&pg, Scope::Attorney, f.counsel, f.counsel)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        derive(&pg, f.matter_one).await.unwrap(),
+        Derivation {
+            added: 0,
+            removed: 1
+        }
+    );
+
+    // Removing the source hides it at once and the derivation removes the rest.
+    sqlx::query("DELETE FROM relationship_log WHERE id = $1")
+        .bind(adverse.request_id)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+    assert!(for_graph(&pg, Scope::Firm, f.firm_a, f.lead)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(drifted_projects(&pg).await.unwrap(), vec![f.matter_one]);
+    assert_eq!(
+        derive(&pg, f.matter_one).await.unwrap(),
+        Derivation {
+            added: 0,
+            removed: 2
+        }
+    );
+    assert!(derived_rows(&pg).await.is_empty());
 }

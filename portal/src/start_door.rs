@@ -109,6 +109,8 @@ struct StartForm {
     #[serde(default)]
     move_formation: Option<Uuid>,
     #[serde(default)]
+    formation_project: Option<Uuid>,
+    #[serde(default)]
     _csrf: String,
     /// Accepted but ignored. The route maps the service id to its template
     /// from the server-owned catalog.
@@ -207,7 +209,6 @@ async fn inject_start_content(
         if let Some(person) = req
             .extensions()
             .get::<SessionData>()
-            .filter(|session| session.role == store::persons::Role::Client)
             .and_then(|session| session.person_id)
         {
             let Ok(db) = store::postgres::PostgresDb::application().await else {
@@ -229,10 +230,37 @@ async fn inject_start_content(
         }
     }
     let personal = offer.personal_formation(brand);
-    let can_start = (personal
-        || configured_lawyer(&state.app, brand, &service_id)
+    let formation_projects = if personal {
+        match req.extensions().get::<SessionData>() {
+            Some(session) if session.role.is_lawyer_tier() => {
+                let Ok(projects) = client_formation_projects(&state, session).await else {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                };
+                projects
+                    .into_iter()
+                    .map(|(project, _)| webapp::start_door::FormationProjectChoice {
+                        id: project.id.to_string(),
+                        name: project.name,
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let personal_account = req
+        .extensions()
+        .get::<SessionData>()
+        .is_some_and(|session| session.person_id.is_some());
+    let has_intake = if personal {
+        personal_account
+    } else {
+        configured_lawyer(&state.app, brand, &service_id)
             .await
-            .is_some())
+            .is_some()
+    };
+    let can_start = has_intake
         && store::firms::firm_id_for_brand_key(&state.app.application_store, brand.as_str())
             .await
             .ok()
@@ -253,11 +281,69 @@ async fn inject_start_content(
                 start_label: catalog.start.label.clone(),
                 can_start,
                 existing,
+                formation_projects,
                 resume_label: catalog.start.resume_formation.clone(),
                 separate_label: catalog.start.separate_formation.clone(),
             },
         ));
     next.run(req).await
+}
+
+async fn client_formation_projects(
+    state: &DoorState,
+    session: &SessionData,
+) -> Result<Vec<(store::projects::Project, Uuid)>, String> {
+    store::access::formation_projects_for_lawyer(
+        &state.app.application_store,
+        session.person_id,
+        session.role,
+        views::brand::brand_key().as_str(),
+    )
+    .await
+}
+
+async fn start_client_formation(
+    state: &DoorState,
+    session: &SessionData,
+    offer: &Offer,
+    project_id: Option<Uuid>,
+) -> Response {
+    let Some(project_id) = project_id else {
+        return Redirect::to(&offer.path).into_response();
+    };
+    let Ok(projects) = client_formation_projects(state, session).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some((project, person)) = projects
+        .into_iter()
+        .find(|(project, _)| project.id == project_id)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match workflows::notation_session::open_client_formation(
+        &state.app.application_store,
+        state.app.questionnaire_runtime.as_ref(),
+        Some(&state.app.storage),
+        &project,
+        person,
+    )
+    .await
+    {
+        Ok(notation_id) => {
+            Redirect::to(&format!("/app/lawyer/notations/{notation_id}/step")).into_response()
+        }
+        Err(workflows::notation_session::NotationSessionError::EngagementMustBeFirst {
+            ..
+        }) => (
+            StatusCode::CONFLICT,
+            "Complete the Project's engagement before starting Nevada LLC Formation.",
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(%error, "client formation unavailable");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
 }
 
 fn insert_refusal(
@@ -455,9 +541,14 @@ async fn post_start(
     let service_id = offer.funnel_id.clone();
     let brand = views::brand::brand_key();
     if session.role.is_lawyer_tier() {
-        return Redirect::to("/app/lawyer/retainers/new").into_response();
+        if offer.personal_formation(brand) && body.formation_project.is_some() {
+            return start_client_formation(&state, &session, &offer, body.formation_project).await;
+        }
+        if !offer.personal_formation(brand) {
+            return Redirect::to("/app/lawyer/retainers/new").into_response();
+        }
     }
-    if session.role != store::persons::Role::Client {
+    if !offer.personal_formation(brand) && session.role != store::persons::Role::Client {
         audit(&session, None, None, &service_id, brand, "rejected_role");
         return (StatusCode::FORBIDDEN, catalog.start.refusal.clone()).into_response();
     }

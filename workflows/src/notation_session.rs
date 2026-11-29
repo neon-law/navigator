@@ -272,6 +272,45 @@ impl NotationSessionError {
     }
 }
 
+/// Start or resume the selected client Project's draft under the Project lock.
+pub async fn open_client_formation(
+    application_store: &store::application_store::ApplicationStore,
+    runtime: &dyn StateMachineRuntime,
+    storage: Option<&Arc<dyn StorageService>>,
+    project: &store::projects::Project,
+    person: Uuid,
+) -> Result<Uuid, NotationSessionError> {
+    let template_code = store::personal_projects::FORMATION;
+
+    let db = store::postgres::PostgresDb::application()
+        .await
+        .map_err(|error| NotationSessionError::Db(error.to_string()))?;
+    let _lane = store::notation_machine_state::acquire_lane(&db, project.id)
+        .await
+        .map_err(|error| NotationSessionError::Db(error.to_string()))?;
+
+    let template = store::templates::resolve(application_store, Some(project.id), template_code)
+        .await?
+        .ok_or_else(|| NotationSessionError::TemplateNotFound(template_code.to_owned()))?;
+    let drafts = store::notations::list_by_project(application_store, project.id).await?;
+    if let Some(draft) = drafts.into_iter().find(|draft| {
+        draft.template_id == template.id && draft.person_id == person && draft.state == "BEGIN"
+    }) {
+        return Ok(draft.id);
+    }
+    start_notation(
+        application_store,
+        runtime,
+        storage,
+        template_code,
+        person,
+        project.id,
+        Some(project.entity_id),
+    )
+    .await
+    .map(|started| started.notation_id)
+}
+
 /// Create a fresh Notation for `template_code`, start the
 /// questionnaire runtime, and return the first question.
 ///
@@ -1237,6 +1276,33 @@ pub async fn client_intake_step_at(
     notation_id: Uuid,
     requested_code: Option<&str>,
 ) -> Result<ClientIntakeStep, NotationSessionError> {
+    intake_step(
+        application_store,
+        storage,
+        notation_id,
+        requested_code,
+        false,
+    )
+    .await
+}
+
+/// Resolve a formation draft after the portal has authorized the respondent or supervising lawyer.
+pub async fn formation_step(
+    application_store: &store::application_store::ApplicationStore,
+    storage: Option<&Arc<dyn StorageService>>,
+    notation_id: Uuid,
+    supervised: bool,
+) -> Result<ClientIntakeStep, NotationSessionError> {
+    intake_step(application_store, storage, notation_id, None, supervised).await
+}
+
+async fn intake_step(
+    application_store: &store::application_store::ApplicationStore,
+    storage: Option<&Arc<dyn StorageService>>,
+    notation_id: Uuid,
+    requested_code: Option<&str>,
+    supervised: bool,
+) -> Result<ClientIntakeStep, NotationSessionError> {
     let (notation_row, definition) =
         load_notation_and_spec(application_store, storage, notation_id).await?;
     let person_id = notation_row.person_id;
@@ -1293,7 +1359,9 @@ pub async fn client_intake_step_at(
             .state_name
             .clone()
             .unwrap_or_else(|| canonical_code.clone());
-        if a.source == store::answers::SOURCE_CLIENT {
+        if a.source == store::answers::SOURCE_CLIENT
+            || (supervised && a.source == store::answers::SOURCE_LAWYER)
+        {
             *client_answer_counts.entry(answer_code.clone()).or_default() += 1;
         }
         latest_value.insert(answer_code, store::answers::display_value(&a.value));
@@ -1452,6 +1520,28 @@ pub async fn record_client_answer_with_reference(
     reference_id: Option<Uuid>,
     authored_by: Uuid,
 ) -> Result<(), NotationSessionError> {
+    record_intake_answer(
+        application_store,
+        storage,
+        notation_id,
+        question_code,
+        value,
+        reference_id,
+        AnswerAuthor::client(Some(authored_by)),
+    )
+    .await
+}
+
+/// Save a draft questionnaire answer attributed to its actual respondent and author.
+pub async fn record_intake_answer(
+    application_store: &store::application_store::ApplicationStore,
+    storage: Option<&Arc<dyn StorageService>>,
+    notation_id: Uuid,
+    question_code: &str,
+    value: &str,
+    reference_id: Option<Uuid>,
+    author: AnswerAuthor<'_>,
+) -> Result<(), NotationSessionError> {
     let (notation_row, definition) =
         load_notation_and_spec(application_store, storage, notation_id).await?;
     let taken = recorded_answers(application_store, notation_id).await?;
@@ -1485,7 +1575,7 @@ pub async fn record_client_answer_with_reference(
             answer_value_for_state(question_code, value, reference_id),
         )
         .in_notation(notation_id, question_code)
-        .authored_by(store::answers::SOURCE_CLIENT, Some(authored_by)),
+        .authored_by(author.source, author.authored_by),
     )
     .await?;
     Ok(())

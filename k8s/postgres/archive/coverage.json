@@ -515,6 +515,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "derived_relationship_log",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "disclosure",
         "kind": "table",
         "accessible": true
@@ -1091,7 +1098,21 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "matter_invoice_credit",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "matter_invoice_payment",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "matter_invoice_replacement",
         "kind": "table",
         "accessible": true
       },
@@ -1106,6 +1127,13 @@
         "action": "export",
         "schema": "public",
         "name": "matter_page",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "mcp_authorization_code",
         "kind": "table",
         "accessible": true
       },

@@ -36,6 +36,8 @@ definitions.
   persists the association on the conversation. Unknown senders may create a Person row with provenance recorded.
 - Automation writes identity and Relationship Log rows only. It never writes a typed `relationship` or `entity_role`
   edge, and never mints a `person_mailbox` alias row.
+- A relationship a lawyer confirms is recorded on the matter's Project (`navigator relationship add --project <code>`).
+  Never ask which graph it belongs in: the lawyer and Firm graphs derive from Project rows.
 - An agent never sends, replies to, or forwards email. Draft-only; see [AGENTS.md](../../../AGENTS.md).
 
 ## Review, file, then archive

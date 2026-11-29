@@ -3,7 +3,14 @@
   "mcpServers": {
     "navigator": {
       "type": "streamable-http",
-      "url": "https://www.neonlaw.com/app/mcp"
+      "url": "https://www.neonlaw.com/app/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth"
+          }
+        }
+      }
     }
   }
 }

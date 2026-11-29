@@ -395,6 +395,15 @@ erDiagram
         datetime updated_at
         string wrapped_key
     }
+    derived_relationship_log {
+        uuid anchor_id
+        string graph_scope
+        uuid id
+        datetime inserted_at
+        uuid project_id
+        uuid source_log_id
+        datetime updated_at
+    }
     disclosure {
         uuid entity_id
         uuid id
@@ -1270,6 +1279,13 @@ erDiagram
         string trust_state
         datetime updated_at
     }
+    matter_invoice_credit {
+        int amount_cents
+        uuid invoice_id
+        uuid payment_id
+        uuid transfer_entry_id
+        string transfer_key
+    }
     matter_invoice_payment {
         int amount_cents
         boolean client_visible
@@ -1282,6 +1298,13 @@ erDiagram
         datetime received_on
         uuid recorded_by
         string source
+    }
+    matter_invoice_replacement {
+        datetime approved_at
+        uuid approved_by
+        int carried_cents
+        uuid original_invoice_id
+        uuid replacement_invoice_id
     }
     matter_outcome {
         uuid author_person_id
@@ -1312,6 +1335,15 @@ erDiagram
         string slug
         datetime synced_at
         string title
+    }
+    mcp_authorization_code {
+        int authenticated_at_micros
+        string challenge
+        string code_hash
+        datetime expires_at
+        uuid person_id
+        uuid project_id
+        string resource
     }
     message {
         string alert_channel_id
@@ -1586,6 +1618,7 @@ erDiagram
         datetime inserted_at
         boolean is_admitted
         string linkedin_url
+        boolean mcp_access
         string microsoft_subject
         string middle_name
         string name
@@ -2588,13 +2621,20 @@ erDiagram
     invoice_destination_approval }o--|| matter_invoice : references
     person }o--|| matter_invoice : references
     project }o--|| matter_invoice : references
+    journal_entry }o--|| matter_invoice_credit : references
+    matter_invoice }o--|| matter_invoice_credit : references
+    matter_invoice_payment }o--|| matter_invoice_credit : references
     matter_invoice }o--|| matter_invoice_payment : references
     person }o--|| matter_invoice_payment : references
+    matter_invoice }o--|| matter_invoice_replacement : references
+    person }o--|| matter_invoice_replacement : references
     matter_outcome }o--|| matter_outcome : references
     person }o--|| matter_outcome : references
     project }o--|| matter_outcome : references
     firm }o--|| matter_page : references
     project }o--|| matter_page : references
+    person }o--|| mcp_authorization_code : references
+    project }o--|| mcp_authorization_code : references
     asset }o--|| message : references
     communication }o--|| message : references
     inbox_conversation }o--|| message : references

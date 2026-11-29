@@ -1,9 +1,7 @@
 //! Deterministic PostgreSQL migration inventory, schema parity, and ERD output.
 //!
-//! The PostgreSQL files are a target schema under construction. The Surreal
-//! statement of the present remains authoritative until the application
-//! migration is complete. This module makes the covered tables and fields
-//! explicit so parity advances by reviewable migration rather than inference.
+//! The application schema is assembled from the ordered PostgreSQL migrations.
+//! The table and field inventory feeds the canonical diagram and parity checks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -1536,6 +1534,11 @@ mod tests {
             ("20261129010300_attribute_project_relationships.sql", include_str!("../postgres/migrations/20261129010300_attribute_project_relationships.sql")),
             ("20261129010400_filter_graph_traversal.sql", include_str!("../postgres/migrations/20261129010400_filter_graph_traversal.sql")),
             ("20261129010500_scope_cached_conflict_reports.sql", include_str!("../postgres/migrations/20261129010500_scope_cached_conflict_reports.sql")),
+            ("20261129120000_create_derived_relationship_log.sql", include_str!("../postgres/migrations/20261129120000_create_derived_relationship_log.sql")),
+            ("20261129121500_matter_invoice_credit.sql", include_str!("../postgres/migrations/20261129121500_matter_invoice_credit.sql")),
+            ("20261129121600_matter_invoice_replacement.sql", include_str!("../postgres/migrations/20261129121600_matter_invoice_replacement.sql")),
+            ("20261129121700_mcp_authorization_code.sql", include_str!("../postgres/migrations/20261129121700_mcp_authorization_code.sql")),
+            ("20261129121800_mcp_consent_session.sql", include_str!("../postgres/migrations/20261129121800_mcp_consent_session.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

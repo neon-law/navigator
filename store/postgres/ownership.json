@@ -537,6 +537,13 @@
     "scope": "project",
     "through": "project_id + firm_id -> Project(id, firm_id); a Project with no Firm is reported, not mirrored"
   },
+  "mcp_authorization_code": {
+    "scope": "identity",
+    "through": "person_id and the selected MCP resource",
+    "target_only": true,
+    "migration_slice": "identity-storage",
+    "parity_scenario": "An admitted browser actor exchanges a single-use code for the selected deployment using PKCE."
+  },
   "message": {
     "migration_slice": "communications-storage",
     "parity_scenario": "same-Project round trip; cross-Project and cross-Firm refusal",
@@ -968,5 +975,17 @@
     "parity_scenario": "same-Project round trip; cross-Project and cross-Firm refusal",
     "scope": "project",
     "through": "project_id -> Project.firm_id"
+  },
+  "matter_invoice_credit": {
+    "migration_slice": "accounting-storage",
+    "parity_scenario": "same-Project reservation and refusal to reuse allocated payments",
+    "scope": "project",
+    "through": "invoice_id -> Matter Invoice.project_id -> Project.firm_id"
+  },
+  "matter_invoice_replacement": {
+    "migration_slice": "accounting-storage",
+    "parity_scenario": "same-Project replacement approval preserves the original payment balance",
+    "scope": "project",
+    "through": "replacement_invoice_id -> Matter Invoice.project_id -> Project.firm_id"
   }
 }

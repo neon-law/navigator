@@ -2342,6 +2342,7 @@ mod formation_engagement_copy_tests {
     #[test]
     fn scope_sentence_uses_the_defined_term() {
         for (code, body) in BODIES {
+            let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(
                 body.contains("(the \"Engagement\")"),
                 "{code}: body no longer defines the \"Engagement\" term"

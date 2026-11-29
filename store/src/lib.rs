@@ -194,6 +194,7 @@ pub mod sent_emails;
 /// The store connection, over the `NAVIGATOR_SURREAL_*` contract.
 pub mod application_store;
 pub mod billing_annotations;
+pub mod mcp_authorization_codes;
 pub mod signature_webhook_journal;
 pub mod signatures;
 pub mod social_account_selections;
