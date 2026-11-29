@@ -717,6 +717,10 @@ fn register_firm_admin_routes(r: Router<AdminState>, prefix: &str) -> Router<Adm
             post(firm_member_remove_admin),
         )
         .route(
+            &format!("{prefix}/firms/{{id}}/members/remove"),
+            post(firm_member_remove),
+        )
+        .route(
             &format!("{prefix}/firms/{{id}}/secrets"),
             post(firm_secrets_put),
         )
@@ -3560,6 +3564,40 @@ pub(crate) async fn firm_member_remove_admin(
     .await
     {
         Ok(_) => back_to_firm_show(id, ""),
+        Err(store::firms::FirmError::NotAuthorized | store::firms::FirmError::NoSuchFirm(_)) => {
+            not_found_response()
+        }
+        Err(error) => {
+            let mut query = String::new();
+            push_query(&mut query, "member_error", &error.user_message());
+            back_to_firm_show(id, &query)
+        }
+    }
+}
+
+/// `POST /app/admin/firms/{id}/members/remove` — remove a person's Firm
+/// membership through `store::firms::remove_membership`, which authorizes
+/// `ManageMembership`, requires the Firm's Admin DRI to remove an Admin, and
+/// refuses to remove the Admin DRI itself.
+pub(crate) async fn firm_member_remove(
+    State(state): State<AdminState>,
+    Path(id): Path<Uuid>,
+    session: Option<Extension<SessionData>>,
+    Form(input): Form<FirmMemberInput>,
+) -> Response {
+    let Some(Extension(session_data)) = session else {
+        return not_found_response();
+    };
+    match store::firms::remove_membership(
+        &state.application_store,
+        session_data.role,
+        session_data.person_id,
+        input.person_id,
+        id,
+    )
+    .await
+    {
+        Ok(()) => back_to_firm_show(id, ""),
         Err(store::firms::FirmError::NotAuthorized | store::firms::FirmError::NoSuchFirm(_)) => {
             not_found_response()
         }
