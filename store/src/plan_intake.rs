@@ -390,7 +390,7 @@ async fn staging_context(
     // runs it again at acceptance; the staged report is what the review
     // screen shows so the attorney sees conflicts before clicking.
     let (conflict_summary, conflict_blocking, conflict_checked) =
-        conflict_report(application_store, member).await?;
+        conflict_report(application_store, input.firm_id, member).await?;
 
     Ok(StagingContext {
         member_person_id,
@@ -471,14 +471,19 @@ async fn member_person(
 /// The pre-write conflict report for the confirmed member.
 async fn conflict_report(
     application_store: &ApplicationStore,
+    firm_id: Uuid,
     member: Option<(Uuid, Uuid)>,
 ) -> Result<(Vec<String>, bool, bool), PlanIntakeError> {
     match member {
         Some((person_id, entity_id)) => {
-            let report =
-                crate::conflicts::check_new_matter(application_store, person_id, entity_id)
-                    .await
-                    .map_err(PlanIntakeError::Conflict)?;
+            let report = crate::conflicts::check_new_matter(
+                application_store,
+                firm_id,
+                person_id,
+                entity_id,
+            )
+            .await
+            .map_err(PlanIntakeError::Conflict)?;
             Ok((report.summary_lines(), report.has_blocking(), true))
         }
         None => Ok((Vec::new(), false, false)),
@@ -682,7 +687,8 @@ pub async fn resolve_member(
             postgres::save_member(pg, &row).await?;
             (person.id, entity_id)
         };
-    let (summary, blocking, checked) = conflict_report(application_store, Some(member)).await?;
+    let (summary, blocking, checked) =
+        conflict_report(application_store, row.firm_id, Some(member)).await?;
     row.conflict_summary = summary;
     row.conflict_blocking = blocking;
     row.conflict_checked = checked;

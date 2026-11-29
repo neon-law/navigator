@@ -1352,6 +1352,7 @@ pub fn is_valid_kit_version(value: &str) -> bool {
 /// Propagates any database error.
 pub async fn sole_open_matter_for_person(
     application_store: &ApplicationStore,
+    firm_id: Uuid,
     person_id: Uuid,
 ) -> Result<Option<Uuid>, String> {
     let notations = crate::notations::list_by_person(application_store, person_id)
@@ -1364,7 +1365,7 @@ pub async fn sole_open_matter_for_person(
             .await
             .map_err(|error| error.to_string())?
         {
-            if p.status == "open" {
+            if p.status == "open" && p.firm_id == Some(firm_id) {
                 open.push(n.id);
             }
         }
@@ -3405,10 +3406,14 @@ async fn open_matter_with_id(
     // client hard-stops the open, and no attestation overrides it (a waiver is
     // a separate, heavier flow). A clear or softly-flagged check proceeds on
     // the attorney's attestation, which the audit row below records.
-    let conflict =
-        crate::conflicts::check_new_matter(application_store, input.client_id, input.entity_id)
-            .await
-            .map_err(OpenMatterError::Db)?;
+    let conflict = crate::conflicts::check_new_matter(
+        application_store,
+        firm_id,
+        input.client_id,
+        input.entity_id,
+    )
+    .await
+    .map_err(OpenMatterError::Db)?;
     if conflict.has_blocking() {
         return Err(OpenMatterError::BlockingConflict(conflict.summary_lines()));
     }

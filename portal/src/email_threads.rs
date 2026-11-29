@@ -264,14 +264,17 @@ async fn open_first_contact(
     // because a `persons` row exists — that proves nothing on its own. It is
     // that auto-linking requires an *open matter*, which the intake only
     // reaches after its conflict check returned without blocking.
-    let notation_id = match person_id {
-        Some(pid) => store::projects::sole_open_matter_for_person(application_store, pid).await?,
-        None => None,
+    let notation_id = match (ctx.cfg.inbox_firm_id, person_id) {
+        (Some(firm_id), Some(pid)) => {
+            store::projects::sole_open_matter_for_person(application_store, firm_id, pid).await?
+        }
+        _ => None,
     };
 
     let conversation_id = conv::open(
         application_store,
         &conv::NewConversation {
+            firm_id: ctx.cfg.inbox_firm_id,
             token: &token,
             external_email: &external_email,
             external_name: external_name.as_deref(),
@@ -307,7 +310,7 @@ async fn open_first_contact(
     // "Screened" is `store::conflicts::is_screened_client`, never "a
     // `persons` row resolved". A row is an identity; the question here is
     // whether a decision was taken about that identity.
-    if !is_screened(application_store, person_id).await? {
+    if !is_screened(application_store, ctx.cfg.inbox_firm_id, person_id).await? {
         notes.push(format!(
             "⚠ Prospective client — {} is not yet in the system. {CONFLICT_CHECK_INSTRUCTION}",
             external_name.as_deref().unwrap_or(&external_email)
@@ -1029,7 +1032,12 @@ async fn relay_clerk_prose(
     // (`store::conflicts::is_screened_client`) nor threaded onto a matter
     // (`notation_id`). The check is a gate in the loop, never a courtesy
     // after the fact.
-    let is_prospect = !is_screened(ctx.application_store, conversation.person_id).await?
+    let is_prospect = !is_screened(
+        ctx.application_store,
+        conversation.firm_id,
+        conversation.person_id,
+    )
+    .await?
         && conversation.notation_id.is_none();
     if is_prospect && !is_conflict_cleared(ctx.application_store, conversation.id).await? {
         hold_relay_for_conflict_check(ctx, conversation, token).await?;
@@ -1233,11 +1241,14 @@ async fn person_lookup(
 /// firm serves. This lane must not invent a second one.
 async fn is_screened(
     application_store: &store::application_store::ApplicationStore,
+    firm_id: Option<uuid::Uuid>,
     person_id: Option<uuid::Uuid>,
 ) -> Result<bool, String> {
-    match person_id {
-        None => Ok(false),
-        Some(id) => store::conflicts::is_screened_client(application_store, id).await,
+    match (firm_id, person_id) {
+        (Some(firm), Some(id)) => {
+            store::conflicts::is_screened_client(application_store, firm, id).await
+        }
+        _ => Ok(false),
     }
 }
 
@@ -1560,6 +1571,8 @@ mod tests {
     use crate::email::CapturingEmail;
     use crate::inbound_email::{InboundAttachment, InboundEmail};
 
+    tokio::task_local! { static INBOX_FIRM: uuid::Uuid; }
+
     macro_rules! with_native_email_thread_test {
         ($db:ident, $body:block) => {
             store::test_support::with_postgres(async {
@@ -1569,7 +1582,11 @@ mod tests {
                 store::postgres::PostgresDb::with_application_db(pg, async move {
                     let $db = store::application_store::ApplicationStore::uninitialized();
                     store::test_support::seed_compiled_brands_postgres(&$db).await;
-                    $body
+                    let firm = store::firms::firm_id_for_brand_key(&$db, "neon")
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    INBOX_FIRM.scope(firm, async { $body }).await
                 })
                 .await
                 .expect("native PostgreSQL application fixture is admitted");
@@ -1754,7 +1771,7 @@ mod tests {
             parse_host: "parse.neonlaw.com".into(),
             lawyer_notify_email: "nick+aida@neonlaw.com".into(),
             verify_dkim_domain: None,
-            inbox_firm_id: None,
+            inbox_firm_id: INBOX_FIRM.try_with(|id| *id).ok(),
         }
     }
 
@@ -1884,6 +1901,7 @@ mod tests {
             &store::projects::NewProject {
                 code: format!("sample-matter-{}", uuid::Uuid::now_v7().simple()),
                 name: "Sample matter".into(),
+                firm_id: cfg().inbox_firm_id,
                 status: "open".into(),
                 brand: "neon".into(),
                 entity_id,
@@ -2076,6 +2094,7 @@ mod tests {
         store::email_conversations::open(
             &application_store,
             &store::email_conversations::NewConversation {
+                firm_id: cfg().inbox_firm_id,
                 token,
                 external_email: "pisces@example.com",
                 external_name: Some("Pisces"),
@@ -2131,6 +2150,7 @@ mod tests {
         store::email_conversations::open(
             &application_store,
             &store::email_conversations::NewConversation {
+                firm_id: cfg().inbox_firm_id,
                 token,
                 external_email: "pisces@example.com",
                 external_name: None,
@@ -2342,6 +2362,7 @@ mod tests {
         store::email_conversations::open(
             application_store,
             &store::email_conversations::NewConversation {
+                firm_id: cfg().inbox_firm_id,
                 token,
                 external_email: "pisces@example.com",
                 external_name: Some("Pisces"),
@@ -2532,6 +2553,7 @@ mod tests {
         store::email_conversations::open(
             application_store,
             &store::email_conversations::NewConversation {
+                firm_id: cfg().inbox_firm_id,
                 token,
                 external_email: "pisces@example.com",
                 external_name: Some("Pisces"),
@@ -3952,6 +3974,7 @@ mod tests {
         store::email_conversations::open(
             &application_store,
             &store::email_conversations::NewConversation {
+                firm_id: cfg().inbox_firm_id,
                 token,
                 external_email: "pisces@example.com",
                 external_name: Some("Pisces"),

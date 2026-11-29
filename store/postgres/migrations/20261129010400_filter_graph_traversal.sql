@@ -4,6 +4,8 @@ CREATE FUNCTION graph_firm_frontier(input jsonb, firms uuid[]) RETURNS ag_catalo
 LANGUAGE SQL STABLE SET search_path = pg_catalog, public, ag_catalog AS $$
     SELECT (input || jsonb_build_object(
         'firms', to_jsonb(firms),
+        'roles', COALESCE((SELECT jsonb_agg(person_id::text || '/' || entity_id::text || '/' || role)
+                             FROM entity_role WHERE firm_id = ANY(firms)), '[]'),
         'projects', COALESCE((SELECT jsonb_agg(id::text) FROM project WHERE firm_id = ANY(firms)), '[]'),
         'sources', COALESCE((
             SELECT jsonb_agg(source) FROM (
@@ -93,6 +95,18 @@ AS $$
 DECLARE
     payload agtype := graph_firm_frontier(frontier::jsonb, ARRAY(SELECT (value)::uuid FROM jsonb_array_elements_text(frontier::jsonb->'firms')));
 BEGIN
+    RETURN QUERY
+    SELECT * FROM cypher('navigator_graph', $Q$
+        MATCH (a)-[r:HAS_ROLE]-(x)
+        WHERE a.id IN $frontier
+          AND (startNode(r).id + '/' + endNode(r).id + '/' + r.role) IN $roles
+        RETURN DISTINCT {edge_id: id(r), edge_type: 'HAS_ROLE', kind: null, role: r.role,
+                         confidence_pct: null, source_kind: null,
+                         from_id: startNode(r).id, from_label: label(startNode(r)),
+                         to_id: endNode(r).id, to_label: label(endNode(r)),
+                         from_name: startNode(r).name, to_name: endNode(r).name}
+    $Q$, payload) AS (edge agtype);
+
     RETURN QUERY
     SELECT * FROM cypher('navigator_graph', $Q$
         MATCH (a)-[r:RELATIONSHIP]-(x)

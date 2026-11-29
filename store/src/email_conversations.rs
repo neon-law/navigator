@@ -123,6 +123,7 @@ pub struct EmailConversationMessage {
 /// [`STATUS_OPEN`] via [`open`].
 #[derive(Debug, Clone)]
 pub struct NewConversation<'a> {
+    pub firm_id: Option<Uuid>,
     /// Unguessable thread token; the VERP key carried in `Reply-To`.
     pub token: &'a str,
     pub external_email: &'a str,
@@ -169,8 +170,8 @@ pub async fn open(
     let pg = authority::authority().await?;
     let query = sqlx::query(
         "INSERT INTO email_conversation (id, token, external_email, external_name, \
-         person_id, subject, status, notation_id, inserted_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())",
+         person_id, subject, status, notation_id, firm_id, inserted_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now())",
     )
     .bind(id)
     .bind(new.token.to_owned())
@@ -179,7 +180,8 @@ pub async fn open(
     .bind(new.person_id)
     .bind(new.subject.to_owned())
     .bind(STATUS_OPEN)
-    .bind(new.notation_id);
+    .bind(new.notation_id)
+    .bind(new.firm_id);
     match authority::execute(&pg, query).await {
         Ok(_) => Ok(id),
         Err(error) if error.violates(PG_TOKEN_INDEX) => Err(EmailConversationError::TokenTaken),

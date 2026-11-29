@@ -361,6 +361,7 @@ async fn read_graph(
 }
 
 /// The runtime conflict walk, by literal name.
+#[cfg(test)]
 const CONFLICT_WALK_SQL: &str = "SELECT t.v::text FROM graph_conflict_edges($1) AS t(v)";
 
 /// One hop out of a frontier, by literal name.
@@ -396,6 +397,7 @@ pub(crate) struct TraversalEdge {
 ///
 /// [`GraphError::Traversal`] for a row that does not decode to a known
 /// edge shape — the walk refuses to score what it cannot read.
+#[cfg(test)]
 pub(crate) async fn conflict_traversal(
     pg: &PostgresDb,
     anchors: &[NodeRef],
@@ -418,6 +420,42 @@ pub(crate) async fn conflict_traversal(
             }
         }
         edges.push(traversal_edge(&value)?);
+    }
+    Ok(edges)
+}
+
+/// Walk only attributed relationship sources within the screening Firm at each hop.
+pub(crate) async fn firm_conflict_traversal(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+    anchors: &[NodeRef],
+) -> Result<Vec<TraversalEdge>, GraphError> {
+    let mut frontier: Vec<String> = anchors.iter().map(|node| node.id.to_string()).collect();
+    let mut visited: HashSet<String> = frontier.iter().cloned().collect();
+    let mut seen_edges = HashSet::new();
+    let mut edges = Vec::new();
+    for _ in 0..crate::conflicts::MAX_HOPS {
+        if frontier.is_empty() {
+            break;
+        }
+        let rows = read_graph(pg,
+            "SELECT v::text FROM graph_lawyer_expand($1) AS t(v) WHERE v::text::jsonb->>'edge_type' IN ('RELATIONSHIP','HAS_ROLE')",
+            &json!({"firms": [firm_id], "frontier": frontier}).to_string(),
+        ).await?;
+        frontier.clear();
+        for row in rows {
+            let value: Value = serde_json::from_str(&row).map_err(|_| GraphError::Traversal)?;
+            let id = value["edge_id"].as_i64().ok_or(GraphError::Traversal)?;
+            if seen_edges.insert(id) {
+                let edge = traversal_edge(&value)?;
+                for endpoint in [&edge.from_id, &edge.to_id] {
+                    if visited.insert(endpoint.clone()) {
+                        frontier.push(endpoint.clone());
+                    }
+                }
+                edges.push(edge);
+            }
+        }
     }
     Ok(edges)
 }

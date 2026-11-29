@@ -111,11 +111,12 @@ pub async fn record(
 ///
 /// # Errors
 /// Propagates any database error.
-pub async fn all(_db: &ApplicationStore) -> Result<Vec<Disclosure>, DisclosureError> {
+pub async fn for_firms(firms: &[Uuid]) -> Result<Vec<Disclosure>, DisclosureError> {
     let pg = authority().await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {SELECT} FROM \"disclosure\" ORDER BY id ASC"
+        "SELECT {SELECT} FROM \"disclosure\" WHERE project_id IN (SELECT id FROM project WHERE firm_id = ANY($1)) ORDER BY id ASC"
     )))
+    .bind(firms)
     .fetch_all(&pg.0)
     .await?
     .iter()
@@ -136,13 +137,16 @@ pub async fn all(_db: &ApplicationStore) -> Result<Vec<Disclosure>, DisclosureEr
 /// Propagates any database error.
 pub(crate) async fn conflict_summaries_by_entity(
     pg: &PostgresDb,
+    firm_id: Uuid,
 ) -> Result<std::collections::HashMap<Uuid, Vec<String>>, DisclosureError> {
     let kinds: Vec<String> = CONFLICT_KINDS.iter().map(|k| (*k).to_string()).collect();
     let rows: Vec<Disclosure> = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT} FROM \"disclosure\" \
-             WHERE kind = ANY($1) AND entity_id IS NOT NULL ORDER BY id ASC"
+             WHERE kind = ANY($1) AND entity_id IS NOT NULL
+             AND project_id IN (SELECT id FROM project WHERE firm_id = $2) ORDER BY id ASC"
     )))
     .bind(&kinds)
+    .bind(firm_id)
     .fetch_all(&pg.0)
     .await?
     .iter()

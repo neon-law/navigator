@@ -323,6 +323,57 @@ async fn project_view_renders_the_matter_neighborhood() {
 }
 
 #[tokio::test]
+async fn conflict_walk_admits_only_relationships_attributed_to_the_screening_firm() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let f = seed(&pg).await;
+    let anchors = [crate::conflicts::NodeRef::person(f.lead)];
+    let own = crate::postgres_graph::firm_conflict_traversal(&pg, f.firm_a, &anchors)
+        .await
+        .unwrap();
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].kind, "adverse_to");
+    assert_eq!(own[0].confidence_pct, 80);
+    let foreign = crate::postgres_graph::firm_conflict_traversal(&pg, f.firm_b, &anchors)
+        .await
+        .unwrap();
+    assert!(foreign.is_empty());
+}
+
+#[tokio::test]
+async fn intake_blocks_on_unattributed_evidence_without_disclosing_it() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let f = seed(&pg).await;
+    crate::postgres::fixtures::activate_application(&pg).await;
+    PostgresDb::with_test_db(pg.clone(), async {
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        let disclosure = uuid::Uuid::now_v7();
+        sqlx::query("INSERT INTO disclosure (id, entity_id, project_id, kind, summary, inserted_at, updated_at) VALUES ($1,$2,$3,'conflict','Synthetic private finding',now(),now())")
+            .bind(disclosure).bind(f.entity).bind(f.matter_two).execute(pg.pool()).await.unwrap();
+        let screen = || crate::conflicts::check_new_matter(&db, f.firm_a, f.client, f.entity);
+        let report = screen().await.unwrap();
+        assert!(report.is_clear(), "{report:?}");
+        sqlx::query("UPDATE disclosure SET project_id = NULL WHERE id = $1")
+            .bind(disclosure).execute(pg.pool()).await.unwrap();
+        let report = screen().await.unwrap();
+        assert!(report.has_blocking());
+        assert!(!report.is_clear());
+        assert!(report.findings.is_empty());
+        assert_eq!(report.summary_lines(), ["Matter opening requires reviewed attribution."]);
+        sqlx::query("UPDATE disclosure SET project_id = $2 WHERE id = $1")
+            .bind(disclosure).bind(f.matter_one).execute(pg.pool()).await.unwrap();
+        let report = screen().await.unwrap();
+        assert!(!report.has_blocking());
+        assert!(report.summary_lines().iter().any(|line| line.contains("Synthetic private finding")));
+    }).await;
+}
+
+#[tokio::test]
 async fn lawyer_view_renders_the_person_neighborhood() {
     let Some((options, database)) = fresh_schema().await else {
         return;

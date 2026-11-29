@@ -119,7 +119,8 @@ pub async fn list_person_entity_roles() -> Result<AdminListingView, ServerFnErro
     let role = crate::admin_listing::require_lawyer().await?;
 
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let rows = store::entity_roles::all(&application_store)
+    let firms = crate::admin_listing::conflict_firms(&application_store, role).await?;
+    let rows = store::entity_roles::for_firms(&firms)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
 
@@ -392,25 +393,29 @@ pub fn LawyerPersonProjectRoles() -> Element {
 /// `conflict_graph_listings_stay_firm_wide_for_an_unparticipating_lawyer`.
 #[server]
 pub async fn list_disclosures() -> Result<AdminListingView, ServerFnError> {
-    crate::admin_listing::load_store(
-        |application_store| async move {
-            store::disclosures::all(&application_store)
-                .await
-                .map_err(|e| ServerFnError::new(e.to_string()))
-        },
+    let role = crate::admin_listing::require_lawyer().await?;
+    let db = consume_context::<store::application_store::ApplicationStore>();
+    let firms = crate::admin_listing::conflict_firms(&db, role).await?;
+    let rows = store::disclosures::for_firms(&firms)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
+    Ok(crate::admin_listing::view(
+        role,
         "Lawyer | Disclosures",
         "Disclosures",
         &["Entity", "Project", "Kind", "Summary"],
-        |d| {
-            vec![
-                d.entity_id.map_or("—".into(), |x| x.to_string()),
-                d.project_id.map_or("—".into(), |x| x.to_string()),
-                d.kind,
-                d.summary,
-            ]
-        },
+        rows.into_iter()
+            .map(|d| {
+                vec![
+                    d.entity_id.map_or("—".into(), |x| x.to_string()),
+                    d.project_id.map_or("—".into(), |x| x.to_string()),
+                    d.kind,
+                    d.summary,
+                ]
+            })
+            .collect(),
     )
-    .await
+    .await)
 }
 
 /// Lawyer disclosures directory component.

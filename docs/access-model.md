@@ -42,6 +42,13 @@ thereafter (Owner-only, one transaction, from `/app/admin/firms/{id}/edit`), and
 not overload `person.role`. Owner remains the one system-wide super-owner tier; clients do not get a firm-membership
 row. `/app/owner` is Owner only. An Admin's people directory lists only rows in firms they belong to.
 
+## Conflict screening
+
+Intake screens each known Firm independently. Its conflict report uses that Firm’s current matters, attributed
+relationships, and disclosures. If relevant historical evidence lacks reviewed ownership, intake places the matter
+on hold. The tenant sees the hold without party names, paths, or disclosure text. Once an authorized reviewer records
+ownership, intake evaluates the matter again under the owning Firm.
+
 ## Staff offboarding
 
 An authorized administrator starts from the approved private offboarding record. Record the effective time, the Person,

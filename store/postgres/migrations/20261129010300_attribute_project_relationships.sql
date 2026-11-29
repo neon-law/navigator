@@ -1,4 +1,6 @@
-ALTER TABLE relationship ADD COLUMN firm_id UUID REFERENCES firm(id);
+-- Preserve the historical Firm identifier after retirement, as relationship_log does.
+ALTER TABLE relationship ADD COLUMN firm_id UUID;
+ALTER TABLE entity_role ADD COLUMN firm_id UUID;
 ALTER TABLE relationship ADD COLUMN project_id UUID REFERENCES project(id);
 ALTER TABLE relationship ADD COLUMN actor_person_id UUID REFERENCES person(id);
 
