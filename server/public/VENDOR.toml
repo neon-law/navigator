@@ -184,3 +184,17 @@ version = "2.1"
 upstream_url = "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt"
 served_path = "vendor/clax/LICENSE"
 sha256 = "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
+
+[[asset]]
+name = "Inter variable"
+version = "4.1"
+upstream_url = "https://raw.githubusercontent.com/rsms/inter/v4.1/docs/font-files/InterVariable.woff2"
+served_path = "fonts/inter/InterVariable.woff2"
+sha256 = "693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3"
+
+[[asset]]
+name = "Inter OFL license"
+version = "4.1"
+upstream_url = "https://raw.githubusercontent.com/rsms/inter/v4.1/LICENSE.txt"
+served_path = "fonts/inter/OFL.txt"
+sha256 = "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"

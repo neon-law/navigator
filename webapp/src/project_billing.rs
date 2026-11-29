@@ -690,7 +690,8 @@ pub fn BillingTab(
                 FormCard {
                     title: "Log time by hand".to_string(),
                     action: "/app/projects/{code}/time-entries",
-                    submit_label: "Log time".to_string(),
+                    submit_label: "Save for review".to_string(),
+                    extra_fields: Some(rsx! { input { r#type: "hidden", name: "request_id", value: "{uuid::Uuid::new_v4()}" } }),
                     disclosure: Some(error_shown),
                     csrf_token: Some(csrf.clone()),
                     fields: vec![
@@ -701,8 +702,6 @@ pub fn BillingTab(
                         Field::text("Description", "description", "")
                             .required()
                             .help("The work in one line — what the client's invoice will say."),
-                        Field::checkbox("Billable", "billable", "on", false)
-                            .help("Checked bills the time at your rate on this matter; unchecked records it as no-charge work."),
                     ],
                 }
                 if entries.is_empty() {
@@ -1986,7 +1985,7 @@ mod tests {
         assert!(html.contains("—"), "missing [—]");
         assert!(html.contains("Timer"), "missing [Timer]");
         assert!(html.contains("Manual"), "missing [Manual]");
-        // The log-time form posts to the matter's native door.
+        assert!(html.contains("Save for review") && html.contains("name=\"request_id\""));
         assert!(
             html.contains("/app/projects/acme/time-entries"),
             "missing [/app/projects/acme/time-entries]"

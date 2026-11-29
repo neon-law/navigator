@@ -166,6 +166,8 @@ pub mod testimonials_page;
 pub mod transactional_page;
 pub mod walker_step;
 pub mod whatsapp_export;
+pub mod workspace_agenda;
+pub mod workspace_directory;
 pub mod world_page;
 
 /// The root component `web` renders on the server and the wasm client

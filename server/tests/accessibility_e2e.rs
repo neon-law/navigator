@@ -602,7 +602,9 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             return;
         };
         login_as_lawyer(&c).await;
-        assert_route_passes_axe(&c, "/app/team", DOCUMENT_AXE_SCOPE, scheme).await;
+        for path in ["/app/team", "/app/home", "/app/calendar", "/app/portal"] {
+            assert_route_passes_axe(&c, path, DOCUMENT_AXE_SCOPE, scheme).await;
+        }
         c.close().await.unwrap();
     }
 }

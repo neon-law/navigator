@@ -76,6 +76,8 @@ pub struct ProjectRow {
 /// The rendered projects list.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct ProjectListView {
+    #[serde(default)]
+    pub board: Option<std::collections::BTreeMap<String, String>>,
     pub rows: Vec<ProjectRow>,
     pub sort: String,
     pub role: ViewerRole,
@@ -110,6 +112,7 @@ pub struct ProjectListView {
 /// The projects list query.
 #[derive(Deserialize, Default)]
 pub struct ProjectListQuery {
+    pub view: Option<String>,
     #[serde(default)]
     pub sort: Option<String>,
     #[serde(default)]
@@ -388,7 +391,16 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
     };
 
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let matters = accessible_projects(&application_store, person_id, store_role).await?;
+    let (matters, board) = if query.view.as_deref() == Some("board") {
+        let matters = store::access::visible_projects_as_lawyer(&application_store, person_id, store_role)
+            .await.map_err(loader_error)?;
+        let ids = matters.iter().map(|p| p.id).collect::<Vec<_>>();
+        let pg = store::postgres::PostgresDb::from_env().await.map_err(loader_error)?;
+        let stages = store::case_stages::board_stages(&pg, &ids).await.map_err(loader_error)?;
+        (matters, Some(stages))
+    } else {
+        (accessible_projects(&application_store, person_id, store_role).await?, None)
+    };
     let mut brands = store::brands::system_wide(&application_store)
         .await
         .map_err(loader_error)?;
@@ -448,6 +460,7 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
         .collect();
 
     Ok(ProjectListView {
+        board,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         rows,
         sort,
@@ -521,6 +534,35 @@ struct FilterChip {
     href: String,
 }
 
+fn view_href(view: &ProjectListView, sort: &str, filters: &[(String, String)]) -> String {
+    let mut pairs = filters.to_vec();
+    if view.board.is_some() {
+        pairs.push(("view".into(), "board".into()));
+    }
+    list_href(sort, &pairs)
+}
+
+fn stage_board(rows: &[ProjectRow], stages: &std::collections::BTreeMap<String, String>) -> Element {
+    let mut columns = std::collections::BTreeMap::<&str, Vec<&ProjectRow>>::new();
+    for row in rows {
+        let stage = stages.get(&row.code).map_or("No Case Stage", String::as_str);
+        columns.entry(stage).or_default().push(row);
+    }
+    rsx! {
+        div { class: "workspace-stage-board",
+            for (stage, matters) in columns {
+                section {
+                    h2 { "{stage}" }
+                    ul { for matter in matters { li {
+                        a { href: "/app/projects/{matter.code}", "{matter.name}" }
+                        p { "{matter.code} · {matter.lifecycle_label}" }
+                    } } }
+                }
+            }
+        }
+    }
+}
+
 /// The Status filter row: one chip per lifecycle status, the list's standing
 /// facets.
 fn status_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
@@ -532,7 +574,7 @@ fn status_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
                 key: (*status).to_string(),
                 label: (*status).to_string(),
                 selected,
-                href: list_href(
+                href: view_href(view,
                     &view.sort,
                     &filters_query(
                         &toggle_status(&view.statuses, status),
@@ -559,7 +601,7 @@ fn brand_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
                 key: facet.key.clone(),
                 label: facet.name.clone(),
                 selected,
-                href: list_href(
+                href: view_href(view,
                     &view.sort,
                     &filters_query(
                         &view.statuses,
@@ -582,7 +624,7 @@ fn label_groups(view: &ProjectListView) -> Vec<(&str, Vec<FilterChip>)> {
                     key: label.id.clone(),
                     label: label.name.clone(),
                     selected: view.labels.contains(&label.id),
-                    href: list_href(
+                    href: view_href(view,
                         &view.sort,
                         &filters_query(
                             &view.statuses,
@@ -659,6 +701,10 @@ pub fn LawyerProjects() -> Element {
     let status_chips = status_chip_row(&view);
     let brand_chips = brand_chip_row(&view);
     let filters_active = !extra_query.is_empty();
+    let list_url = list_href(&view.sort, &extra_query);
+    let mut board_query = extra_query.clone();
+    board_query.push(("view".into(), "board".into()));
+    let board_url = list_href(&view.sort, &board_query);
     let mut columns = vec![
         Column::sortable("code", "Code"),
         Column::sortable("name", "Name"),
@@ -686,6 +732,10 @@ pub fn LawyerProjects() -> Element {
                 h1 { "Projects" }
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/projects/new", "Add project" } }
             }
+            nav { aria_label: "Matter views",
+                a { class: "nav-link", href: list_url, aria_current: view.board.is_none().then_some("page"), "List" }
+                a { class: "nav-link", href: board_url, aria_current: view.board.is_some().then_some("page"), "Case Stage board" }
+            }
             { filter_row("Project status", &status_chips) }
             if !brand_chips.is_empty() {
                 { filter_row("Project brand", &brand_chips) }
@@ -701,6 +751,8 @@ pub fn LawyerProjects() -> Element {
             }
             if is_empty {
                 { empty_message(&view.sort, filters_active) }
+            } else if let Some(stages) = &view.board {
+                {stage_board(&view.rows, stages)}
             } else {
                 DataTable {
                     columns,

@@ -150,6 +150,7 @@ pub fn global_shortcuts(pages: &[(Page, &str)]) -> Vec<Shortcut> {
     let mut shortcuts = vec![
         Shortcut::new("?", "Show keyboard shortcuts", Scope::Global, Action::Help),
         Shortcut::new("/", "Open search", Scope::Global, Action::OpenPalette),
+        Shortcut::new("Mod+k", "Open search", Scope::Global, Action::OpenPalette),
     ];
     for (page, keys, description) in NAVIGATION_CHORDS {
         if let Some((_, href)) = pages.iter().find(|(candidate, _)| *candidate == page) {
@@ -370,18 +371,24 @@ fn PaletteDialog(destinations: Vec<AppNavLink>) -> Element {
             input {
                 id: "{PALETTE_DIALOG_ID}-filter",
                 class: "nav-palette-dialog__filter",
-                r#type: "search",
+                r#type: "text",
+                role: "combobox",
+                "aria-autocomplete": "list",
+                "aria-expanded": "true",
+                "aria-controls": "{PALETTE_DIALOG_ID}-results",
                 "data-nav-palette-filter": "true",
                 placeholder: "Search destinations…",
-                "aria-label": "Filter destinations",
             }
             ul {
+                id: "{PALETTE_DIALOG_ID}-results",
                 class: "nav-palette-dialog__results",
                 "data-nav-palette-results": "true",
                 role: "listbox",
                 "aria-label": "Destinations",
-                for destination in destinations.iter() {
+                for (index, destination) in destinations.iter().enumerate() {
                     li {
+                        id: "{PALETTE_DIALOG_ID}-option-{index}",
+                        "aria-selected": "false",
                         class: "nav-palette-dialog__option",
                         role: "option",
                         "data-href": "{destination.href}",
@@ -389,6 +396,7 @@ fn PaletteDialog(destinations: Vec<AppNavLink>) -> Element {
                     }
                 }
             }
+            p { role: "status", "data-nav-palette-empty": "true" }
         }
     }
 }
@@ -465,13 +473,13 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            ["?", "/", "g m"],
+            ["?", "/", "Mod+k", "g m"],
             "only matters has a top-level route"
         );
         let none = global_shortcuts(&[]);
         assert_eq!(
             none.len(),
-            2,
+            3,
             "the overlay key and the palette key are always there"
         );
     }
@@ -676,8 +684,8 @@ mod tests {
         assert!(out.contains("role=\"listbox\""), "{out}");
         assert!(out.contains("role=\"option\""), "{out}");
         assert!(
-            out.contains(r#"type="search""#),
-            "the filter field is a search input: {out}"
+            out.contains(r#"role="combobox""#),
+            "the filter exposes the destination list: {out}"
         );
     }
 
@@ -726,7 +734,7 @@ mod tests {
         let out = palette_ssr(palette_destinations(crate::people::ViewerRole::Owner));
         for expected in [
             crate::app_chrome::APP_PROJECTS_HREF,
-            crate::app_chrome::APP_TEAM_HREF,
+            crate::workspace_agenda::Surface::Home.path(),
             crate::inbox::INBOX_PATH,
             crate::app_chrome::APP_OWNER_HREF,
             crate::clause_library::CLAUSES_PATH,

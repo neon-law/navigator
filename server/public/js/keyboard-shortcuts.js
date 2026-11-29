@@ -418,11 +418,15 @@
       selectedRow.setAttribute("aria-selected", "false");
     }
     selectedRow = row && row.hasAttribute("data-href") ? row : null;
+    var field = palette().querySelector("[" + PALETTE_FILTER + "]");
     if (selectedRow) {
+      field.setAttribute("aria-activedescendant", selectedRow.id);
       selectedRow.setAttribute("aria-selected", "true");
       if (typeof selectedRow.scrollIntoView === "function") {
         selectedRow.scrollIntoView({ block: "nearest" });
       }
+    } else {
+      field.removeAttribute("aria-activedescendant");
     }
   }
 
@@ -485,20 +489,8 @@
         row.setAttribute("hidden", "hidden");
       }
     }
-    var empty = list.querySelector("[data-nav-palette-empty]");
-    if (!empty) {
-      empty = document.createElement("li");
-      empty.className = "nav-palette-dialog__empty";
-      empty.setAttribute("data-nav-palette-empty", "true");
-      empty.setAttribute("aria-live", "polite");
-      empty.textContent = "No matching destinations";
-      list.appendChild(empty);
-    }
-    if (visible === 0) {
-      empty.removeAttribute("hidden");
-    } else {
-      empty.setAttribute("hidden", "hidden");
-    }
+    el.querySelector("[data-nav-palette-empty]").textContent =
+      visible === 0 ? "No matching destinations" : "";
     selectPaletteRow(visible > 0 ? first : null);
   }
 
@@ -509,19 +501,7 @@
     if (field) {
       field.value = "";
     }
-    var list = paletteList(el);
-    if (!list) {
-      return;
-    }
-    var options = list.querySelectorAll("[role=option]");
-    for (var i = 0; i < options.length; i += 1) {
-      options[i].removeAttribute("hidden");
-    }
-    var empty = list.querySelector("[data-nav-palette-empty]");
-    if (empty) {
-      empty.setAttribute("hidden", "hidden");
-    }
-    selectPaletteRow(options.length > 0 ? options[0] : null);
+    filterPalette("");
   }
 
   function openPalette() {
@@ -566,13 +546,18 @@
 
   /* ----------------------------------------------------------- dispatch -- */
 
+  document.querySelectorAll(".workspace-links a, .workspace-mobile a").forEach(function (link) {
+    if (link.pathname === window.location.pathname) link.setAttribute("aria-current", "page");
+  });
+
   document.addEventListener("keydown", function (event) {
     if (paletteIsOpen()) {
-      // The palette owns the keyboard while it is up: Escape closes it,
-      // the arrows move the selection, Enter jumps, and every other key
-      // reaches only the filter field. The help overlay stays shut.
+      if (event.isComposing || event.defaultPrevented) return;
       if (event.key === "Escape") {
+        event.preventDefault();
         closePalette();
+      } else if (!event.target.matches?.("[" + PALETTE_FILTER + "]")) {
+        return;
       } else if (event.key === "ArrowDown") {
         event.preventDefault();
         movePaletteSelection(1);
@@ -635,6 +620,12 @@
   document.addEventListener("click", function (event) {
     var target = event.target;
     if (target && typeof target.closest === "function") {
+      var row = target.closest("#" + PALETTE_ID + " [role=option]");
+      if (row) {
+        selectPaletteRow(row);
+        choosePaletteSelection();
+      }
+      if (target.closest("[data-nav-palette-open]")) openPalette();
       if (target.closest("[data-nav-shortcuts-close]")) {
         closeHelp();
       }

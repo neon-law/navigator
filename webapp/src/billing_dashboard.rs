@@ -8,6 +8,10 @@ pub const PATH: &str = "/app/portal";
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Dashboard {
     clerk: bool,
+    role: crate::people::ViewerRole,
+    pending: Vec<Pending>,
+    request_id: uuid::Uuid,
+    timekeeper: Option<uuid::Uuid>,
     start: chrono::NaiveDate,
     end: chrono::NaiveDate,
     day: chrono::NaiveDate,
@@ -22,6 +26,18 @@ pub struct Dashboard {
     flash: Option<String>,
     error: Option<String>,
     projects: Vec<Matter>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Pending {
+    project: uuid::Uuid,
+    code: String,
+    matter: String,
+    id: uuid::Uuid,
+    day: chrono::NaiveDate,
+    minutes: i32,
+    narrative: String,
+    source: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -68,6 +84,10 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
     }
     let mut view = Dashboard {
         clerk,
+        role,
+        pending: Vec::new(),
+        request_id: uuid::Uuid::now_v7(),
+        timekeeper: actor,
         start,
         end,
         day,
@@ -126,6 +146,29 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
                     .find(|project| project.id == timer.project_id)
             })
             .map(|project| project.code.clone());
+    }
+    for project in &projects {
+        let rows = store::time_proposals::list(
+            &pg,
+            project.id,
+            Some(store::time_proposals::StatusFilter::PendingReview),
+        )
+        .await
+        .map_err(server_error)?;
+        view.pending.extend(
+            rows.into_iter()
+                .filter(|r| Some(r.timekeeper_id) == actor)
+                .map(|r| Pending {
+                    project: project.id,
+                    code: project.code.clone(),
+                    matter: project.name.clone(),
+                    id: r.id,
+                    day: r.performed_on,
+                    minutes: r.minutes,
+                    narrative: r.narrative,
+                    source: r.source,
+                }),
+        );
     }
     let week = day - chrono::Days::new(u64::from(day.weekday().num_days_from_monday()));
     let matter_index: std::collections::HashMap<_, _> = projects
@@ -204,15 +247,14 @@ pub fn BillingDashboard() -> Element {
 
 #[allow(clippy::too_many_lines)] // One dashboard has one period and action context.
 fn dashboard_body(view: &Dashboard) -> Element {
-    use crate::components::form::Field;
     use crate::portal_project_detail::format_usd;
     let entry = crate::lawyer_dashboard::billing::PATH;
     rsx! {
         document::Title { "Billing dashboard" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         div { class: "billing-dashboard-shell nav-theme",
-            BillingNavigation { matter: None }
-            main { class: "billing-dashboard-main",
+            crate::components::AppNavbar { main_id: "workspace-main", destinations: crate::app_chrome::app_destinations(view.role) }
+            main { id: "workspace-main", tabindex: "-1", class: "billing-dashboard-main",
                 h1 { "Billing dashboard" }
                 if view.clerk {
                     p { "Open Projects to work on your assigned matters." }
@@ -235,23 +277,57 @@ fn dashboard_body(view: &Dashboard) -> Element {
                     if let Some(error) = &view.error { p { role: "alert", "{error}" } }
                     if let Some(flash) = &view.flash { p { role: "status", "{flash}" } }
                     if !view.projects.is_empty() {
-                        h2 { "Quick entry" }
-                        form { class: "billing-dashboard-period", method: "post", action: entry,
+                        h2 { "Record time" }
+                        document::Script { src: "/public/js/billing-proposals.js", defer: true }
+                        div {id:"billing-entry-mode",hidden:true,
+                            label {"Entry mode" select { class: "nav-select", id:"billing-mode",option {value:"1","Single"} option {value:"5","Multiple · 5 rows"} option {value:"10","Multiple · 10 rows"}}}
+                        }
+                        form { id: "billing-proposals", "data-timekeeper":view.timekeeper.map(|id|id.to_string()), method: "post", action: PATH,
                             input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
-                            input { r#type: "hidden", name: "billing_dashboard", value: "true" }
-                            label { "Matter"
-                                select { class: "nav-input", name: "project", required: true,
-                                    option { value: "", "Choose a matter" }
-                                    for matter in &view.projects {
-                                        option { value: "{matter.code}", "{matter.name}" }
+                            fieldset { class: "billing-proposal-row",
+                                legend { "Time entry" }
+                                input { r#type: "hidden", name: "request_id", value: "{view.request_id}" }
+                                label { "Matter"
+                                    select { class: "nav-input", name: "project",
+                                        option { value: "", "Choose a matter" }
+                                        for matter in &view.projects {
+                                            option { value: "{matter.code}", "{matter.name}" }
+                                        }
+                                    }
+                                }
+                                label { "Work date" input { class: "nav-input", name: "day", r#type: "date", value: "{view.day}" } }
+                                label { "Activity" input { class: "nav-input", name: "activity", list: "billing-activities" } }
+                                label { "Work performed" input { class: "nav-input", name: "description", maxlength: 2000 } }
+                                label { "Hours" input { class: "nav-input", name: "hours", r#type: "number", min: "0.1", max: "24", step: "0.1" } }
+                            }
+                            datalist { id: "billing-activities", option { value: "Analysis" } }
+                            button { class: "nav-btn nav-btn--secondary", r#type: "button", id: "billing-add-row", hidden: true, "Add row" }
+                            output { id: "billing-total", aria_label: "Total time", "0.0 hours" }
+                            button { class: "nav-btn nav-btn--primary", "Save for review" }
+                        }
+                    }
+                    h2 { "Time awaiting review" }
+                    if view.pending.is_empty() { p { "No time awaits your review." } }
+                    else {
+                        form { method:"post", action:PATH,
+                            input {r#type: "hidden",name:"_csrf",value:"{view.csrf}"}
+                            input {r#type: "hidden",name:"action",value:"approve"}
+                            for row in &view.pending {
+                                if row.source == "jujutsu" {
+                                    p { "{row.matter} · {row.day} · {row.minutes} minutes · Jujutsu "
+                                        a {href:"/app/projects/{row.code}/finances","Review change"}
+                                    }
+                                } else {
+                                    label {class: "workspace-approval",
+                                        input { class: "nav-checkbox", r#type: "checkbox",name:"selection",value:"{row.project}/{row.id}"}
+                                        "{row.matter} · {row.day} · {row.minutes} minutes · {row.narrative}"
                                     }
                                 }
                             }
-                            label { "Work date" input { class: "nav-input", name: "performed_on", r#type: "date", value: "{view.day}", required: true } }
-                            label { "Work performed" input { class: "nav-input", name: "description", required: true, maxlength: 2000 } }
-                            label { "Minutes" input { class: "nav-input", name: "minutes", r#type: "number", min: 1, max: 1440, required: true } }
-                            {Field::checkbox("Billable", "billable", "on", true).render()}
-                            button { class: "nav-btn nav-btn--primary", "Add entry" }
+                            if view.pending.iter().any(|r| r.source != "jujutsu") {
+                                label { "Disposition" select { class: "nav-select", name:"decision",option {value:"bill","Billable"} option {value:"no_charge","No charge"}} }
+                                button {class: "nav-btn nav-btn--primary","Approve selected"}
+                            }
                         }
                     }
                     a { class: "nav-link", href: "{entry}?day={view.day}", "Review daily entries" }
@@ -290,6 +366,10 @@ mod tests {
         let day = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let mut view = Dashboard {
             clerk: false,
+            role: crate::people::ViewerRole::Lawyer,
+            pending: Vec::new(),
+            request_id: uuid::Uuid::nil(),
+            timekeeper: None,
             start: day,
             end: day,
             day,
@@ -312,10 +392,11 @@ mod tests {
         let lawyer = dioxus_ssr::render_element(dashboard_body(&view));
         assert!(lawyer.contains("/app/projects/example/finances"));
         assert!(lawyer.contains("0h 18m recorded"));
+        assert!(lawyer.contains("Save for review"));
         view.clerk = true;
         let clerk = dioxus_ssr::render_element(dashboard_body(&view));
         assert!(clerk.contains("assigned matters"));
         assert!(!clerk.contains("/app/projects/example/finances"));
-        assert!(!clerk.contains("Add entry"));
+        assert!(!clerk.contains("Save for review"));
     }
 }

@@ -1227,10 +1227,18 @@ route_allow if {
     is_clerk(input.session)
 }
 
+route_allow if {
+    count(input.path) == 2
+    input.path[0] == "app"
+    input.path[1] in {"home", "calendar", "deadlines", "tasks", "contacts", "documents"}
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
 # The billing dashboard admits supervised clerks without granting billing writes.
 route_allow if {
     input.path == ["app", "portal"]
-    input.method == "GET"
+    input.method in {"GET", "POST"}
     is_lawyer(input.session)
 }
 

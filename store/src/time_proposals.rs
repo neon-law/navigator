@@ -201,7 +201,12 @@ fn proposal_row(row: &sqlx::postgres::PgRow) -> Result<TimeRow, ProposalError> {
     })
 }
 
-async fn find(pg: &PostgresDb, project: Uuid, id: Uuid) -> Result<Option<TimeRow>, ProposalError> {
+/// Read one manual or record-derived proposal within its Project.
+pub async fn find(
+    pg: &PostgresDb,
+    project: Uuid,
+    id: Uuid,
+) -> Result<Option<TimeRow>, ProposalError> {
     sqlx::query(concat!(
         "SELECT ",
         proposal_columns!(),
@@ -217,8 +222,8 @@ async fn find(pg: &PostgresDb, project: Uuid, id: Uuid) -> Result<Option<TimeRow
 }
 
 /// A firm-side participant: the only people whose time a matter records.
-async fn require_timekeeper(
-    pg: &PostgresDb,
+async fn require_timekeeper<'a>(
+    executor: impl sqlx::PgExecutor<'a>,
     project: Uuid,
     person: Uuid,
 ) -> Result<(), ProposalError> {
@@ -228,7 +233,7 @@ async fn require_timekeeper(
     )
     .bind(project)
     .bind(person)
-    .fetch_one(&pg.0)
+    .fetch_one(executor)
     .await?;
     if firm_side {
         Ok(())
@@ -252,13 +257,52 @@ pub async fn add(
     actor: Uuid,
     input: &NewProposal,
 ) -> Result<TimeRow, ProposalError> {
+    let mut transaction = pg.pool().begin().await?;
+    let row = insert_proposal(&mut transaction, project, actor, input).await?;
+    transaction.commit().await?;
+    Ok(row)
+}
+
+/// Record a timekeeper's manual proposals together across their participating Projects.
+///
+/// # Errors
+/// Returns the first invalid row or database error and rolls back the complete submission.
+pub async fn add_batch(
+    pg: &PostgresDb,
+    actor: Uuid,
+    rows: &[(Uuid, NewProposal)],
+) -> Result<Vec<TimeRow>, ProposalError> {
+    if rows.is_empty() {
+        return Err(ProposalError::Invalid("Enter at least one time record."));
+    }
+    let mut transaction = pg.pool().begin().await?;
+    let mut saved = Vec::with_capacity(rows.len());
+    let mut seen = std::collections::HashSet::new();
+    for (project, input) in rows {
+        if input.timekeeper_id != actor || !seen.insert((*project, input.request_id)) {
+            return Err(ProposalError::Invalid(
+                "Each row must identify distinct work by the signed-in timekeeper.",
+            ));
+        }
+        saved.push(insert_proposal(&mut transaction, *project, actor, input).await?);
+    }
+    transaction.commit().await?;
+    Ok(saved)
+}
+
+async fn insert_proposal(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+    actor: Uuid,
+    input: &NewProposal,
+) -> Result<TimeRow, ProposalError> {
     validate(
         input.performed_on,
         input.minutes,
         &input.narrative,
         Utc::now().date_naive(),
     )?;
-    require_timekeeper(pg, project, input.timekeeper_id).await?;
+    require_timekeeper(&mut *conn, project, input.timekeeper_id).await?;
     let inserted = sqlx::query(concat!(
         "INSERT INTO time_entry_proposal (id,project_id,timekeeper_id,performed_on,minutes,narrative,
          source_kind,request_id,status,created_by)
@@ -275,7 +319,7 @@ pub async fn add(
     .bind(input.narrative.trim())
     .bind(input.request_id)
     .bind(actor)
-    .fetch_optional(&pg.0)
+    .fetch_optional(&mut *conn)
     .await?;
     if let Some(row) = inserted {
         return proposal_row(&row);
@@ -287,7 +331,7 @@ pub async fn add(
     ))
     .bind(project)
     .bind(input.request_id)
-    .fetch_one(&pg.0)
+    .fetch_one(&mut *conn)
     .await?;
     let existing = proposal_row(&existing)?;
     if existing.timekeeper_id != input.timekeeper_id || existing.source != "lawyer" {

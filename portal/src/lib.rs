@@ -1857,6 +1857,54 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let workspace_documents = dioxus_app::csrf_page_router(
+        webapp::workspace_directory::DOCUMENTS,
+        webapp::workspace_directory::Documents,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let workspace_contacts = dioxus_app::csrf_page_router(
+        webapp::workspace_directory::CONTACTS,
+        webapp::workspace_directory::Contacts,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let workspace_home = dioxus_app::csrf_page_router(
+        webapp::workspace_agenda::Surface::Home.path(),
+        webapp::workspace_agenda::WorkspaceHome,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let workspace_calendar = dioxus_app::csrf_page_router(
+        webapp::workspace_agenda::Surface::Calendar.path(),
+        webapp::workspace_agenda::WorkspaceCalendar,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let workspace_deadlines = dioxus_app::csrf_page_router(
+        webapp::workspace_agenda::Surface::Deadlines.path(),
+        webapp::workspace_agenda::WorkspaceDeadlines,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let workspace_tasks = dioxus_app::csrf_page_router(
+        webapp::workspace_agenda::Surface::Tasks.path(),
+        webapp::workspace_agenda::WorkspaceTasks,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     let billing_dashboard = dioxus_app::csrf_page_router(
         webapp::billing_dashboard::PATH,
         webapp::billing_dashboard::BillingDashboard,
@@ -2335,6 +2383,12 @@ pub fn bootstrap_with_forgejo_oidc(
         // at `/app/lawyer/notations/{id}/clauses`.
         dioxus_clause_editor,
         dioxus_app_team,
+        workspace_contacts,
+        workspace_documents,
+        workspace_home,
+        workspace_calendar,
+        workspace_deadlines,
+        workspace_tasks,
         billing_dashboard,
         dioxus_app_brands,
         dioxus_app_brands_edit,

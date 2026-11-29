@@ -157,11 +157,14 @@ async fn timekeeper(
     actor: Uuid,
 ) -> Result<Uuid, ProposalError> {
     if let Some(person) = candidate {
-        if super::require_timekeeper(pg, project, person).await.is_ok() {
+        if super::require_timekeeper(pg.pool(), project, person)
+            .await
+            .is_ok()
+        {
             return Ok(person);
         }
     }
-    super::require_timekeeper(pg, project, actor).await?;
+    super::require_timekeeper(pg.pool(), project, actor).await?;
     Ok(actor)
 }
 
@@ -334,7 +337,7 @@ pub async fn backfill(
     since: Option<NaiveDate>,
     dry_run: bool,
 ) -> Result<Backfill, ProposalError> {
-    super::require_timekeeper(pg, project, actor).await?;
+    super::require_timekeeper(pg.pool(), project, actor).await?;
     let mut proposals = candidates(pg, project, since, actor).await?;
     if !dry_run {
         let mut tx = pg.0.begin().await?;

@@ -64,32 +64,52 @@ pub const APP_SIGN_OUT_HREF: &str = "/auth/logout";
 /// stay authoritative. This decides only what the navbar advertises, so a client
 /// is not shown a door that answers 403.
 ///
-/// The row is deliberately short: Projects, the firm's Team home, Profile,
-/// and Sign out. Owner also sees the single Firm destination — "Firms" and
-/// "Brands" collapsed into it, since a Firm's own detail page already lists
-/// the brands it wears. The Workbench and Admin doors are not here — they
-/// are cards on the Team home, which every firm tier lands on at sign-in, so
-/// the tier-gated surfaces are one click from the row rather than two more
-/// items in it. Profile carries no tier gate at all: every role, including a
-/// client, updates their own avatar there.
-///
-/// Pure, so the role→destinations mapping is unit-tested directly rather than
-/// through nine rendered pages.
+/// The sidebar and keyboard palette share the same role-scoped destinations.
 #[must_use]
 pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
-    let mut destinations = vec![AppNavLink::new("Projects", APP_PROJECTS_HREF)];
+    use crate::workspace_agenda::Surface;
+    let mut destinations = Vec::new();
+    if role.is_lawyer_tier() {
+        destinations.extend(
+            [
+                Surface::Home,
+                Surface::Calendar,
+                Surface::Deadlines,
+                Surface::Tasks,
+            ]
+            .map(|page| AppNavLink::new(page.label(), page.path())),
+        );
+    } else if role.is_firm_tier() {
+        destinations.push(AppNavLink::new("Home", APP_TEAM_HREF));
+    }
+    destinations.push(AppNavLink::new("Matters", APP_PROJECTS_HREF));
     if role.is_firm_tier() {
-        destinations.push(AppNavLink::new("Team", APP_TEAM_HREF));
         destinations.push(AppNavLink::new("Inbox", crate::inbox::INBOX_PATH));
     }
-    if role.is_owner() {
-        destinations.push(AppNavLink::new("Firm", APP_OWNER_HREF));
+    if role.is_lawyer_tier() {
+        destinations.push(AppNavLink::new(
+            "Contacts",
+            crate::workspace_directory::CONTACTS,
+        ));
+        destinations.push(AppNavLink::new(
+            "Documents",
+            crate::workspace_directory::DOCUMENTS,
+        ));
+        destinations.push(AppNavLink::new("Billing", crate::billing_dashboard::PATH));
+        destinations.push(AppNavLink::new("Reports", APP_LAWYER_HREF));
     }
+    destinations.push(AppNavLink::new("Forms", "/app/forms"));
     if role.is_admin_tier() {
         destinations.push(AppNavLink::new(
             "Content",
             crate::brand_blog_posts::APP_PATH,
         ));
+    }
+    if role.is_owner() {
+        destinations.push(AppNavLink::new("Firm", APP_OWNER_HREF));
+    }
+    if role.is_admin_tier() {
+        destinations.push(AppNavLink::new("Admin", APP_ADMIN_HREF));
     }
     destinations.push(AppNavLink::new("Profile", APP_PROFILE_HREF));
     destinations.push(AppNavLink::new("Sign out", APP_SIGN_OUT_HREF));
@@ -459,66 +479,32 @@ mod tests {
             .collect()
     }
 
-    /// A client sees the one destination every tier has, Profile, and the way
-    /// out — never the firm-only Team home. A clerk is a firm tier, so it does
-    /// get Team. This is the boundary the row still draws; the tier splits
-    /// above it moved to the Team home's cards.
     #[test]
-    fn a_client_is_offered_no_firm_workspace() {
+    fn matters_and_forms_are_available_to_clients_and_staff_work_requires_the_right_tier() {
         assert_eq!(
             labels(ViewerRole::Client),
-            ["Projects", "Profile", "Sign out"]
+            ["Matters", "Forms", "Profile", "Sign out"]
         );
         assert_eq!(
             labels(ViewerRole::Clerk),
-            ["Projects", "Team", "Inbox", "Profile", "Sign out"]
-        );
-    }
-
-    /// Firm tiers share Projects, Team, and Profile. Neither Clerk, Lawyer,
-    /// nor Admin gets Firm — Owner alone does, and Firm is what "Firms" and
-    /// "Brands" collapsed into.
-    #[test]
-    fn firm_roles_get_inbox_and_content_is_limited_to_admin_tiers() {
-        for role in [ViewerRole::Clerk, ViewerRole::Lawyer] {
-            assert_eq!(
-                labels(role),
-                ["Projects", "Team", "Inbox", "Profile", "Sign out"],
-                "rank {}",
-                role.authority_rank()
-            );
-        }
-        assert_eq!(
-            labels(ViewerRole::Admin),
-            ["Projects", "Team", "Inbox", "Content", "Profile", "Sign out"]
+            ["Home", "Matters", "Inbox", "Forms", "Profile", "Sign out"]
         );
         assert_eq!(
-            labels(ViewerRole::Owner),
-            ["Projects", "Team", "Inbox", "Firm", "Content", "Profile", "Sign out"]
-        );
-    }
-
-    /// The workbench and admin doors are not navbar items at any tier. They are
-    /// cards on `/app/team`, which every firm tier lands on at sign-in — so the
-    /// row must not carry them even for an Owner. Owner does carry `/app/owner`
-    /// (labeled "Firm", collapsing the old "Firms" and "Brands" links), and
-    /// every role, Owner included, carries Profile.
-    #[test]
-    fn the_row_carries_neither_workbench_nor_admin() {
-        let hrefs: Vec<String> = app_destinations(ViewerRole::Owner)
-            .into_iter()
-            .map(|link| link.href)
-            .collect();
-        assert_eq!(
-            hrefs,
+            labels(ViewerRole::Lawyer),
             [
-                "/app/projects",
-                "/app/team",
-                "/app/inbox",
-                "/app/owner",
-                "/app/admin/blog",
-                "/app/profile",
-                "/auth/logout"
+                "Home",
+                "Calendar",
+                "Deadlines",
+                "Tasks",
+                "Matters",
+                "Inbox",
+                "Contacts",
+                "Documents",
+                "Billing",
+                "Reports",
+                "Forms",
+                "Profile",
+                "Sign out"
             ]
         );
     }
@@ -568,6 +554,7 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 AppNavbar,
                 AppNavbarProps {
+                    main_id: None,
                     destinations: app_destinations(role),
                     logo: None,
                 },
@@ -578,9 +565,9 @@ mod tests {
 
         for role in [ViewerRole::Lawyer, ViewerRole::Admin, ViewerRole::Owner] {
             let out = render(role);
-            assert!(out.contains(r#"href="/app/team""#), "{out}");
-            assert!(!out.contains(r#"href="/app/lawyer""#), "{out}");
-            assert!(!out.contains(r#"href="/app/admin""#), "{out}");
+            assert!(out.contains(r#"href="/app/home""#), "{out}");
+            assert!(out.contains(r#"href="/app/calendar""#), "{out}");
+            assert_eq!(out.contains(r#"href="/app/admin""#), role.is_admin_tier());
         }
 
         for role in [ViewerRole::Lawyer, ViewerRole::Admin] {
@@ -611,6 +598,7 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 AppNavbar,
                 AppNavbarProps {
+                    main_id: None,
                     destinations: app_destinations(role),
                     logo: None,
                 },
@@ -635,31 +623,13 @@ mod tests {
                 .map(|link| link.href)
                 .collect()
         };
-        assert_eq!(
-            hrefs(ViewerRole::Owner),
-            [
-                APP_PROJECTS_HREF,
-                APP_TEAM_HREF,
-                crate::inbox::INBOX_PATH,
-                APP_OWNER_HREF,
-                crate::brand_blog_posts::APP_PATH,
-                "/purchases",
-                crate::clause_library::CLAUSES_PATH,
-                APP_PROFILE_HREF,
-            ]
-        );
-        assert_eq!(
-            hrefs(ViewerRole::Admin),
-            [
-                APP_PROJECTS_HREF,
-                APP_TEAM_HREF,
-                crate::inbox::INBOX_PATH,
-                crate::brand_blog_posts::APP_PATH,
-                "/purchases",
-                crate::clause_library::CLAUSES_PATH,
-                APP_PROFILE_HREF,
-            ]
-        );
+        for role in [ViewerRole::Owner, ViewerRole::Admin] {
+            let links = hrefs(role);
+            assert!(links.iter().any(|path| path == "/purchases"));
+            assert!(links
+                .iter()
+                .any(|path| path == crate::clause_library::CLAUSES_PATH));
+        }
     }
 
     /// A client's palette adds Purchases to their navbar, minus Sign out.
@@ -671,7 +641,15 @@ mod tests {
             .into_iter()
             .map(|link| link.href)
             .collect();
-        assert_eq!(hrefs, [APP_PROJECTS_HREF, "/purchases", APP_PROFILE_HREF]);
+        assert_eq!(
+            hrefs,
+            [
+                APP_PROJECTS_HREF,
+                "/app/forms",
+                "/purchases",
+                APP_PROFILE_HREF
+            ]
+        );
     }
 
     /// The clause library is an admin destination: no tier below admin is

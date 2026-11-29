@@ -1439,7 +1439,7 @@ mod tests {
     fn the_navbar_offers_the_role_appropriate_app_destinations() {
         let lawyer = dioxus_ssr::render_element(lawyer_dashboard_body(&view()));
         assert!(lawyer.contains(r#"href="/app/projects""#), "{lawyer}");
-        assert!(lawyer.contains(r#"href="/app/team""#), "{lawyer}");
+        assert!(lawyer.contains(r#"href="/app/home""#), "{lawyer}");
         assert!(lawyer.contains(r#"href="/auth/logout""#), "{lawyer}");
         assert!(!lawyer.contains(r#"href="/app/admin""#), "{lawyer}");
         assert!(!lawyer.contains("lawyer-nav__brand"), "no mark configured");
@@ -1455,8 +1455,8 @@ mod tests {
             }),
             ..view()
         }));
-        assert!(!admin.contains(r#"href="/app/admin""#), "{admin}");
-        assert!(admin.contains(r#"href="/app/team""#), "{admin}");
+        assert!(admin.contains(r#"href="/app/admin""#), "{admin}");
+        assert!(admin.contains(r#"href="/app/home""#), "{admin}");
         assert!(
             admin.contains(r#"src="/public/brand/firm-logo.svg""#),
             "{admin}"

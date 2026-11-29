@@ -1217,7 +1217,7 @@ async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
     wait_for_text(&c, "Billing dashboard", Duration::from_secs(20)).await;
     assert!(c
         .find(Locator::Css(
-            "form[method='post'] input[name='billing_dashboard']"
+            "#billing-proposals button[type='submit'], #billing-proposals button.nav-btn--primary"
         ))
         .await
         .is_ok());
@@ -2460,7 +2460,10 @@ async fn palette_state(c: &fantoccini::Client) -> serde_json::Value {
         "const d = document.querySelector('#nav-palette-dialog'); \
          const rows = Array.from(d.querySelectorAll('[role=option]:not([hidden])')); \
          const sel = d.querySelector('[aria-selected=true]'); \
+         const field = d.querySelector('[role=combobox]'); \
+         const active = field && document.getElementById(field.getAttribute('aria-activedescendant')); \
          return {open: d.open, modal: d.matches(':modal'), \
+                 announced: active && active.getAttribute('data-href'), \
                  filterFocused: \
                    document.activeElement === d.querySelector('[data-nav-palette-filter]'), \
                  rows: rows.map(r => r.getAttribute('data-href')), \
@@ -2682,6 +2685,7 @@ async fn assert_overlay_lists(c: &fantoccini::Client, rows: &[&str]) {
         .execute(
             "const d = document.querySelector('#nav-shortcuts-dialog'); \
              return {open: d.open, modal: d.matches(':modal'), \
+                 announced: active && active.getAttribute('data-href'), \
                      label: document.getElementById(d.getAttribute('aria-labelledby')).textContent, \
                      rows: Array.from(d.querySelectorAll('dt')).map(e => e.textContent)};",
             vec![],
@@ -3037,9 +3041,17 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     assert_eq!(
         state["rows"],
         serde_json::json!([
+            "/app/home",
+            "/app/calendar",
+            "/app/deadlines",
+            "/app/tasks",
             "/app/projects",
-            "/app/team",
             "/app/inbox",
+            "/app/contacts",
+            "/app/documents",
+            "/app/portal",
+            "/app/lawyer",
+            "/app/forms",
             "/purchases",
             "/app/profile"
         ]),
@@ -3047,7 +3059,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     );
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/projects"),
+        serde_json::json!("/app/home"),
         "the first destination is pre-selected: {state}"
     );
 
@@ -3065,15 +3077,19 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     let state = palette_state(&c).await;
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/team"),
+        serde_json::json!("/app/calendar"),
         "ArrowDown did not move the selection: {state}"
+    );
+    assert_eq!(
+        state["announced"], state["selected"],
+        "the focused combobox must expose its active destination: {state}"
     );
     press_arrow(&c, "ArrowUp").await;
     press_arrow(&c, "ArrowUp").await;
     let state = palette_state(&c).await;
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/projects"),
+        serde_json::json!("/app/home"),
         "ArrowUp did not stop at the first row: {state}"
     );
 
@@ -3114,16 +3130,16 @@ async fn the_palette_filter_narrows_and_enter_navigates() {
         .unwrap();
     press_char(&c, '/').await;
 
-    type_text(&c, "tea").await;
+    type_text(&c, "cal").await;
     let state = palette_state(&c).await;
     assert_eq!(
         state["rows"],
-        serde_json::json!(["/app/team"]),
+        serde_json::json!(["/app/calendar"]),
         "the filter did not narrow to the matching row: {state}"
     );
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/team"),
+        serde_json::json!("/app/calendar"),
         "the selection did not reset to the first match: {state}"
     );
 
@@ -3160,9 +3176,9 @@ async fn the_palette_filter_narrows_and_enter_navigates() {
         "an empty filter result did not say so: {empty}"
     );
 
-    type_text(&c, "tea").await;
+    type_text(&c, "cal").await;
     press_enter(&c).await;
-    wait_url_ends(&c, "/app/team").await;
+    wait_url_ends(&c, "/app/calendar").await;
     c.close().await.unwrap();
 }
 
@@ -3312,7 +3328,7 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     assert_eq!(state["filterFocused"], true, "{state}");
     assert_eq!(
         state["rows"],
-        serde_json::json!(["/app/projects", "/purchases", "/app/profile"]),
+        serde_json::json!(["/app/projects", "/app/forms", "/purchases", "/app/profile"]),
         "the client's palette is not the client's destination set: {state}"
     );
 

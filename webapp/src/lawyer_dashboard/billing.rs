@@ -245,7 +245,7 @@ fn billing_body(view: &BillingDay) -> Element {
                                     option { value: "{p.code}",
                                         "{p.name} ({p.code}) · "
                                         if let Some(rate) = p.rate { "{format_usd(i64::from(rate))}/hr" }
-                                        else { "No hourly rate · No-charge work only" }
+                                        else { "No hourly rate" }
                                     }
                                 }
                             }
@@ -256,11 +256,8 @@ fn billing_body(view: &BillingDay) -> Element {
                         label { class: "nav-label", "Minutes"
                             input { class: "nav-input", r#type: "number", name: "minutes", min: "1", max: "1440", step: "1", inputmode: "numeric", required: true }
                         }
-                        label { class: "nav-label",
-                            input { class: "nav-checkbox", r#type: "checkbox", name: "billable", checked: true }
-                            "Billable"
-                        }
-                        button { class: "nav-btn nav-btn--primary", r#type: "submit", "Add entry" }
+                        input { r#type: "hidden", name: "request_id", value: "{Uuid::new_v4()}" }
+                        button { class: "nav-btn nav-btn--primary", r#type: "submit", "Save for review" }
                     }
                 }
             } else {
@@ -337,7 +334,8 @@ mod tests {
         let own = dioxus_ssr::render_element(billing_body(&day));
         assert!(own.contains("method=\"post\""));
         assert!(own.contains("name=\"minutes\""), "enter actual minutes");
-        assert!(own.contains("name=\"billable\""), "choose whether to bill");
+        assert!(own.contains("Save for review"));
+        assert!(own.contains("name=\"request_id\""));
         assert!(own.contains("$325.00/hr"));
         day.projects[0].rate = None;
         let unrated = dioxus_ssr::render_element(billing_body(&day));

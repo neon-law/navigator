@@ -303,13 +303,25 @@ pub async fn request_tab() -> Option<MatterTab> {
 pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<PageTab> {
     use store::access::MatterViewer;
     match viewer {
-        MatterViewer::Lawyer | MatterViewer::LawyerDri => {
-            vec![
-                MatterTab::Onboarding.page_tab(code),
-                MatterTab::Deadlines.page_tab(code),
-                MatterTab::Billing.page_tab(code),
-            ]
-        }
+        MatterViewer::Lawyer | MatterViewer::LawyerDri => MatterTab::WORKBENCH
+            .iter()
+            .flat_map(|tab| {
+                let mut tabs = vec![tab.page_tab(code)];
+                if *tab == MatterTab::Onboarding {
+                    tabs.push(PageTab {
+                        label: "Timeline".into(),
+                        href: format!("/app/projects/{code}/deadlines?sort=date&dir=asc"),
+                    });
+                }
+                if *tab == MatterTab::Documents {
+                    tabs.push(PageTab {
+                        label: "Contacts".into(),
+                        href: format!("/app/contacts?project={code}"),
+                    });
+                }
+                tabs
+            })
+            .collect(),
         MatterViewer::Clerk => vec![project_communications_tab(code)],
         MatterViewer::ClientDri => vec![
             MatterTab::Documents.page_tab(code),
@@ -337,8 +349,18 @@ pub fn matter_tabs(
     viewer: store::access::MatterViewer,
 ) -> Vec<PageTab> {
     let mut tabs = vec![MatterTab::Overview.page_tab(code)];
-    tabs.extend(builtin_tabs(code, viewer));
     tabs.extend(page_links(code, pages, lens_for_viewer(viewer)));
+    let builtins = builtin_tabs(code, viewer);
+    for tab in builtins {
+        if tab.label == "Timeline"
+            && tabs
+                .iter()
+                .any(|existing| existing.href == format!("/app/projects/{code}/timeline"))
+        {
+            continue;
+        }
+        tabs.push(tab);
+    }
     tabs
 }
 
@@ -1467,7 +1489,7 @@ mod tests {
         }
 
         #[test]
-        fn one_strip_leads_with_core_tabs_then_custom_pages() {
+        fn declared_pages_follow_overview_and_each_viewer_gets_their_own_tools() {
             use super::super::matter_tabs;
             use store::access::MatterViewer;
             let hrefs = |viewer| -> Vec<String> {
@@ -1478,11 +1500,16 @@ mod tests {
             };
             let workbench = [
                 "/app/projects/m",
+                "/app/projects/m/timeline",
+                "/app/projects/m/engagement",
                 "/app/projects/m/onboarding",
                 "/app/projects/m/deadlines",
                 "/app/projects/m/finances",
-                "/app/projects/m/timeline",
-                "/app/projects/m/engagement",
+                "/app/projects/m/tasks",
+                "/app/projects/m/communications",
+                "/app/projects/m/documents",
+                "/app/contacts?project=m",
+                "/app/projects/m/participants",
             ];
             assert_eq!(hrefs(MatterViewer::Lawyer), workbench);
             assert_eq!(hrefs(MatterViewer::LawyerDri), workbench);
@@ -1495,9 +1522,9 @@ mod tests {
                 hrefs(MatterViewer::ClientDri),
                 [
                     "/app/projects/m",
+                    "/app/projects/m/timeline",
                     "/app/projects/m/documents",
-                    "/app/projects/m/testimonial",
-                    "/app/projects/m/timeline"
+                    "/app/projects/m/testimonial"
                 ]
             );
             assert_eq!(

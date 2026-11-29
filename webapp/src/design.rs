@@ -888,29 +888,17 @@ fn ContractsSection() -> Element {
 /// the mounted brand decides the mark.
 #[component]
 fn AppNavbarShowcase() -> Element {
-    let tiers = [
-        ("Client", crate::people::ViewerRole::Client),
-        ("Lawyer", crate::people::ViewerRole::Lawyer),
-        ("Admin", crate::people::ViewerRole::Admin),
-    ];
     rsx! {
         section {
             h2 { "Application navbar" }
-            p {
-                "The one navbar every authenticated /app page renders. The viewer's avatar opens "
-                "the role-filtered destinations, and the deploy's brand mark sits at the trailing "
-                "edge — a prop, so a white-label install publishes its own."
-            }
-            for (label, role) in tiers {
-                h3 { "{label}" }
-                AppNavbar {
-                    destinations: crate::app_chrome::app_destinations(role),
-                    logo: Some(AppLogo {
-                        src: "/public/img/logo.svg".to_string(),
-                        href: "/".to_string(),
-                        brand_name: "Example Law".to_string(),
-                    }),
-                }
+            p { "A lawyer’s workspace destinations appear in a sidebar on desktop and a bottom bar on mobile." }
+            AppNavbar {
+                destinations: crate::app_chrome::app_destinations(crate::people::ViewerRole::Lawyer),
+                logo: Some(AppLogo {
+                    src: "/public/img/logo.svg".to_string(),
+                    href: "/".to_string(),
+                    brand_name: "Example Law".to_string(),
+                }),
             }
         }
     }
@@ -931,8 +919,9 @@ fn AppProfileMenuShowcase() -> Element {
                 "JavaScript. The real route redirects an uploaded firm-tier public avatar URL, streams a private "
                 "client avatar, or serves an initials fallback from the authenticated session."
             }
-            nav { class: "lawyer-nav", "aria-label": "Application",
+            nav { class: "lawyer-nav", "aria-label": "Profile example",
                 AppProfileMenu {
+                    shortcuts: false,
                     destinations: vec![
                         crate::components::AppNavLink::new("Projects", "/app/projects"),
                         crate::components::AppNavLink::new("Sign out", "/auth/logout"),

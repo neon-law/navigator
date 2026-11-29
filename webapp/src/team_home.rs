@@ -344,29 +344,6 @@ mod tests {
         );
     }
 
-    /// The navbar advertises the Team home. The workbench and admin doors are
-    /// this page's cards, not navbar items, so `/app/lawyer` appears on a
-    /// lawyer's page exactly once — as the Lawyer card.
-    #[test]
-    fn the_page_navbar_carries_the_team_home_and_the_cards_carry_the_rest() {
-        let lawyer = render(ViewerRole::Lawyer);
-        assert!(
-            lawyer.contains(r#"href="/app/team""#),
-            "the navbar advertises the Team home: {lawyer}"
-        );
-        assert_eq!(
-            lawyer.matches(r#"href="/app/lawyer""#).count(),
-            1,
-            "the workbench is the card only, never also a navbar door: {lawyer}"
-        );
-        let owner = render(ViewerRole::Owner);
-        assert_eq!(
-            owner.matches(r#"href="/app/admin""#).count(),
-            1,
-            "admin is the card only, never also a navbar door: {owner}"
-        );
-    }
-
     /// The workbench card is gated to the lawyer tier — Lawyer, Admin, and
     /// Owner see it; a Clerk never does.
     #[test]

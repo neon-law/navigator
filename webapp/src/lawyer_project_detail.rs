@@ -1238,6 +1238,7 @@ pub fn LawyerProjectDetail() -> Element {
                     span { "{view.name}" }
                     span { class: "project-heading__code", "{view.code}" }
                 }
+                crate::sections::page::CaseNav { tabs:view.page_tabs.clone(),current:current_page.clone() }
                 nav { class: "lawyer-detail__actions project-toolbar", "aria-label": "Project actions",
                     for tab in &view.page_tabs {
                         {project_page_link(tab, &current_page)}
