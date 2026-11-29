@@ -402,16 +402,10 @@ impl ForgejoOidc {
         let ForgejoOidcInner::Jwks { issuer, .. } = &*self.inner else {
             return false;
         };
-        let owner = Url::parse(repository_url).ok().and_then(|url| {
-            url.path_segments()?
-                .rev()
-                .filter(|segment| !segment.is_empty())
-                .nth(1)
-                .map(str::to_owned)
-        });
-        owner.is_some_and(|owner| {
-            repository_matches_issuer(repository_url, issuer, &format!("{owner}/{name}"))
-        })
+        Url::parse(issuer)
+            .ok()
+            .and_then(|issuer| forgejo_root(&issuer).ok())
+            .is_some_and(|root| root_hosts_repository_named(&root, repository_url, name))
     }
 
     /// Spend the exact verified JWT until its signed expiry. Forgejo v15 has
@@ -596,15 +590,40 @@ fn forgejo_root(issuer: &Url) -> Result<Url, ForgejoOidcError> {
 /// repository path. Both the installation root and `owner/name` must match.
 #[must_use]
 pub fn repository_matches_issuer(repository_url: &str, issuer: &str, repository: &str) -> bool {
-    let (Ok(issuer_url), Ok(repository_url)) = (Url::parse(issuer), Url::parse(repository_url))
+    Url::parse(issuer)
+        .ok()
+        .and_then(|issuer| forgejo_root(&issuer).ok())
+        .is_some_and(|root| repository_matches_root(repository_url, &root, repository))
+}
+
+/// Whether `repository_url` is a repository called `name`, under any owner,
+/// on the Forgejo installation rooted at `root` — the deployment's configured
+/// `NAVIGATOR_FORGEJO_ROOT_URL`, trusted whether or not Forgejo Actions is on.
+#[must_use]
+pub fn root_hosts_repository_named(root: &Url, repository_url: &str, name: &str) -> bool {
+    let owner = Url::parse(repository_url).ok().and_then(|url| {
+        url.path_segments()?
+            .rev()
+            .filter(|segment| !segment.is_empty())
+            .nth(1)
+            .map(str::to_owned)
+    });
+    owner.is_some_and(|owner| {
+        repository_matches_root(repository_url, root, &format!("{owner}/{name}"))
+    })
+}
+
+fn repository_matches_root(repository_url: &str, root: &Url, repository: &str) -> bool {
+    let (Ok(repository_url), Some(repository)) =
+        (Url::parse(repository_url), forgejo_repository(repository))
     else {
         return false;
     };
-    let (Ok(root), Some(repository)) = (forgejo_root(&issuer_url), forgejo_repository(repository))
-    else {
-        return false;
-    };
-    if repository_url.scheme() != "https"
+    if !root.username().is_empty()
+        || root.password().is_some()
+        || root.query().is_some()
+        || root.fragment().is_some()
+        || repository_url.scheme() != "https"
         || root.host_str() != repository_url.host_str()
         || root.port_or_known_default() != repository_url.port_or_known_default()
         || !repository_url.username().is_empty()
