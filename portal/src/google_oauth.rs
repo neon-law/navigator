@@ -255,10 +255,7 @@ pub async fn require_google_oauth(
         return Err(StatusCode::UNAUTHORIZED);
     };
     // Only the Google access-token transport may disclose a credential to tokeninfo.
-    if !token
-        .strip_prefix("ya29.")
-        .is_some_and(|value| !value.is_empty())
-    {
+    if token.strip_prefix("ya29.").is_none_or(str::is_empty) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let info = match cfg.verify(token).await {

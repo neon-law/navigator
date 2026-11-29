@@ -1160,6 +1160,12 @@ mod tests {
         assert!(message.contains("other.example.test"), "{message}");
         assert!(message.contains("Git OAuth helper"), "{message}");
         assert!(!message.contains("oauth-token"), "{message}");
+        let mismatched = std::fs::read_to_string(&config).unwrap().replace(
+            "echo username=oauth",
+            "echo host=other.example.test; echo username=oauth",
+        );
+        std::fs::write(&config, mismatched).unwrap();
+        assert!(git_credential_token("https://forge.example.test", &env).is_err());
     }
 
     #[tokio::test]

@@ -1643,7 +1643,7 @@ async fn openapi_json(headers: axum::http::HeaderMap) -> Json<serde_json::Value>
 
 /// `GET /app/api/people`: one keyset page of the directory, filtered and
 /// sorted per [`store::firms::PEOPLE_DIRECTORY`] ([`crate::list_api`]).
-fn directory_person(person: store::persons::Person) -> serde_json::Value {
+fn directory_person(person: &store::persons::Person) -> serde_json::Value {
     serde_json::json!({"id": person.id, "name": person.name, "email": person.email, "role": person.role})
 }
 
@@ -1673,7 +1673,7 @@ async fn list_people(
     Ok(crate::list_api::document(
         "/app/api/people",
         &params,
-        &page.map(|entry| directory_person(entry.person)),
+        &page.map(|entry| directory_person(&entry.person)),
     ))
 }
 
@@ -2206,6 +2206,7 @@ async fn get_person(
     let firms = directory_firms(&application_store, &caller).await?;
     store::persons::directory_person_by_id(&application_store, id, firms.as_deref())
         .await?
+        .as_ref()
         .map(directory_person)
         .map(Json)
         .ok_or(ApiError::NotFound)

@@ -553,7 +553,7 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
     assert_eq!(
         missing_context
             .as_database_error()
-            .and_then(|e| e.code())
+            .and_then(sqlx::error::DatabaseError::code)
             .as_deref(),
         Some("42501")
     );

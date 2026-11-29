@@ -288,6 +288,7 @@ pub async fn call_tool(
     dispatch_tool(state, principal, &caller, name, arguments).await
 }
 
+#[must_use]
 pub fn firm_tool(name: &str) -> bool {
     matches!(
         name,
@@ -346,7 +347,66 @@ pub async fn dispatch_single(
     result
 }
 
+async fn dispatch_firm_tool(
+    application_store: &store::application_store::ApplicationStore,
+    principal: &Principal,
+    identity: Identity,
+    firm: uuid::Uuid,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    let member = store::firms::membership_for_person(application_store, identity.person_id, firm)
+        .await
+        .map_err(|error| ToolError::Database(error.to_string()))?;
+    if !identity.role.is_lawyer_tier()
+        || !member.is_some_and(|row| {
+            matches!(
+                row.membership,
+                store::firms::FirmMembership::Lawyer | store::firms::FirmMembership::Admin
+            )
+        })
+    {
+        return Err(ToolError::Forbidden("Firm membership is required.".into()));
+    }
+    match name {
+        "create_project" => {
+            create_project::call(application_store, Some(principal), arguments).await
+        }
+        "add_matter_note" => add_matter_note::call(Some(firm), identity.person_id, arguments).await,
+        "create_person" => {
+            create_person::for_firm(application_store, arguments, identity.person_id, firm).await
+        }
+        "list_projects" => {
+            list_projects::for_firm(application_store, identity, firm, arguments).await
+        }
+        _ => Err(ToolError::Forbidden(
+            "This tool is outside the connector scope.".into(),
+        )),
+    }
+}
+
 async fn dispatch_tool(
+    state: &McpState,
+    principal: Option<&Principal>,
+    caller: &Caller,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    if let Some((principal, firm)) = principal.and_then(|p| p.firm_id.map(|firm| (p, firm))) {
+        return dispatch_firm_tool(
+            &state.application_store,
+            principal,
+            caller.answer_identity()?,
+            firm,
+            name,
+            arguments,
+        )
+        .await;
+    }
+    dispatch_person_tool(state, principal, caller, name, arguments).await
+}
+
+async fn dispatch_person_tool(
     state: &McpState,
     principal: Option<&Principal>,
     caller: &Caller,
@@ -356,39 +416,6 @@ async fn dispatch_tool(
     let application_store = &state.application_store;
     let runtime = state.questionnaire_runtime.as_ref();
     let scope = caller.read_scope();
-    if let Some(firm) = principal.and_then(|p| p.firm_id) {
-        let identity = caller.answer_identity()?;
-        let member =
-            store::firms::membership_for_person(application_store, identity.person_id, firm)
-                .await
-                .map_err(|error| ToolError::Database(error.to_string()))?;
-        if !identity.role.is_lawyer_tier()
-            || !member.is_some_and(|row| {
-                matches!(
-                    row.membership,
-                    store::firms::FirmMembership::Lawyer | store::firms::FirmMembership::Admin
-                )
-            })
-        {
-            return Err(ToolError::Forbidden("Firm membership is required.".into()));
-        }
-        return match name {
-            "create_project" => create_project::call(application_store, principal, arguments).await,
-            "add_matter_note" => {
-                add_matter_note::call(Some(firm), identity.person_id, arguments).await
-            }
-            "create_person" => {
-                create_person::for_firm(application_store, arguments, identity.person_id, firm)
-                    .await
-            }
-            "list_projects" => {
-                list_projects::for_firm(application_store, identity, firm, arguments).await
-            }
-            _ => Err(ToolError::Forbidden(
-                "This tool is outside the connector scope.".into(),
-            )),
-        };
-    }
     match name {
         formation::START | formation::STEP | formation::ANSWER => {
             formation::call(

@@ -308,7 +308,6 @@ impl FirmError {
                 "That person is already a member of this firm.".to_string()
             }
             Self::UnknownBrand(_) => "That brand key is not registered.".to_string(),
-            Self::BrandHasProjects => self.to_string(),
             Self::DuplicateBrand => "That brand is already attached to a firm.".to_string(),
             Self::WrongAdminDriMembership(_, _) => {
                 "That person's membership on this firm is not admin.".to_string()
@@ -331,7 +330,8 @@ impl FirmError {
             Self::ThemeBrandNotOwned(_, _) => {
                 "The portal theme must be one of this firm's own brands.".to_string()
             }
-            Self::CalendarSettingsUnavailable
+            Self::BrandHasProjects
+            | Self::CalendarSettingsUnavailable
             | Self::DriveSettingsUnavailable
             | Self::InvalidDeadlineSchedulingPolicy
             | Self::InvalidDeadlineEffortDefaults

@@ -482,9 +482,9 @@ pub async fn directory(
         .map(
             |(id, name, entity_type_id, jurisdiction_id)| DirectoryEntity {
                 id,
-                name,
                 entity_type_id,
                 jurisdiction_id,
+                name,
             },
         )
         .collect())

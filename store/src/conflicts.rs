@@ -719,8 +719,8 @@ impl ConflictGraph {
             .await
             .map_err(|e| graph_engine_error("check historical conflict attribution", &e))?;
         Ok(ConflictReport {
-            findings,
             attribution_required,
+            findings,
         })
     }
 

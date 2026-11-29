@@ -331,10 +331,10 @@ impl AuthConfig {
         }
         .filter(|bearer| {
             (0..=crate::session::now_unix_secs()).contains(&bearer.iat)
-                && !bearer
+                && bearer
                     .azp
-                    .as_ref()
-                    .is_some_and(|azp| self.1.as_deref() == Some(azp.as_str()))
+                    .as_deref()
+                    .is_none_or(|azp| self.1.as_deref() != Some(azp))
                 && !bearer
                     .scope
                     .split_ascii_whitespace()

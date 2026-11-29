@@ -16,11 +16,13 @@ pub enum Credential {
 
 impl Credential {
     /// Use the Git credential helper configured for this operator and origin.
+    #[must_use]
     pub fn operator(origin: &str) -> Self {
         Self::Git(origin.to_owned())
     }
 
     /// Use the workload projection mounted by the deployment.
+    #[must_use]
     pub fn workload() -> Self {
         Self::Projected(PathBuf::from("/var/run/forgejo-identity/token"))
     }
@@ -110,16 +112,23 @@ pub(crate) fn git_credential_token(root: &str, env: &[(&str, &str)]) -> Result<S
     let output = child.wait_with_output()?;
     ensure!(output.status.success(), "{}", missing());
     let credential = String::from_utf8(output.stdout).map_err(|_| anyhow::anyhow!(missing()))?;
-    let expires = credential
-        .lines()
-        .find_map(|line| line.strip_prefix("password_expiry_utc="))
+    let field = |key: &str| {
+        credential.lines().find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name == key).then_some(value)
+        })
+    };
+    ensure!(
+        field("protocol") == Some(url.scheme()) && field("host") == Some(authority.as_str()),
+        "{}",
+        missing()
+    );
+    let expires = field("password_expiry_utc")
         .and_then(|value| value.parse::<i64>().ok())
         .with_context(missing)?;
     let ttl = expires.saturating_sub(chrono::Utc::now().timestamp());
     ensure!((1..=3600).contains(&ttl), "{}", missing());
-    credential
-        .lines()
-        .find_map(|line| line.strip_prefix("password="))
+    field("password")
         .filter(|password| !password.is_empty())
         .map(str::to_owned)
         .with_context(missing)
