@@ -127,6 +127,16 @@ enum Verdict {
 }
 
 impl Verdict {
+    fn action(&self, matter: Option<&str>) -> &'static str {
+        match self {
+            Self::Credential { .. } => "Keep outside matter files",
+            Self::OfficeLock => "Leave with the open document",
+            Self::Receipt { .. } => "Review fee evidence",
+            Self::Unfiled { .. } if matter.is_none() => "Identify the matter",
+            Self::Unfiled { .. } => "Review for filing",
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::Credential { .. } => "credential",
@@ -432,6 +442,7 @@ fn names_token(haystack: &str, token: &str) -> bool {
 #[derive(Debug, Serialize)]
 struct Proposal {
     path: String,
+    action: &'static str,
     filename: String,
     class: &'static str,
     reason: String,
@@ -473,6 +484,7 @@ async fn propose(
         )];
         if verdict == Verdict::OfficeLock {
             proposals.push(Proposal {
+                action: verdict.action(None),
                 path: candidate.path,
                 filename: candidate.filename,
                 class: verdict.label(),
@@ -504,6 +516,7 @@ async fn propose(
             None => evidence.push("no date names this file — pass --slug when filing".to_owned()),
         }
         proposals.push(Proposal {
+            action: verdict.action(project.as_deref()),
             path: candidate.path,
             filename: candidate.filename,
             class: verdict.label(),
@@ -603,8 +616,18 @@ async fn run_inner(action: DownloadsCmd) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&proposals)?);
             } else {
+                let mut groups = std::collections::BTreeMap::new();
                 for proposal in &proposals {
-                    print_proposal(proposal);
+                    groups
+                        .entry(proposal.action)
+                        .or_insert_with(Vec::new)
+                        .push(proposal);
+                }
+                for (action, items) in groups {
+                    println!("{action} ({})", items.len());
+                    for item in items {
+                        print_proposal(item);
+                    }
                 }
             }
             Ok(())
@@ -1028,6 +1051,15 @@ mod tests {
 
     #[test]
     fn office_lock_files_are_identified_and_left_in_place() {
+        assert_eq!(
+            classify("~$index.docx").action(None),
+            "Leave with the open document"
+        );
+        assert_eq!(classify("receipt.pdf").action(None), "Review fee evidence");
+        assert_eq!(
+            classify("packet.pdf").action(Some("sample")),
+            "Review for filing"
+        );
         let dir = tempfile::tempdir().unwrap();
         for filename in ["~$receipt.docx", ".~lock.receipt.odt#"] {
             let path = write_file(dir.path(), filename, b"synthetic lock");
