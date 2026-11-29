@@ -131,6 +131,7 @@ pub mod plan_intake;
 pub mod playbooks;
 pub mod portal_project_detail;
 pub mod portal_project_list;
+pub mod personal_chart;
 pub mod private_chart;
 pub mod profile;
 pub mod project_billing;

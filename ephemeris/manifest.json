@@ -15,12 +15,12 @@
     },
     {
       "name": "chiron.bsp",
-      "sha256": "a3400d8dd3c09ac28bcc68f30073dd1a13f02cc0c6b83e1d52cd37088ba2adb4",
+      "sha256": "dd1280a51492ce28a4d731bb99ea1dfb53490f29b71041dff50e0c690edfeec7",
       "bytes": 2791424,
       "source": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%272060%3B%27&EPHEM_TYPE=%27SPK%27&START_TIME=%271899-12-30%27&STOP_TIME=%272050-01-02%27&OBJ_DATA=%27YES%27",
       "coverage_start": "1899-12-30",
       "coverage_end": "2050-01-02",
-      "retrieved_at": "2026-11-05T04:11:59.013208+00:00",
+      "retrieved_at": "2026-11-29T15:50:15.936564+00:00",
       "upstream_version": "JPL#171; solution date 2026-Jun-05_06:09:00; SPK ID 20002060; Horizons API 1.2"
     }
   ]

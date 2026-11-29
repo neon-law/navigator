@@ -3543,6 +3543,18 @@ test_ci_cannot_calculate_private_charts_even_with_owner_tier if {
     }
 }
 
+test_personal_chart_admits_any_signed_in_person_but_not_ci if {
+    path := ["app", "api", "astrology-chart"]
+    authz.allow with input as {"path": path, "method": "POST", "session": client_session}
+    authz.allow with input as {"path": path, "method": "POST", "session": clerk_session}
+    authz.allow with input as {"path": ["app", "chart"], "method": "GET", "session": client_session}
+    not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
+    not authz.allow with input as {"path": path, "method": "POST", "session": null}
+    not authz.allow with input as {"path": ["app", "chart"], "method": "GET", "session": null}
+    ci := object.union(owner_session, {"source": "ci", "scope": {"project_id": "synthetic"}})
+    not authz.allow with input as {"path": path, "method": "POST", "session": ci}
+}
+
 # ---------- Contingent-fee work product under /app/api/projects/{id} (lawyer tier) ----------
 
 # The Contingency Term, Outcome Estimate, and Matter Outcome doors are firm

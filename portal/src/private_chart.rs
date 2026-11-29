@@ -11,7 +11,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use ephemeris::{
     AstrologyChartProvider, AstrologyChartRequest, BirthTime, ChartError, HouseSystem,
     LocalBirthTime,
@@ -23,6 +23,10 @@ use webapp::astrology_chart::calculated::CalculatedChart;
 use crate::api::{ApiState, AuthedSession};
 
 const PATH_SUFFIX: &str = "/astrology-chart";
+/// The signed-in Person's own chart door, outside any Project.
+pub(crate) const PERSONAL_PATH: &str = "/app/api/astrology-chart";
+/// Longest accepted city or country name.
+const MAX_PLACE_CHARS: usize = 128;
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024;
 
 /// Immutable verified sources may be shared; personal calculation results may not.
@@ -102,6 +106,103 @@ enum Houses {
     None,
     Equal,
     WholeSign,
+    Placidus,
+}
+
+/// The signed-in Person's own chart: a birth date, an optional local clock,
+/// and a birth place the offline index resolves to coordinates and the
+/// historical UTC offset.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PersonalChartInput {
+    consent: bool,
+    purpose: Purpose,
+    birth: PlaceBirth,
+    bodies: Vec<String>,
+    #[serde(default)]
+    houses: Houses,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceBirth {
+    date: NaiveDate,
+    time: Option<NaiveTime>,
+    city: String,
+    country: String,
+}
+
+/// Request one chart for these civil inputs, with the selected bodies and houses.
+fn chart_request(
+    birth_time: BirthTime,
+    longitude_deg: f64,
+    latitude_deg: f64,
+    bodies: &[String],
+    houses: &Houses,
+) -> Result<AstrologyChartRequest, ()> {
+    let mut request = AstrologyChartRequest::new(birth_time, longitude_deg, latitude_deg);
+    request.bodies = bodies
+        .iter()
+        .map(|name| {
+            ephemeris::lines::CHART_BODIES
+                .into_iter()
+                .find(|body| body.name() == name)
+                .ok_or(())
+        })
+        .collect::<Result<_, _>>()?;
+    request.settings.houses = match houses {
+        Houses::None => HouseSystem::None,
+        Houses::Equal => HouseSystem::Equal,
+        Houses::WholeSign => HouseSystem::WholeSign,
+        Houses::Placidus => HouseSystem::Placidus,
+    };
+    request.resolve().map_err(|_| ())?;
+    Ok(request)
+}
+
+/// Why a birth place could not become a chart request.
+enum PlaceRefusal {
+    Unknown,
+    Invalid,
+}
+
+impl PersonalChartInput {
+    fn request(self) -> Result<AstrologyChartRequest, PlaceRefusal> {
+        let PlaceBirth {
+            date,
+            time,
+            city,
+            country,
+        } = self.birth;
+        if [&city, &country]
+            .iter()
+            .any(|name| name.trim().is_empty() || name.chars().count() > MAX_PLACE_CHARS)
+        {
+            return Err(PlaceRefusal::Invalid);
+        }
+        let place = geotime::resolve(city.trim(), country.trim(), date, time)
+            .map_err(|_| PlaceRefusal::Unknown)?;
+        let birth_time = if time.is_some() {
+            BirthTime::Exact(LocalBirthTime {
+                local: place.local,
+                zone: place.zone,
+                offset_seconds: Some(place.offset.local_minus_utc()),
+            })
+        } else {
+            BirthTime::Unknown {
+                date,
+                zone: place.zone,
+            }
+        };
+        chart_request(
+            birth_time,
+            place.longitude,
+            place.latitude,
+            &self.bodies,
+            &self.houses,
+        )
+        .map_err(|()| PlaceRefusal::Invalid)
+    }
 }
 
 #[derive(Deserialize)]
@@ -154,25 +255,13 @@ impl ChartInput {
                 zone: zone.parse().map_err(|_| ())?,
             },
         };
-        let mut request =
-            AstrologyChartRequest::new(birth_time, self.longitude_deg, self.latitude_deg);
-        request.bodies = self
-            .bodies
-            .iter()
-            .map(|name| {
-                ephemeris::lines::LINE_BODIES
-                    .into_iter()
-                    .find(|body| body.name() == name)
-                    .ok_or(())
-            })
-            .collect::<Result<_, _>>()?;
-        request.settings.houses = match self.houses {
-            Houses::None => HouseSystem::None,
-            Houses::Equal => HouseSystem::Equal,
-            Houses::WholeSign => HouseSystem::WholeSign,
-        };
-        request.resolve().map_err(|_| ())?;
-        Ok(request)
+        chart_request(
+            birth_time,
+            self.longitude_deg,
+            self.latitude_deg,
+            &self.bodies,
+            &self.houses,
+        )
     }
 }
 
@@ -211,21 +300,12 @@ pub(crate) async fn calculate(
     }
     let input = match body {
         Ok(Json(input)) => input,
-        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-            return refusal(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "calculation input is too large",
-            );
-        }
-        Err(_) => return refusal(StatusCode::BAD_REQUEST, "invalid calculation input"),
+        Err(error) => return body_refusal(&error),
     };
     // The closed purpose enum cannot repurpose consent for storage or publication.
     let Purpose::PersonalReflection = &input.purpose;
     if !input.consent {
-        return refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "explicit calculation consent is required",
-        );
+        return consent_refusal();
     }
     let Ok(request) = input.request() else {
         return refusal(
@@ -233,15 +313,75 @@ pub(crate) async fn calculate(
             "invalid birth time, location, or calculation selection",
         );
     };
+    respond(calculator, &request)
+}
+
+/// Calculate the signed-in Person's own chart from a birth date, clock, and
+/// place. Any interactive session may calculate; CI and other scoped
+/// machine sessions and read-only client views are refused.
+pub(crate) async fn calculate_personal(
+    AuthedSession(session): AuthedSession,
+    calculator: Option<Extension<ChartCalculator>>,
+    body: Result<Json<PersonalChartInput>, JsonRejection>,
+) -> Response {
+    if session.viewing_as_dri.is_some() {
+        return refusal(StatusCode::FORBIDDEN, "read-only view");
+    }
+    if session.scope.is_some() || session.source == crate::session::SessionSource::Ci {
+        return refusal(StatusCode::FORBIDDEN, "machine sessions cannot calculate");
+    }
+    let input = match body {
+        Ok(Json(input)) => input,
+        Err(error) => return body_refusal(&error),
+    };
+    let Purpose::PersonalReflection = &input.purpose;
+    if !input.consent {
+        return consent_refusal();
+    }
+    match input.request() {
+        Ok(request) => respond(calculator, &request),
+        Err(PlaceRefusal::Unknown) => refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the birth city or country is not in the place index",
+        ),
+        Err(PlaceRefusal::Invalid) => refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid birth date, time, place, or calculation selection",
+        ),
+    }
+}
+
+fn body_refusal(error: &JsonRejection) -> Response {
+    if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        refusal(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "calculation input is too large",
+        )
+    } else {
+        refusal(StatusCode::BAD_REQUEST, "invalid calculation input")
+    }
+}
+
+fn consent_refusal() -> Response {
+    refusal(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "explicit calculation consent is required",
+    )
+}
+
+fn respond(
+    calculator: Option<Extension<ChartCalculator>>,
+    request: &AstrologyChartRequest,
+) -> Response {
     let Some(Extension(ChartCalculator(Some(calculator)))) = calculator else {
         return refusal(
             StatusCode::SERVICE_UNAVAILABLE,
             "verified calculation sources are unavailable",
         );
     };
-    // At most twelve bodies use already loaded source bytes, with no I/O or queued work.
+    // Bodies use already loaded source bytes, with no I/O or queued work.
     // All retained personal values belong to this calculation and response.
-    match calculator.calculate(&request) {
+    match calculator.calculate(request) {
         Ok(chart) => Json(chart).into_response(),
         Err(_) => refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -252,8 +392,9 @@ pub(crate) async fn calculate(
 
 /// Wrap the session/policy/CSRF stack so early refusals are private too.
 pub(crate) async fn no_store(request: Request, next: Next) -> Response {
-    let is_chart = request.uri().path().starts_with("/app/api/projects/")
-        && request.uri().path().ends_with(PATH_SUFFIX);
+    let path = request.uri().path();
+    let is_chart = path == PERSONAL_PATH
+        || (path.starts_with("/app/api/projects/") && path.ends_with(PATH_SUFFIX));
     let mut response = if is_chart && request.uri().query().is_some() {
         refusal(
             StatusCode::BAD_REQUEST,
@@ -269,4 +410,159 @@ pub(crate) async fn no_store(request: Request, next: Next) -> Response {
         );
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{DriView, SessionData, SessionSource};
+    use std::sync::Mutex;
+
+    /// What reached the calculator.
+    #[derive(Clone)]
+    struct Seen {
+        longitude: f64,
+        latitude: f64,
+        bodies: Vec<&'static str>,
+        houses: HouseSystem,
+        offset: Option<i32>,
+    }
+
+    /// Records what reached the calculator, then declines to calculate.
+    #[derive(Default)]
+    struct Recorder(Mutex<Option<Seen>>);
+
+    impl CalculateChart for Recorder {
+        fn calculate(
+            &self,
+            request: &AstrologyChartRequest,
+        ) -> Result<CalculatedChart, ChartError> {
+            let offset = match &request.birth_time {
+                BirthTime::Exact(local) => local.offset_seconds,
+                _ => None,
+            };
+            *self.0.lock().expect("recorder lock") = Some(Seen {
+                longitude: request.longitude_deg,
+                latitude: request.latitude_deg,
+                bodies: request.bodies.iter().map(|body| body.name()).collect(),
+                houses: request.settings.houses.clone(),
+                offset,
+            });
+            Err(ChartError::CalculationFailed)
+        }
+    }
+
+    fn input(city: &str, consent: bool) -> Json<PersonalChartInput> {
+        Json(
+            serde_json::from_value(serde_json::json!({
+                "consent": consent,
+                "purpose": "personal_reflection",
+                "birth": {"date": "1990-06-15", "time": "10:30", "city": city, "country": "US"},
+                "bodies": ["sun", "true_node", "true_south_node", "mean_lilith"],
+                "houses": "placidus",
+            }))
+            .expect("valid synthetic input"),
+        )
+    }
+
+    async fn status(
+        session: SessionData,
+        calculator: Option<Arc<dyn CalculateChart>>,
+        body: Json<PersonalChartInput>,
+    ) -> StatusCode {
+        calculate_personal(
+            AuthedSession(session),
+            Some(Extension(ChartCalculator(calculator))),
+            Ok(body),
+        )
+        .await
+        .status()
+    }
+
+    fn person() -> SessionData {
+        SessionData::fresh("synthetic-person", store::persons::Role::Client)
+    }
+
+    #[tokio::test]
+    async fn machine_sessions_and_read_only_views_cannot_calculate() {
+        let mut ci = person();
+        ci.source = SessionSource::Ci;
+        assert_eq!(
+            status(ci, None, input("New York City", true)).await,
+            StatusCode::FORBIDDEN
+        );
+        let mut viewing = person();
+        viewing.viewing_as_dri = Some(DriView {
+            actor_sub: "synthetic-actor".into(),
+            actor_email: None,
+            actor_person_id: None,
+            target_name: "Synthetic Client".into(),
+            target_email: "client@example.com".into(),
+        });
+        assert_eq!(
+            status(viewing, None, input("New York City", true)).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn consent_a_known_place_and_loaded_sources_are_required() {
+        assert_eq!(
+            status(person(), None, input("New York City", false)).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let recorder = Arc::new(Recorder::default());
+        assert_eq!(
+            status(person(), Some(recorder.clone()), input("Atlantis Synthetic", true)).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert!(recorder.0.lock().expect("recorder lock").is_none());
+        assert_eq!(
+            status(person(), None, input("New York City", true)).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn the_birth_place_resolves_to_coordinates_and_its_historical_offset() {
+        let recorder = Arc::new(Recorder::default());
+        status(person(), Some(recorder.clone()), input("New York City", true)).await;
+        let seen = recorder
+            .0
+            .lock()
+            .expect("recorder lock")
+            .clone()
+            .expect("the calculator received the resolved request");
+        assert!((seen.longitude - (-74.005_97)).abs() < 1e-5);
+        assert!((seen.latitude - 40.714_27).abs() < 1e-5);
+        assert_eq!(seen.offset, Some(-4 * 3600), "June 1990 is daylight time in New York");
+        assert_eq!(seen.houses, HouseSystem::Placidus);
+        assert_eq!(seen.bodies, ["sun", "true_node", "true_south_node", "mean_lilith"]);
+    }
+
+    #[tokio::test]
+    async fn personal_chart_responses_are_private_and_refuse_query_inputs() {
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .route(PERSONAL_PATH, axum::routing::post(|| async { "calculated" }))
+            .layer(axum::middleware::from_fn(no_store));
+        for uri in [PERSONAL_PATH.to_owned(), format!("{PERSONAL_PATH}?city=synthetic")] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::post(&uri)
+                        .body(axum::body::Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            if uri.contains('?') {
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            }
+        }
+    }
 }

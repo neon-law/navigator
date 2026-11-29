@@ -1338,6 +1338,12 @@ pub fn bootstrap_with_forgejo_oidc(
         state.auth.clone(),
         state.application_store.clone(),
     );
+    let dioxus_personal_chart = dioxus_app::personal_chart_router(
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+        state.application_store.clone(),
+    );
     let dioxus_firm_show = dioxus_app::firm_show_router(
         state.sessions.clone(),
         state.policy.clone(),
@@ -2335,6 +2341,7 @@ pub fn bootstrap_with_forgejo_oidc(
         dioxus_project_inbox,
         dioxus_project_inbox_thread,
         dioxus_app_profile,
+        dioxus_personal_chart,
         dioxus_firm_show,
         dioxus_firm_new,
         dioxus_firm_edit,

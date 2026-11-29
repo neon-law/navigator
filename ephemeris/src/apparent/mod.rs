@@ -129,6 +129,34 @@ pub fn mean_node(t: TdbSeconds) -> ApparentPosition {
     node::mean_node(t)
 }
 
+/// Lilith, the Moon's mean apogee, on the true ecliptic of date. See
+/// [`node::mean_lilith`]; no ephemeris kernels are involved.
+#[must_use]
+pub fn mean_lilith(t: TdbSeconds) -> ApparentPosition {
+    node::mean_lilith(t)
+}
+
+/// The true (osculating) lunar node on the true ecliptic of date.
+///
+/// # Errors
+///
+/// Returns SPK lookup errors and degenerate-orbit errors; see
+/// [`node::true_node`].
+pub fn true_node(ephemeris: &Ephemeris, t: TdbSeconds) -> Result<ApparentPosition, EphemerisError> {
+    node::true_node(ephemeris, t)
+}
+
+/// The point diametrically opposite `position` on the ecliptic of date, such
+/// as the South Node opposite a North Node.
+#[must_use]
+pub fn opposite(position: ApparentPosition, t: TdbSeconds) -> ApparentPosition {
+    node::ecliptic_of_date(
+        position.lon_deg + 180.0,
+        -position.lat_deg,
+        frame::true_obliquity(t),
+    )
+}
+
 /// Apparent geocentric position angles, all in degrees.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ApparentPosition {

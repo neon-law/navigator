@@ -181,6 +181,12 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::private_chart::calculate)
                 .layer(DefaultBodyLimit::max(crate::private_chart::MAX_BODY_BYTES)),
         ),
+        (
+            "POST",
+            crate::private_chart::PERSONAL_PATH,
+            post(crate::private_chart::calculate_personal)
+                .layer(DefaultBodyLimit::max(crate::private_chart::MAX_BODY_BYTES)),
+        ),
         ("POST", "/app/api/people", post(create_person)),
         ("GET", "/app/api/mail-signature", get(mail_signature)),
         ("GET", "/app/api/forms/{code}/blank", get(form_blank)),

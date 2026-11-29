@@ -5236,6 +5236,36 @@ pub fn project_inbox_thread_router(
     )
 }
 
+/// `/app/chart` — the signed-in Person's own Astrology Chart. Every
+/// authenticated tier reaches it, like the profile page; the calculation
+/// door it posts to refuses machine sessions and read-only views.
+pub fn personal_chart_router(
+    sessions: crate::session::SessionStore,
+    policy: crate::policy::PolicyClient,
+    auth: crate::auth::AuthConfig,
+    application_store: store::application_store::ApplicationStore,
+) -> Router {
+    let cfg = ServeConfig::new().context_providers(std::sync::Arc::new(vec![Box::new(move || {
+        Box::new(application_store.clone()) as Box<dyn std::any::Any>
+    })
+        as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>]));
+    Router::<FullstackState>::new()
+        .route(
+            webapp::personal_chart::PERSONAL_CHART_PATH,
+            get(render_handler)
+                .layer(from_fn(dioxus_document_head))
+                .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
+                .layer(from_fn(inject_app_brand_mark)),
+        )
+        .with_state(fullstack_state(cfg, webapp::personal_chart::PersonalChart))
+        .route_layer(from_fn_with_state(
+            (sessions, policy),
+            crate::policy::require_policy,
+        ))
+        .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
+}
+
 /// The self-service profile page path.
 pub const APP_PROFILE_PATH: &str = "/app/profile";
 

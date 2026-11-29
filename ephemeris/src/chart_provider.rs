@@ -190,7 +190,7 @@ impl AstrologyChartProvider {
             delta_t_model: crate::lines::geojson::DELTA_T_MODEL,
             delta_t_sources: crate::lines::deltat::delta_t_sources(),
             sidereal_model: crate::lines::geojson::SIDEREAL_MODEL,
-            node_model: crate::lines::geojson::NODE_CONVENTION,
+            node_model: CHART_NODE_CONVENTION,
             time_scales: instant.map(ChartInstant::time_scales),
         };
         let result = Arc::new(AstrologyChartResponse {
@@ -241,7 +241,7 @@ impl AstrologyChartProvider {
             delta_t_model: crate::lines::geojson::DELTA_T_MODEL,
             delta_t_sources: crate::lines::deltat::delta_t_sources(),
             sidereal_model: crate::lines::geojson::SIDEREAL_MODEL,
-            node_model: crate::lines::geojson::NODE_CONVENTION,
+            node_model: CHART_NODE_CONVENTION,
             manifest: &self.loaded.manifest,
             tzdb: time.tzdb_version(),
             original: BirthIdentity::new(&request.birth_time),
@@ -257,6 +257,13 @@ impl AstrologyChartProvider {
         Ok(key)
     }
 }
+
+/// How each chart-only lunar point is defined.
+const CHART_NODE_CONVENTION: &str = "Mean node: IERS 2003 mean ascending node; true node: \
+ascending node of the osculating geocentric lunar orbit from the pinned Moon and Earth \
+positions; South Nodes opposite; Lilith: ELP 2000-82B mean apogee rotated from the mean lunar \
+orbit (inclination 5.1453964 deg) onto the ecliptic; all with IAU 2000B nutation and IAU 2006 \
+true obliquity";
 
 pub(crate) fn body_position(
     ephemeris: &crate::Ephemeris,
@@ -311,16 +318,25 @@ fn sample(
     if let Some(body) = body.spk_body() {
         let state = crate::apparent_geocentric_state(ephemeris, body, instant)
             .map_err(|_| ChartError::CalculationFailed)?;
-        Ok(BodySample {
+        return Ok(BodySample {
             position: state.position,
             distance_km: Some(state.distance_km),
-        })
-    } else {
-        Ok(BodySample {
-            position: crate::mean_node(instant),
-            distance_km: None,
-        })
+        });
     }
+    let true_node = || {
+        crate::true_node(ephemeris, instant).map_err(|_| ChartError::CalculationFailed)
+    };
+    let position = match body {
+        LineBody::TrueNode => true_node()?,
+        LineBody::TrueSouthNode => crate::opposite(true_node()?, instant),
+        LineBody::MeanSouthNode => crate::opposite(crate::mean_node(instant), instant),
+        LineBody::MeanLilith => crate::mean_lilith(instant),
+        _ => crate::mean_node(instant),
+    };
+    Ok(BodySample {
+        position,
+        distance_km: None,
+    })
 }
 
 struct BodySample {
@@ -663,6 +679,27 @@ mod tests {
                 handle.join().expect("isolated synthetic request");
             }
         });
+    }
+
+    #[test]
+    fn chart_only_lunar_points_follow_their_conventions() {
+        let provider = provider(1);
+        let mut input = request();
+        input.bodies = vec![
+            crate::lines::LineBody::MeanNode,
+            crate::lines::LineBody::MeanSouthNode,
+            crate::lines::LineBody::MeanLilith,
+        ];
+        let result = provider.calculate_uncached(&input).expect("lunar points");
+        let positions = result.positions.as_ref().expect("exact clock positions");
+        let names: Vec<_> = positions.iter().map(|position| position.body).collect();
+        assert_eq!(names, ["mean_node", "mean_south_node", "mean_lilith"]);
+        let opposite = (positions[1].longitude_deg - positions[0].longitude_deg).rem_euclid(360.0);
+        assert!((opposite - 180.0).abs() < 1e-9, "South Node is opposite");
+        assert!(positions[0].longitude_speed_deg_per_day < 0.0, "mean node regresses");
+        assert!(positions[2].longitude_speed_deg_per_day > 0.0, "Lilith advances");
+        assert!(positions.iter().all(|position| position.source_id.is_none()
+            && position.distance_km.is_none()));
     }
 
     #[test]

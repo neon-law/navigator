@@ -35,6 +35,7 @@ model.workspace = true
 dbos.workspace = true
 dotenvy.workspace = true
 ephemeris.workspace = true
+geotime.workspace = true
 flate2.workspace = true
 forms.workspace = true
 gateway.workspace = true

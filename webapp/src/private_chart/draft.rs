@@ -10,6 +10,8 @@ pub(super) struct Draft {
     pub uncertainty_seconds: String,
     pub longitude: String,
     pub latitude: String,
+    pub city: String,
+    pub country: String,
     pub bodies: Vec<String>,
     pub houses: String,
     pub consent: bool,
@@ -26,6 +28,8 @@ impl Default for Draft {
             uncertainty_seconds: String::new(),
             longitude: String::new(),
             latitude: String::new(),
+            city: String::new(),
+            country: String::new(),
             bodies: ephemeris::lines::LINE_BODIES
                 .into_iter()
                 .map(|body| body.name().to_owned())
@@ -36,7 +40,96 @@ impl Default for Draft {
     }
 }
 
+/// The bodies a personal chart selects by default: the planets, Chiron, the
+/// true lunar nodes, and Lilith.
+const PERSONAL_BODIES: [ephemeris::lines::LineBody; 14] = {
+    use ephemeris::lines::LineBody;
+    [
+        LineBody::Sun,
+        LineBody::Moon,
+        LineBody::Mercury,
+        LineBody::Venus,
+        LineBody::Mars,
+        LineBody::Jupiter,
+        LineBody::Saturn,
+        LineBody::Uranus,
+        LineBody::Neptune,
+        LineBody::Pluto,
+        LineBody::Chiron,
+        LineBody::TrueNode,
+        LineBody::TrueSouthNode,
+        LineBody::MeanLilith,
+    ]
+};
+
+/// Longest accepted city or country name.
+const MAX_PLACE_CHARS: usize = 128;
+
 impl Draft {
+    /// A blank personal chart: exact clock, Placidus houses, default bodies.
+    pub fn personal() -> Self {
+        Self {
+            bodies: PERSONAL_BODIES
+                .into_iter()
+                .map(|body| body.name().to_owned())
+                .collect(),
+            houses: "placidus".into(),
+            ..Self::default()
+        }
+    }
+
+    fn selection_is_supported(&self) -> bool {
+        matches!(
+            self.houses.as_str(),
+            "none" | "equal" | "whole_sign" | "placidus"
+        ) && self.bodies.len() <= ephemeris::lines::CHART_BODIES.len()
+            && !self.bodies.iter().enumerate().any(|(index, name)| {
+                self.bodies[..index].contains(name)
+                    || !ephemeris::lines::CHART_BODIES
+                        .iter()
+                        .any(|body| body.name() == name)
+            })
+    }
+
+    /// The personal chart request: a birth date, local clock, and place the
+    /// server resolves through its offline index.
+    pub fn personal_payload(&self) -> Result<serde_json::Value, &'static str> {
+        use chrono::Datelike;
+        const INVALID: &str = "Check the birth date, local birth time, city and country.";
+        if !self.consent {
+            return Err("Explicit consent for personal reflection is required.");
+        }
+        let date = self
+            .date
+            .parse::<chrono::NaiveDate>()
+            .map_err(|_| INVALID)?;
+        let time = chrono::NaiveTime::parse_from_str(&self.time, "%H:%M:%S")
+            .or_else(|_| chrono::NaiveTime::parse_from_str(&self.time, "%H:%M"))
+            .map_err(|_| INVALID)?;
+        if !(1900..=2049).contains(&date.year())
+            || [&self.city, &self.country].iter().any(|name| {
+                name.trim().is_empty() || name.chars().count() > MAX_PLACE_CHARS
+            })
+        {
+            return Err(INVALID);
+        }
+        if !self.selection_is_supported() {
+            return Err("Choose only supported bodies and house conventions.");
+        }
+        Ok(serde_json::json!({
+            "consent": true,
+            "purpose": "personal_reflection",
+            "birth": {
+                "date": date,
+                "time": time.format("%H:%M:%S").to_string(),
+                "city": self.city.trim(),
+                "country": self.country.trim(),
+            },
+            "bodies": self.bodies,
+            "houses": self.houses,
+        }))
+    }
+
     pub fn payload(&self) -> Result<serde_json::Value, &'static str> {
         use chrono::{Datelike, Timelike};
         use serde_json::json;
@@ -64,15 +157,7 @@ impl Draft {
         {
             return Err(INVALID);
         }
-        if !matches!(self.houses.as_str(), "none" | "equal" | "whole_sign")
-            || self.bodies.len() > ephemeris::lines::LINE_BODIES.len()
-            || self.bodies.iter().enumerate().any(|(index, name)| {
-                self.bodies[..index].contains(name)
-                    || !ephemeris::lines::LINE_BODIES
-                        .iter()
-                        .any(|body| body.name() == name)
-            })
-        {
+        if !self.selection_is_supported() {
             return Err("Choose only supported bodies and house conventions.");
         }
         let birth_time = match self.precision.as_str() {
@@ -192,11 +277,11 @@ mod tests {
                 ..input()
             },
             Draft {
-                houses: "placidus".into(),
+                houses: "koch".into(),
                 ..input()
             },
             Draft {
-                bodies: vec!["true_node".into()],
+                bodies: vec!["black_moon".into()],
                 ..input()
             },
             Draft {
@@ -209,6 +294,60 @@ mod tests {
                 panic!("invalid input must be refused");
             };
             assert!(!message.contains(private_marker));
+        }
+    }
+
+    fn personal() -> Draft {
+        Draft {
+            date: "2000-01-01".into(),
+            time: "12:00".into(),
+            city: " Synthetic City ".into(),
+            country: "US".into(),
+            consent: true,
+            ..Draft::personal()
+        }
+    }
+
+    #[test]
+    fn a_personal_payload_carries_the_place_not_coordinates() {
+        let value = personal().personal_payload().expect("complete personal input");
+        assert_eq!(
+            value["birth"],
+            serde_json::json!({"date":"2000-01-01","time":"12:00:00","city":"Synthetic City","country":"US"})
+        );
+        assert_eq!(value["houses"], "placidus");
+        let bodies = value["bodies"].as_array().expect("bodies");
+        for name in ["true_node", "true_south_node", "mean_lilith", "chiron", "pluto"] {
+            assert!(bodies.iter().any(|body| body == name), "{name} is selected");
+        }
+        assert!(value.get("longitude_deg").is_none() && value.get("birth_time").is_none());
+    }
+
+    #[test]
+    fn a_personal_payload_requires_consent_a_clock_and_a_place() {
+        for draft in [
+            Draft {
+                consent: false,
+                ..personal()
+            },
+            Draft {
+                time: String::new(),
+                ..personal()
+            },
+            Draft {
+                city: "  ".into(),
+                ..personal()
+            },
+            Draft {
+                country: "x".repeat(129),
+                ..personal()
+            },
+            Draft {
+                houses: "koch".into(),
+                ..personal()
+            },
+        ] {
+            assert!(draft.personal_payload().is_err());
         }
     }
 }

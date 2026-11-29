@@ -37,6 +37,11 @@ ci_matter_content_denied if {
 
 ci_matter_content_denied if {
     input.session.source == "ci"
+    input.path == ["app", "api", "astrology-chart"]
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
     input.path[0] == "app"
     input.path[1] == "api"
     input.path[2] == "calendars"
@@ -2389,6 +2394,21 @@ route_allow if {
     input.path == ["app", "lawyers"]
     input.method == "GET"
     is_lawyer(input.session)
+}
+
+# A signed-in Person calculates their own private chart; the handler refuses
+# machine sessions and read-only client views.
+route_allow if {
+    input.path == ["app", "api", "astrology-chart"]
+    input.method == "POST"
+    is_authenticated(input.session)
+}
+
+# The signed-in Person's chart page.
+route_allow if {
+    input.path == ["app", "chart"]
+    input.method == "GET"
+    is_authenticated(input.session)
 }
 
 # Private chart calculations require Project participation in the handler.

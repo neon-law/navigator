@@ -60,6 +60,35 @@ impl std::fmt::Debug for ChartSectionView {
     }
 }
 
+/// Which calculation door a chart form posts to.
+#[derive(Clone, Copy, PartialEq)]
+enum ChartTarget {
+    /// A Project participant's chart on a Matter Page.
+    Project(Uuid),
+    /// The signed-in Person's own chart, from a birth place.
+    Personal,
+}
+
+impl ChartTarget {
+    fn endpoint(self) -> String {
+        match self {
+            Self::Project(project_id) => format!("/app/api/projects/{project_id}/astrology-chart"),
+            Self::Personal => PERSONAL_CHART_ENDPOINT.to_owned(),
+        }
+    }
+}
+
+/// The signed-in Person's own chart door.
+pub const PERSONAL_CHART_ENDPOINT: &str = "/app/api/astrology-chart";
+
+/// The signed-in Person's own chart form: birth date, local clock, and place.
+#[component]
+pub fn PersonalChartForm(csrf_token: String) -> Element {
+    rsx! {
+        PrivateChartForm { target: ChartTarget::Personal, csrf_token }
+    }
+}
+
 #[component]
 pub fn PrivateChartSection(view: ChartSectionView) -> Element {
     match view {
@@ -67,7 +96,7 @@ pub fn PrivateChartSection(view: ChartSectionView) -> Element {
             project_id,
             csrf_token,
         } if !csrf_token.is_empty() => rsx! {
-            PrivateChartForm { key: "{project_id}", project_id, csrf_token }
+            PrivateChartForm { key: "{project_id}", target: ChartTarget::Project(project_id), csrf_token }
         },
         ChartSectionView::ReadOnly => rsx! {
             section {
@@ -98,9 +127,26 @@ pub fn PrivateChartSection(view: ChartSectionView) -> Element {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 #[component]
-fn PrivateChartForm(project_id: Uuid, csrf_token: String) -> Element {
-    let mut state = use_signal(move || PageState::new(project_id));
+fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
+    let personal = target == ChartTarget::Personal;
+    let blank = move || {
+        if personal {
+            draft::Draft::personal()
+        } else {
+            draft::Draft::default()
+        }
+    };
+    let state_key = match target {
+        ChartTarget::Project(project_id) => project_id,
+        ChartTarget::Personal => Uuid::nil(),
+    };
+    let mut state = use_signal(move || {
+        let mut initial = PageState::new(state_key);
+        initial.draft = blank();
+        initial
+    });
     let ready = use_signal(|| false);
     let runtime = use_hook(browser::Runtime::default);
     let cleanup = runtime.clone();
@@ -134,7 +180,8 @@ fn PrivateChartForm(project_id: Uuid, csrf_token: String) -> Element {
         (current.draft.clone(), current.chart.clone(), current.status)
     };
     let disabled = !ready() || status == state::Status::Calculating;
-    let action = format!("/app/api/projects/{project_id}/astrology-chart");
+    let action = target.endpoint();
+    let endpoint = action.clone();
     rsx! {
         section {
             class: "private-chart matter-section",
@@ -160,11 +207,15 @@ fn PrivateChartForm(project_id: Uuid, csrf_token: String) -> Element {
                         if !ready() || state.read().status == state::Status::Calculating {
                             return;
                         }
-                        let payload = state.read().draft.payload();
+                        let payload = if personal {
+                            state.read().draft.personal_payload()
+                        } else {
+                            state.read().draft.payload()
+                        };
                         match payload {
                             Ok(payload) => {
                                 let ticket = state.write().begin();
-                                submit.submit(state, ticket, payload, submit_csrf.clone(), project_id);
+                                submit.submit(state, ticket, payload, submit_csrf.clone(), endpoint.clone());
                             }
                             Err(message) => state.write().status = state::Status::Refused(message),
                         }
@@ -176,84 +227,120 @@ fn PrivateChartForm(project_id: Uuid, csrf_token: String) -> Element {
                     }
                     fieldset { disabled, class: "private-chart__fields",
                         legend { "Birth inputs" }
-                        label { class: "nav-field",
-                            span { class: "nav-label", "Clock precision" }
-                            select {
-                                class: "nav-input",
-                                name: "precision",
-                                value: "{draft.precision}",
-                                "data-private-input": "true",
-                                oninput: move |event| edit.call((Input::Precision, event.value())),
-                                option { value: "exact", "Exact" }
-                                option { value: "approximate", "Approximate" }
-                                option { value: "unknown", "Unknown" }
+                        if personal {
+                            PrivateInput {
+                                label: "Birth date",
+                                name: "birth-date",
+                                kind: "date",
+                                value: draft.date.clone(),
+                                min: "1900-01-01",
+                                max: "2049-12-31",
+                                oninput: move |value| edit.call((Input::Date, value)),
                             }
-                        }
-                        PrivateInput {
-                            label: "Birth date",
-                            name: "birth-date",
-                            kind: "date",
-                            value: draft.date,
-                            min: "1900-01-01",
-                            max: "2049-12-31",
-                            oninput: move |value| edit.call((Input::Date, value)),
-                        }
-                        if draft.precision != "unknown" {
                             PrivateInput {
                                 label: "Local birth time",
                                 name: "birth-time",
                                 kind: "time",
-                                value: draft.time,
+                                value: draft.time.clone(),
                                 oninput: move |value| edit.call((Input::Time, value)),
                             }
                             PrivateInput {
-                                label: "Explicit UTC offset in seconds (if clock repeats)",
-                                name: "birth-offset",
-                                kind: "number",
-                                value: draft.offset_seconds,
-                                required: false,
-                                min: "-86400",
-                                max: "86400",
-                                step: "1",
-                                oninput: move |value| edit.call((Input::Offset, value)),
+                                label: "Birth city",
+                                name: "birth-city",
+                                kind: "text",
+                                value: draft.city.clone(),
+                                oninput: move |value| edit.call((Input::City, value)),
                             }
-                        }
-                        if draft.precision == "approximate" {
                             PrivateInput {
-                                label: "Clock uncertainty in seconds",
-                                name: "birth-uncertainty",
-                                kind: "number",
-                                value: draft.uncertainty_seconds,
-                                min: "1",
-                                max: "4294967295",
-                                step: "1",
-                                oninput: move |value| edit.call((Input::Uncertainty, value)),
+                                label: "Birth country (name or two-letter code)",
+                                name: "birth-country",
+                                kind: "text",
+                                value: draft.country.clone(),
+                                oninput: move |value| edit.call((Input::Country, value)),
                             }
-                        }
-                        PrivateInput {
-                            label: "IANA time zone",
-                            name: "birth-zone",
-                            kind: "text",
-                            value: draft.zone,
-                            oninput: move |value| edit.call((Input::Zone, value)),
-                        }
-                        PrivateInput {
-                            label: "Longitude (east-positive degrees)",
-                            name: "birth-longitude",
-                            kind: "number",
-                            value: draft.longitude,
-                            min: "-180",
-                            max: "180",
-                            oninput: move |value| edit.call((Input::Longitude, value)),
-                        }
-                        PrivateInput {
-                            label: "Latitude (north-positive degrees)",
-                            name: "birth-latitude",
-                            kind: "number",
-                            value: draft.latitude,
-                            min: "-90",
-                            max: "90",
-                            oninput: move |value| edit.call((Input::Latitude, value)),
+                            p { class: "nav-help",
+                                "The city resolves on this server, through Navigator's offline place index, to coordinates and the time-zone offset in effect on that date."
+                            }
+                        } else {
+                            label { class: "nav-field",
+                                span { class: "nav-label", "Clock precision" }
+                                select {
+                                    class: "nav-input",
+                                    name: "precision",
+                                    value: "{draft.precision}",
+                                    "data-private-input": "true",
+                                    oninput: move |event| edit.call((Input::Precision, event.value())),
+                                    option { value: "exact", "Exact" }
+                                    option { value: "approximate", "Approximate" }
+                                    option { value: "unknown", "Unknown" }
+                                }
+                            }
+                            PrivateInput {
+                                label: "Birth date",
+                                name: "birth-date",
+                                kind: "date",
+                                value: draft.date,
+                                min: "1900-01-01",
+                                max: "2049-12-31",
+                                oninput: move |value| edit.call((Input::Date, value)),
+                            }
+                            if draft.precision != "unknown" {
+                                PrivateInput {
+                                    label: "Local birth time",
+                                    name: "birth-time",
+                                    kind: "time",
+                                    value: draft.time,
+                                    oninput: move |value| edit.call((Input::Time, value)),
+                                }
+                                PrivateInput {
+                                    label: "Explicit UTC offset in seconds (if clock repeats)",
+                                    name: "birth-offset",
+                                    kind: "number",
+                                    value: draft.offset_seconds,
+                                    required: false,
+                                    min: "-86400",
+                                    max: "86400",
+                                    step: "1",
+                                    oninput: move |value| edit.call((Input::Offset, value)),
+                                }
+                            }
+                            if draft.precision == "approximate" {
+                                PrivateInput {
+                                    label: "Clock uncertainty in seconds",
+                                    name: "birth-uncertainty",
+                                    kind: "number",
+                                    value: draft.uncertainty_seconds,
+                                    min: "1",
+                                    max: "4294967295",
+                                    step: "1",
+                                    oninput: move |value| edit.call((Input::Uncertainty, value)),
+                                }
+                            }
+                            PrivateInput {
+                                label: "IANA time zone",
+                                name: "birth-zone",
+                                kind: "text",
+                                value: draft.zone,
+                                oninput: move |value| edit.call((Input::Zone, value)),
+                            }
+                            PrivateInput {
+                                label: "Longitude (east-positive degrees)",
+                                name: "birth-longitude",
+                                kind: "number",
+                                value: draft.longitude,
+                                min: "-180",
+                                max: "180",
+                                oninput: move |value| edit.call((Input::Longitude, value)),
+                            }
+                            PrivateInput {
+                                label: "Latitude (north-positive degrees)",
+                                name: "birth-latitude",
+                                kind: "number",
+                                value: draft.latitude,
+                                min: "-90",
+                                max: "90",
+                                oninput: move |value| edit.call((Input::Latitude, value)),
+                            }
                         }
                         label { class: "nav-field",
                             span { class: "nav-label", "House convention" }
@@ -261,20 +348,21 @@ fn PrivateChartForm(project_id: Uuid, csrf_token: String) -> Element {
                                 class: "nav-input",
                                 name: "houses",
                                 value: "{draft.houses}",
-                                disabled: draft.precision != "exact",
+                                disabled: !personal && draft.precision != "exact",
                                 "data-private-input": "true",
                                 oninput: move |event| edit.call((Input::Houses, event.value())),
                                 option { value: "none", "No houses" }
                                 option { value: "equal", "Equal" }
                                 option { value: "whole_sign", "Whole sign" }
+                                option { value: "placidus", "Placidus" }
                             }
                         }
                         p { class: "nav-help",
-                            "Only an exact clock supports houses. The validated lunar node is the Mean North Node; true node, sidereal charts, Placidus and composite charts are unavailable."
+                            "Only an exact clock supports houses. Placidus is undefined inside the polar circles and is refused there. Sidereal and composite charts are unavailable."
                         }
                         fieldset { class: "private-chart__bodies",
                             legend { "Selected bodies" }
-                            for body in ephemeris::lines::LINE_BODIES {
+                            for body in ephemeris::lines::CHART_BODIES {
                                 label { class: "chart-toggle",
                                     input {
                                         class: "nav-checkbox",
@@ -285,11 +373,7 @@ fn PrivateChartForm(project_id: Uuid, csrf_token: String) -> Element {
                                         "data-private-input": "true",
                                         oninput: move |event| toggle.call((body.name().to_owned(), event.checked())),
                                     }
-                                    if body == ephemeris::lines::LineBody::MeanNode {
-                                        "Mean North Node"
-                                    } else {
-                                        "{crate::ephemeris_labels::body_display_name(body)}"
-                                    }
+                                    "{crate::ephemeris_labels::chart_body_label(body)}"
                                 }
                             }
                         }
@@ -318,6 +402,7 @@ fn PrivateChartForm(project_id: Uuid, csrf_token: String) -> Element {
                         onclick: move |_| {
                             clear.cancel();
                             state.write().clear();
+                            state.write().draft = blank();
                         },
                         "Clear inputs and result"
                     }
@@ -389,6 +474,8 @@ enum Input {
     Uncertainty,
     Longitude,
     Latitude,
+    City,
+    Country,
     Houses,
 }
 impl Input {
@@ -412,6 +499,8 @@ impl Input {
             Self::Uncertainty => draft.uncertainty_seconds = value,
             Self::Longitude => draft.longitude = value,
             Self::Latitude => draft.latitude = value,
+            Self::City => draft.city = value,
+            Self::Country => draft.country = value,
             Self::Houses => draft.houses = value,
         }
     }

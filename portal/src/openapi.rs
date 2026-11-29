@@ -105,6 +105,7 @@ pub fn document_with_base(base: &str) -> Value {
     add_inbox_import_operation(&mut document);
     add_cli_operations(&mut document);
     add_fi_import_operation(&mut document);
+    add_personal_chart_operation(&mut document);
     add_private_chart_operation(&mut document);
     add_ephemeris_source_operation(&mut document);
     add_inbox_attachment_operation(&mut document);
@@ -145,7 +146,7 @@ fn add_private_chart_operation(document: &mut Value) {
     let local = json!({"type":"string", "description":"Civil date and clock without a UTC offset"});
     let zone = json!({"type":"string", "description":"Pinned IANA time-zone name"});
     let offset = json!({"type":"integer", "description":"Explicit seconds east of UTC for a repeated clock"});
-    let body_names: Vec<_> = ephemeris::lines::LINE_BODIES
+    let body_names: Vec<_> = ephemeris::lines::CHART_BODIES
         .into_iter()
         .map(ephemeris::lines::LineBody::name)
         .collect();
@@ -172,7 +173,7 @@ fn add_private_chart_operation(document: &mut Value) {
                 "longitude_deg":{"type":"number","minimum":-180,"maximum":180},
                 "latitude_deg":{"type":"number","minimum":-90,"maximum":90},
                 "bodies":{"type":"array","uniqueItems":true,"maxItems":body_names.len(),"items":{"type":"string","enum":body_names}},
-                "houses":{"type":"string","enum":["none","equal","whole_sign"],"default":"none"}
+                "houses":{"type":"string","enum":["none","equal","whole_sign","placidus"],"default":"none"}
             }
         }}}},
         "responses":{
@@ -184,6 +185,43 @@ fn add_private_chart_operation(document: &mut Value) {
             "404":{"description":"Project unavailable or outside the participant's permitted lens"},
             "413":{"description":"Request body exceeds 16 KiB"},
             "422":{"description":"Consent required, invalid birth time, location, or body selection, or calculation unavailable for input"},
+            "503":{"description":"Verified local calculation sources are unavailable"}
+        }
+    }});
+}
+
+fn add_personal_chart_operation(document: &mut Value) {
+    let body_names: Vec<_> = ephemeris::lines::CHART_BODIES
+        .into_iter()
+        .map(ephemeris::lines::LineBody::name)
+        .collect();
+    document["paths"]["/app/api/astrology-chart"] = json!({"post": {
+        "operationId":"calculatePersonalAstrologyChart", "tags":["People"],
+        "summary":"Calculate the signed-in Person's own private Astrology Chart",
+        "description":"Any interactive signed-in session may calculate with consent for personal reflection. CI and other scoped machine sessions and read-only client viewing sessions are refused. Cookie callers require a CSRF token. The birth city and country resolve through Navigator's offline place index to coordinates, the IANA zone, and the UTC offset in effect on that date; no place lookup leaves the server. Omitting the time calculates no positions. Verified local JPL kernels are required. Nothing is saved; responses and refusals are private, no-store.",
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{
+            "type":"object","additionalProperties":false,
+            "required":["consent","purpose","birth","bodies"],
+            "properties":{
+                "consent":{"type":"boolean","enum":[true]},
+                "purpose":{"type":"string","enum":["personal_reflection"]},
+                "birth":{"type":"object","additionalProperties":false,"required":["date","city","country"],"properties":{
+                    "date":{"type":"string","format":"date"},
+                    "time":{"type":"string","description":"Local wall clock, HH:MM or HH:MM:SS"},
+                    "city":{"type":"string","maxLength":128},
+                    "country":{"type":"string","maxLength":128,"description":"Country name or ISO 3166-1 alpha-2 code"}}},
+                "bodies":{"type":"array","uniqueItems":true,"maxItems":body_names.len(),"items":{"type":"string","enum":body_names}},
+                "houses":{"type":"string","enum":["none","equal","whole_sign","placidus"],"default":"none"}
+            }
+        }}}},
+        "responses":{
+            "200":{"description":"Private calculated chart with positions, angles, optional house cusps, and calculation provenance.",
+                "headers":{"Cache-Control":{"schema":{"type":"string"},"description":"private, no-store"}},
+                "content":{"application/json":{"schema":{"type":"object","required":["positions","house_cusps","precision","metadata"]}}}},
+            "400":{"description":"Malformed input or query parameters"},
+            "401":{"description":"Unauthenticated"},"403":{"description":"CSRF, read-only view, or machine session refused"},
+            "413":{"description":"Request body exceeds 16 KiB"},
+            "422":{"description":"Consent required, unknown place, invalid date, time, or selection, or calculation unavailable for input (Placidus is refused inside the polar circles)"},
             "503":{"description":"Verified local calculation sources are unavailable"}
         }
     }});

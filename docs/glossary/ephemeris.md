@@ -91,18 +91,20 @@ positions with their stated uncertainty, without houses or angles. Civil leap-se
 | Zodiac | Tropical |
 | Observer | Geocentric |
 | Frame | True equator and ecliptic of date, IAU 2006/2000B |
-| North Node | Mean ascending node, IERS 2003 |
+| Lunar points | Mean and true [Lunar Nodes](lunar-node.md), selected as separate bodies; [Lilith](lilith.md) |
 | Refraction | None |
-| Houses | None, Equal, Whole Sign |
+| Houses | None, Equal, Whole Sign, [Placidus](placidus.md) |
 
-Sidereal/Lahiri, topocentric, true-node, refracted, raw ICRF chart output, and Placidus requests return an explicit
-error. There is no substituted house system. At a pole or degenerate horizon/ecliptic intersection, angles and houses
-are absent. Equal houses start at the ascendant; Whole Sign starts at the beginning of its tropical sign.
+Sidereal/Lahiri, topocentric, refracted, and raw ICRF chart output requests return an explicit error, as does Placidus
+inside a polar circle. There is no substituted house system. At a pole or degenerate horizon/ecliptic intersection,
+angles and houses are absent. Equal houses start at the ascendant; Whole Sign starts at the beginning of its tropical
+sign.
 
-The selectable inventory is Sun, Moon, Mercury, Venus, Mars, Jupiter, Saturn, Uranus, Neptune, Pluto, Chiron, and the
-mean ascending lunar node. It includes no fixed-star catalog or additional minor bodies. Each physical body records its
-SPK target ID. The node has neither a target ID nor a physical distance. Empty selections request angles only; repeated
-bodies are rejected.
+The selectable inventory is Sun, Moon, Mercury, Venus, Mars, Jupiter, Saturn, Uranus, Neptune, Pluto, Chiron, the mean
+and true North and South Nodes, and Lilith. Astrocartography lines use the first twelve, through the mean North Node. It
+includes no fixed-star catalog or additional minor bodies. Each physical body records its SPK target ID. The lunar
+points have neither a target ID nor a physical distance. Empty selections request angles only; repeated bodies are
+rejected.
 
 Positions include ecliptic longitude/latitude and right ascension/declination in degrees, plus light-time-corrected
 physical distance in kilometers. Signed speeds use a centered 60-second difference, in degrees/day and kilometers/day;

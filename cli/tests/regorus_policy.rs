@@ -545,9 +545,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Project collaboration quarantine admits Admin and denies Lawyer and Client.
     // Firm DocuSign operations add one table-driven admission check.
     // The billing dashboard admits the four firm roles and denies clients and anonymous requests.
+    // The personal chart page and door admit signed-in people and deny anonymous callers and CI.
     assert_eq!(
         test_names.len(),
-        737,
+        738,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

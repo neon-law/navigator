@@ -1,9 +1,9 @@
 //! Shared labels for the validated finite ephemeris body inventory.
 
-use ephemeris::lines::{LineBody, LINE_BODIES};
+use ephemeris::lines::{LineBody, CHART_BODIES};
 
 pub(crate) fn line_body_named(name: &str) -> Option<LineBody> {
-    LINE_BODIES.iter().copied().find(|body| body.name() == name)
+    CHART_BODIES.iter().copied().find(|body| body.name() == name)
 }
 
 pub(crate) fn body_symbol(body: LineBody) -> &'static str {
@@ -19,7 +19,9 @@ pub(crate) fn body_symbol(body: LineBody) -> &'static str {
         LineBody::Neptune => "♆",
         LineBody::Pluto => "♇",
         LineBody::Chiron => "⚷",
-        LineBody::MeanNode => "☊",
+        LineBody::MeanNode | LineBody::TrueNode => "☊",
+        LineBody::MeanSouthNode | LineBody::TrueSouthNode => "☋",
+        LineBody::MeanLilith => "⚸",
     }
 }
 
@@ -36,6 +38,20 @@ pub(crate) fn body_display_name(body: LineBody) -> &'static str {
         LineBody::Neptune => "Neptune",
         LineBody::Pluto => "Pluto",
         LineBody::Chiron => "Chiron",
-        LineBody::MeanNode => "North Node",
+        LineBody::MeanNode | LineBody::TrueNode => "North Node",
+        LineBody::MeanSouthNode | LineBody::TrueSouthNode => "South Node",
+        LineBody::MeanLilith => "Lilith",
+    }
+}
+
+/// A chart row's label, naming which node convention each lunar node uses.
+pub(crate) fn chart_body_label(body: LineBody) -> &'static str {
+    match body {
+        LineBody::MeanNode => "Mean North Node",
+        LineBody::TrueNode => "True North Node",
+        LineBody::MeanSouthNode => "Mean South Node",
+        LineBody::TrueSouthNode => "True South Node",
+        LineBody::MeanLilith => "Lilith (mean apogee)",
+        _ => body_display_name(body),
     }
 }
