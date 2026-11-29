@@ -1924,9 +1924,12 @@ account for each approved trust destination. Verify the applicable rules and pay
 
 Set `NAVIGATOR_STRIPE_TRUST_ROUTES` to the reviewed Firm, state and Stripe account mappings. Use sandbox credentials in
 staging and live credentials in production. A dedicated Nevada route verifies its account against the mapped ID. Each
-connected route uses the state's account on every Stripe request. A matter without a state route uses the configured
-operating account for an unsent draft. The operating account receives authorized draws after the firm verifies its
-entitlement and the available funds for that matter.
+connected route uses the state's account on every Stripe request. A matter without a state route falls back to the
+Nevada route only when its state is listed in that route's `fallback_states`; otherwise the draft is refused. A missing
+trust route never selects the operating account. The responsible lawyer may send one invoice to the operating account
+with `navigator project invoice create --account operating --reason <why>`, which records the approval; an advance or
+other unearned funds always go to trust. The operating account also receives authorized draws after the firm verifies
+its entitlement and the available funds for that matter.
 
 ### Verify before accepting trust payments
 
