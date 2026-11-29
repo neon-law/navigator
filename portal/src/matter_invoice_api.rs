@@ -816,7 +816,7 @@ pub(crate) async fn import_stripe(
         };
         let invoice =
             matter_invoices::record_verified_stripe(project, actor, &record, &account).await?;
-        crate::stripe_invoice_webhook::apply_snapshot(&stripe, &invoice, snapshot, true).await?;
+        crate::stripe_invoice_webhook::apply_snapshot(&stripe, &invoice, &snapshot, true).await?;
         matter_invoices::find(project, invoice.id)
             .await?
             .ok_or_else(|| MatterInvoiceError::NotFound.into())

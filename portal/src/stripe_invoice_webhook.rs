@@ -150,14 +150,14 @@ pub(crate) async fn refresh(
         crate::matter_invoice_api::client_for(store, kms, &mut key, invoice.project_id, invoice)
             .await?;
     let snapshot = stripe.invoice_snapshot(id).await?;
-    apply_snapshot(&stripe, invoice, snapshot, confirmed_sent).await?;
+    apply_snapshot(&stripe, invoice, &snapshot, confirmed_sent).await?;
     Ok(())
 }
 
 pub(crate) async fn apply_snapshot(
     stripe: &billing::stripe::StripeInvoiceClient<'_>,
     invoice: &MatterInvoice,
-    snapshot: billing::stripe::SentInvoice,
+    snapshot: &billing::stripe::SentInvoice,
     confirmed_sent: bool,
 ) -> Result<(), InvoiceError> {
     if snapshot.total != invoice.amount_cents {
