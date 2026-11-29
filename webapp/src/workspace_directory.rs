@@ -19,6 +19,7 @@ struct Folder {
     files: Vec<(String, String)>,
 }
 impl Folder {
+    #[cfg(any(feature = "server", test))]
     fn insert(&mut self, path: &str, href: String) {
         let mut parts = path.split('/').filter(|p| !p.is_empty()).peekable();
         let mut folder = self;
@@ -119,6 +120,11 @@ async fn contacts(
 
 #[server]
 pub async fn load_directory(documents: bool) -> Result<Directory, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(load_directory_data(documents))).await
+}
+
+#[cfg(feature = "server")]
+async fn load_directory_data(documents: bool) -> Result<Directory, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     let db = consume_context::<store::application_store::ApplicationStore>();
     let scope = crate::workspace_agenda::project_scope(&db).await?;
@@ -212,7 +218,7 @@ fn DirectoryPage(documents: bool) -> Element {
     rsx! {
         document::Title { "{title} · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        crate::components::AppNavbar { main_id: "workspace-main", destinations: crate::app_chrome::app_destinations(view.role), logo:view.logo.clone() }
+        crate::components::AppNavbar { main_id: "workspace-main", destinations: crate::app_chrome::workspace_destinations(view.role, view.firm), logo:view.logo.clone() }
         main { id: "workspace-main", tabindex: "-1", class: "workspace-agenda nav-theme",
             h1 { "{title}" }
             form { aria_label: "{title} filters", method:"get",

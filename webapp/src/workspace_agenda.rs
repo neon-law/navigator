@@ -43,6 +43,7 @@ struct Entry {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Filters {
+    page: Option<usize>,
     range: Option<u64>,
     assignee: Option<String>,
     mode: Option<String>,
@@ -53,12 +54,14 @@ struct Filters {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Agenda {
+    person: Option<Uuid>,
     role: crate::people::ViewerRole,
     logo: Option<crate::components::AppLogo>,
     firms: Vec<(Uuid, String)>,
     firm: Option<Uuid>,
     today: NaiveDate,
     entries: Vec<Entry>,
+    unread: usize,
     review: Vec<(String, String, String)>,
     filters: Filters,
     matters: Vec<(String, String)>,
@@ -114,7 +117,7 @@ pub(crate) async fn project_scope(
             firms.insert(id, firm.name);
         }
     }
-    projects.retain(|p| selected.is_none() || p.firm_id == selected);
+    store::access::filter_workspace_projects(&mut projects, selected);
     Ok(ProjectScope {
         role,
         firm: selected,
@@ -125,6 +128,11 @@ pub(crate) async fn project_scope(
 
 #[server]
 pub async fn load_agenda() -> Result<Agenda, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(load_agenda_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use dioxus_fullstack_core::FullstackContext;
     use std::collections::HashMap;
@@ -139,7 +147,7 @@ pub async fn load_agenda() -> Result<Agenda, ServerFnError> {
     } = project_scope(&db).await?;
     let by_id: HashMap<_, _> = projects.iter().map(|p| (p.id, p)).collect();
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
-    let pg = store::postgres::PostgresDb::from_env()
+    let pg = store::postgres::PostgresDb::application()
         .await
         .map_err(server_error)?;
     let deadlines = store::project_deadlines::list_for_projects(&ids)
@@ -223,12 +231,16 @@ pub async fn load_agenda() -> Result<Agenda, ServerFnError> {
         ))
     });
     Ok(Agenda {
+        person: actor,
         role,
         logo: crate::app_chrome::app_logo_from_context().await,
         firms,
         firm: selected,
         today: chrono::Utc::now().date_naive(),
         entries,
+        unread: store::inbox::unread_count_for_projects(&ids)
+            .await
+            .map_err(server_error)? as usize,
         review,
         filters,
         matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
@@ -256,7 +268,13 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
         } else {
             "focused"
         });
-    let everyone = view.filters.assignee.as_deref() == Some("everyone");
+    let everyone = view
+        .filters
+        .assignee
+        .as_deref()
+        .map_or(surface == Surface::Home, |selection| {
+            selection == "everyone"
+        });
     let range = view
         .filters
         .range
@@ -334,31 +352,20 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                     .is_some_and(|d| d >= view.today && d < view.today + Days::new(14))
         })
         .count();
-    let mut destinations = crate::app_chrome::app_destinations(view.role);
+    let mut destinations = crate::app_chrome::workspace_destinations(view.role, view.firm);
     for link in &mut destinations {
         link.count = match link.label.as_str() {
             "Deadlines" => Some(overdue),
             "Tasks" => Some(open_tasks),
+            "Inbox" => Some(view.unread),
             _ => None,
         };
-        if let Some(firm) = view.firm {
-            if [
-                "Home",
-                "Calendar",
-                "Deadlines",
-                "Tasks",
-                "Contacts",
-                "Documents",
-            ]
-            .contains(&link.label.as_str())
-            {
-                link.href.push_str(&format!("?firm={firm}"));
-            }
-        }
     }
     let firm_query = view
         .firm
         .map_or_else(String::new, |id| format!("&firm={id}"));
+    let pages = rows.len().div_ceil(25).max(1);
+    let page = view.filters.page.unwrap_or(1).clamp(1, pages);
     let next_deadlines = view
         .entries
         .iter()
@@ -372,13 +379,16 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
     rsx! {
         document::Title { "{surface.label()} · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+        if surface == Surface::Home && view.person.is_some() {
+            document::Script { src: "/public/js/workspace-home.js", defer: true }
+        }
         crate::components::AppNavbar { main_id: "workspace-main", destinations, logo: view.logo.clone() }
         main { id: "workspace-main", tabindex: "-1", class: "nav-theme workspace-agenda",
             header { class: "workspace-heading",
                 h1 { "{surface.label()}" }
                 if surface==Surface::Home { time { datetime: "{view.today}", {view.today.format("%A, %B %-d, %Y").to_string()} } }
             }
-            form { aria_label: "{surface.label()} filters", method: "get", action: surface.path(),
+            form { id: "workspace-filters", "data-home-person": if surface == Surface::Home { view.person.map(|id| id.to_string()) }, aria_label: "{surface.label()} filters", method: "get", action: surface.path(),
                 label { "Firm" select { class: "nav-input", name: "firm",
                     option { value: "", "All my Firms" }
                     for (id,name) in &view.firms { option { value: "{id}", selected: view.firm == Some(*id), "{name}" } }
@@ -391,9 +401,9 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                     }}
                 }
                 if matches!(surface, Surface::Home | Surface::Tasks) {
-                    label { "Assignment" select { class: "nav-select", name: "assignee",
-                        option { value: "mine", selected: !everyone, "Mine" }
-                        option { value: "everyone", selected: everyone, "Everyone on my matters" }
+                    label { "Show" select { class: "nav-select", name: "assignee",
+                        option { value: "mine", selected: !everyone, "Assigned to me" }
+                        option { value: "everyone", selected: everyone, "All items on my matters" }
                     } }
                 }
                 if surface==Surface::Home && mode=="detailed" {
@@ -445,6 +455,15 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 if mode=="detailed" { {calendar_grid(day, false, view.entries.iter().collect())} }
             } else if surface==Surface::Calendar && mode!="agenda" {
                 {calendar_grid(day,mode=="week",rows)}
+            } else if matches!(surface, Surface::Tasks | Surface::Deadlines) {
+                {agenda_list(&rows[(page-1)*25..(page*25).min(rows.len())])}
+                if pages > 1 {
+                    nav { aria_label: "Results pages",
+                        if page > 1 { button { class: "nav-btn nav-btn--secondary", form: "workspace-filters", name: "page", value: "{page-1}", "Previous page" } }
+                        span { "Page {page} of {pages}" }
+                        if page < pages { button { class: "nav-btn nav-btn--secondary", form: "workspace-filters", name: "page", value: "{page+1}", "Next page" } }
+                    }
+                }
             } else {
                 {agenda_list(&rows)}
             }
@@ -550,12 +569,14 @@ mod tests {
             ..pending.clone()
         };
         let mut view = Agenda {
+            person: None,
             role: crate::people::ViewerRole::Lawyer,
             logo: None,
             firms: Vec::new(),
             firm: None,
             today,
             entries: vec![pending, finished],
+            unread: 0,
             review: Vec::new(),
             matters: Vec::new(),
             filters: Filters {
@@ -577,6 +598,21 @@ mod tests {
             dioxus_ssr::render_element(agenda_body(&view, Surface::Tasks))
                 .contains("Assigned to another timekeeper")
         );
+        view.filters.assignee = None;
+        assert!(
+            dioxus_ssr::render_element(agenda_body(&view, Surface::Home))
+                .contains("Assigned to another timekeeper")
+        );
+        let original_entries = view.entries.clone();
+        view.entries.extend((1..=25).map(|i| Entry {
+            title: format!("Synthetic deadline {i}"),
+            ..original_entries[0].clone()
+        }));
+        view.filters.page = Some(usize::MAX);
+        let last_page = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        assert!(last_page.contains("Page 2 of 2") && last_page.contains("Synthetic deadline 25"));
+        assert!(!last_page.contains("Review fixture motion"));
+        view.entries = original_entries;
         let overdue = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
         assert!(overdue.contains("Review fixture motion"));
         assert!(!overdue.contains("Completed fixture filing"));

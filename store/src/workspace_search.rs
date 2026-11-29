@@ -39,6 +39,58 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_lawyers_workspace_spans_participating_firms_and_excludes_unassigned_matters() {
+        use crate::{access, persons, projects, test_support};
+        test_support::with_native_application_fixture(|db, pg| async move {
+            test_support::seed_compiled_brands_postgres(&db).await;
+            let first_firm = test_support::seed_firm_with_brand(&db, "neon").await;
+            let second_firm = test_support::seed_firm_with_brand(&db, "guieb-shook").await;
+            let first =
+                test_support::seed_project_on_firm(&db, Some(first_firm), "Synthetic first").await;
+            let second =
+                test_support::seed_project_on_firm(&db, Some(second_firm), "Synthetic second")
+                    .await;
+            test_support::seed_project_on_firm(&db, Some(second_firm), "Synthetic unassigned")
+                .await;
+            let lawyer = persons::create(
+                &db,
+                &persons::NewPerson::with_role(
+                    "Synthetic participant",
+                    "participant@example.com",
+                    persons::Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            for project in [&first, &second] {
+                projects::add_participation(&db, project.id, lawyer.id, "lawyer")
+                    .await
+                    .unwrap();
+            }
+            let visible =
+                access::visible_projects_as_lawyer(&db, Some(lawyer.id), persons::Role::Lawyer)
+                    .await
+                    .unwrap();
+            for (firm, expected) in [
+                (None, vec!["Synthetic first", "Synthetic second"]),
+                (Some(second_firm), vec!["Synthetic second"]),
+            ] {
+                let mut scoped = visible.clone();
+                access::filter_workspace_projects(&mut scoped, firm);
+                let ids: Vec<_> = scoped.iter().map(|p| p.id).collect();
+                let rows = search(&pg, &ids, "Synthetic").await.unwrap();
+                let titles: Vec<_> = rows
+                    .iter()
+                    .filter(|(kind, _, _)| kind == "Matter")
+                    .map(|(_, _, title)| title.as_str())
+                    .collect();
+                assert_eq!(titles, expected);
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn results_only_include_records_on_the_supplied_projects() {
         crate::test_support::with_native_application_fixture(|db, pg| async move {
             let permitted =

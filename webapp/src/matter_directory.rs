@@ -360,7 +360,11 @@ mod tests {
             ],
             ViewerRole::Owner,
         ));
-        assert!(!out.contains(r#"href="/app/projects/"#), "{out}");
+        let (_, rows) = out
+            .split_once("<tbody")
+            .expect("the populated inventory renders data rows");
+        let (rows, _) = rows.split_once("</tbody>").unwrap();
+        assert!(!rows.contains(r#"href="/app/projects/"#), "{rows}");
     }
 
     /// The headers sort on exactly the keys the route advertises, so a header

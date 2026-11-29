@@ -3196,6 +3196,17 @@ async fn the_palette_filter_narrows_and_enter_navigates() {
         .await
         .expect("the live region announces the completed empty search");
 
+    type_text(&c, "sample-litigation").await;
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(
+            r#"[data-search-record][aria-selected="true"][data-href="/app/projects/sample-litigation"]"#,
+        ))
+        .await
+        .expect("the participating synthetic matter becomes the active search result");
+    let state = palette_state(&c).await;
+    assert_eq!(state["announced"], "/app/projects/sample-litigation");
+
     type_text(&c, "cal").await;
     press_enter(&c).await;
     wait_url_ends(&c, "/app/calendar").await;
@@ -4741,11 +4752,10 @@ async fn admin_uploads_an_avatar_and_sees_the_profile_menu() {
     );
     let open_menu = open_profile_menu(&c).await;
     assert!(
-        open_menu
-            .find(Locator::Css("a[href='/app/projects']"))
+        c.find(Locator::Css(".workspace-links a[href='/app/projects']"))
             .await
             .is_ok(),
-        "Projects should be inside the opened profile menu"
+        "Matters should be available in the workspace navigation"
     );
     assert!(
         open_menu
@@ -5912,15 +5922,14 @@ async fn owner_nav_collapses_firm_and_brands_into_one_link() {
     login_as_owner(&c).await;
     let open_menu = open_profile_menu(&c).await;
 
-    let firm_link = open_menu
-        .find(Locator::Css("a[href='/app/owner']"))
+    let firm_link = c
+        .find(Locator::Css(".workspace-links a[href='/app/owner']"))
         .await
-        .expect("the collapsed Firm link is inside the opened menu");
+        .expect("the owner can reach Firm in the workspace navigation");
     assert_eq!(firm_link.text().await.unwrap(), "Firm");
 
     assert!(
-        open_menu
-            .find(Locator::Css("a[href='/app/admin/brands']"))
+        c.find(Locator::Css(".lawyer-nav a[href='/app/admin/brands']"))
             .await
             .is_err(),
         "a separate Brands link must not render in the row"
@@ -5977,8 +5986,7 @@ async fn a_client_sees_profile_but_never_the_owner_only_firm_link() {
         .expect("a client also sees Profile in the menu");
     assert_eq!(profile_link.text().await.unwrap(), "Profile");
     assert!(
-        open_menu
-            .find(Locator::Css("a[href='/app/owner']"))
+        c.find(Locator::Css(".lawyer-nav a[href='/app/owner']"))
             .await
             .is_err(),
         "a client must never see the Owner-only Firm link"

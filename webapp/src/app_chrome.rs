@@ -116,6 +116,27 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
     destinations
 }
 
+/// Keep the selected Firm while moving between workspace views supporting the filter.
+pub fn workspace_destinations(role: ViewerRole, firm: Option<uuid::Uuid>) -> Vec<AppNavLink> {
+    let mut links = app_destinations(role);
+    if let Some(firm) = firm {
+        for link in &mut links {
+            if matches!(
+                link.href.as_str(),
+                "/app/home"
+                    | "/app/calendar"
+                    | "/app/deadlines"
+                    | "/app/tasks"
+                    | "/app/contacts"
+                    | "/app/documents"
+            ) {
+                link.href.push_str(&format!("?firm={firm}"));
+            }
+        }
+    }
+    links
+}
+
 /// The `/` palette's destinations for a viewer of `role`, in render order.
 ///
 /// The navbar's own list, minus Sign out — leaving is an act, not a search

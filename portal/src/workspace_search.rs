@@ -28,17 +28,14 @@ pub(crate) async fn search(
     if !(2..=128).contains(&term.chars().count()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Ok(projects) =
+    let Ok(mut projects) =
         store::access::visible_projects_as_lawyer(&db, session.person_id, session.role).await
     else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let ids = projects
-        .iter()
-        .filter(|p| filter.firm.is_none() || p.firm_id == filter.firm)
-        .map(|p| p.id)
-        .collect::<Vec<_>>();
-    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
+    store::access::filter_workspace_projects(&mut projects, filter.firm);
+    let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
+    let Ok(pg) = store::postgres::PostgresDb::application().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let Ok(rows) = store::workspace_search::search(&pg, &ids, term).await else {

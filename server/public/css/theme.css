@@ -7309,3 +7309,33 @@ a.nav-steps__step:focus-visible {
 
 #billing-proposals [hidden], #billing-entry-mode[hidden] { display: none; }
 #billing-proposals > output { margin-inline: .75rem; }
+
+.matter-stage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding-inline-start: 0;
+  list-style: none;
+}
+.matter-stage-bar li {
+  border-block-end: .2rem solid var(--nav-color-border);
+  padding: .4rem .7rem;
+}
+.matter-stage-bar [aria-current="step"] {
+  border-color: currentColor;
+  font-weight: 700;
+}
+
+.workspace-create { position: relative; }
+.workspace-create__menu {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 5;
+  display: grid;
+  min-width: 10rem;
+  padding: .5rem;
+  background: var(--nav-color-surface);
+  border: 1px solid var(--nav-color-border);
+  border-radius: .5rem;
+}
+.workspace-create__menu a { padding: .5rem; }
