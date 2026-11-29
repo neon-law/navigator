@@ -153,17 +153,8 @@ fn entity_new_body(view: &EntityNewView) -> Element {
         document::Title { "{view.firm_name} | Lawyer | Entities | Add entity" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Projects" }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-            crate::components::AppProfileMenu {
-                destinations: vec![
-                    crate::components::AppNavLink::new("Projects", "/app/projects"),
-                    crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                ],
-            }
-        }
-        main { id: "entity-new", class: "nav-theme",
+        crate::components::AppNavbar { main_id: "entity-new", destinations: crate::app_chrome::app_destinations(view.role) }
+        main { id: "entity-new", tabindex: "-1", class: "nav-theme",
             if let Some(error) = view.error.as_ref() {
                 p { class: "nav-form-error", role: "alert", "{error}" }
             }

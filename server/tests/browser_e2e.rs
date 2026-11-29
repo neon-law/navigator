@@ -1270,18 +1270,26 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
             Some(day.to_string())
         );
     }
-    submit_daily_time(&c, &second.code, "Checked the draft", "4", true).await;
-    wait_for_text(&c, "set your hourly rate", Duration::from_secs(10)).await;
-    assert!(store::time_entries::list_for_project(&pg, second.id)
-        .await
-        .unwrap()
-        .is_empty());
     for (project, description, minutes, billable) in [
         (&first, "Reviewed the correspondence", "30", true),
         (&second, "Checked the draft", "4", false),
         (&first, "Revised the response", "6", true),
     ] {
-        submit_daily_time(&c, &project.code, description, minutes, billable).await;
+        submit_daily_time(&c, &project.code, description, minutes).await;
+        wait_for_text(&c, "Saved for review.", Duration::from_secs(10)).await;
+        let pending = store::time_proposals::list(
+            &pg,
+            project.id,
+            Some(store::time_proposals::StatusFilter::PendingReview),
+        )
+        .await
+        .unwrap();
+        let proposal = pending.iter().find(|p| p.narrative == description).unwrap();
+        assert!(proposal.entry_id.is_none());
+        approve_daily_proposal(&c, project.id, proposal.id, billable).await;
+        c.goto(&format!("{}/app/lawyer/billing?day={day}", base_url()))
+            .await
+            .unwrap();
         wait_for_text(&c, description, Duration::from_secs(10)).await;
     }
     let free = store::time_entries::list_for_project(&pg, second.id)
@@ -1315,7 +1323,19 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
     .unwrap();
     scroll_and_js_click(&c, ".daily-billing__filters button").await;
     wait_for_text(&c, "$420.00/hr", Duration::from_secs(10)).await;
-    submit_daily_time(&c, &first.code, "Reviewed the draft", "5", true).await;
+    submit_daily_time(&c, &first.code, "Reviewed the draft", "5").await;
+    wait_for_text(&c, "Saved for review.", Duration::from_secs(10)).await;
+    let pending = store::time_proposals::list(
+        &pg,
+        first.id,
+        Some(store::time_proposals::StatusFilter::PendingReview),
+    )
+    .await
+    .unwrap();
+    approve_daily_proposal(&c, first.id, pending[0].id, true).await;
+    c.goto(&format!("{}/app/lawyer/billing?day={next_day}", base_url()))
+        .await
+        .unwrap();
     wait_for_text(&c, "$35.00", Duration::from_secs(10)).await;
     let entries = store::time_entries::list_for_project(&pg, first.id)
         .await
@@ -1406,13 +1426,7 @@ async fn billing_clock_on_central_evening(c: &Client) {
     .unwrap();
 }
 
-async fn submit_daily_time(
-    c: &Client,
-    project: &str,
-    description: &str,
-    minutes: &str,
-    billable: bool,
-) {
+async fn submit_daily_time(c: &Client, project: &str, description: &str, minutes: &str) {
     c.find(Locator::Css("select[name=project]"))
         .await
         .unwrap()
@@ -1421,10 +1435,20 @@ async fn submit_daily_time(
         .unwrap();
     fill_text_field(c, "textarea[name=description]", description).await;
     fill_text_field(c, "input[name=minutes]", minutes).await;
-    if !billable {
-        scroll_and_js_click(c, "input[name=billable]").await;
-    }
     scroll_and_js_click(c, ".daily-billing__entry button").await;
+}
+
+async fn approve_daily_proposal(c: &Client, project: Uuid, id: Uuid, billable: bool) {
+    c.goto(&format!("{}/app/portal", base_url())).await.unwrap();
+    scroll_and_js_click(c, &format!("input[name=selection][value='{project}/{id}']")).await;
+    c.find(Locator::Css("select[name=decision]"))
+        .await
+        .unwrap()
+        .select_by_value(if billable { "bill" } else { "no_charge" })
+        .await
+        .unwrap();
+    scroll_and_js_click(c, "form:has(select[name=decision]) button").await;
+    wait_for_text(c, "Selected time approved", Duration::from_secs(10)).await;
 }
 
 /// The Billing tab on the stock KIND deployment (which carries no app-side

@@ -104,17 +104,8 @@ pub fn GovForms() -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Projects" }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-            crate::components::AppProfileMenu {
-                destinations: vec![
-                    crate::components::AppNavLink::new("Projects", "/app/projects"),
-                    crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                ],
-            }
-        }
-        main { id: "gov-forms", class: "nav-theme",
+        crate::components::AppNavbar { main_id: "gov-forms", destinations: crate::app_chrome::app_destinations(view.role) }
+        main { id: "gov-forms", tabindex: "-1", class: "nav-theme",
             h1 { "Blank government forms" }
             p { class: "nav-muted",
                 "The official forms Neon Law Navigator fills — vendored from each authority's own site "

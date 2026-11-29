@@ -93,7 +93,7 @@ pub fn AppNavbar(
             crate::app_chrome::APP_PROFILE_HREF | crate::app_chrome::APP_SIGN_OUT_HREF
         )
     });
-    let mobile = workspace.iter().filter(|link| {
+    let (mobile, more): (Vec<_>, Vec<_>) = workspace.iter().partition(|link| {
         matches!(
             link.href.split('?').next().unwrap_or_default(),
             "/app/home"
@@ -129,7 +129,7 @@ pub fn AppNavbar(
                 details {
                     summary { "More" }
                     div { class: "workspace-mobile-menu",
-                        for link in workspace.iter().chain(&account) {
+                        for link in more.into_iter().chain(&account) {
                             a { class: "nav-link", href: "{link.href}", "{link.label}" }
                         }
                     }
@@ -159,7 +159,7 @@ pub fn AppNavbar(
             }
             if lawyer {
                 a { class:"workspace-tool-link", href:crate::billing_dashboard::PATH, "Time entries" }
-                a { class:"nav-btn nav-btn--primary", href:"/app/lawyer/retainers/new", "New matter" }
+                a { class:"nav-btn nav-btn--primary", href:"/app/projects/new", "New matter" }
             }
         }
     }

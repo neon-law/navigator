@@ -609,7 +609,7 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             return;
         };
         login_as_lawyer(&c).await;
-        for path in ["/app/team", "/app/home", "/app/calendar", "/app/portal"] {
+        for path in ["/app/team", "/app/home", "/app/portal", "/app/calendar"] {
             assert_route_passes_axe(&c, path, DOCUMENT_AXE_SCOPE, scheme).await;
             if path != "/app/team" {
                 c.find(Locator::Css("main#workspace-main"))
@@ -617,6 +617,16 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
                     .expect("the authenticated workspace rendered");
             }
         }
+        let viewport = c
+            .find(Locator::Css(r#"meta[name="viewport"]"#))
+            .await
+            .expect("phone layout needs the device viewport");
+        assert!(viewport
+            .attr("content")
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("width=device-width"));
         c.set_window_size(390, 844).await.expect("mobile viewport");
         c.find(Locator::Css(".workspace-mobile summary"))
             .await
@@ -627,6 +637,15 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
         c.find(Locator::Css(".workspace-mobile details[open]"))
             .await
             .expect("mobile destinations are visible");
+        let current = c
+            .find_all(Locator::Css(r#".workspace-mobile a[aria-current="page"]"#))
+            .await
+            .unwrap();
+        assert_eq!(
+            current.len(),
+            1,
+            "one current destination in the open mobile navigation"
+        );
         assert_visible_scope_passes_axe(&c, "mobile navigation", DOCUMENT_AXE_SCOPE, scheme).await;
         let dismissed = c.execute(
             "const menu = document.querySelector('.workspace-mobile details'); \

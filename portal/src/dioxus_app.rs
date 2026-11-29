@@ -355,6 +355,16 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
         // The shared footer sets its wordmark in EB Garamond.
         format!("{brand_fonts}{}", GUIEB_SHOOK_HEAD.as_str())
     };
+    // The production template declares the viewport. Native SSR's bare template
+    // needs the same declaration for phone breakpoints and browser zoom.
+    let viewport = if rendered
+        .split_once("</head>")
+        .is_some_and(|(head, _)| !head.contains(r#"name="viewport""#))
+    {
+        r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#
+    } else {
+        ""
+    };
     let html = stamp_html_lang(&rendered, lang);
     let html = if same_day_app {
         html
@@ -365,7 +375,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
         .replace("<script>", &format!("<script nonce=\"{nonce}\">"))
         .replacen(
             "</head>",
-            &format!("{navigator_favicon}{font_head}</head>"),
+            &format!("{viewport}{navigator_favicon}{font_head}</head>"),
             1,
         );
     let html = if *SAMPLE_MATTERS {

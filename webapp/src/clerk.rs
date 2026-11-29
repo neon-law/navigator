@@ -291,22 +291,9 @@ async fn get_clerk_project_data() -> Result<ClerkProjectDetailView, ServerFnErro
     })
 }
 
-/// The Clerk nav chrome. One destination now that the supervised surface is a
-/// rendering of `/app/projects` rather than its own namespace.
-/// A Clerk is not Lawyer, so no `/app/lawyer` or `/admin` link is offered —
-/// the `PageLayout` drew the same three links for this tier.
 fn clerk_nav() -> Element {
     rsx! {
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Projects" }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-            crate::components::AppProfileMenu {
-                destinations: vec![
-                    crate::components::AppNavLink::new("Projects", "/app/projects"),
-                    crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                ],
-            }
-        }
+        crate::components::AppNavbar { destinations: crate::app_chrome::app_destinations(crate::people::ViewerRole::Clerk) }
     }
 }
 
