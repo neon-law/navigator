@@ -8,6 +8,29 @@ use uuid::Uuid;
 use super::TagOutcome;
 use crate::dbos_nightly_project_update::NightlyError;
 
+/// Read the next seven days from the owning Firm's verified private calendar.
+pub(super) async fn upcoming_events(
+    project: &store::projects::Project,
+) -> anyhow::Result<Vec<cloud::calendar::ProjectCalendarEvent>> {
+    let (Some(id), Some(firm_id)) = (project.calendar_id.as_deref(), project.firm_id) else {
+        return Ok(Vec::new());
+    };
+    let Some(owner) = store::firms::calendar_owner(firm_id).await? else {
+        return Ok(Vec::new());
+    };
+    let calendar = cloud::GoogleCalendar::for_owner(&owner).await?;
+    anyhow::ensure!(
+        calendar
+            .recorded_calendar_matches(&project.code, id)
+            .await?,
+        "Project Calendar ownership could not be verified"
+    );
+    calendar.verify_private_acl(id).await?;
+    let start = chrono::Utc::now().fixed_offset();
+    let end = start + chrono::Days::new(7);
+    Ok(calendar.events_in_window(id, start, end).await?)
+}
+
 pub(crate) async fn reconcile(
     application_store: &ApplicationStore,
     project_id: Uuid,

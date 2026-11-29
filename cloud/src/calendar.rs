@@ -165,6 +165,20 @@ pub struct ProjectCalendarEvent {
     pub summary: Option<String>,
     pub start: ProjectCalendarEventTime,
     pub end: ProjectCalendarEventTime,
+    #[serde(skip_serializing)]
+    pub visibility: Option<String>,
+    #[serde(default, skip_serializing)]
+    extended_properties: EventExtendedProperties,
+}
+
+impl ProjectCalendarEvent {
+    #[must_use]
+    pub fn private_property(&self, key: &str) -> Option<&str> {
+        self.extended_properties
+            .private
+            .get(key)
+            .map(String::as_str)
+    }
 }
 
 /// Google Calendar uses a civil date for all-day events and RFC 3339 for timed events.
@@ -853,7 +867,7 @@ impl CalendarService for GoogleCalendar {
                 ("orderBy", "startTime"),
                 (
                     "fields",
-                    "nextPageToken,items(id,summary,start,end,transparency)",
+                    "nextPageToken,items(id,summary,start,end,transparency,visibility,extendedProperties/private)",
                 ),
             ],
         )
@@ -2119,6 +2133,10 @@ impl CalendarService for FakeCalendar {
                         summary: Some(event.summary.clone()),
                         start: body.start.into(),
                         end: body.end.into(),
+                        visibility: None,
+                        extended_properties: EventExtendedProperties {
+                            private: event.private_properties.clone(),
+                        },
                     },
                 ));
             }
@@ -2836,6 +2854,8 @@ impl AttorneyCalendars for FakeAttorneyCalendars {
                 id: format!("synthetic-{index}"),
                 transparency: None,
                 summary: row.summary.clone(),
+                visibility: None,
+                extended_properties: EventExtendedProperties::default(),
                 start: ProjectCalendarEventTime {
                     date: None,
                     date_time: Some(row.start.to_rfc3339()),

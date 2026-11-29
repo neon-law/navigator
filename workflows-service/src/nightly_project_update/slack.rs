@@ -165,31 +165,64 @@ pub async fn post_notice(
         .map_err(WorkflowStepError::retryable)?;
     let open: Vec<_> = deadlines
         .iter()
-        .filter(|row| crate::deadline_slack::eligible(row))
+        .filter(|row| {
+            row.status == store::project_deadlines::STATUS_OPEN && !row.calendar_review_pending
+        })
         .collect();
     if !open.is_empty() {
         let _ = write!(text, "\nOpen deadlines: {}.", open.len());
     }
+    let timezone = if open.iter().take(20).any(|row| row.due_on.is_none()) {
+        Some(
+            store::projects::calendar_timezone(application_store, &project)
+                .await
+                .map_err(WorkflowStepError::retryable)?,
+        )
+    } else {
+        None
+    };
     // Keep a daily post bounded even for a heavily docketed Project.
     for deadline in open.iter().take(20) {
+        let due = crate::deadline_slack::due_instant(deadline).map_or_else(
+            || slack_plain_text(&deadline.due_at),
+            |instant| {
+                let local =
+                    timezone.map_or(instant, |zone| instant.with_timezone(&zone).fixed_offset());
+                crate::deadline_slack::slack_due(deadline, local)
+            },
+        );
         let _ = write!(
             text,
-            "\nDeadline ({}) — {}: {} — {}: {}",
+            "\nDeadline ({}) — {}: {due} — {}",
             deadline.calendar_role,
-            slack_plain_text(deadline.title.as_deref().unwrap_or("Court date")),
-            deadline.due_on.as_ref().map_or_else(
-                || deadline.due_at.clone(),
-                store::project_deadlines::DueOn::display_date
-            ),
+            slack_plain_text(deadline.title.as_deref().unwrap_or("Matter deadline")),
             deadline.authority_kind,
-            slack_plain_text(&deadline.authority.chars().take(300).collect::<String>())
         );
+        if !deadline.authority.trim().is_empty() {
+            let _ = write!(
+                text,
+                ": {}",
+                slack_plain_text(&deadline.authority.chars().take(300).collect::<String>())
+            );
+        }
     }
     if open.len() > 20 {
         text.push_str("\nShowing the first 20 open deadlines; use navigator project deadline list for all records.");
     }
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        super::calendar::upcoming_events(&project),
+    )
+    .await
+    {
+        Ok(Ok(events)) => append_upcoming_events(&mut text, &events, &project.code),
+        _ => text.push_str("\nProject Calendar events are unavailable."),
+    }
     let correlation = format!("nightly-project-update-{ran_on}-{project_id}");
-    if open.is_empty() {
+    if !open
+        .iter()
+        .any(|deadline| crate::deadline_slack::eligible(deadline))
+    {
         crate::firm_slack::post_once(slack, channel_id, &correlation, &text)
             .await
             .map_err(slack_error)?;
@@ -206,6 +239,57 @@ pub async fn post_notice(
         .map_err(slack_error)?;
     }
     Ok(true)
+}
+
+fn append_upcoming_events(
+    text: &mut String,
+    events: &[cloud::calendar::ProjectCalendarEvent],
+    code: &str,
+) {
+    const LIMIT: usize = 20;
+    let prefix = format!("{code}:");
+    let mut lines = events
+        .iter()
+        .filter_map(|event| {
+            if matches!(
+                event.visibility.as_deref(),
+                Some("private" | "confidential")
+            ) || event.private_property(store::deadline_calendar::MARKER_KEY)
+                == Some(store::deadline_calendar::MARKER_VALUE)
+            {
+                return None;
+            }
+            let start = if let Some(date) = &event.start.date {
+                chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                    .ok()?
+                    .format("%A, %-d %b %Y")
+                    .to_string()
+            } else {
+                let instant =
+                    chrono::DateTime::parse_from_rfc3339(event.start.date_time.as_deref()?).ok()?;
+                crate::deadline_slack::slack_timed(instant)
+            };
+            let summary = event.summary.as_deref().unwrap_or_default();
+            let title = summary.strip_prefix(&prefix).unwrap_or(summary);
+            let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let title = if title.is_empty() {
+                "Untitled event"
+            } else {
+                &title
+            };
+            let title = slack_plain_text(&title.chars().take(200).collect::<String>());
+            Some(format!("\n• {title} — {start}"))
+        })
+        .peekable();
+    if lines.peek().is_some() {
+        text.push_str("\n*Upcoming Project Calendar events (next 7 days)*");
+        for line in lines.by_ref().take(LIMIT) {
+            text.push_str(&line);
+        }
+        if lines.next().is_some() {
+            text.push_str("\nShowing the first 20 events.");
+        }
+    }
 }
 
 /// One line on the recorded repository's default branch. A forge that cannot
@@ -346,6 +430,30 @@ mod tests {
             slack_plain_text("Rule <@U123> & <!channel>"),
             "Rule &lt;@U123&gt; &amp; &lt;!channel&gt;"
         );
+    }
+
+    #[test]
+    fn calendar_digest_displays_civil_and_timed_starts_without_repeating_mirrors() {
+        let events = serde_json::from_value::<Vec<_>>(serde_json::json!([
+            {"id": "1", "summary": "synthetic: Case review <@U123>",
+             "start": {"dateTime": "2026-11-30T16:00:00-08:00"},
+             "end": {"dateTime": "2026-11-30T17:00:00-08:00"}},
+            {"id": "2", "summary": "Office planning",
+             "start": {"date": "2026-12-02"}, "end": {"date": "2026-12-03"}},
+            {"id": "3", "summary": "Mirrored deadline",
+             "start": {"date": "2026-12-02"}, "end": {"date": "2026-12-03"},
+             "extendedProperties": {"private": {"navigator_mirror": "deadline"}}},
+            {"id": "4", "summary": "Private event", "visibility": "private",
+             "start": {"date": "2026-12-02"}, "end": {"date": "2026-12-03"}}
+        ]))
+        .unwrap();
+        let mut notice = String::new();
+        append_upcoming_events(&mut notice, &events, "synthetic");
+        assert!(notice.contains("Case review &lt;@U123&gt; — Mon, Nov 30 2026 at 4:00 PM -08:00"));
+        assert!(notice.contains("<!date^1796083200^{date_short} at {time}|"));
+        assert!(notice.contains("Office planning — Wednesday, 2 Dec 2026"));
+        assert!(!notice.contains("Mirrored deadline"));
+        assert!(!notice.contains("Private event"));
     }
 
     #[tokio::test]

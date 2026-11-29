@@ -300,7 +300,7 @@ fn previous_weekday(date: NaiveDate) -> Option<NaiveDate> {
     }))
 }
 
-fn due_instant(deadline: &Deadline) -> Option<DateTime<FixedOffset>> {
+pub(crate) fn due_instant(deadline: &Deadline) -> Option<DateTime<FixedOffset>> {
     match &deadline.due_on {
         Some(on) => on.instant().ok(),
         None => DateTime::parse_from_rfc3339(&deadline.due_at).ok(),
@@ -484,6 +484,29 @@ fn review_blocks(mut text: &str, url: &str) -> Vec<serde_json::Value> {
     blocks
 }
 
+fn slack_reader_time(instant: DateTime<FixedOffset>, fallback: &str) -> String {
+    format!(
+        " · Your time <!date^{}^{{date_short}} at {{time}}|{fallback}>",
+        instant.timestamp()
+    )
+}
+
+pub(crate) fn slack_timed(instant: DateTime<FixedOffset>) -> String {
+    let due = instant.format("%a, %b %-d %Y at %-I:%M %p %:z").to_string();
+    format!("{due}{}", slack_reader_time(instant, &due))
+}
+
+pub(crate) fn slack_due(deadline: &Deadline, instant: DateTime<FixedOffset>) -> String {
+    let Some(on) = &deadline.due_on else {
+        return slack_timed(instant);
+    };
+    let due = on.display_date();
+    match on.cutoff {
+        Some(_) => format!("{due}{}", slack_reader_time(instant, &due)),
+        None => due,
+    }
+}
+
 fn message(
     stage: Stage,
     deadline: &Deadline,
@@ -493,29 +516,14 @@ fn message(
 ) -> String {
     let title = slack_plain_text(deadline.title.as_deref().unwrap_or("Matter deadline"));
     let authority = slack_plain_text(&deadline.authority.chars().take(300).collect::<String>());
-    let due = deadline.due_on.as_ref().map_or_else(
-        || instant.format("%a, %b %-d at %-I:%M %p %:z").to_string(),
-        project_deadlines::DueOn::display_date,
-    );
-    let local = if deadline
-        .due_on
-        .as_ref()
-        .is_none_or(|on| on.cutoff.is_some())
-    {
-        format!(
-            " · Your time <!date^{}^{{date_short}} at {{time}}|{due}>",
-            instant.timestamp()
-        )
-    } else {
-        String::new()
-    };
+    let due = slack_due(deadline, instant);
     let link = if link.starts_with('/') {
         link.to_owned()
     } else {
         format!("<{link}|Open matter>")
     };
     format!(
-        "{mentions}*{}* — {title}\nDue {due}{local}\n{} — {authority}\n{link} · Deadline ID `{}`",
+        "{mentions}*{}* — {title}\nDue {due}\n{} — {authority}\n{link} · Deadline ID `{}`",
         stage.label(),
         deadline.authority_kind,
         deadline.id

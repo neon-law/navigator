@@ -116,7 +116,7 @@ async fn seed_deadlines(source: &ApplicationStore, project_id: Uuid) {
                 hearing: None,
                 effort_minutes: None,
                 authority_kind: authority.into(),
-                authority: title.into(),
+                authority: String::new(),
                 source: "lawyer".into(),
                 source_document_id: None,
                 owner_person_id: None,
@@ -145,9 +145,11 @@ async fn seed_deadlines(source: &ApplicationStore, project_id: Uuid) {
 }
 
 fn assert_court_deadline_notice(message: &str) {
-    assert!(message.contains("Open deadlines: 1."));
+    assert!(message.contains("Open deadlines: 2."));
     assert!(message.contains("Synthetic motion"));
-    assert!(!message.contains("Synthetic repository update"));
+    assert!(message.contains("<!date^1796083200^{date_short} at {time}|"));
+    assert!(!message.contains("court_order:"));
+    assert!(message.contains("Synthetic repository update"));
     let review_link = "/deadlines?review=court-dates|Review in Navigator";
     assert!(message.contains(review_link));
 }
