@@ -89,11 +89,21 @@ struct Availability {
 
 #[derive(Subcommand)]
 enum PersonalAction {
-    /// List events on the signed-in attorney's primary calendar.
+    /// Search personal events and open Deadlines in a time window. Include the shared calendar for --project.
+    Search {
+        #[arg(long)]
+        start: Instant,
+        #[arg(long)]
+        end: Instant,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// List personal events, or shared events for one Project.
     Events {
         #[command(flatten)]
         agenda: Agenda,
-        #[arg(long, hide = true)]
+        /// Read this Project's shared calendar.
+        #[arg(long)]
         project: Option<String>,
     },
     /// List the signed-in attorney's busy blocks.
@@ -160,6 +170,11 @@ impl PersonalCalendarArgs {
             .await;
         }
         match self.action {
+            Some(PersonalAction::Search {
+                start,
+                end,
+                project,
+            }) => search(host, project.as_deref(), start, end).await,
             None => events(host, None, self.agenda, false).await,
             Some(PersonalAction::Events { agenda, project }) => {
                 events(host, project.as_deref(), agenda, true).await
@@ -207,6 +222,52 @@ impl ProjectCalendarArgs {
     }
 }
 
+async fn search(
+    host: Option<&str>,
+    project: Option<&str>,
+    start: Instant,
+    end: Instant,
+) -> ExitCode {
+    finish(
+        "navigator calendar search",
+        search_window(host, project, start, end).await,
+        true,
+    )
+}
+
+async fn search_window(
+    host: Option<&str>,
+    project: Option<&str>,
+    start: Instant,
+    end: Instant,
+) -> Result<Value> {
+    ensure!(
+        start < end && end - start <= TimeDelta::days(31),
+        "provide a positive window of at most 31 days"
+    );
+    let (base, token) = remote::resolve(host)?;
+    let personal = read_events(&base, &token, None, start, end, false);
+    let shared = async {
+        match project {
+            Some(code) => Some(read_events(&base, &token, Some(code), start, end, false).await),
+            None => None,
+        }
+    };
+    let deadlines = super::deadline_brief::window_rows(&base, &token, project, start, end);
+    let (personal, shared, deadlines) = tokio::join!(personal, shared, deadlines);
+    let source =
+        |result: Result<Value>| result.unwrap_or_else(|error| json!({"error": error.to_string()}));
+    let personal = source(personal);
+    let shared = shared.map(source);
+    let deadlines = source(deadlines);
+    let complete =
+        personal.is_array() && shared.as_ref().is_none_or(Value::is_array) && deadlines.is_array();
+    Ok(json!({
+        "start": start, "end": end, "complete": complete,
+        "personal": personal, "project": shared, "deadlines": deadlines
+    }))
+}
+
 async fn events(
     host: Option<&str>,
     project: Option<&str>,
@@ -216,19 +277,46 @@ async fn events(
     let result: Result<Value> = async {
         let (start, end) = agenda.window()?;
         let (base, token) = remote::resolve(host)?;
-        let path = if compatibility && project.is_some() {
-            "/app/api/integrations/calendar/events"
-        } else {
-            "/app/api/calendars/events"
-        };
-        let mut body = json!({"start": start, "end": end});
-        if let Some(project) = project {
-            body["project_code"] = json!(project);
-        }
-        post(&base, &token, path, body).await
+        read_events(&base, &token, project, start, end, compatibility).await
     }
     .await;
     finish("navigator calendar events", result, true)
+}
+
+async fn read_events(
+    base: &str,
+    token: &str,
+    project: Option<&str>,
+    start: Instant,
+    end: Instant,
+    compatibility: bool,
+) -> Result<Value> {
+    let mut body = json!({"start": start, "end": end});
+    if let Some(code) = project {
+        body["project_code"] = json!(code);
+    }
+    let response = match post(base, token, "/app/api/calendars/events", body.clone()).await {
+        Err(error)
+            if compatibility
+                && project.is_some()
+                && error
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    .is_some_and(|status| matches!(status.as_u16(), 403 | 404)) =>
+        {
+            // Older staging deployments expose only the synthetic administrator inspection door.
+            post(base, token, "/app/api/integrations/calendar/events", body).await?
+        }
+        result => result?,
+    };
+    ensure!(
+        response.is_array()
+            || response["unreadable"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+        "calendar response omitted events and access status"
+    );
+    Ok(response)
 }
 
 async fn availability(
@@ -249,7 +337,16 @@ async fn availability(
         if project.is_none() && window.attorneys.is_empty() {
             body["personal"] = json!(true);
         }
-        post(&base, &token, &format!("/app/api/calendars/{verb}"), body).await
+        let report = post(&base, &token, &format!("/app/api/calendars/{verb}"), body).await?;
+        ensure!(
+            if check {
+                report["clear"].is_boolean()
+            } else {
+                report["busy"].is_array() && report["unreadable"].is_array()
+            },
+            "calendar response omitted availability status"
+        );
+        Ok(report)
     }
     .await;
     finish(&format!("navigator calendar {verb}"), result, true)
@@ -333,11 +430,16 @@ pub(super) async fn post(base: &str, token: &str, path: &str, body: Value) -> Re
         .send()
         .await
         .with_context(|| format!("request {path}"))?;
-    ensure!(
-        response.status().is_success(),
-        "{path} refused ({})",
-        response.status()
-    );
+    let status = response.status();
+    if let Err(error) = response.error_for_status_ref() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(error).with_context(|| {
+            format!(
+                "{path} refused: {}",
+                crate::firm_forgejo::refusal(status, &body)
+            )
+        });
+    }
     response.json().await.context("read calendar response")
 }
 
@@ -345,7 +447,8 @@ fn finish(command: &str, result: Result<Value>, fail_on_gap: bool) -> ExitCode {
     match result {
         Ok(value) => {
             let blocked = fail_on_gap
-                && (value.get("clear") == Some(&Value::Bool(false))
+                && (value.get("complete") == Some(&Value::Bool(false))
+                    || value.get("clear") == Some(&Value::Bool(false))
                     || value
                         .get("unreadable")
                         .and_then(Value::as_array)

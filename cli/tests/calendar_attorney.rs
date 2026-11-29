@@ -310,3 +310,62 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
     assert!(text.contains("Court • Synthetic hearing"));
     assert!(text.contains("Incomplete coverage"));
 }
+
+#[tokio::test]
+async fn search_returns_project_events_and_unmirrored_deadlines_when_personal_read_fails() {
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let credentials = credentials(root.path(), &host);
+    let start = "2099-03-08T15:00:00Z";
+    let end = "2099-03-08T16:00:00Z";
+    let project = uuid::Uuid::new_v4();
+    for (request, response) in [
+        (
+            json!({"start": start, "end": end}),
+            json!({"unreadable":[{"missing":"scope"}]}),
+        ),
+        (
+            json!({"start": start, "end": end, "project_code":"sample-matter"}),
+            json!([{"id":"shared", "summary":"Synthetic appointment", "start":{"dateTime":start}, "end":{"dateTime":end}}]),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/events"))
+            .and(header("authorization", "Bearer test-token"))
+            .and(body_json(request))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET")).and(path("/app/api/lawyer/deadline-projects"))
+        .and(header("authorization","Bearer test-token")).and(query_param("include_deadlines","true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+          "projects":[{"id":project,"name":"Sample Matter","code":"sample-matter","status":"open"}],
+          "deadlines":[{"id":uuid::Uuid::new_v4(),"project_id":project,"due_at":start,"title":"File response","status":"open"},
+                       {"id":uuid::Uuid::new_v4(),"project_id":project,"due_at":end,"title":"Outside window","status":"open"}]
+        }))).expect(1).mount(&server).await;
+    let output = Command::cargo_bin("navigator")
+        .unwrap()
+        .current_dir(root.path())
+        .env("NAVIGATOR_CREDENTIALS_FILE", credentials)
+        .args([
+            "calendar",
+            "search",
+            "--project",
+            "sample-matter",
+            "--start",
+            start,
+            "--end",
+            end,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["personal"]["unreadable"][0]["missing"], "scope");
+    assert_eq!(report["project"][0]["id"], "shared");
+    assert_eq!(report["deadlines"].as_array().unwrap().len(), 1);
+    assert_eq!(report["deadlines"][0]["title"], "File response");
+}

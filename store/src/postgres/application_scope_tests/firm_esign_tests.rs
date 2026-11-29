@@ -136,6 +136,14 @@ async fn changing_office_suite_pauses_google_and_preserves_saved_settings() {
         );
         assert!(calendar_owner(ours).await.unwrap().is_none());
         assert!(!google_drive(ours).await.unwrap());
+        crate::firms::select_google_calendar(&store, Role::Owner, None, ours, mailbox)
+            .await
+            .unwrap();
+        assert_eq!(
+            calendar_owner(ours).await.unwrap().as_deref(),
+            Some(mailbox)
+        );
+        assert_eq!(workspace_provider(ours).await.unwrap(), "microsoft_365");
 
         set_workspace_provider(&store, Role::Owner, None, ours, "google_workspace")
             .await

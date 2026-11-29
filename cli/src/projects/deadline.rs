@@ -556,7 +556,8 @@ pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> E
         let results = report["results"]
             .as_array()
             .ok_or_else(|| anyhow!("mirror report is not an array"))?;
-        let mut accepted = !results.is_empty();
+        let mut accepted =
+            results.len() == 1 && results[0]["project_code"].as_str() == Some(code.as_str());
         for result in results {
             let outcome = result["outcome"].as_str().unwrap_or("?");
             accepted &= matches!(outcome, "mirrored" | "planned" | "skipped_closed");
@@ -565,10 +566,14 @@ pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> E
                 None => String::new(),
             };
             let code = result["project_code"].as_str().unwrap_or("?");
-            let recorded = match result["calendar_recorded"].as_bool() {
-                Some(true) => "; calendar recorded",
-                Some(false) => "; no calendar recorded",
-                None => "",
+            let recorded = if result["calendar_target"] == "personal" {
+                "; personal calendar"
+            } else {
+                match result["calendar_recorded"].as_bool() {
+                    Some(true) => "; calendar recorded",
+                    Some(false) => "; no calendar recorded",
+                    None => "",
+                }
             };
             println!("{code}: {outcome}{line}{recorded}");
             let reason = result["provider_reason"].as_str();
@@ -615,6 +620,11 @@ async fn verify_mirror(preview: reqwest::RequestBuilder, code: &str) -> Result<(
             result["project_code"].as_str() == Some(code) && result["outcome"] == "mirrored"
         })
     }) {
+        if result["calendar_target"] == "personal" && result["pending_changes"].as_u64() == Some(0)
+        {
+            println!("{code}: personal Deadline events verified in sync after timeout");
+            return Ok(());
+        }
         match (result["calendar_recorded"].as_bool(), result["pending_changes"].as_u64()) {
             (Some(true), Some(0)) => {
                 println!("{code}: calendar recorded and Deadline events verified in sync after timeout");

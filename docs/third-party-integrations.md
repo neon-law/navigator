@@ -149,8 +149,8 @@ names the gap.
   `NAVIGATOR_NOTION_DATABASE_ID`. The operator creates the runtime key and grants the runtime service account
   `roles/cloudkms.cryptoKeyEncrypterDecrypter` on it through Workload Identity. A pod with no application-default
   credential for the key reports that gap instead.
-- **Calendar** is Google Calendar only, and only for a Firm whose Owner chose Google Workspace as its main email by
-  selecting a mailbox in Firm Settings; consumer Gmail addresses are refused. Guieb & Shook can bootstrap the choice
+- **Calendar** uses Google Workspace delegation. An Owner can select the shared Calendar mailbox independently of the
+  Firm's mail suite with `navigator site firm calendar-owner <slug> --owner <mailbox>`. Guieb & Shook can bootstrap the choice
   from the deployment's `NAVIGATOR_CALENDAR_NEON_LAW_OWNER` coordinate until an Owner saves it. Navigator names new
   calendars `staging-<project-code>` on staging and `<project-code>` on production. It checks the environment marker
   before adoption. Verify ownership and environment before migrating existing Calendar IDs. Workspace Admin grants the

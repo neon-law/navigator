@@ -349,6 +349,14 @@ pub trait CalendarService: Send + Sync {
         end: DateTime<FixedOffset>,
     ) -> Result<Vec<ProjectCalendarEvent>, CalendarError>;
 
+    /// Find one guest-free, unclaimed personal event with the same title and start.
+    async fn personal_deadline_match(
+        &self,
+        event: &CalendarEvent,
+        due: DateTime<FixedOffset>,
+        title: Option<&str>,
+    ) -> Result<Option<StoredEvent>, CalendarError>;
+
     /// Insert the event and read back its stored identity.
     async fn insert_event(
         &self,
@@ -1359,6 +1367,28 @@ impl CalendarService for GoogleCalendar {
         Ok(())
     }
 
+    async fn personal_deadline_match(
+        &self,
+        event: &CalendarEvent,
+        due: DateTime<FixedOffset>,
+        title: Option<&str>,
+    ) -> Result<Option<StoredEvent>, CalendarError> {
+        let start = due.min(event.start).to_rfc3339();
+        let end = (due.max(event.start) + chrono::TimeDelta::seconds(1)).to_rfc3339();
+        let rows = self
+            .list_events::<serde_json::Value>(
+                "primary",
+                "checking existing personal events",
+                &[
+                    ("timeMin", &start),
+                    ("timeMax", &end),
+                    ("singleEvents", "true"),
+                ],
+            )
+            .await?;
+        personal_match(rows, event, due, title)
+    }
+
     async fn insert_event(
         &self,
         calendar_id: &str,
@@ -1522,7 +1552,6 @@ struct AclScope {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", bound(deserialize = "T: Deserialize<'de>"))]
 struct EventPage<T> {
-    #[serde(default)]
     items: Vec<T>,
     next_page_token: Option<String>,
 }
@@ -1744,7 +1773,9 @@ fn event_body(event: &CalendarEvent) -> EventBody<'_> {
     };
     EventBody {
         summary: &event.summary,
-        visibility: matches!(event.timing, EventTiming::BusyUntil(_)).then_some("private"),
+        visibility: (matches!(event.timing, EventTiming::BusyUntil(_))
+            || event.private_properties.contains_key("personal_project_id"))
+        .then_some("private"),
         description: event.description.as_deref(),
         location: event.location.as_deref(),
         color_id: event.color_id.as_deref(),
@@ -1911,6 +1942,57 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
     })
 }
 
+fn personal_match(
+    rows: Vec<serde_json::Value>,
+    event: &CalendarEvent,
+    due: DateTime<FixedOffset>,
+    title: Option<&str>,
+) -> Result<Option<StoredEvent>, CalendarError> {
+    let mut candidate = None;
+    for row in rows {
+        let start = row["start"]["dateTime"]
+            .as_str()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+        let summary = row["summary"].as_str();
+        if !start.is_some_and(|at| at == due || at == event.start)
+            || !summary.is_some_and(|s| s == event.summary || Some(s) == title)
+            || row["status"] == "cancelled"
+            || row
+                .pointer("/extendedProperties/private/deadline_id")
+                .is_some()
+        {
+            continue;
+        }
+        if candidate.is_some()
+            || row["organizer"]["self"] != true
+            || row["locked"] == true
+            || contains_meeting_material(&row)
+            || [
+                "recurringEventId",
+                "recurrence",
+                "extendedProperties",
+                "description",
+                "location",
+            ]
+            .iter()
+            .any(|key| !row[*key].is_null())
+            || row["eventType"]
+                .as_str()
+                .is_some_and(|kind| kind != "default")
+        {
+            return Err(CalendarError::UnverifiedEvent);
+        }
+        let mut previous = stored_event(&row)?;
+        previous.writable_etag = Some(
+            event_etag(&row)
+                .ok_or(CalendarError::UnverifiedEvent)?
+                .to_owned(),
+        );
+        candidate = Some(previous);
+    }
+    Ok(candidate)
+}
+
 fn fake_event_resource(id: &str, event: &CalendarEvent) -> serde_json::Value {
     let mut resource = serde_json::json!(event_body(event));
     resource["id"] = id.into();
@@ -2061,8 +2143,12 @@ impl FakeCalendar {
     /// Overwrite an event outside Navigator, as a person could in Google.
     pub fn put_event(&self, calendar_id: &str, event_id: &str, event: CalendarEvent) {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
-        if let Some(events) = state.events.get_mut(calendar_id) {
-            events.insert(event_id.to_string(), event);
+        if calendar_id == "primary" || state.calendars.contains_key(calendar_id) {
+            state
+                .events
+                .entry(calendar_id.to_string())
+                .or_default()
+                .insert(event_id.to_string(), event);
         }
     }
 }
@@ -2321,13 +2407,37 @@ impl CalendarService for FakeCalendar {
         }
     }
 
+    async fn personal_deadline_match(
+        &self,
+        event: &CalendarEvent,
+        due: DateTime<FixedOffset>,
+        title: Option<&str>,
+    ) -> Result<Option<StoredEvent>, CalendarError> {
+        let state = self.state.lock().expect("fake calendar mutex poisoned");
+        let rows = state
+            .events
+            .get("primary")
+            .into_iter()
+            .flatten()
+            .map(|(id, e)| {
+                let mut row = fake_event_resource(id, e);
+                row["organizer"] = serde_json::json!({"self":true});
+                if e.private_properties.is_empty() {
+                    row.as_object_mut().unwrap().remove("extendedProperties");
+                }
+                row
+            })
+            .collect();
+        personal_match(rows, event, due, title)
+    }
+
     async fn insert_event(
         &self,
         calendar_id: &str,
         event: &CalendarEvent,
     ) -> Result<StoredEvent, CalendarError> {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
-        if !state.calendars.contains_key(calendar_id) {
+        if calendar_id != "primary" && !state.calendars.contains_key(calendar_id) {
             return Err(CalendarError::Api {
                 action: "inserting an event",
                 status: 404,
@@ -2468,18 +2578,15 @@ impl GoogleAttorneyCalendars {
     /// # Errors
     /// [`CalendarError::MissingConfig`] when a key is absent.
     pub fn from_env() -> Result<Self, CalendarError> {
-        match crate::delegation::WorkspaceDelegation::from_lookup(|key| std::env::var(key).ok()) {
-            Ok(delegation) => Ok(Self {
-                service_account: delegation.service_account,
-                base_url: CALENDAR_BASE_URL.to_string(),
-            }),
-            Err(crate::delegation::DelegationError::MissingConfig(missing)) => {
-                Err(CalendarError::MissingConfig(missing))
-            }
-            Err(crate::delegation::DelegationError::Authentication) => {
-                Err(CalendarError::Authentication)
-            }
-        }
+        let account_key = CALENDAR_CONFIGURATION_KEYS[1];
+        let service_account = std::env::var(account_key)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| CalendarError::MissingConfig(account_key.to_owned()))?;
+        Ok(Self {
+            service_account,
+            base_url: CALENDAR_BASE_URL.to_owned(),
+        })
     }
 
     async fn token(&self, attorney_email: &str, scope: &str) -> Result<String, CalendarError> {

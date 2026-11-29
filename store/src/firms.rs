@@ -486,6 +486,44 @@ pub async fn set_calendar_owner(
     firm_id: Uuid,
     value: &str,
 ) -> Result<(), FirmError> {
+    save_calendar_owner(
+        application_store,
+        actor_role,
+        actor_person_id,
+        firm_id,
+        value,
+        None,
+    )
+    .await
+}
+
+/// Select Google Calendar independently of the Firm's mail provider.
+pub async fn select_google_calendar(
+    application_store: &ApplicationStore,
+    actor_role: Role,
+    actor_person_id: Option<Uuid>,
+    firm_id: Uuid,
+    value: &str,
+) -> Result<(), FirmError> {
+    save_calendar_owner(
+        application_store,
+        actor_role,
+        actor_person_id,
+        firm_id,
+        value,
+        Some("google"),
+    )
+    .await
+}
+
+async fn save_calendar_owner(
+    application_store: &ApplicationStore,
+    actor_role: Role,
+    actor_person_id: Option<Uuid>,
+    firm_id: Uuid,
+    value: &str,
+    provider: Option<&str>,
+) -> Result<(), FirmError> {
     if actor_role != Role::Owner {
         return Err(FirmError::NotAuthorized);
     }
@@ -517,11 +555,12 @@ pub async fn set_calendar_owner(
         .await
         .map_err(|_| FirmError::CalendarSettingsUnavailable)?;
     sqlx::query(
-        "INSERT INTO firm_calendar_settings (firm_id, google_workspace_owner) VALUES ($1, $2)
-         ON CONFLICT (firm_id) DO UPDATE SET google_workspace_owner = EXCLUDED.google_workspace_owner",
+        "INSERT INTO firm_calendar_settings (firm_id, google_workspace_owner,calendar_provider) VALUES ($1, $2, $3)
+         ON CONFLICT (firm_id) DO UPDATE SET google_workspace_owner = EXCLUDED.google_workspace_owner, calendar_provider=COALESCE(EXCLUDED.calendar_provider,firm_calendar_settings.calendar_provider)",
     )
     .bind(firm_id)
     .bind(owner)
+    .bind(provider)
     .execute(db.pool())
     .await?;
     Ok(())

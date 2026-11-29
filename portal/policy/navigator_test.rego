@@ -1189,6 +1189,13 @@ test_owner_can_ensure_a_firm_private_slack_channel if {
 	authz.allow with input as {"path": ["app", "api", "integrations", "slack", "ensure"], "method": "POST", "session": owner_session}
 }
 
+test_only_firm_side_sessions_can_request_a_deadline_mirror if {
+    path := ["app","api","integrations","calendar","deadline-mirror"]
+    authz.allow with input as {"path":path,"method":"POST","session":lawyer_session}
+    not authz.allow with input as {"path":path,"method":"POST","session":client_session}
+    not authz.allow with input as {"path":path,"method":"POST","session":clerk_session}
+}
+
 test_lawyer_can_read_attorney_calendars if {
 	authz.allow with input as {"path": ["app", "api", "calendars", "freebusy"], "method": "POST", "session": lawyer_session}
 	authz.allow with input as {"path": ["app", "api", "calendars", "events"], "method": "POST", "session": lawyer_session}

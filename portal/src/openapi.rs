@@ -1366,6 +1366,11 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/firms/{id}/calendar-owner": {
+          "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+          "get": {"operationId":"getFirmCalendarOwner","responses":{"200":{"description":"The effective Calendar owner, or null"}}},
+          "put": {"operationId":"setFirmCalendarOwner","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["owner"],"properties":{"owner":{"type":"string"}}}}}},"responses":{"204":{"description":"Calendar owner saved"}}}
+        },
         "/app/api/firms/{id}/secrets": {
           "get": {
             "operationId": "listFirmStripeKeys",
@@ -2326,9 +2331,9 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/integrations/calendar/deadline-mirror": {
           "post": {
-            "summary": "Reconcile each Project's mirrored Deadline events to its rows (admin)",
+            "summary": "Reconcile Deadline events against the stored Project rows",
             "description":
-              "Reconciles the Project's shared Google Calendar against its Deadline rows. The applied pass ensures the calendar before reconciling events. A dry run reads provider state and plans writes without making them. After a lost response, use a dry run to verify whether the calendar is recorded and how many event changes remain. Mirrored events carry the Deadline id so a retry can resume from provider state. An incomplete or unavailable result can follow partial writes. Calendar provider refusals include a sanitized reason and the action when available. Authorization requires admin tier and `use_integrations` on the owning Firm.",
+              "Reconciles the Project's shared Google Calendar against its Deadline rows. The applied pass ensures the calendar before reconciling events. A dry run reads provider state and plans writes without making them. After a lost response, use a dry run to verify whether the calendar is recorded and how many event changes remain. Mirrored events carry the Deadline id so a retry can resume from provider state. An incomplete or unavailable result can follow partial writes. Calendar provider refusals include a sanitized reason and the action when available. A participating lawyer with Firm calendar access may sync one Project. With no recorded calendar or shared owner, an individual sync targets the signed-in attorney’s primary Workspace calendar. Bulk sync requires the admin tier and uses shared calendars.",
             "requestBody": { "required": true, "content": { "application/json": {
               "schema": { "$ref": "#/components/schemas/DeadlineMirrorRequest" }
             } } },
@@ -2340,7 +2345,7 @@ fn canonical_document(base: &str) -> Value {
               "401": { "description": "No authenticated session", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
-              "403": { "description": "Authenticated caller is not admin-tier", "content": { "application/json": {
+              "403": { "description": "Session cannot sync the selected Projects", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
               "404": { "description": "No Project with that code is visible to the caller, or the caller may not use its Firm's integrations — the two answer identically on purpose", "content": { "application/json": {
