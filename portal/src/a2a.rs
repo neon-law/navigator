@@ -1174,7 +1174,9 @@ async fn resume_after_confirmation(
     let approver = approver_person(&state.mcp.application_store, principal_email).await;
     let approver_role = approver.as_ref().map(|p| p.role);
     let approver_actor = audit_actor(approver.as_ref());
-    if !approver_role.is_some_and(store::persons::Role::is_lawyer_tier) {
+    if approver_actor.person_id != pending.proposer.person_id
+        || !approver_role.is_some_and(store::persons::Role::is_lawyer_tier)
+    {
         audit_authorization(
             "denied_unauthorized",
             principal_email,
@@ -1669,7 +1671,7 @@ async fn approver_person(
     application_store: &store::application_store::ApplicationStore,
     email: &str,
 ) -> Option<store::persons::Person> {
-    store::persons::find_by_email_ci(application_store, email)
+    store::persons::admitted_person_by_email(application_store, email)
         .await
         .ok()
         .flatten()
