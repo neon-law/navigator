@@ -238,7 +238,7 @@ async fn deadline_list_identifies_unassigned_categories_without_changing_the_row
         .and(path("/app/api/lawyer/deadline-projects"))
         .and(header("authorization", "Bearer test-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "projects": [{"id": project_id, "code": "acme"}],
+            "projects": [{"id": project_id, "code": "acme", "name": "Acme", "status": "open"}],
             "deadlines": [
                 {"id": Uuid::new_v4(), "project_id": project_id, "due_at": "2028-05-03T12:00:00Z",
                  "status": "open", "category": null, "title": "Unassigned rule", "client_lead_days": null},
