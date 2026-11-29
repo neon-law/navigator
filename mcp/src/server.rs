@@ -623,9 +623,19 @@ mod tests {
                 }),
             )
             .await;
+            let owner = store::persons::create(
+                &application_store,
+                &store::persons::NewPerson::with_role(
+                    "Directory owner",
+                    "owner@example.invalid",
+                    store::persons::Role::Owner,
+                ),
+            )
+            .await
+            .unwrap();
             let (_, body) = call_as(
                 router,
-                Some(&caller),
+                Some(&owner.email),
                 json!({
                     "jsonrpc": "2.0",
                     "id": 2,

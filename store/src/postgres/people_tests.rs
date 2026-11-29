@@ -144,7 +144,7 @@ async fn postgres_people_helpers_read_filter_write_and_guard_columns() {
         .unwrap()
         .unwrap();
         assert_eq!(
-            super::by_subject(&pg, "oidc_subject", "helper-owner-subject")
+            super::by_subject(&pg, "oidc_subject", "helper-owner-subject", false)
                 .await
                 .unwrap()
                 .unwrap()

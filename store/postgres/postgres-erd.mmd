@@ -1592,6 +1592,7 @@ erDiagram
         string phone
         string profile_image_url
         string role
+        datetime sessions_revoked_at
         string title
         datetime updated_at
     }
@@ -2123,13 +2124,16 @@ erDiagram
         datetime updated_at
     }
     relationship {
+        uuid actor_person_id
         int confidence_pct
         string detail
+        uuid firm_id
         string id
         json in
         datetime inserted_at
         string kind
         json out
+        uuid project_id
         json source_id
         string source_kind
         datetime updated_at
@@ -2681,6 +2685,9 @@ erDiagram
     project }o--|| project_task : references
     person }o--|| project_task_events : references
     project_task }o--|| project_task_events : references
+    firm }o--|| relationship : references
+    person }o--|| relationship : references
+    project }o--|| relationship : references
     person }o--|| relationship_log : references
     project }o--|| relationship_log : references
     person }o--|| sandbox_usage : references

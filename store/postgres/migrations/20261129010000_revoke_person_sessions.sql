@@ -1,4 +1,4 @@
-ALTER TABLE person ADD COLUMN sessions_revoked_at timestamptz;
+ALTER TABLE person ADD COLUMN sessions_revoked_at TIMESTAMPTZ;
 
 CREATE FUNCTION revoke_changed_person_sessions() RETURNS trigger
 LANGUAGE plpgsql AS $$

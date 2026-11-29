@@ -321,7 +321,7 @@ pub mod derive {
             }
         }
         let nodes: Vec<NodeRef> = parties.iter().map(|(node, _, _)| *node).collect();
-        let edges = store::conflicts::edges_among(application_store, &nodes).await?;
+        let edges = store::conflicts::edges_among(application_store, project.id, &nodes).await?;
         Ok(graph(&parties, &edges))
     }
 

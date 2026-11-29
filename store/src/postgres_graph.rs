@@ -364,7 +364,8 @@ async fn read_graph(
 const CONFLICT_WALK_SQL: &str = "SELECT t.v::text FROM graph_conflict_edges($1) AS t(v)";
 
 /// One hop out of a frontier, by literal name.
-const CONFLICT_FRONTIER_SQL: &str = "SELECT t.v::text FROM graph_conflict_frontier($1) AS t(v)";
+const PROJECT_RELATIONSHIPS_SQL: &str = "SELECT t.v::text FROM graph_project_expand($1) AS t(v)
+    WHERE t.v::text::jsonb->>'edge_type' = 'RELATIONSHIP'";
 
 /// One edge the runtime conflict walk returned, with what the scoring and
 /// the explanations need: the normalization the Surreal traversal projects
@@ -427,8 +428,9 @@ pub(crate) async fn conflict_traversal(
 /// # Errors
 ///
 /// [`GraphError::Traversal`] for a row that does not decode.
-pub(crate) async fn conflict_frontier_edges(
+pub(crate) async fn project_frontier_edges(
     pg: &PostgresDb,
+    project_id: Uuid,
     nodes: &[NodeRef],
 ) -> Result<Vec<TraversalEdge>, GraphError> {
     if nodes.is_empty() {
@@ -440,8 +442,8 @@ pub(crate) async fn conflict_frontier_edges(
         .collect();
     let rows = read_graph(
         pg,
-        CONFLICT_FRONTIER_SQL,
-        &json!({"frontier": frontier}).to_string(),
+        PROJECT_RELATIONSHIPS_SQL,
+        &json!({"frontier": frontier, "project": project_id}).to_string(),
     )
     .await?;
     let mut edges = Vec::with_capacity(rows.len());

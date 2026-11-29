@@ -222,8 +222,12 @@ application, issues access tokens for one hour, and rotates a refresh token on u
 synthetic user before withdrawing an existing credential. Verify that the same credential fails after revocation. Git
 commit signing and SSH server host identity have separate keys.
 
-Unattended controllers require a separately approved issuance and renewal path for each service identity. The
-interactive Git helper requires a person to authorize access.
+A Forgejo Actions workflow can use its per-run repository credential for supported repository operations. Forgejo
+destroys this credential when the workflow ends. Separate the queue observer from runner administration. Enable a new
+external controller only after its provider can issue a short-lived credential for that workload, destination, and
+permission set. Verify expiry, revocation, and rejection by another repository on the installed version. Loss of
+issuance must stop the operation. Forgejo 15’s interactive OAuth grant carries the authorizing account’s privileges. A
+stored administrator refresh token gives a controller continuing administrative access.
 
 ## Repository policy and Actions migration
 

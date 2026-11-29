@@ -5593,7 +5593,19 @@ async fn lawyer_graph(
         Ok(pg) => pg,
         Err(response) => return Ok(response),
     };
-    let view = store::postgres_graph_views::lawyer_view(&pg, id, depth)
+    let mut firms = store::firm_capability::allowed_firm_ids(
+        &state.application_store,
+        lawyer.0.role,
+        lawyer.0.person_id,
+        store::firm_capability::FirmCapability::ViewDirectory,
+    )
+    .await
+    .map_err(|e| ApiError::Db(e.to_string()))?;
+    let target_firms = store::firms::memberships_for_person(&state.application_store, id)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?;
+    firms.retain(|id| target_firms.iter().any(|entry| entry.firm_id == *id));
+    let view = store::postgres_graph_views::lawyer_view(&pg, id, &firms, depth)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;
     graph_with_observations(

@@ -154,14 +154,14 @@ impl GoogleOauthConfig {
             .query(&[("access_token", token)])
             .send()
             .await
-            .map_err(|e| format!("tokeninfo request: {e}"))?;
+            .map_err(|e| format!("tokeninfo request: {}", e.without_url()))?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(format!("tokeninfo http {status}: {body}"));
+            return Err(format!("tokeninfo http {status}"));
         }
-        let info: TokenInfo = serde_json::from_str(&body)
-            .map_err(|e| format!("tokeninfo parse: {e}; body={body}"))?;
+        let info: TokenInfo =
+            serde_json::from_str(&body).map_err(|e| format!("tokeninfo parse: {e}"))?;
         // aud OR azp must match an allowlisted client; tokeninfo
         // returns both for some flows, only one for others. Normalize
         // both sides (drop the `.apps.googleusercontent.com` suffix)

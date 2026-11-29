@@ -893,13 +893,14 @@ pub struct Edge {
 /// Returns a message if the query fails.
 pub async fn edges_among(
     _application_store: &ApplicationStore,
+    project_id: Uuid,
     nodes: &[NodeRef],
 ) -> Result<Vec<Edge>, String> {
     if nodes.is_empty() {
         return Ok(Vec::new());
     }
     let postgres = graph_authority().await?;
-    let rows = postgres_graph::conflict_frontier_edges(&postgres, nodes)
+    let rows = postgres_graph::project_frontier_edges(&postgres, project_id, nodes)
         .await
         .map_err(|err| graph_engine_error("read the relationship graph", &err))?
         .into_iter()

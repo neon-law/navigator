@@ -419,7 +419,7 @@ mod tests {
                     .await
                     .unwrap_err();
                 match err {
-                    ToolError::Forbidden(m) => assert!(m.contains("firm-side"), "{role:?}: {m}"),
+                    ToolError::Forbidden(_) => {}
                     other => panic!("expected Forbidden for {role:?}, got {other:?}"),
                 }
             }
@@ -449,7 +449,7 @@ mod tests {
     /// they can link one to a matter, and oversight legitimately looks a
     /// person up.
     #[tokio::test]
-    async fn the_firm_tiers_read_the_directory() {
+    async fn owner_reads_an_unassigned_contact_and_other_tiers_require_a_firm_link() {
         store::test_support::with_postgres(async {
             let application_store = crate::test_fixtures::handle();
             seed(&application_store, "Libra", "libra@neonlaw.com").await;
@@ -471,7 +471,14 @@ mod tests {
                 let r = call(&application_store, scope, &json!({ "email": "neonlaw" }))
                     .await
                     .unwrap();
-                assert_eq!(r["structuredContent"]["count"], 1, "{scope:?}");
+                let expected = u64::from(matches!(
+                    scope,
+                    ReadScope::Directory {
+                        role: store::persons::Role::Owner,
+                        ..
+                    }
+                ));
+                assert_eq!(r["structuredContent"]["count"], expected, "{scope:?}");
             }
         })
         .await;

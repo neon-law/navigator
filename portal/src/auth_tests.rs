@@ -62,6 +62,32 @@ fn bearer(sub: &str, secret: &str) -> String {
     )
 }
 
+#[test]
+fn signed_bearer_requires_the_configured_issuer_and_audience() {
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    super::bind_issuer_and_audience(
+        &mut validation,
+        Some("https://id.example"),
+        Some("navigator"),
+    )
+    .unwrap();
+    let verifier = AuthConfig::with_hs256_validation(false, Some(SECRET), validation);
+    let key = EncodingKey::from_secret(SECRET.as_bytes()).unwrap();
+    let claims = serde_json::json!({
+        "sub": "synthetic", "iss": "https://id.example", "aud": "navigator",
+        "exp": jsonwebtoken::get_current_timestamp() + 300, "role": "owner"
+    });
+    let sign = |claims: &serde_json::Value| encode(&Header::default(), claims, &key).unwrap();
+    assert_eq!(verifier.verify(&sign(&claims)).unwrap().role, Role::Client);
+    for (field, other) in [("iss", "https://other.example"), ("aud", "other")] {
+        let mut changed = claims.clone();
+        changed[field] = other.into();
+        assert!(verifier.verify(&sign(&changed)).is_none());
+        changed.as_object_mut().unwrap().remove(field);
+        assert!(verifier.verify(&sign(&changed)).is_none());
+    }
+}
+
 fn cookie(session: &SessionData) -> String {
     format!("{SESSION_COOKIE_NAME}={}", sessions().encode(session))
 }
@@ -228,19 +254,38 @@ async fn bearer_identity_requires_an_admitted_person_and_uses_the_stored_role() 
         store::persons::link_oidc_subject(&db, person.id, "synthetic-subject")
             .await
             .unwrap();
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+        super::bind_issuer_and_audience(
+            &mut validation,
+            Some("https://id.example"),
+            Some("navigator"),
+        )
+        .unwrap();
+        let verifier = AuthConfig::with_hs256_validation(false, Some(SECRET), validation);
+        let signed = |subject: &str| {
+            let claims = serde_json::json!({
+                "sub": subject, "iss": "https://id.example", "aud": "navigator",
+                "exp": jsonwebtoken::get_current_timestamp() + 300, "role": "owner"
+            });
+            let key = EncodingKey::from_secret(SECRET.as_bytes()).unwrap();
+            format!(
+                "Bearer {}",
+                encode(&Header::default(), &claims, &key).unwrap()
+            )
+        };
         let gate = || {
             Router::new()
                 .fallback(|Extension(s): Extension<SessionData>| async move {
                     format!("{}:{}", s.person_id.unwrap(), s.role.as_str())
                 })
                 .layer(from_fn_with_state(
-                    (sessions(), AuthConfig::new(false, Some(SECRET))),
+                    (sessions(), verifier.clone()),
                     require_session,
                 ))
                 .layer(Extension(db.clone()))
                 .layer(tower_cookies::CookieManagerLayer::new())
         };
-        let token = bearer("synthetic-subject", SECRET);
+        let token = signed("synthetic-subject");
         let (status, _, body) = get(
             gate(),
             "/app/api/projects",
@@ -252,7 +297,7 @@ async fn bearer_identity_requires_an_admitted_person_and_uses_the_stored_role() 
         store::persons::set_admitted(&db, person.id, false)
             .await
             .unwrap();
-        for refused in [token, bearer("unlinked", SECRET)] {
+        for refused in [token, signed("unlinked")] {
             assert_eq!(
                 get(
                     gate(),

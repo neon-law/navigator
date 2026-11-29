@@ -1530,6 +1530,11 @@ mod tests {
             ("20261128180000_add_docusign_connect_health.sql", include_str!("../postgres/migrations/20261128180000_add_docusign_connect_health.sql")),
             ("20261128181000_stripe_invoice_account_identity.sql", include_str!("../postgres/migrations/20261128181000_stripe_invoice_account_identity.sql")),
             ("20261129001500_accounting_source_identifiers.sql", include_str!("../postgres/migrations/20261129001500_accounting_source_identifiers.sql")),
+            ("20261129010000_revoke_person_sessions.sql", include_str!("../postgres/migrations/20261129010000_revoke_person_sessions.sql")),
+            ("20261129010100_firm_visible_entity.sql", include_str!("../postgres/migrations/20261129010100_firm_visible_entity.sql")),
+            ("20261129010200_scope_graph_observation_writes.sql", include_str!("../postgres/migrations/20261129010200_scope_graph_observation_writes.sql")),
+            ("20261129010300_attribute_project_relationships.sql", include_str!("../postgres/migrations/20261129010300_attribute_project_relationships.sql")),
+            ("20261129010400_filter_graph_traversal.sql", include_str!("../postgres/migrations/20261129010400_filter_graph_traversal.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());
