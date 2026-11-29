@@ -9,6 +9,11 @@ One secondary Google Calendar per [Project](project.md), owned by the Firm's del
 is the Project code, prefixed with `staging-` on staging. Its Calendar API id is `project.calendar_id`, and the
 repository records the same id as `navigator.yaml` `project.calendar_id`.
 
+In the portal, Calendar combines recorded dates from the lawyer’s participating Projects. Select a Project Calendar to
+include its scheduled events. Navigator checks the recorded calendar ID against the Project before reading it. Private
+events appear as Busy. If the provider is unavailable, the portal identifies the failure and still shows recorded matter
+dates.
+
 `navigator project setup` creates or adopts the named calendar and records its id. A new calendar starts with only its
 owner. Setup, the Deadline mirror, and closing check the recorded id against the expected name and delegated owner. A
 missing or mismatched calendar returns `recorded_resource_missing`. Run `navigator project deadline sync --dry-run` to

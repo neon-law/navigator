@@ -106,6 +106,10 @@ pub fn AppNavbar(
     let lawyer = workspace
         .iter()
         .any(|link| link.label == "Home" && link.href != crate::app_chrome::APP_TEAM_HREF);
+    let deadline_url = workspace
+        .iter()
+        .find(|link| link.label == "Deadlines")
+        .map(|link| link.href.as_str());
     rsx! {
         if let Some(main_id) = main_id {
             a { class: "workspace-skip", href: "#{main_id}", "Skip to main content" }
@@ -159,6 +163,17 @@ pub fn AppNavbar(
             }
             if lawyer {
                 a { class:"workspace-tool-link", href:crate::billing_dashboard::PATH, "Time entries" }
+                if let Some(deadlines) = deadline_url {
+                    details { class: "workspace-create",
+                        summary { class: "nav-link", "Reminders" }
+                        div { class: "workspace-create__menu",
+                            for (status, label) in [("overdue", "Overdue deadlines"), ("week", "Due this week")] {
+                                a { class: "nav-link", href: deadline_filter_href(deadlines,status), "{label}" }
+                            }
+                            a { class: "nav-link", href: "{deadlines}#deadline-proposals", "Deadline Proposals" }
+                        }
+                    }
+                }
                 RunningTimer {}
                 details { class: "workspace-create",
                     summary { class:"nav-btn nav-btn--primary", "New" }
@@ -170,6 +185,11 @@ pub fn AppNavbar(
             }
         }
     }
+}
+
+fn deadline_filter_href(deadlines: &str, status: &str) -> String {
+    let separator = if deadlines.contains('?') { '&' } else { '?' };
+    format!("{deadlines}{separator}status={status}")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

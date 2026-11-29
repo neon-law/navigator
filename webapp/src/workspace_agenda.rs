@@ -546,8 +546,9 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
             if surface == Surface::Calendar && view.calendar_unavailable {
                 p { role: "status", "The Project Calendar could not be read. Recorded matter dates are shown." }
             }
-            if matches!(surface, Surface::Home | Surface::Deadlines) && !view.review.is_empty() {
-                section { h2 { "Deadline Proposals awaiting review" }
+            if surface == Surface::Deadlines || (surface == Surface::Home && !view.review.is_empty()) {
+                section { id: "deadline-proposals", h2 { "Deadline Proposals awaiting review" }
+                    if view.review.is_empty() { p { "No proposals awaiting review." } }
                     ul { for (code, matter, title) in &view.review {
                         li { a { href: "/app/projects/{code}/deadlines?review=court-dates", "{title} · {matter}" } }
                     } }
@@ -759,7 +760,11 @@ mod tests {
         assert!(last_page.contains("Page 2 of 2") && last_page.contains("Synthetic deadline 25"));
         assert!(!last_page.contains("Review fixture motion"));
         view.entries = original_entries;
+        let firm = Uuid::from_u128(1);
+        view.firm = Some(firm);
         let overdue = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        assert!(overdue.contains(&format!("/app/deadlines?firm={firm}#deadline-proposals")));
+        assert!(overdue.contains(&format!("/app/deadlines?firm={firm}&amp;status=week")));
         assert!(overdue.contains("Review fixture motion"));
         assert!(!overdue.contains("Completed fixture filing"));
         view.filters.status = Some("complete".into());
