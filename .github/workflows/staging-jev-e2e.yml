@@ -24,14 +24,9 @@ name: staging-jev-e2e
 
 on:
   workflow_dispatch:
-    inputs:
-      host:
-        description: staging Navigator base URL
-        default: https://staging.neonlaw.com
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: staging-jev-e2e
@@ -40,13 +35,17 @@ concurrency:
 
 jobs:
   e2e:
+    if: github.repository == vars.DEPLOY_EXPECTED_REPOSITORY && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-24.04
     environment: staging-deploy
     timeout-minutes: 60
     env:
       NAMESPACE: ${{ vars.STAGING_NAMESPACE }}
       WEB_DEPLOYMENT: navigator-web
-      NAVIGATOR_HOST: ${{ inputs.host || 'https://staging.neonlaw.com' }}
+      NAVIGATOR_HOST: https://staging.neonlaw.com
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       STAGING_E2E_TOKEN: ${{ secrets.STAGING_E2E_TOKEN }}
       STAGING_GCP_PROJECT_ID: ${{ secrets.STAGING_GCP_PROJECT_ID }}
