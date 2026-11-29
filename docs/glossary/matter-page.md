@@ -25,8 +25,9 @@ git. The reader's lens comes from their participation on the matter, re-checked 
 unknown slug, and a page with no face for the reader are the same 404. A matter has one tab strip: the show page
 (Overview) first, each page with a face for the reader in declared order, then the reader's built-in sections — for a
 lawyer, the workbench includes the matter timeline, court docket, notes, calendar, questionnaire answers, tasks,
-communications, documents, finances, and participants. Clients can open Documents, and the client DRI can open Testimonial. Each built-in is
-its own path, `/app/projects/{code}/{section}`, never a query parameter, and `Y021` reserves its slug.
+communications, documents, finances, and participants. Clients can open Documents, and the client DRI can open
+Testimonial. Each built-in is its own path, `/app/projects/{code}/{section}`, never a query parameter, and `Y021`
+reserves its slug.
 
 - Rules: [`rules::pages`](../../rules/src/pages.rs) · Store: [`store::matter_pages`](../../store/src/matter_pages.rs) ·
   Schema: [`matter_page`](../../store/postgres/schema.sql) · Contract: [the gate](../gate.md#declaring-a-matter-page)
