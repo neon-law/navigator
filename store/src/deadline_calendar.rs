@@ -264,7 +264,6 @@ async fn reconcile_rows(
         if deadline.calendar_review_pending {
             continue;
         }
-        let sha = body_sha_with_policy(deadline, &project.code, base_url, policy);
         let mut event = match event_with_policy(deadline, &project.code, base_url, policy) {
             Ok(event) => event,
             Err(error) => {
@@ -299,42 +298,15 @@ async fn reconcile_rows(
         } else {
             None
         };
-        match existing.or(adopted.as_ref()) {
-            Some(stored) => {
-                let source_unchanged = stored
-                    .private_properties
-                    .get(BODY_SHA_KEY)
-                    .is_some_and(|recorded| *recorded == sha);
-                if source_unchanged && (stored.can_write() || !stored.has_baseline()) {
-                    report.in_sync += 1;
-                } else if !stored.can_write() {
-                    report.failures.push(format!(
-                        "event {}: {}",
-                        stored.id,
-                        CalendarError::UnverifiedEvent
-                    ));
-                } else if dry_run {
-                    report.upserted.push(deadline.id);
-                } else if let Err(error) = calendar.patch_event(calendar_id, stored, &event).await {
-                    report
-                        .failures
-                        .push(format!("deadline {}: {error}", deadline.id));
-                } else {
-                    report.upserted.push(deadline.id);
-                }
-            }
-            None => {
-                if dry_run {
-                    report.upserted.push(deadline.id);
-                } else if let Err(error) = calendar.insert_event(calendar_id, &event).await {
-                    report
-                        .failures
-                        .push(format!("deadline {}: {error}", deadline.id));
-                } else {
-                    report.upserted.push(deadline.id);
-                }
-            }
-        }
+        reconcile_event(
+            calendar,
+            calendar_id,
+            deadline.id,
+            &event,
+            existing.or(adopted.as_ref()),
+            &mut report,
+        )
+        .await;
     }
     for event in stored {
         let Some(deadline_id) = event.private_properties.get(DEADLINE_ID_KEY) else {
@@ -358,6 +330,47 @@ async fn reconcile_rows(
         }
     }
     Ok(report)
+}
+
+async fn reconcile_event(
+    calendar: &dyn CalendarService,
+    calendar_id: &str,
+    deadline_id: Uuid,
+    event: &CalendarEvent,
+    existing: Option<&StoredEvent>,
+    report: &mut MirrorReport,
+) {
+    if let Some(stored) = existing {
+        let unchanged = stored
+            .private_properties
+            .get(BODY_SHA_KEY)
+            .is_some_and(|recorded| Some(recorded) == event.private_properties.get(BODY_SHA_KEY));
+        if unchanged && (stored.can_write() || !stored.has_baseline()) {
+            report.in_sync += 1;
+            return;
+        }
+        if !stored.can_write() {
+            report.failures.push(format!(
+                "event {}: {}",
+                stored.id,
+                CalendarError::UnverifiedEvent
+            ));
+            return;
+        }
+    }
+    if !report.dry_run {
+        let result = match existing {
+            Some(stored) => calendar.patch_event(calendar_id, stored, event).await,
+            None => calendar.insert_event(calendar_id, event).await,
+        };
+        if let Err(error) = result {
+            report
+                .failures
+                .push(format!("deadline {deadline_id}: {error}"));
+            return;
+        }
+    }
+    report.upserted.push(deadline_id);
 }
 
 /// The plan a first pass would make, before the Project has a calendar.

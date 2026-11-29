@@ -69,6 +69,28 @@ struct Site {
 }
 
 impl Site {
+    async fn calendar_owner(&self, slug: &str, owner: Option<&str>) -> Result<String> {
+        let firm = self.firm(slug).await?;
+        let path = format!("/app/api/firms/{}/calendar-owner", firm.id);
+        if let Some(owner) = owner {
+            self.send(
+                reqwest::Method::PUT,
+                &path,
+                &serde_json::json!({"owner":owner}),
+                "set Firm calendar owner",
+            )
+            .await?;
+        }
+        let response = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(response.text().await?)
+    }
+
     async fn firms(&self) -> Result<Vec<Firm>> {
         let response = self
             .http
@@ -152,27 +174,7 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
     };
     let empty = serde_json::json!({});
     match action {
-        Action::CalendarOwner { slug, owner } => {
-            let firm = site.firm(slug).await?;
-            let path = format!("/app/api/firms/{}/calendar-owner", firm.id);
-            if let Some(owner) = owner {
-                site.send(
-                    Method::PUT,
-                    &path,
-                    &serde_json::json!({"owner":owner}),
-                    "set Firm calendar owner",
-                )
-                .await?;
-            }
-            let response = site
-                .http
-                .get(format!("{}{path}", site.base))
-                .bearer_auth(&site.token)
-                .send()
-                .await?
-                .error_for_status()?;
-            Ok(response.text().await?)
-        }
+        Action::CalendarOwner { slug, owner } => site.calendar_owner(slug, owner).await,
         Action::List => Ok(listing(&site.firms().await?)),
         Action::QuarantineProjectResource { project, provider } => {
             let body = serde_json::json!({ "project_code": project, "provider": provider });
