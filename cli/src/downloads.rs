@@ -61,6 +61,9 @@ pub enum DownloadsCmd {
         /// The document kind to file it as.
         #[arg(long)]
         kind: String,
+        /// Keep the verified original at its current path for a packet or index that references it.
+        #[arg(long)]
+        keep_original: bool,
         /// The pointer slug. Defaults to the file's own name.
         #[arg(long)]
         slug: Option<String>,
@@ -109,11 +112,18 @@ struct Candidate {
 enum Verdict {
     /// A keychain-shaped file: a certificate, a key, an exported profile.
     /// Never filed onto a matter.
-    Credential { reason: String },
+    Credential {
+        reason: String,
+    },
     /// A payment receipt: filed, but the fee evidence, not client production.
-    Receipt { reason: String },
+    Receipt {
+        reason: String,
+    },
+    OfficeLock,
     /// Everything the cascade cannot name confidently.
-    Unfiled { reason: String },
+    Unfiled {
+        reason: String,
+    },
 }
 
 impl Verdict {
@@ -121,12 +131,14 @@ impl Verdict {
         match self {
             Self::Credential { .. } => "credential",
             Self::Receipt { .. } => "receipt",
+            Self::OfficeLock => "office_lock",
             Self::Unfiled { reason: _ } => "unfiled",
         }
     }
 
     fn reason(&self) -> &str {
         match self {
+            Self::OfficeLock => "temporary Office lock file; leave it with the open document",
             Self::Credential { reason } | Self::Receipt { reason } | Self::Unfiled { reason } => {
                 reason
             }
@@ -176,6 +188,15 @@ fn classify(filename: &str) -> Verdict {
             reason: format!("the filename names credentials (`{fragment}`)"),
         };
     }
+    if (lowered.starts_with("~$")
+        && matches!(
+            extension.as_str(),
+            "doc" | "docx" | "docm" | "xls" | "xlsx" | "xlsm" | "ppt" | "pptx" | "pptm"
+        ))
+        || (lowered.starts_with(".~lock.") && lowered.ends_with('#'))
+    {
+        return Verdict::OfficeLock;
+    }
     if lowered.contains("receipt") {
         return Verdict::Receipt {
             reason: "the filename says receipt".to_owned(),
@@ -199,6 +220,7 @@ fn proposed_kind(verdict: &Verdict, filename: &str) -> &'static str {
             }
         }
         Verdict::Receipt { .. } => "invoice",
+        Verdict::OfficeLock => "unclassified",
     }
 }
 
@@ -449,6 +471,19 @@ async fn propose(
             class = verdict.label(),
             reason = verdict.reason()
         )];
+        if verdict == Verdict::OfficeLock {
+            proposals.push(Proposal {
+                path: candidate.path,
+                filename: candidate.filename,
+                class: verdict.label(),
+                reason: verdict.reason().into(),
+                project: None,
+                kind: "unclassified",
+                slug: None,
+                evidence,
+            });
+            continue;
+        }
         let project = match_project(&candidate, &projects, &mut evidence);
         if let Some(error) = &login_error {
             evidence.push(format!("no matter proposals without a login: {error}"));
@@ -580,7 +615,18 @@ async fn run_inner(action: DownloadsCmd) -> Result<()> {
             kind,
             slug,
             host,
-        } => file_file(&path, &project, &kind, slug.as_deref(), host.as_deref()).await,
+            keep_original,
+        } => {
+            file_file(
+                &path,
+                &project,
+                &kind,
+                slug.as_deref(),
+                host.as_deref(),
+                keep_original,
+            )
+            .await
+        }
         DownloadsCmd::Clean {
             already_filed,
             dir,
@@ -665,6 +711,7 @@ fn file_preamble(
         .filter(|name| !name.is_empty())
         .ok_or_else(|| anyhow!("cannot file {}: the path has no filename", file.display()))?;
     let verdict = classify(filename);
+    anyhow::ensure!(verdict != Verdict::OfficeLock, "{}", verdict.reason());
     if let Verdict::Credential { reason } = &verdict {
         bail!(
             "refusing to file `{filename}`: {reason}. A credential belongs in the keychain, never on a matter"
@@ -700,6 +747,7 @@ fn file_document(
     upload_name: &str,
     local_sha256: &str,
     recorded_sha256: &str,
+    keep_original: bool,
     trash_root: Option<&Path>,
 ) -> Result<FileOutcome> {
     anyhow::ensure!(
@@ -707,7 +755,11 @@ fn file_document(
         "the filed record's sha256 ({recorded_sha256}) does not match the local file's \
          ({local_sha256}) — the original was NOT moved to the Trash"
     );
-    let original_now_at = move_to_trash(original, trash_root)?;
+    let original_now_at = if keep_original {
+        original.to_owned()
+    } else {
+        move_to_trash(original, trash_root)?
+    };
     Ok(FileOutcome {
         upload_name: upload_name.to_owned(),
         recorded_sha256: recorded_sha256.to_owned(),
@@ -724,6 +776,7 @@ async fn file_file(
     kind: &str,
     slug: Option<&str>,
     host: Option<&str>,
+    keep_original: bool,
 ) -> Result<()> {
     let (upload_name, kind, slug) = file_preamble(path, kind, slug)?;
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
@@ -753,12 +806,13 @@ async fn file_file(
         &upload_name,
         &local_sha256,
         &pointer.current_version.sha256,
+        keep_original,
         None,
     )?;
     println!(
         "Filed `{}` onto {project} as kind `{kind}`, slug `{slug}`.\n\
          sha256 verified: {}\n\
-         The original now sits in the Trash: {}",
+         Original path: {}",
         path.display(),
         outcome.recorded_sha256,
         outcome.original_now_at.display()
@@ -973,6 +1027,18 @@ mod tests {
     }
 
     #[test]
+    fn office_lock_files_are_identified_and_left_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        for filename in ["~$receipt.docx", ".~lock.receipt.odt#"] {
+            let path = write_file(dir.path(), filename, b"synthetic lock");
+            assert_eq!(classify(filename).label(), "office_lock");
+            assert!(file_preamble(&path, "filing", Some("synthetic.docx")).is_err());
+            assert!(path.is_file());
+        }
+        assert_eq!(classify("receipt.docx").label(), "receipt");
+    }
+
+    #[test]
     fn the_kind_fits_the_verdict_and_the_extension() {
         assert_eq!(
             super::proposed_kind(
@@ -1134,11 +1200,23 @@ mod tests {
             b"complaint",
         );
         let local_sha = model::documents::sha256_hex(b"complaint");
+        let kept = file_document(
+            &original,
+            "packet.pdf",
+            &local_sha,
+            &local_sha,
+            true,
+            Some(trash.path()),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&kept.original_now_at).unwrap(), b"complaint");
+        assert_eq!(kept.original_now_at, original);
         let outcome = file_document(
             &original,
             "2026.10.12_complaint-annulment.pdf",
             &local_sha,
             &local_sha,
+            false,
             Some(trash.path()),
         )
         .unwrap();
@@ -1168,6 +1246,7 @@ mod tests {
             &local_sha,
             // The server recorded different bytes than the file carried.
             &"f".repeat(64),
+            false,
             Some(trash.path()),
         ) {
             Err(error) => error.to_string(),
