@@ -35,12 +35,12 @@
 //!
 //! The withdrawal row, its allocation lines, and one
 //! [`crate::trust::MovementKind::EarnedDraw`] per matter for the total of
-//! that matter's lines, carrying the Xero transaction id as its
+//! that matter's lines, carrying the bank transaction id as its
 //! `external_ref`. The draw is what moves the matter's `held_cents` down;
 //! the allocations are what let the client see which invoices it went to.
 //! Re-reading the same transfer on a later night posts nothing new.
 //!
-//! Navigator never creates the transfer in Xero. This projection mirrors Xero;
+//! Navigator never creates the transfer in the accounts. This projection mirrors the accounting source;
 //! the authoritative Firm journal lives in `crate::firm_journal`.
 
 use chrono::{DateTime, Utc};
@@ -54,8 +54,8 @@ use crate::postgres::accounting as authority;
 /// One mirrored transfer out of a state's pooled account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct IoltaWithdrawal {
-    /// Xero `BankTransactionID`, and this row's own record id.
-    pub xero_transaction_id: String,
+    /// external transaction ID, and this row's own record id.
+    pub external_transaction_id: String,
     /// The state pool the money left.
     pub jurisdiction_id: Uuid,
     /// The whole transfer, minor units. Firm-side: never rendered to a
@@ -87,10 +87,10 @@ pub struct IoltaAllocation {
 }
 
 /// The withdrawal row as PostgreSQL's `to_jsonb` serves it. The row's `id`
-/// is the Xero transaction id itself, so it adds nothing to decode.
+/// is the bank transaction id itself, so it adds nothing to decode.
 #[derive(serde::Deserialize)]
 struct PgWithdrawalRow {
-    xero_transaction_id: String,
+    external_transaction_id: String,
     jurisdiction_id: Uuid,
     total_cents: i64,
     currency: String,
@@ -102,7 +102,7 @@ struct PgWithdrawalRow {
 impl From<PgWithdrawalRow> for IoltaWithdrawal {
     fn from(row: PgWithdrawalRow) -> Self {
         IoltaWithdrawal {
-            xero_transaction_id: row.xero_transaction_id,
+            external_transaction_id: row.external_transaction_id,
             jurisdiction_id: row.jurisdiction_id,
             total_cents: row.total_cents,
             currency: row.currency,
@@ -143,7 +143,7 @@ impl From<PgAllocationRow> for IoltaAllocation {
 }
 
 /// Why a withdrawal was refused. Every variant names the numbers a human
-/// needs to reconcile it in Xero — none of them is recoverable by guessing.
+/// needs to reconcile it in the accounts — none of them is recoverable by guessing.
 #[derive(Debug, Error)]
 pub enum IoltaWithdrawalError {
     /// Boxed, like its sibling below: these two carry the largest payloads
@@ -154,7 +154,7 @@ pub enum IoltaWithdrawalError {
     #[error(transparent)]
     Accounts(Box<crate::iolta_accounts::IoltaAccountError>),
     /// The transfer left a pool no mirrored account matches.
-    #[error("no mirrored IOLTA account for Xero account {0}")]
+    #[error("no mirrored IOLTA account for bank account {0}")]
     NoSuchPool(String),
     /// A withdrawal with no lines explains nothing.
     #[error("withdrawal {transaction_id} allocates nothing")]
@@ -221,11 +221,11 @@ impl From<crate::iolta_accounts::IoltaAccountError> for IoltaWithdrawalError {
     }
 }
 
-/// One line of a withdrawal as the mirror reads it from Xero: how much of
+/// One line of a withdrawal as the mirror reads it from the bank record: how much of
 /// the transfer settled which invoice.
 #[derive(Clone, Debug)]
 pub struct AllocationInput {
-    /// The invoice reference carried on the Xero line
+    /// The invoice reference carried on the allocation line
     /// (the Matter Invoice's reference, its issuer id, or its ledger
     /// id itself).
     pub invoice_reference: String,
@@ -235,10 +235,10 @@ pub struct AllocationInput {
 /// One transfer out of a pooled account, with its split.
 #[derive(Clone, Debug)]
 pub struct WithdrawalInput {
-    /// Xero `BankTransactionID`.
-    pub xero_transaction_id: String,
-    /// The Xero bank account the money left, matched to a mirrored pool.
-    pub xero_account_id: String,
+    /// external transaction ID.
+    pub external_transaction_id: String,
+    /// The bank account the money left, matched to a mirrored pool.
+    pub external_account_id: String,
     pub total_cents: i64,
     pub currency: String,
     pub occurred_at: DateTime<Utc>,
@@ -251,7 +251,7 @@ pub enum Applied {
     /// The withdrawal, its lines, and one earned draw per matter landed.
     /// Carries the matters drawn against, for the caller's report.
     Posted { projects: Vec<Uuid> },
-    /// This Xero transfer was already mirrored on an earlier night. Nothing
+    /// This transfer already has a recorded allocation. Nothing
     /// was written and no draw was posted again.
     AlreadyApplied,
 }
@@ -259,7 +259,7 @@ pub enum Applied {
 /// Mirror one pooled withdrawal: validate the whole split, write the
 /// withdrawal and its lines, and post one earned draw per matter.
 ///
-/// Idempotent on the Xero transaction id. See the module docs for the four
+/// Idempotent on the bank transaction id. See the module docs for the four
 /// ways a withdrawal is refused — all of them refuse it whole.
 ///
 /// # Errors
@@ -269,24 +269,24 @@ pub async fn apply(
     db: &ApplicationStore,
     input: &WithdrawalInput,
 ) -> Result<Applied, IoltaWithdrawalError> {
-    if find(db, &input.xero_transaction_id).await?.is_some() {
+    if find(db, &input.external_transaction_id).await?.is_some() {
         return Ok(Applied::AlreadyApplied);
     }
     let pool = crate::iolta_accounts::all(db)
         .await?
         .into_iter()
-        .find(|account| account.xero_account_id == input.xero_account_id)
-        .ok_or_else(|| IoltaWithdrawalError::NoSuchPool(input.xero_account_id.clone()))?;
+        .find(|account| account.external_account_id == input.external_account_id)
+        .ok_or_else(|| IoltaWithdrawalError::NoSuchPool(input.external_account_id.clone()))?;
 
     if input.lines.is_empty() {
         return Err(IoltaWithdrawalError::NoAllocations {
-            transaction_id: input.xero_transaction_id.clone(),
+            transaction_id: input.external_transaction_id.clone(),
         });
     }
     let allocated_cents: i64 = input.lines.iter().map(|line| line.amount_cents).sum();
     if allocated_cents != input.total_cents {
         return Err(IoltaWithdrawalError::LinesDoNotSum {
-            transaction_id: input.xero_transaction_id.clone(),
+            transaction_id: input.external_transaction_id.clone(),
             total_cents: input.total_cents,
             allocated_cents,
         });
@@ -300,13 +300,13 @@ pub async fn apply(
         let invoice = crate::matter_invoices::find_for_allocation(db, &line.invoice_reference)
             .await?
             .ok_or_else(|| IoltaWithdrawalError::UnknownInvoice {
-                transaction_id: input.xero_transaction_id.clone(),
+                transaction_id: input.external_transaction_id.clone(),
                 invoice_reference: line.invoice_reference.clone(),
             })?;
         let matter_pool = crate::iolta_accounts::for_project(db, invoice.project_id).await?;
         if matter_pool.map(|account| account.jurisdiction_id) != Some(pool.jurisdiction_id) {
             return Err(IoltaWithdrawalError::WrongPool {
-                transaction_id: input.xero_transaction_id.clone(),
+                transaction_id: input.external_transaction_id.clone(),
                 jurisdiction_id: pool.jurisdiction_id,
                 project_id: invoice.project_id,
             });
@@ -333,7 +333,7 @@ pub async fn apply(
             .held_cents();
         if *requested_cents > held_cents {
             return Err(IoltaWithdrawalError::Overdraw {
-                transaction_id: input.xero_transaction_id.clone(),
+                transaction_id: input.external_transaction_id.clone(),
                 project_id: *project_id,
                 held_cents,
                 requested_cents: *requested_cents,
@@ -348,7 +348,7 @@ pub async fn apply(
     let occurred_at = input.occurred_at.to_rfc3339();
     for (project_id, cents) in &per_project {
         let draw = crate::trust::Movement::earned_draw(*project_id, *cents, occurred_at.clone())
-            .with_external_ref(input.xero_transaction_id.clone());
+            .with_external_ref(input.external_transaction_id.clone());
         crate::trust::record_project_movement(db, *project_id, &draw)
             .await
             .map_err(IoltaWithdrawalError::Trust)?;
@@ -365,8 +365,8 @@ pub(crate) async fn write_withdrawal(
 ) -> Result<(), IoltaWithdrawalError> {
     let pg = authority::authority().await?;
     let row = serde_json::json!({
-        "id": input.xero_transaction_id,
-        "xero_transaction_id": input.xero_transaction_id,
+        "id": input.external_transaction_id,
+        "external_transaction_id": input.external_transaction_id,
         "jurisdiction_id": jurisdiction_id, "total_cents": input.total_cents,
         "currency": input.currency, "occurred_at": input.occurred_at,
     });
@@ -392,10 +392,10 @@ pub(crate) async fn write_allocation(
     // The record id is the (withdrawal, invoice) pair, so a re-read of one
     // transfer refreshes its lines instead of doubling a matter's drawn
     // total — the same primary-key discipline the invoice mirror uses.
-    let line_id = format!("{}--{}", input.xero_transaction_id, invoice.id);
+    let line_id = format!("{}--{}", input.external_transaction_id, invoice.id);
     let pg = authority::authority().await?;
     let row = serde_json::json!({
-        "id": line_id, "withdrawal_id": input.xero_transaction_id,
+        "id": line_id, "withdrawal_id": input.external_transaction_id,
         "matter_invoice_id": invoice.id,
         "project_id": invoice.project_id,
         "invoice_reference": invoice.reference,
@@ -414,21 +414,21 @@ pub(crate) async fn write_allocation(
     Ok(())
 }
 
-/// The mirrored withdrawal for one Xero transaction id, if any.
+/// The mirrored withdrawal for one bank transaction id, if any.
 ///
 /// # Errors
 ///
 /// [`IoltaWithdrawalError::Db`] when the lookup fails.
 pub async fn find(
     _db: &ApplicationStore,
-    xero_transaction_id: &str,
+    external_transaction_id: &str,
 ) -> Result<Option<IoltaWithdrawal>, IoltaWithdrawalError> {
     let pg = authority::authority().await?;
     let query = sqlx::query(
         "SELECT to_jsonb(iolta_withdrawal) AS row FROM iolta_withdrawal \
-         WHERE xero_transaction_id = $1 LIMIT 1",
+         WHERE external_transaction_id = $1 LIMIT 1",
     )
-    .bind(xero_transaction_id);
+    .bind(external_transaction_id);
     Ok(authority::maybe::<PgWithdrawalRow>(&pg, query)
         .await?
         .map(Into::into))

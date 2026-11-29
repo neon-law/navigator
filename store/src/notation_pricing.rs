@@ -3,7 +3,7 @@
 //! These records explain a price before work begins: `$10/day` for library
 //! access, `$5` for an unchanged signature send, and `$100+` for prepared or
 //! revised work. They never create an invoice; the lawyer raises that agreed
-//! invoice in Xero.
+//! invoice in Stripe.
 
 /// Stable rate codes used by the client-facing catalog and meter entries.
 pub mod rate_code {

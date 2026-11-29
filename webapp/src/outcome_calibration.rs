@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn no_project_link_or_invoice_id_appears_in_the_panel() {
         let html = render(reported());
-        for forbidden in ["/app/projects/", "xero", "INV-", "project_id", "href"] {
+        for forbidden in ["/app/projects/", "INV-", "project_id", "href"] {
             assert!(
                 !html.to_lowercase().contains(&forbidden.to_lowercase()),
                 "{forbidden} leaked into: {html}"

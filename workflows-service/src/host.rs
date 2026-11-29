@@ -203,22 +203,10 @@ async fn run_host(
             let source = application_store
                 .clone()
                 .context("ReconcileInvoices database not configured")?;
-            Some(if let Some(local) = &local_providers {
-                local.reconcile(source, postgres.clone(), &lookup)?
-            } else {
-                anyhow::ensure!(
-                    slack_bot_enabled,
-                    "DBOS ReconcileInvoices requires the deployment's Slack bot"
-                );
-                crate::dbos_reconcile::Context::from_env(
-                    source,
-                    slack_bot.clone(),
-                    simulated_matters,
-                    lookup,
-                )
-                .map_err(anyhow::Error::msg)
-                .context("configure DBOS ReconcileInvoices")?
-            })
+            let local = local_providers
+                .as_ref()
+                .context("trust reconciliation requires a simulated provider")?;
+            Some(local.reconcile(source, postgres.clone(), &lookup)?)
         } else {
             None
         };
@@ -245,15 +233,10 @@ async fn run_host(
         let billing_canary = if workflows::dbos_engine::billing_canary::enabled(lookup)
             .context("read NAVIGATOR_DBOS_BILLING_CANARY_ENABLED")?
         {
-            Some(if let Some(local) = &local_providers {
-                local.canary(&lookup)?
-            } else {
-                workflows::dbos_engine::billing_canary::Context::from_lookup(
-                    slack_bot.clone(),
-                    lookup,
-                )
-                .context("configure DBOS BillingCanary")?
-            })
+            let local = local_providers
+                .as_ref()
+                .context("the billing canary requires a simulated provider")?;
+            Some(local.canary(&lookup)?)
         } else {
             None
         };
@@ -358,7 +341,7 @@ async fn run_host(
     // installed but has no live Slack destination. An empty value fails the
     // `GeneralNag` run as a terminal error rather than posting nowhere.
 
-    // The `#finance` destination for the nightly Xero and IOLTA report. It
+    // The `#finance` destination for the simulated IOLTA report. It
     // uses the same configured Slack App as `#general`; the empty-value rule
     // is the same too, so a run with nowhere to report is a terminal error.
     let messages_channel = std::env::var("SLACK_MESSAGES_CHANNEL_ID").unwrap_or_default();

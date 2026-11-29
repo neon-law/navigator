@@ -3,7 +3,7 @@
 Neon Law Navigator talks to a handful of external services. They fall into two kinds:
 
 - **Binding vendors** perform real, billable, or legally binding actions on the firm's behalf — DocuSign for
-  e-signature, Xero for accounting and billing. Every cloud deployment receives its own provider attachment and
+  e-signature, Stripe for invoicing and collections. Every cloud deployment receives its own provider attachment and
   credentials. Staging attachments point only at vendor sandboxes; production attachments point only at live accounts. A
   vendor tenant may contain more than one attachment when that is the provider's native isolation seam, but keys, users,
   webhooks, and data partitions are never copied between deployments.
@@ -45,7 +45,7 @@ safety checks only.
   set -a; source .env.production; set +a
   ```
 
-Both sources use the same application variable names (`DOCUSIGN_*`, `XERO_*`, …). The operator also sets
+Both sources use the same application variable names (`DOCUSIGN_*`, `STRIPE_*`, …). The operator also sets
 `NAVIGATOR_CREDENTIAL_ENVIRONMENT` to `dev` or `production`; startup rejects a mismatch. Each deployment receives its
 own set from its own namespaced Kubernetes Secret; no two deployments share one.
 
@@ -257,7 +257,7 @@ remain.
 | Service | Purpose | Kind | Env prefix |
 | --- | --- | --- | --- |
 | DocuSign | E-signature | binding | `DOCUSIGN_*` |
-| Xero | Accounting / billing (`ACCREC` invoices) | binding | `XERO_*` |
+| Stripe | Invoicing and collections | binding | `STRIPE_*` |
 | Notion | Project pages, meeting transcripts, Calendar booking, firm planning | firm-owned | resolved by `firm_id` |
 | Slack | Firm-private Project channels and mechanism notices | firm-owned | resolved by `firm_id` |
 | Google Cloud | Storage, OIDC, archive | platform | `NAVIGATOR_*`, `GOOGLE_OAUTH_*` |
@@ -267,9 +267,9 @@ remain.
 Notes:
 
 - **Firm-owned journal.** Navigator stores authoritative Journal Entries in PostgreSQL. Mercury reads fetch only
-  explicitly selected operating-account transactions and attachments. Xero reads provide tenant-scoped accounting
-  evidence. Other banks, including Bank of Montreal IOLTA accounts, use provider-neutral entries and statement evidence.
-  Navigator initiates no payments or transfers. See [Firm journal](firm-journal.md).
+  explicitly selected operating-account transactions and attachments. Other banks, including Bank of Montreal IOLTA
+  accounts, use provider-neutral entries and statement evidence. Navigator initiates no payments or transfers. See [Firm
+  journal](firm-journal.md).
 - **Google Cloud is several spec-compliant touchpoints, not one SDK.** Object storage goes through the `cloud`
   crate's `StorageService` trait (GCS in prod, SeaweedFS in dev). PostgreSQL stores application data. Google Identity
   validates OIDC against `GOOGLE_OAUTH_*`, and Drive REST v3 imports files. See [`cloud/README.md`](../cloud/README.md)

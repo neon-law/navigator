@@ -3,8 +3,7 @@
 //!
 //! Stripe is the only invoice issuer. Money collected outside Stripe — in
 //! person, by check or wire — is recorded by hand under its `source` and
-//! `external_id`. Invoices Xero issued before it was retired are kept as
-//! `source = 'xero'` history. The balance due is the invoice less its
+//! `external_id`. The balance due is the invoice less its
 //! payments; a credit on a Navigator-composed invoice names the payment it
 //! applies. See `docs/glossary/matter-invoice.md`.
 use chrono::{DateTime, NaiveDate, Utc};
@@ -65,8 +64,9 @@ pub enum Source {
     Check,
     Wire,
     Other,
-    /// History: an invoice Xero issued before it was retired.
-    Xero,
+    /// An imported invoice retained for reconciliation.
+    #[serde(other)]
+    Imported,
 }
 
 impl Source {
@@ -78,7 +78,7 @@ impl Source {
             Self::Check => "check",
             Self::Wire => "wire",
             Self::Other => "other",
-            Self::Xero => "xero",
+            Self::Imported => "imported",
         }
     }
 }
@@ -249,7 +249,7 @@ pub async fn payments(invoice: Uuid) -> Result<Vec<Payment>, MatterInvoiceError>
 }
 
 /// Resolve the invoice a trust withdrawal line settles: by its issuer id (a
-/// Stripe invoice id, a Xero id kept as history), by its ledger id, or by
+/// Stripe invoice id, an imported external ID), by its ledger id, or by
 /// its reference when exactly one invoice carries it. An ambiguous line is
 /// `None`, so the caller refuses the whole withdrawal.
 ///
@@ -326,9 +326,9 @@ fn text(value: Option<&str>, limit: usize) -> bool {
 
 impl NewRecord {
     fn validate(&self) -> Result<(), MatterInvoiceError> {
-        if matches!(self.source, Source::Xero) {
+        if matches!(self.source, Source::Imported) {
             return Err(MatterInvoiceError::Invalid(
-                "Xero no longer issues invoices; record the payment's own source",
+                "record the payment source for a new invoice",
             ));
         }
         if matches!(self.status, Status::Pending) {
@@ -411,7 +411,7 @@ async fn record_with_account(
                 Source::InPerson => "Collected in person",
                 Source::Check => "Check",
                 Source::Wire => "Wire",
-                Source::Other | Source::Xero => "Payment",
+                Source::Other | Source::Imported => "Payment",
             },
             input.external_id.trim()
         )
@@ -556,7 +556,7 @@ pub async fn record_payment(
 ) -> Result<(MatterInvoice, Payment), MatterInvoiceError> {
     if input.amount_cents <= 0
         || input.received_on > Utc::now().date_naive()
-        || matches!(input.source, Source::Xero)
+        || matches!(input.source, Source::Imported)
         || !text(input.external_id.as_deref(), 200)
         || !text(input.payer.as_deref(), 300)
         || !text(input.memo.as_deref(), 2000)

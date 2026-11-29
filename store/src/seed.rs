@@ -2494,7 +2494,7 @@ fn new_entity(
         jurisdiction_id,
         phone: None,
         url: None,
-        xero_id: None,
+        accounting_contact_id: None,
         firm_anchor_key: FIRM_ENTITY_NAMES
             .iter()
             .find_map(|configured| crate::entity_commands::firm_anchor_key(configured, name)),
@@ -5543,7 +5543,7 @@ records:
                 jurisdiction_id: original_jurisdiction.id,
                 phone: None,
                 url: None,
-                xero_id: None,
+                accounting_contact_id: None,
                 firm_anchor_key: None,
             },
         )
@@ -5897,7 +5897,7 @@ records:
                     jurisdiction_id: jurisdiction.id,
                     phone: None,
                     url: None,
-                    xero_id: None,
+                    accounting_contact_id: None,
                     firm_anchor_key: None,
                 },
             )
@@ -5949,7 +5949,7 @@ records:
                     jurisdiction_id: jurisdiction.id,
                     phone: None,
                     url: None,
-                    xero_id: None,
+                    accounting_contact_id: None,
                     firm_anchor_key: None,
                 },
             )
@@ -5963,7 +5963,7 @@ records:
                     jurisdiction_id: jurisdiction.id,
                     phone: None,
                     url: None,
-                    xero_id: None,
+                    accounting_contact_id: None,
                     firm_anchor_key: None,
                 },
             )
@@ -7273,7 +7273,7 @@ records:
                     jurisdiction_id: jurisdiction.id,
                     phone: None,
                     url: None,
-                    xero_id: None,
+                    accounting_contact_id: None,
                     firm_anchor_key: None,
                 },
             )
@@ -7371,7 +7371,7 @@ records:
                     jurisdiction_id: decoy_jurisdiction.id,
                     phone: None,
                     url: None,
-                    xero_id: None,
+                    accounting_contact_id: None,
                     firm_anchor_key: Some(super::FIRM_ENTITY_NAME.to_lowercase()),
                 },
             )

@@ -738,7 +738,7 @@
   },
   "project_costs": {
     "migration_slice": "project-costs",
-    "parity_scenario": "receipt-backed cost idempotency; same-Project Document and Xero invoice linkage; immutable audit history",
+    "parity_scenario": "receipt-backed cost idempotency; same-Project Document and Matter Invoice linkage; immutable audit history",
     "scope": "project",
     "target_only": true,
     "through": "project_id -> Project.firm_id"
@@ -818,7 +818,7 @@
   },
   "purchase": {
     "migration_slice": "purchase",
-    "parity_scenario": "at most one unpaid invoice per Client and Offering; price copied at purchase; active only once Xero reports the invoice paid",
+    "parity_scenario": "at most one unpaid invoice per Client and Offering; price copied at purchase; active only once Stripe reports the invoice paid",
     "scope": "identity",
     "target_only": true,
     "through": "person_id recorded on the Purchase; born in PostgreSQL with no Surreal source"

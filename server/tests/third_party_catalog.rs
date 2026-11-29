@@ -109,8 +109,8 @@ fn catalog_lists_exactly_the_services_we_ship() {
             "Notion",
             "SendGrid",
             "Slack",
+            "Stripe",
             "Vertex AI",
-            "Xero",
         ],
         "catalog must name exactly the external services the app dials",
     );
@@ -137,8 +137,8 @@ fn catalog_kind_split_is_correct() {
     // the two-account convention.
     assert_eq!(
         binding,
-        ["DocuSign", "Xero"],
-        "only DocuSign and Xero are binding vendors",
+        ["DocuSign", "Stripe"],
+        "only DocuSign and Stripe are binding vendors",
     );
     let firm_owned: Vec<&str> = rows
         .iter()

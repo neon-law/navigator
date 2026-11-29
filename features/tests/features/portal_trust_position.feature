@@ -3,7 +3,7 @@ Feature: /app/projects/:code — a client sees their own trust funds and no one 
   IOLTA is a pooled bank account: the firm's Nevada account holds many
   clients' money at once. What a client may see is their own matter's
   position — paid in, still held, earned and drawn, refunded — folded from
-  `store::trust`, which mirrors what the firm recorded in Xero. The pooled
+  `store::trust`, which records the movements on this matter. The pooled
   balance and every other matter's cents stay off this page.
 
   The mirroring arithmetic lives in billing-workflows reconcile.rs; this

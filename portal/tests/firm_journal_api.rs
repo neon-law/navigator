@@ -265,10 +265,6 @@ async fn journal_routes_preview_post_deduplicate_and_report_balances() {
             serde_json::json!({"project_id":missing_project,"account_id":Uuid::now_v7(),"transaction_id":Uuid::now_v7()}),
         ),
         (
-            "/xero",
-            serde_json::json!({"project_id":missing_project,"account_id":null,"object_id":Uuid::now_v7(),"object_type":"invoice"}),
-        ),
-        (
             "/solana",
             serde_json::json!({"project_id":missing_project,"network":"devnet","wallet":"synthetic-wallet","signature":"synthetic-signature","locator":null}),
         ),
@@ -336,7 +332,7 @@ async fn entity(db: &store::application_store::ApplicationStore) -> Uuid {
             jurisdiction_id: jurisdiction.id,
             phone: None,
             url: None,
-            xero_id: None,
+            accounting_contact_id: None,
             firm_anchor_key: None,
         },
     )

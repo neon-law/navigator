@@ -30,7 +30,7 @@ pub async fn input(code: &str) -> NewProject {
         jurisdiction_id: jurisdiction.id,
         phone: None,
         url: None,
-        xero_id: None,
+        accounting_contact_id: None,
         firm_anchor_key: None,
     };
     let firm_entity = store::entities::create(&db, &entity_input).await.unwrap();

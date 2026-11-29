@@ -5,7 +5,7 @@ description: >-
 ---
 
 The pooled account holding client funds for matters governed by one [Jurisdiction](jurisdiction.md). Navigator mirrors
-the account recorded in Xero; the [Journal Entry](journal-entry.md) records the Firm's authoritative accounting.
+the pooled bank account; the [Journal Entry](journal-entry.md) records the Firm's authoritative accounting.
 
 The table is `iolta_account`.
 

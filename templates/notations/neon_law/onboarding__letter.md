@@ -141,8 +141,8 @@ work ordered before it is completed. You can replenish it from the Neon Law port
 For litigation matters, you are responsible for filing and appearance fees, service and discovery costs, court reporter
 and transcript fees, expert and witness fees, and other similar charges. We do not advance them.
 
-We invoice through Xero. Each invoice arrives by email with a secure link that takes a bank payment or a card payment. A
-card payment carries a processing surcharge.
+We invoice through Stripe. Each invoice arrives by email with a secure link that takes a bank payment or a card payment.
+A card payment carries a processing surcharge.
 
 Invoices are due thirty days from the invoice date, and an invoice unpaid after that carries interest at the lesser of
 one percent per month and the maximum rate the law allows. If one is unpaid thirty days past its due date, or you do not

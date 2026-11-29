@@ -629,6 +629,7 @@ erDiagram
         datetime used_at
     }
     entity {
+        string accounting_contact_id
         string avatar_url
         uuid entity_type_id
         string firm_anchor_key
@@ -640,7 +641,6 @@ erDiagram
         string phone
         datetime updated_at
         string url
-        string xero_id
     }
     entity_role {
         uuid entity_id
@@ -988,14 +988,14 @@ erDiagram
     iolta_account {
         int balance_cents
         string currency
+        string external_account_code
+        string external_account_id
         string id
         datetime inserted_at
         uuid jurisdiction_id
         datetime mirrored_at
         string name
         datetime updated_at
-        string xero_account_code
-        string xero_account_id
     }
     iolta_allocation {
         int amount_cents
@@ -1010,13 +1010,13 @@ erDiagram
     }
     iolta_withdrawal {
         string currency
+        string external_transaction_id
         string id
         datetime inserted_at
         uuid jurisdiction_id
         datetime occurred_at
         int total_cents
         datetime updated_at
-        string xero_transaction_id
     }
     journal_entry {
         uuid actor_id
@@ -1575,6 +1575,7 @@ erDiagram
         int win_at_trial_probability_bps
     }
     person {
+        string accounting_contact_id
         string apple_subject
         string email
         boolean email_confirmed
@@ -1593,7 +1594,6 @@ erDiagram
         string role
         string title
         datetime updated_at
-        string xero_contact_id
     }
     person_calendar {
         string calendar_id
@@ -1750,13 +1750,13 @@ erDiagram
         string code
         string currency
         string display_name
+        string external_item_code
         uuid id
         datetime inserted_at
         int list_price_cents
         string matter_close_template_code
         string retainer_template_code
         datetime updated_at
-        string xero_item_code
     }
     project {
         string benefit_code
@@ -2091,11 +2091,11 @@ erDiagram
         string cadence
         string currency
         string email
+        string external_invoice_id
+        string external_recurring_invoice_id
         uuid id
         datetime inserted_at
         string invoice_url
-        string legacy_xero_invoice_id
-        string legacy_xero_repeating_invoice_id
         string offering
         string offering_name
         uuid person_id

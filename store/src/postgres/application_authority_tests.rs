@@ -786,7 +786,7 @@ async fn high_level_matter_open_requires_attestation_and_native_brand_ownership(
             .bind(jurisdiction_id).bind(jurisdiction_id.to_string()).execute(pg.pool()).await.unwrap();
         let entity = entities::create(&source, &entities::NewEntity {
             name: "Synthetic open client entity".into(), entity_type_id, jurisdiction_id,
-            phone: None, url: None, xero_id: None, firm_anchor_key: None,
+            phone: None, url: None, accounting_contact_id: None, firm_anchor_key: None,
         }).await.unwrap();
         let client = persons::create(&source, &persons::NewPerson::new("Synthetic open client", "open-client@example.invalid")).await.unwrap();
         let mut command = projects::OpenMatterCommand {

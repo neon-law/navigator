@@ -136,9 +136,7 @@ pub struct ApiState {
     /// stored credential, for the `/app/api/integrations/*` doors. Refuses on
     /// a deployment with no runtime KMS key — see [`crate::integrations`].
     pub integration_providers: Arc<dyn crate::integrations::IntegrationProviders>,
-    /// The billing provider seam — the only door a matter invoice goes
-    /// through to Xero ("Xero is the books"). The stub in dev/tests; Xero in
-    /// production. See [`crate::project_billing_api`].
+    /// Accounting provider for simulated billing operations.
     pub billing_provider: Arc<dyn crate::billing::BillingProvider>,
     /// The deployment's canonical host, for links rendered beside stored
     /// rows — the Deadline mirror's matter-page line. `None` locally.
@@ -215,11 +213,6 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/firms/{id}/journal/solana",
             post(firm_journal_api::solana),
-        ),
-        (
-            "POST",
-            "/app/api/firms/{id}/journal/xero",
-            post(firm_journal_api::xero),
         ),
         ("GET", "/app/api/entities", get(list_entities)),
         ("GET", "/app/api/firms/{id}/secrets", get(crate::firm_secret_api::list)),
@@ -3575,7 +3568,7 @@ async fn private_terms_for_project(
         identifiers.extend(person.given_name);
         identifiers.extend(person.middle_name);
         identifiers.extend(person.family_name);
-        identifiers.extend(person.xero_contact_id);
+        identifiers.extend(person.accounting_contact_id);
         if resolution.participation_ids.contains(&person.id) {
             participants.push(PrivateTermsParticipant {
                 name: person.name,
@@ -3598,7 +3591,7 @@ async fn private_terms_for_project(
         identifiers.extend([entity.id.to_string(), entity.name]);
         identifiers.extend(entity.phone);
         identifiers.extend(entity.url);
-        identifiers.extend(entity.xero_id);
+        identifiers.extend(entity.accounting_contact_id);
     }
     Ok(PrivateTerms {
         code: project.code,

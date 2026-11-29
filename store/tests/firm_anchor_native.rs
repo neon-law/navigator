@@ -13,7 +13,7 @@ fn anchor_input(key: &str, entity_type_id: Uuid, jurisdiction_id: Uuid) -> NewEn
         jurisdiction_id,
         phone: None,
         url: None,
-        xero_id: None,
+        accounting_contact_id: None,
         firm_anchor_key: Some(key.into()),
     }
 }

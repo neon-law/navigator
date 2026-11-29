@@ -17,9 +17,7 @@ retains its consent record and releases the reservation so the Client can try ag
 name, price, cadence, and account code are copied onto the row, so a later price change never rewrites what a Client was
 invoiced.
 
-Purchases are self-service orders. Matter billing follows its own invoice and lawyer-review workflow. A Purchase Xero
-invoiced before Stripe keeps its Xero ids as read-only history (`legacy_xero_invoice_id`,
-`legacy_xero_repeating_invoice_id`); an unpaid one is expired, and the Firm reconciles it in Xero.
+Purchases are self-service orders. Matter billing follows its own invoice and lawyer-review workflow.
 
 - Table: [`purchase`](../../store/postgres/migrations/20261020120000_create_purchase.sql) Queries:
   [`store::purchases`](../../store/src/purchases.rs) Door: [`portal::purchases`](../../portal/src/purchases.rs)

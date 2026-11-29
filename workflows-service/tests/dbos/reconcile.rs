@@ -417,7 +417,7 @@ async fn mid_step_restart_reuses_natural_trust_transaction_identity() {
         balance_cents: 50000,
     }]);
     provider.set_listed_trust_transactions(vec![TrustBankTransaction {
-        transaction_id: "synthetic-xero-bank-transaction-7".into(),
+        transaction_id: "synthetic-bank-transaction-7".into(),
         kind: TrustTransactionKind::Receive,
         account_id: "synthetic-iolta-nv".into(),
         reference: format!("Matter {project_id}"),
@@ -479,8 +479,9 @@ async fn mid_step_restart_reuses_natural_trust_transaction_identity() {
     assert_eq!(
         movements
             .iter()
-            .filter(|movement| movement.external_ref.as_deref()
-                == Some("synthetic-xero-bank-transaction-7"))
+            .filter(
+                |movement| movement.external_ref.as_deref() == Some("synthetic-bank-transaction-7")
+            )
             .count(),
         1,
         "natural provider transaction identity deduplicates the replayed write"

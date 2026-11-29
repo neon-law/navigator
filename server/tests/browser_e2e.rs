@@ -173,7 +173,7 @@ async fn seed_browser_entity(db: &store::application_store::ApplicationStore) ->
             jurisdiction_id: jurisdiction.id,
             phone: None,
             url: None,
-            xero_id: None,
+            accounting_contact_id: None,
             firm_anchor_key: None,
         },
     )

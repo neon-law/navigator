@@ -3,13 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use billing::XeroBillingProvider;
 use chrono::{DateTime, Datelike, Days, Utc};
 use dbos::{CancellationToken, WorkflowHandle, WorkflowRef, DBOS};
 use serde::{Deserialize, Serialize};
 
 use super::SettingsError;
-use crate::{EmailService, SlackOpsDelivery};
+use crate::EmailService;
 
 pub const WORKFLOW: &str = "BillingCanary";
 pub const ENABLED_ENV: &str = "NAVIGATOR_DBOS_BILLING_CANARY_ENABLED";
@@ -38,30 +37,6 @@ pub struct Context {
 }
 
 impl Context {
-    /// Build the live Xero adapter and post its confirmation with the
-    /// deployment's bot to [`crate::notify::OPS_CHANNEL_ENV`].
-    pub fn from_lookup<F: Fn(&str) -> Option<String>>(
-        slack: Arc<dyn crate::SlackBot>,
-        lookup: F,
-    ) -> Result<Self, SettingsError> {
-        use crate::billing_canary::{notify_recipient, BillingProviderAdapter};
-        use billing::BillingProvider;
-
-        let schedule_enabled = schedule_enabled(&lookup)?;
-        let provider = XeroBillingProvider::from_env().ok_or(SettingsError::Missing("XERO_*"))?;
-        let provider: Arc<dyn BillingProvider> = Arc::new(provider);
-        let provider: Arc<dyn crate::billing_canary::BillingCanaryProvider> =
-            Arc::new(BillingProviderAdapter(provider));
-        let channel = super::required_channel(&lookup, crate::notify::OPS_CHANNEL_ENV)?;
-        let notifier = Arc::new(crate::notify::ChannelNotifier::new(slack, channel));
-        Ok(Self {
-            provider,
-            email: Arc::new(SlackOpsDelivery::new(notifier)),
-            recipient: notify_recipient(&lookup),
-            schedule_enabled,
-        })
-    }
-
     /// Keep manual starts registered while choosing whether the weekly loop runs.
     #[must_use]
     pub fn with_schedule_enabled(mut self, enabled: bool) -> Self {
@@ -80,10 +55,6 @@ impl Context {
             schedule_enabled: true,
         }
     }
-}
-
-fn schedule_enabled(get: &impl Fn(&str) -> Option<String>) -> Result<bool, SettingsError> {
-    crate::flags::schedule_enabled(SCHEDULE_ENABLED_ENV, get)
 }
 
 pub fn enabled(lookup: impl Fn(&str) -> Option<String>) -> Result<bool, SettingsError> {
@@ -118,7 +89,7 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<BillingCanaryWork
         let context = context.clone();
         async move {
             let provider = Arc::clone(&context.provider);
-            let report = dbos::step("xero", move || {
+            let report = dbos::step("resolve-contact", move || {
                 let provider = Arc::clone(&provider);
                 async move {
                     crate::billing_canary::run_canary(provider.as_ref())

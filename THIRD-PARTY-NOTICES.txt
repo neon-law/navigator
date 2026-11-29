@@ -18,7 +18,7 @@ Names and marks. The licence above covers this project's source and templates. I
 not cover anyone's names or marks, and nothing here grants a right to use one.
 
 Service providers. Array, DocuSign, GitHub, Google Cloud, Mercury, SendGrid, Slack,
-Twilio, and Xero are names of third-party services, owned by their respective owners.
+and Twilio are names of third-party services, owned by their respective owners.
 They appear only to identify services this project integrates with or the firm uses,
 and imply no affiliation, sponsorship, or endorsement. Code here that calls a provider's
 public API is first-party work under the licence above. A provider's own SDKs,

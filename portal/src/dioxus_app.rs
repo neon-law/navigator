@@ -451,7 +451,7 @@ fn purchase_form_policy(path: &str, policy: String) -> String {
     if path == crate::purchases::PURCHASES_PATH {
         policy.replacen(
             "form-action 'self'",
-            "form-action 'self' https://checkout.stripe.com https://in.xero.com",
+            "form-action 'self' https://checkout.stripe.com",
             1,
         )
     } else {
@@ -5892,9 +5892,7 @@ mod tests {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let base = super::csp_with_nonce(&nonce, None, false, false, false, None);
         let purchase = super::purchase_form_policy("/purchases", base.clone());
-        assert!(
-            purchase.contains("form-action 'self' https://checkout.stripe.com https://in.xero.com")
-        );
+        assert!(purchase.contains("form-action 'self' https://checkout.stripe.com"));
         assert!(purchase.contains(&format!(
             "script-src 'self' 'nonce-{nonce}' 'wasm-unsafe-eval';"
         )));

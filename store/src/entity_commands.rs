@@ -66,10 +66,10 @@ pub struct UpdateEntityCommand {
     pub entity_type_id: Option<Uuid>,
     #[serde(default)]
     pub jurisdiction_id: Option<Uuid>,
-    /// The Xero `ContactID` for this entity. Omit to leave it unchanged;
+    /// The accounting contact identifier for this entity. Omit to leave it unchanged;
     /// send an empty string to clear it.
     #[serde(default)]
-    pub xero_id: Option<String>,
+    pub accounting_contact_id: Option<String>,
     /// Replace the supplemental JSON object. Omit to preserve it; `{}` clears it.
     /// `ein`, when present, must be a string formatted as NN-NNNNNNN.
     #[serde(default)]
@@ -279,7 +279,7 @@ pub(crate) async fn create_entity_with_contact(
             jurisdiction_id: input.jurisdiction_id,
             phone: optional_contact(phone),
             url: optional_contact(url),
-            xero_id: None,
+            accounting_contact_id: None,
             firm_anchor_key: anchor_key,
         },
         metadata,
@@ -404,13 +404,15 @@ async fn update_entity_with_contact(
     require_entity_type(application_store, entity_type_id).await?;
     require_jurisdiction(application_store, jurisdiction_id).await?;
 
-    // Absent leaves the Xero contact alone; a blank submission clears it —
+    // Absent leaves the billing contact alone; a blank submission clears it —
     // the same blank-clears convention `UpdateProjectCommand`'s optional text
     // columns document.
-    let xero_id = input
-        .xero_id
+    let accounting_contact_id = input
+        .accounting_contact_id
         .as_deref()
-        .map_or(existing.xero_id, |value| optional_contact(Some(value)));
+        .map_or(existing.accounting_contact_id, |value| {
+            optional_contact(Some(value))
+        });
 
     // Compared byte for byte against the stored name, deliberately: a firm
     // anchor's name is immutable down to case and spacing. `store::seed` looks
@@ -442,7 +444,7 @@ async fn update_entity_with_contact(
             jurisdiction_id,
             phone: optional_contact(phone),
             url: optional_contact(url),
-            xero_id,
+            accounting_contact_id,
             firm_anchor_key: anchor_key,
         },
         input.metadata.as_ref(),

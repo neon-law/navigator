@@ -102,8 +102,8 @@ in dev/tests and `workflows-service` in production. Journeys call `worker().sign
 ## Pricing a matter
 
 Nothing here prices or bills a matter. Every matter is priced bespoke: lawyers agree the figure with the client and
-raise the invoice in Xero directly, which is where all accounting originates (see [Xero billing](xero-billing.md)). A
-closing letter closes the matter and raises nothing.
+review the draft before sending it through [Stripe billing](stripe-billing.md). A closing letter closes the matter and
+raises nothing.
 
 ## Verifying a change
 

@@ -134,7 +134,7 @@ cannot decay the way the old seven-line stub did.
   operator imports.
 - [`trust-accounting.md`](trust-accounting.md) — the client trust (IOLTA) mirror: one pooled account per state,
   each matter's held balance, and one withdrawal split across the invoices it settles.
-- [`xero-billing.md`](xero-billing.md) — Xero billing setup, invoice flow, and production cutover.
+- [`stripe-billing.md`](stripe-billing.md) — Stripe accounts, invoice drafting, and payment reconciliation.
 - [`privacy-and-purchases.md`](privacy-and-purchases.md) — signup screening, privacy controls, recurring purchases,
   cancellation, and DMCA registration.
 - [`docusign-esignature.md`](docusign-esignature.md) — DocuSign e-signature setup and signing flow.

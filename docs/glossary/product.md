@@ -5,7 +5,7 @@ description: >-
 ---
 
 A Product records the catalog code, display name, billing kind, cadence, list price in minor units, currency, and
-account code. Its optional Xero item and template codes preserve the associations recorded by that catalog.
+account code. Its optional external item and template codes preserve the associations recorded by that catalog.
 
 The table is `product`.
 

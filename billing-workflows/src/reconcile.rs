@@ -29,7 +29,7 @@ pub struct ReconcileRequest {}
 /// What a reconcile run touched, surfaced as the invocation output.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ReconcileReport {
-    /// Xero bank accounts whose name declared a state (`IOLTA NV …`) and
+    /// bank accounts whose name declared a state (`IOLTA NV …`) and
     /// whose pooled balance was mirrored onto `iolta_account`.
     pub iolta_accounts: usize,
     /// Listed bank accounts that declared no state, or a state this
@@ -114,7 +114,7 @@ enum WithdrawalOutcome {
     Applied { drawn: Vec<(uuid::Uuid, i64)> },
     /// Mirrored on an earlier night; nothing written.
     AlreadyApplied,
-    /// Refused whole, with the reason a human needs to reconcile it in Xero.
+    /// Refused whole, with the reason a human needs to reconcile it in the accounts.
     Refused(String),
 }
 
@@ -128,8 +128,8 @@ async fn apply_withdrawal(
     transaction: &billing::TrustBankTransaction,
 ) -> anyhow::Result<WithdrawalOutcome> {
     let input = store::iolta_withdrawals::WithdrawalInput {
-        xero_transaction_id: transaction.transaction_id.clone(),
-        xero_account_id: transaction.account_id.clone(),
+        external_transaction_id: transaction.transaction_id.clone(),
+        external_account_id: transaction.account_id.clone(),
         total_cents: transaction.amount_cents,
         currency: transaction.currency.clone(),
         occurred_at: transaction.occurred_at,
@@ -187,7 +187,7 @@ fn settles_invoices(transaction: &billing::TrustBankTransaction) -> bool {
 /// against a California-governed matter is a bookkeeping error, so it is
 /// counted and left for a human rather than posted somewhere plausible.
 ///
-/// Idempotent on the Xero transaction id: the same night's read, re-run,
+/// Idempotent on the bank transaction id: the same night's read, re-run,
 /// posts nothing.
 async fn mirror_trust_movements(
     provider: &dyn BillingProvider,
@@ -235,7 +235,7 @@ async fn mirror_trust_movements(
             tally.unscoped += 1;
             continue;
         };
-        if account.xero_account_id != transaction.account_id {
+        if account.external_account_id != transaction.account_id {
             tally.unscoped += 1;
             continue;
         }
@@ -321,13 +321,13 @@ fn format_cents(cents: i64) -> String {
 
 /// Refresh the mirrored balance of each state's pooled IOLTA account.
 ///
-/// Read-only in both directions: Xero lists its bank accounts, Navigator
+/// Read-only in both directions: the accounting source lists its bank accounts, Navigator
 /// keeps the one row per state that `store::iolta_accounts` allows, and
-/// nothing is ever written back to Xero. An account whose name does not
+/// nothing is ever written back to the accounting source. An account whose name does not
 /// declare a state (`IOLTA NV — Trust`) is counted as unscoped rather than
 /// attached to one — the firm's operating account is in the same list.
 ///
-/// A refused write for one account does not abandon the rest: a second Xero
+/// A refused write for one account does not abandon the rest: a second the accounting source
 /// account claiming a state that is already mirrored is reported as unscoped
 /// and the run continues, because one bookkeeping mistake should not stop
 /// every other state's balance from refreshing.
@@ -349,8 +349,8 @@ async fn mirror_iolta_accounts(
         };
         let upsert = store::iolta_accounts::UpsertIoltaAccount {
             jurisdiction_id,
-            xero_account_id: account.account_id.clone(),
-            xero_account_code: account.code.clone(),
+            external_account_id: account.account_id.clone(),
+            external_account_code: account.code.clone(),
             name: account.name.clone(),
             currency: account.currency.clone(),
             balance_cents: account.balance_cents,

@@ -15,7 +15,7 @@ Each invoice carries its status (`pending`, `draft`, `sent`, `paid`, `void`, or 
 destination its payment lands in (the matter's trust account, or the Firm's Operating account by a lawyer's recorded
 [Invoice Destination Approval](invoice-destination-approval.md)), and the reason it was voided or marked uncollectible.
 Payments are immutable rows in `matter_invoice_payment`; an invoice is paid once they cover it, and a partial payment
-leaves a balance. Invoices Xero issued before it was retired are kept as history with source `xero`.
+leaves a balance.
 
 A discount, a write-off to $0, and a credit for a prior payment are lines with their reason, so the client sees the
 value and the waiver. A zero-balance invoice is finalized as a record with nothing to pay.

@@ -22,7 +22,7 @@ async fn a_person(email: &str, role: Role) -> Uuid {
 /// looks legitimate.
 #[test]
 fn parse_refuses_a_system_the_vocabulary_does_not_name() {
-    for unknown in ["", "GitHub", "github ", "gitlab", "bitbucket", "xero"] {
+    for unknown in ["", "GitHub", "github ", "gitlab", "bitbucket", "accounting"] {
         assert_eq!(
             ExternalSystem::parse(unknown),
             None,

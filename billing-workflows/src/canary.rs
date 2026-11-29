@@ -1,27 +1,4 @@
-//! The `BillingCanary` Restate workflow — a live, multi-step health check
-//! for the billing integration.
-//!
-//! Two durable steps, each journaled independently (which is exactly why
-//! this is a Restate workflow and not a one-shot batch — a retry of the
-//! Xero step must not re-send the confirmation email, and vice versa):
-//!
-//! 1. `ctx.run("xero")` — find-or-create a single **stable** canary
-//!    contact in the connected Xero org and confirm the resolve is
-//!    idempotent. Because [`billing`]'s find-or-create keys on email, a
-//!    fixed canary email means exactly one canary contact ever exists
-//!    (created on the first run, found on every run after) — a heartbeat,
-//!    not nightly junk. This proves token minting, tenant routing, the
-//!    contact lookup `where` predicate, and the create payload all still
-//!    agree with Xero's API.
-//! 2. `ctx.run("email")` — send a confirmation email with the result.
-//!
-//! Boundary (per the legal-council review): the canary touches **Contacts
-//! only** — never an invoice, payment, or trust transaction — so it never
-//! writes a financial record into the firm's books of account.
-//!
-//! The Xero step's core ([`run_canary`]) and the email body
-//! ([`build_confirmation`]) are pure/provider-agnostic so they unit-test
-//! against the [`billing::StubBillingProvider`] without a worker.
+//! Simulated contact resolution and its operations confirmation.
 
 use billing::BillingProvider;
 

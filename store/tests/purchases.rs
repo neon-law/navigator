@@ -521,11 +521,9 @@ async fn concurrent_monthly_and_yearly_stripe_checkouts_reserve_only_one_subscri
     pg.pool().close().await;
 }
 
-/// Purchases Xero invoiced before Stripe keep their Xero ids as read-only
-/// history. An unpaid or unanswered Xero reservation is expired so it stops
-/// blocking a new Stripe Purchase; a paid one keeps its access.
+/// Migrating purchases retains paid access and releases unanswered reservations.
 #[tokio::test]
-async fn legacy_xero_purchases_become_read_only_history() {
+async fn migrated_purchases_preserve_paid_access() {
     let Some(pg) = database_through(Some(20_261_128_010_000)).await else {
         return;
     };
@@ -543,10 +541,8 @@ async fn legacy_xero_purchases_become_read_only_history() {
         async move {
             let id = Uuid::new_v4();
             sqlx::query(
-                "INSERT INTO purchase (id, person_id, email, offering, offering_name, cadence, amount_cents, \
-                 currency, account_code, state, xero_contact_id, xero_invoice_id, xero_repeating_invoice_id, \
-                 inserted_at, updated_at, activated_at) VALUES ($1, $2, 'client@example.com', $3, $3, $4, \
-                 2900, 'USD', '200', $5, 'contact-legacy', $6, $7, $8, $8, \
+                "INSERT INTO purchase VALUES ($1, $2, 'client@example.com', $3, $3, $4, \
+                 2900, 'USD', '200', $5, 'contact-legacy', $6, NULL, $7, $8, $8, \
                  CASE WHEN $5 = 'active' THEN $8 ELSE NULL END)",
             )
             .bind(id)
@@ -567,7 +563,7 @@ async fn legacy_xero_purchases_become_read_only_history() {
         "consultation",
         "once",
         "invoiced",
-        Some("xero-unpaid"),
+        Some("external-unpaid"),
         None,
     )
     .await;
@@ -576,8 +572,8 @@ async fn legacy_xero_purchases_become_read_only_history() {
         "delete-your-data-monthly",
         "month",
         "active",
-        Some("xero-paid"),
-        Some("xero-repeating"),
+        Some("external-paid"),
+        Some("external-recurring"),
     )
     .await;
     pg.migrate_embedded(None).await.unwrap();
@@ -592,7 +588,7 @@ async fn legacy_xero_purchases_become_read_only_history() {
     assert_eq!(plan_row.state, PurchaseState::Active);
     assert!(plan_row.stripe.is_none() && plan_row.stripe_invoice.is_none());
     let history: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT legacy_xero_invoice_id, legacy_xero_repeating_invoice_id FROM purchase WHERE id = $1",
+        "SELECT external_invoice_id, external_recurring_invoice_id FROM purchase WHERE id = $1",
     )
     .bind(paid_plan)
     .fetch_one(pg.pool())
@@ -600,7 +596,10 @@ async fn legacy_xero_purchases_become_read_only_history() {
     .unwrap();
     assert_eq!(
         history,
-        (Some("xero-paid".into()), Some("xero-repeating".into()))
+        (
+            Some("external-paid".into()),
+            Some("external-recurring".into())
+        )
     );
     let fresh = purchases::open_stripe_invoice(
         &pg,
@@ -611,17 +610,14 @@ async fn legacy_xero_purchases_become_read_only_history() {
     )
     .await
     .unwrap();
-    assert_ne!(
-        fresh.id, unpaid,
-        "an expired Xero reservation no longer blocks"
-    );
+    assert_ne!(fresh.id, unpaid, "an expired reservation no longer blocks");
     assert!(
         sqlx::query("UPDATE purchase SET state = 'invoicing', stripe_account_id = NULL, stripe_firm_id = NULL WHERE id = $1")
             .bind(fresh.id)
             .execute(pg.pool())
             .await
             .is_err(),
-        "a paid Purchase is bound to Stripe or is Xero history"
+        "a paid Purchase is bound to Stripe or carries an imported invoice ID"
     );
     pg.pool().close().await;
 }

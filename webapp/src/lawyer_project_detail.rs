@@ -251,7 +251,7 @@ pub struct LawyerDetailView {
     #[serde(default)]
     pub wip: Option<String>,
     /// The matter's Outstanding Balance — invoiced minus paid across the
-    /// matter's mirrored Xero invoices, formatted server-side. Same absence
+    /// matter's ledger invoices, formatted server-side. Same absence
     /// rules as `wip`.
     #[serde(default)]
     pub outstanding: Option<String>,
@@ -345,8 +345,7 @@ pub struct LawyerDetailView {
     /// on this matter and the matter's agreed flat fee, server-formatted.
     #[serde(default)]
     pub billing_fees: crate::project_billing::FeeStructureView,
-    /// The Billing tab's mirrored Xero invoice rows — the mirror, never Xero
-    /// live.
+    /// Invoice rows from the matter ledger.
     #[serde(default)]
     pub billing_invoices: Vec<crate::project_billing::InvoiceRow>,
     /// The Billing tab's expense rows — the same `project_cost` rows the

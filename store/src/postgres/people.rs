@@ -12,7 +12,7 @@ use crate::postgres::PostgresDb;
 
 const COLUMNS: &str = "id, name, given_name, family_name, middle_name, email, \
     oidc_subject, microsoft_subject, apple_subject, role, title, phone, \
-    xero_contact_id, profile_image_url, linkedin_url, email_confirmed, \
+    accounting_contact_id, profile_image_url, linkedin_url, email_confirmed, \
     is_admitted, inserted_at, updated_at";
 
 fn person(row: &sqlx::postgres::PgRow) -> Result<Person, sqlx::Error> {
@@ -34,7 +34,7 @@ fn person(row: &sqlx::postgres::PgRow) -> Result<Person, sqlx::Error> {
         role,
         title: row.try_get("title")?,
         phone: row.try_get("phone")?,
-        xero_contact_id: row.try_get("xero_contact_id")?,
+        accounting_contact_id: row.try_get("accounting_contact_id")?,
         profile_image_url: row.try_get("profile_image_url")?,
         linkedin_url: row.try_get("linkedin_url")?,
         email_confirmed: row.try_get("email_confirmed")?,
@@ -331,7 +331,10 @@ pub(crate) async fn set_text(
     column: &str,
     value: Option<&str>,
 ) -> Result<Option<Person>, PersonError> {
-    if !matches!(column, "phone" | "profile_image_url" | "xero_contact_id") {
+    if !matches!(
+        column,
+        "phone" | "profile_image_url" | "accounting_contact_id"
+    ) {
         return Err(PersonError::Postgres(
             "unsupported Person text field".into(),
         ));

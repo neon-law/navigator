@@ -150,7 +150,7 @@ pub async fn seed_entity(application_store: &crate::application_store::Applicati
             jurisdiction_id,
             phone: None,
             url: None,
-            xero_id: None,
+            accounting_contact_id: None,
             firm_anchor_key: None,
         },
     )
@@ -275,7 +275,7 @@ pub async fn seed_entity_with_parents(db: &crate::application_store::Application
             jurisdiction_id: jurisdiction.id,
             phone: None,
             url: None,
-            xero_id: None,
+            accounting_contact_id: None,
             firm_anchor_key: None,
         },
     )

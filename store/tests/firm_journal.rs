@@ -82,7 +82,7 @@ async fn entity(db: &store::application_store::ApplicationStore) -> Uuid {
             jurisdiction_id: jurisdiction.id,
             phone: None,
             url: None,
-            xero_id: None,
+            accounting_contact_id: None,
             firm_anchor_key: None,
         },
     )
@@ -318,7 +318,7 @@ fn a_reversed_source_reconciles_only_after_the_linked_reversal_nets_its_bank_sid
 }
 
 #[test]
-fn bank_and_xero_account_ids_can_evidence_one_navigator_account() {
+fn bank_and_external_account_ids_can_evidence_one_navigator_account() {
     let firm = Uuid::now_v7();
     let mut event = entry(firm, "canonical-payment");
     event.postings[0].account = "firm-operating".into();
@@ -326,14 +326,14 @@ fn bank_and_xero_account_ids_can_evidence_one_navigator_account() {
     bank.source.provider = "mercury".into();
     bank.source.account = "provider-account-a".into();
     bank.journal_account = Some("firm-operating".into());
-    let mut xero = bank.clone();
-    xero.source.provider = "xero".into();
-    xero.source.account = "provider-account-b".into();
-    event.sources = vec![bank.source.clone(), xero.source.clone()];
+    let mut accounting = bank.clone();
+    accounting.source.provider = "accounting".into();
+    accounting.source.account = "provider-account-b".into();
+    event.sources = vec![bank.source.clone(), accounting.source.clone()];
     assert!(compare(&event, &bank, true).reconciled());
-    assert!(compare(&event, &xero, true).reconciled());
-    xero.journal_account = Some("different-firm-account".into());
-    assert!(!compare(&event, &xero, true).reconciled());
+    assert!(compare(&event, &accounting, true).reconciled());
+    accounting.journal_account = Some("different-firm-account".into());
+    assert!(!compare(&event, &accounting, true).reconciled());
 }
 
 #[tokio::test]
@@ -832,7 +832,7 @@ async fn verified_signals_only_match_existing_firm_sources_and_are_idempotent() 
         let firm = firm(&db).await;
         let mut e = entry(firm, "signal-source");
         let source = SourceReference {
-            provider: "xero".into(),
+            provider: "accounting".into(),
             scope: "selected-tenant".into(),
             account: "bank".into(),
             object_type: "invoice".into(),
@@ -847,7 +847,7 @@ async fn verified_signals_only_match_existing_firm_sources_and_are_idempotent() 
             signal(
                 &pg,
                 Uuid::now_v7(),
-                "xero",
+                "accounting",
                 &source.scope,
                 "invoice",
                 &source.external_id,
@@ -862,7 +862,7 @@ async fn verified_signals_only_match_existing_firm_sources_and_are_idempotent() 
             signal(
                 &pg,
                 firm,
-                "xero",
+                "accounting",
                 "other-tenant",
                 "invoice",
                 &source.external_id,
@@ -877,7 +877,7 @@ async fn verified_signals_only_match_existing_firm_sources_and_are_idempotent() 
             signal(
                 &pg,
                 firm,
-                "xero",
+                "accounting",
                 &source.scope,
                 "invoice",
                 "unlinked",
@@ -892,7 +892,7 @@ async fn verified_signals_only_match_existing_firm_sources_and_are_idempotent() 
             signal(
                 &pg,
                 firm,
-                "xero",
+                "accounting",
                 &source.scope,
                 "invoice",
                 &source.external_id,
@@ -907,7 +907,7 @@ async fn verified_signals_only_match_existing_firm_sources_and_are_idempotent() 
             signal(
                 &pg,
                 firm,
-                "xero",
+                "accounting",
                 &source.scope,
                 "invoice",
                 &source.external_id,
@@ -981,7 +981,7 @@ fn invoice_installments_remain_distinct_and_a_payment_can_allocate_across_projec
     allocation.project_id = Some(Uuid::now_v7());
     e.postings.push(allocation);
     let mut snapshot = SourceSnapshot::synthetic("USD", 2, "6000");
-    snapshot.source.provider = "xero".into();
+    snapshot.source.provider = "accounting".into();
     snapshot.source.object_type = "payment".into();
     snapshot.source.external_id = payments[0].to_string();
     snapshot.facts = SourceFacts::Payment {

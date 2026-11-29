@@ -195,9 +195,9 @@ and DocuSign demo credentials. Only `NAVIGATOR_CI_HARNESS=1` may use fakes.
 ### Third-party integrations: a separate vendor account per environment
 
 Some integrations talk to an external SaaS that issues real, billable, or legally binding actions — DocuSign
-(e-signature) today, Xero (accounting/billing) next. For these, create **two accounts with the vendor**: a
-development/sandbox account you use locally and in CI, and a production account you use only in prod. The sandbox
-account keeps test data — unsigned envelopes, draft invoices — out of your real books and off real signers.
+(e-signature) and Stripe (billing). For these, create **two accounts with the vendor**: a development/sandbox account
+you use locally and in CI, and a production account you use only in prod. The sandbox account keeps test data — unsigned
+envelopes, draft invoices — out of your real books and off real signers.
 
 `NAVIGATOR_ENVIRONMENT` selects only deployment wiring; it is not a general runtime mode. Credential sources remain
 separate:

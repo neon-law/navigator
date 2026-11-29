@@ -1,4 +1,4 @@
-//! DBOS adapter for the nightly Xero invoice reconciliation.
+//! DBOS adapter for the nightly Trust account reconciliation.
 //!
 //! The existing provider-agnostic reconciliation remains the single source
 //! for the business operation. DBOS journals the reconciliation result and
@@ -13,7 +13,7 @@ use store::application_store::ApplicationStore;
 use tokio::time::{sleep, Duration};
 use workflows::SlackBot;
 
-use billing::{BillingProvider, XeroBillingProvider};
+use billing::BillingProvider;
 use billing_workflows::{reconcile_once, ReconcileReport};
 
 pub const ENABLED_ENV: &str = "NAVIGATOR_DBOS_RECONCILE_INVOICES_ENABLED";
@@ -25,7 +25,7 @@ pub type ReconcileWorkflow = WorkflowRef<(), ReconcileReport, ReconcileDbosError
 
 #[derive(Debug, thiserror::Error, Serialize, Deserialize)]
 pub enum ReconcileDbosError {
-    #[error("Xero invoice reconciliation failed")]
+    #[error("Trust account reconciliation failed")]
     Reconcile,
     #[error("finance notice delivery failed")]
     Notify,
@@ -34,18 +34,6 @@ pub enum ReconcileDbosError {
 #[async_trait::async_trait]
 pub trait ReconcileRunner: Send + Sync + 'static {
     async fn run(&self) -> Result<ReconcileReport, ReconcileDbosError>;
-}
-
-struct LiveReconcileRunner(ApplicationStore);
-
-#[async_trait::async_trait]
-impl ReconcileRunner for LiveReconcileRunner {
-    async fn run(&self) -> Result<ReconcileReport, ReconcileDbosError> {
-        let provider = XeroBillingProvider::from_env().ok_or(ReconcileDbosError::Reconcile)?;
-        reconcile_once(&provider, &self.0)
-            .await
-            .map_err(|_| ReconcileDbosError::Reconcile)
-    }
 }
 
 struct ProviderReconcileRunner {
@@ -77,29 +65,6 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn from_env(
-        application_store: ApplicationStore,
-        slack: Arc<dyn SlackBot>,
-        simulated: bool,
-        get: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self, &'static str> {
-        let schedule_enabled = schedule_enabled(&get)?;
-        if XeroBillingProvider::from_env().is_none() {
-            return Err("DBOS ReconcileInvoices requires XERO_* configuration");
-        }
-        let finance_channel = get("SLACK_FINANCE_CHANNEL_ID").unwrap_or_default();
-        if finance_channel.trim().is_empty() {
-            return Err("DBOS ReconcileInvoices requires SLACK_FINANCE_CHANNEL_ID");
-        }
-        Ok(Self {
-            runner: Arc::new(LiveReconcileRunner(application_store)),
-            slack,
-            finance_channel,
-            simulated,
-            schedule_enabled,
-        })
-    }
-
     /// Reuse reconciliation with explicit providers and an owned application store.
     pub fn with_provider(
         application_store: ApplicationStore,
@@ -146,13 +111,6 @@ impl Context {
     pub(crate) fn schedule_enabled(&self) -> bool {
         self.schedule_enabled
     }
-}
-
-fn schedule_enabled(get: &impl Fn(&str) -> Option<String>) -> Result<bool, &'static str> {
-    workflows::flags::schedule_enabled(SCHEDULE_ENABLED_ENV, get).map_err(|error| match error {
-        workflows::flags::SettingsError::Invalid(key)
-        | workflows::flags::SettingsError::Missing(key) => key,
-    })
 }
 
 pub(crate) fn schedule_starter(
@@ -347,31 +305,11 @@ mod tests {
     fn errors_name_the_failed_phase_only() {
         assert_eq!(
             ReconcileDbosError::Reconcile.to_string(),
-            "Xero invoice reconciliation failed"
+            "Trust account reconciliation failed"
         );
         assert_eq!(
             ReconcileDbosError::Notify.to_string(),
             "finance notice delivery failed"
-        );
-    }
-
-    #[test]
-    fn a_live_context_refuses_to_build_without_xero_configuration() {
-        // The suite never configures XERO_*, so the first refusal is the
-        // provider's, before any Slack setting is consulted.
-        if billing::XeroBillingProvider::from_env().is_some() {
-            return;
-        }
-        let application_store = store::application_store::ApplicationStore::uninitialized();
-        let refused = Context::from_env(
-            application_store,
-            Arc::new(workflows::CapturingSlackBot::new()),
-            true,
-            |_| None,
-        );
-        assert_eq!(
-            refused.err(),
-            Some("DBOS ReconcileInvoices requires XERO_* configuration")
         );
     }
 

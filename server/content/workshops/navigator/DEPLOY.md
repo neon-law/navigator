@@ -1399,9 +1399,6 @@ protected alongside it.
 | DocuSign static auth | `DOCUSIGN_ACCESS_TOKEN` | Short-lived fallback |
 | DocuSign signer | `DOCUSIGN_SIGNER_EMAIL`, `DOCUSIGN_SIGNER_NAME` | Required signer identity |
 | DocuSign webhook | `DOCUSIGN_HMAC_KEY`, `DOCUSIGN_WEBHOOK_SECRET` | Required once `DOCUSIGN_BASE_URL` is set |
-| Xero tenant | `XERO_TENANT_ID`, `XERO_BASE_URL` | All Xero values select real billing |
-| Xero OAuth client | `XERO_CLIENT_ID`, `XERO_CLIENT_SECRET` | Otherwise stub billing |
-| Xero OAuth token | `XERO_TOKEN_URL`, `XERO_SCOPE`, `XERO_ACCESS_TOKEN` | Otherwise stub billing |
 
 The signature provider is a closed enum, `SignatureProviderKind`: `fake` (the local signature loop — envelopes on disk,
 local sign pages, DocuSign-Connect-shaped HMAC-signed completion webhooks; dev and CI only, refuses production) or
@@ -1428,9 +1425,7 @@ identifier, never client content.
 therefore sends real email from a non-production SendGrid account and creates non-binding envelopes in DocuSign demo.
 Dash0 is staging-only and optional: omit `DASH0_ENDPOINT` to omit the dataset and token as well. Once the endpoint is
 declared, all three Dash0 values are required; the deployment, Secret Manager, and ship checks refuse a missing value
-instead of allowing the renderer to drop Dash0 silently. Xero is different today: its variables are not part of the
-deployment invariant, so an incomplete production Xero set still boots and selects `StubBillingProvider`. Treat that as
-an explicit capability choice, not evidence that an invoice reached the ledger.
+instead of allowing the renderer to drop Dash0 silently.
 
 ### Deployed runtime: repositories, content, AI, and scheduled work
 
@@ -1507,7 +1502,6 @@ the distinction visible when debugging: changing an admin role cannot repair a m
 | --- | --- |
 | Operator-local DNSimple CLI | See the operator-shell list below; never store it in a deployment config |
 | GitHub release authentication | `GITHUB_TOKEN` |
-| Xero sandbox OAuth | `XERO_SANDBOX_CLIENT_ID`, `XERO_SANDBOX_CLIENT_SECRET` |
 | Stripe invoice webhooks | `NAVIGATOR_STRIPE_WEBHOOK_SECRETS` |
 | Nightly Stripe invoice reconciliation | `NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED` |
 | Stripe sandbox invoices | `STRIPE_SANDBOX_NEVADA_SECRET_KEY`, `STRIPE_SANDBOX_OPERATING_SECRET_KEY` |
@@ -1537,7 +1531,6 @@ dev staging` lane, not a persistent hosted row.
 | **Test-local database fixtures** | Browser/E2E harness only | Integration harness only | Never |
 | Email | `CapturingEmail` by default | Non-production SendGrid | Production SendGrid |
 | E-signature | Stub IDs and documents | Non-binding DocuSign demo | Live DocuSign |
-| Billing | `StubBillingProvider` when Xero is absent | Same fallback | Same fallback today |
 | Contract review | Stub without Vertex | Same fallback | Reference uses Vertex |
 | Navigator MCP free-form routing | `NullRouter` without Vertex | Same fallback | Reference uses Vertex |
 
@@ -1761,7 +1754,6 @@ stack runs on) and **feature vendors** (each lights up one capability and stubs 
 | Vertex AI | Inbound contract review | feature | optional — the stub reviewer until configured |
 | GitHub | Private per-Project repositories | platform | required in the requested cloud topology |
 | DocuSign | E-signature | feature | CI-harness stub; required in a normal dev deployment and production |
-| Xero | Accounting / billing (`ACCREC` invoices) | feature | `StubBillingProvider` until `XERO_*` is complete |
 | Stripe | Unsent invoice drafts | feature | Firm credential and route gate required |
 | SendGrid | Outbound + inbound email | feature | CI-harness capture; otherwise required |
 
@@ -1785,8 +1777,8 @@ Two things worth saying out loud for a copyist:
   [`docs/docusign-esignature.md`](/docs/docusign-esignature).
 
 Keep invoice issuance, payment collection, and accounting reconciliation distinct. Navigator's Stripe path prepares
-invoice drafts; existing Xero paths still serve accounting and billing reads and writes. Check the configured route
-before generating a bill, and verify the provider's actual result rather than inferring success from configuration.
+invoice drafts for lawyer review. Check the configured route before generating a bill, and verify the provider's actual
+result rather than inferring success from configuration.
 
 ### One application container with DBOS
 

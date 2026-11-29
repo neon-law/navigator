@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn no_project_code_matter_name_or_invoice_id_appears_in_the_firm_section() {
         let html = render_firm(firm_view());
-        for forbidden in ["/app/projects/", "xero", "INV-", "project_id", "matter-"] {
+        for forbidden in ["/app/projects/", "INV-", "project_id", "matter-"] {
             assert!(
                 !html.to_lowercase().contains(&forbidden.to_lowercase()),
                 "{forbidden} leaked into: {html}"

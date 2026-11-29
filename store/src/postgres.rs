@@ -5,7 +5,7 @@ use include_dir::{include_dir, Dir};
 use sqlx::migrate::{Migration, MigrationType, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{AssertSqlSafe, PgPool, SqlSafeStr};
-/// PostgreSQL authority for the accounting domain — Xero invoices, IOLTA
+/// PostgreSQL authority for the accounting domain — Matter Invoices, IOLTA
 /// accounts and withdrawals, and the finance aggregate.
 pub mod accounting;
 /// PostgreSQL authority for the litigation domain — cases, docket entries,

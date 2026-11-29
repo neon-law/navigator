@@ -214,9 +214,6 @@ fn store_role(role: ViewerRole) -> store::persons::Role {
 /// `store::firm_secrets::ALL_KINDS`; a store test pins that the sets agree.
 fn secret_kind_choices() -> Vec<Choice> {
     vec![
-        Choice::new("xero_client_id", "Xero client ID"),
-        Choice::new("xero_client_secret", "Xero client secret"),
-        Choice::new("xero_refresh_token", "Xero refresh token"),
         Choice::new("slack_bot_token", "Slack bot token"),
         Choice::new("notion_token", "Notion token"),
         Choice::new("github_app_private_key", "GitHub App private key"),

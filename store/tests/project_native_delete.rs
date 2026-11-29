@@ -28,7 +28,7 @@ async fn entity(db: &ApplicationStore) -> Uuid {
             jurisdiction_id: jurisdiction.id,
             phone: None,
             url: None,
-            xero_id: None,
+            accounting_contact_id: None,
             firm_anchor_key: None,
         },
     )

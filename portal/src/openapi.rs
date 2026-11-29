@@ -3419,7 +3419,7 @@ fn canonical_document(base: &str) -> Value {
             "description": "Marks one unbilled entry `invoiced` under the Matter Invoice that carries it, appending an audit event. Replaying the same call is a no-op; the same entry under a different invoice id is a conflict. Authorization: lawyer tier and a participation row.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["matter_invoice_id"], "properties": { "matter_invoice_id": { "type": "string", "format": "uuid" } } } } } },
-            "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such entry on this Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "200": { "description": "The updated entry; audit event appended", "content": { "application/json": { "schema": { "type": "object" } } } }, "409": { "description": "The entry is already invoiced under a different Xero invoice", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "422": { "description": "The entry is not unbilled", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
+            "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such entry on this Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "200": { "description": "The updated entry; audit event appended", "content": { "application/json": { "schema": { "type": "object" } } } }, "409": { "description": "The entry is already invoiced under a different Matter Invoice", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "422": { "description": "The entry is not unbilled", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
           }
         },
         "/app/api/projects/{id}/time-entries/{entry_id}/write-off": {
@@ -6831,7 +6831,7 @@ fn canonical_document(base: &str) -> Value {
               "role":               { "$ref": "#/components/schemas/PersonRole" },
               "title":              { "type": ["string", "null"] },
               "phone":              { "type": ["string", "null"] },
-              "xero_contact_id":    { "type": ["string", "null"] },
+              "accounting_contact_id":    { "type": ["string", "null"] },
               "profile_image_url":  { "type": ["string", "null"] },
               "inserted_at":        { "type": "string" },
               "updated_at":         { "type": "string" }
@@ -7940,12 +7940,6 @@ fn add_journal_operations(document: &mut Value) {
             "post",
             "readSolanaEvidence",
             "Read one finalized Solana instruction or network fee into private evidence",
-        ),
-        (
-            "/xero",
-            "post",
-            "readXeroEvidence",
-            "Read one explicit Xero accounting object into private evidence",
         ),
         (
             "",

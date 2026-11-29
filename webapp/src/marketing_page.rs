@@ -1935,7 +1935,7 @@ mod tests {
                 "Highlight".to_string(),
                 "Linear".to_string(),
                 "Mercury".to_string(),
-                "Xero".to_string(),
+                "Stripe".to_string(),
             ],
         }
     }
@@ -2144,7 +2144,7 @@ mod tests {
             "Highlight",
             "Linear",
             "Mercury",
-            "Xero",
+            "Stripe",
         ] {
             assert!(out.contains(label), "missing diagram label {label}: {out}");
         }

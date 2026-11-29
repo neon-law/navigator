@@ -9,8 +9,6 @@
 //! confirmed paid-through boundary. Stable Purchase keys make provider
 //! retries idempotent. Complimentary consultations never call a provider.
 //!
-//! A Purchase invoiced through Xero before Stripe keeps its Xero ids as
-//! read-only history in `legacy_xero_*`; nothing here reads or writes them.
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;

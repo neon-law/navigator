@@ -4,8 +4,8 @@ description: >-
   A local mirror of one transfer out of a jurisdiction's pooled trust account.
 ---
 
-One bank transfer recorded in Xero, with its total and jurisdiction. [IOLTA Allocations](iolta-allocation.md) explain
-how the transfer settles individual matters' invoices.
+One bank transfer recorded for a pooled account, with its total and jurisdiction. [IOLTA
+Allocations](iolta-allocation.md) explain how the transfer settles individual matters' invoices.
 
 The table is `iolta_withdrawal`.
 

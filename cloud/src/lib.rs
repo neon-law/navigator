@@ -974,8 +974,5 @@ mod backend_tests {
 /// Bounded read-only banking evidence.
 pub mod mercury;
 
-/// Read-only, explicit-ID Xero Accounting API evidence.
-pub mod xero_evidence;
-
 /// Explicit finalized Solana transaction and instruction evidence.
 pub mod solana_evidence;

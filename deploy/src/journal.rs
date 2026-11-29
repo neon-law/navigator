@@ -459,22 +459,6 @@ async fn refresh_sources(
                     "transaction_id":source.external_id.parse::<Uuid>()?
                 }),
             ),
-            (
-                "xero",
-                kind @ ("invoice" | "credit_note" | "payment" | "bank_transaction"
-                | "bank_transfer"),
-            ) => {
-                let account = if matches!(kind, "invoice" | "credit_note") {
-                    None
-                } else {
-                    Some(source.account.parse::<Uuid>()?)
-                };
-                (
-                    "xero",
-                    serde_json::json!({"project_id":project,"account_id":account,
-                "object_id":source.external_id.parse::<Uuid>()?,"object_type":kind}),
-                )
-            }
             _ => bail!("no automatic adapter for this linked source; use reviewed evidence"),
         };
         let snapshot = match call(
@@ -819,11 +803,6 @@ mod tests {
         let project = Uuid::now_v7();
         for (provider, kind) in [
             ("mercury", "transaction"),
-            ("xero", "invoice"),
-            ("xero", "credit_note"),
-            ("xero", "payment"),
-            ("xero", "bank_transaction"),
-            ("xero", "bank_transfer"),
             ("solana", "transfer"),
             ("solana", "network_fee"),
         ] {
@@ -872,9 +851,6 @@ mod tests {
                 "object_id"
             };
             assert_eq!(sent[key], snapshot.source.external_id);
-            if provider == "xero" && matches!(kind, "invoice" | "credit_note") {
-                assert!(sent["account_id"].is_null());
-            }
             server.verify().await;
         }
     }
@@ -1208,7 +1184,7 @@ mod tests {
     #[test]
     fn signals_only_wake_approved_sources_and_never_expand_scope() {
         let source = store::firm_journal::SourceReference {
-            provider: "xero".into(),
+            provider: "reviewed".into(),
             scope: "tenant".into(),
             account: "account".into(),
             object_type: "invoice".into(),

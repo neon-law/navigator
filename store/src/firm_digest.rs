@@ -4,14 +4,7 @@
 //! it, every row filtered to one `firm_id` so a second Firm's data never
 //! appears in another Firm's brief.
 //!
-//! The queries are PostgreSQL-first: `time_entry`, `stage_event`,
-//! `project_deadlines`, and the inbox mirror are PostgreSQL tables, and the
-//! plan columns on `project` arrive through the tenancy mirror. The three
-//! figures whose write authority is still SurrealDB — Xero-backed invoices and
-//! the trust ledger inside the money fold, docket entries inside
-//! last-activity, and `statutory_deadline` rows beside the deadline scan —
-//! read through the store's existing accessors and fold in Rust, exactly the
-//! way [`crate::matter_financials::for_project`] already pairs the lanes.
+//! Firm rollups combine Project-scoped PostgreSQL reads with the per-matter financial summary.
 //!
 //! Money follows the [`crate::finance_aggregate`] rule: integer cents, a
 //! group total sums the per-matter rounded pieces rather than re-splitting

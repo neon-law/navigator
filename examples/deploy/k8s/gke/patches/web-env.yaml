@@ -11,8 +11,6 @@
 # OAUTH_APPLE_PRIVATE_KEY, HCAPTCHA_SECRET,
 # SENDGRID_API_KEY, DOCUSIGN_ACCESS_TOKEN, DOCUSIGN_HMAC_KEY — the last
 # required by the `enforce_deployment_invariants` boot check —
-# XERO_TENANT_ID + XERO_CLIENT_ID + XERO_CLIENT_SECRET for the Xero billing
-# custom connection, NAVIGATOR_IDENTITY_PLATFORM_API_KEY for email/password
 # sign-in, PLAUSIBLE_STATS_API_KEY for the social dashboard's leads by
 # platform, and SENDGRID_FROM_EMAIL) come in via `envFrom` from the
 # `navigator-web-secrets` Kubernetes Secret. `navigator ops secrets apply`

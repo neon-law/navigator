@@ -542,15 +542,6 @@ impl DocumentPointer {
     /// # Errors
     /// A YAML shape error or a semantic [`PointerError`].
     pub fn from_yaml(raw: &str) -> anyhow::Result<Self> {
-        if raw
-            .lines()
-            .any(|line| line.trim_start().starts_with("xero_invoice_id:"))
-        {
-            anyhow::bail!(
-                "xero_invoice_id is retired: Stripe issues invoices. Name the invoice's \
-                 stripe_invoice_id, or the source and external_id of money collected outside Stripe"
-            );
-        }
         let pointer: Self = serde_yaml::from_str(raw)?;
         pointer.validate()?;
         Ok(pointer)
@@ -776,8 +767,7 @@ mod tests {
     }
 
     /// `docusign_envelope_id` and the invoice record keys are additive and
-    /// optional: absent by default, round-trip when set, and a retired
-    /// `xero_invoice_id` is refused with the fix.
+    /// optional: absent by default, round-trip when set, and unknown keys are rejected.
     #[test]
     fn envelope_and_invoice_record_keys_are_optional_and_round_trip() {
         let mut plain = pointer();
@@ -824,14 +814,6 @@ mod tests {
         ] {
             assert_eq!(broken.validate(), Err(PointerError::InvoiceRecord));
         }
-        let retired = format!(
-            "{}xero_invoice_id: 0199b9e4-14b7-7ad0-87a5-71ef24a46d42\n",
-            pointer().to_yaml().unwrap()
-        );
-        let error = DocumentPointer::from_yaml(&retired)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("xero_invoice_id is retired"), "{error}");
     }
 
     /// LAW-189: `folder:` is optional, absent from a pointer that names
@@ -1086,7 +1068,7 @@ mod tests {
                        created_at: 2026-09-05T12:00:00Z\n  \
                        sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  \
                        size_bytes: 42\n\
-                     xero_invoic_id: 018f3b1a-0000-7000-8000-000000000000\n";
+                     stripe_invoic_id: 018f3b1a-0000-7000-8000-000000000000\n";
         let error = DocumentPointer::from_yaml(yaml).unwrap_err();
         assert!(
             error.to_string().contains("unknown field"),

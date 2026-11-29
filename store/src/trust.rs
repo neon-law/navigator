@@ -14,7 +14,7 @@
 //!
 //! # What this is NOT (the bank)
 //!
-//! This Xero-backed trust projection is separate from `firm_journal`, the
+//! This the accounting source-backed trust projection is separate from `firm_journal`, the
 //! authoritative Firm journal. Navigator does **not** custody funds. The firm's
 //! bookkeeper records every deposit, refund, and withdrawal there, against a
 //! real pooled trust account, and Navigator reads. It opens no account, moves
@@ -28,7 +28,7 @@
 //! at its command seam — see its header) under a [`MACHINE_TRUST_LEDGER`]
 //! machine-kind, anchored to a notation of the matter it belongs to (which
 //! already carries the `project_id` / `person_id` / `entity_id` links). The
-//! settling Xero `BankTransactionID` lands in [`Movement::external_ref`],
+//! settling external transaction ID lands in [`Movement::external_ref`],
 //! which is what makes a re-read of the same night post nothing.
 //!
 //! The pooled account per state, and the split of one withdrawal across the
@@ -654,7 +654,7 @@ pub async fn position_for(
 ///
 /// The journal requires a notation link ([`crate::notation_events`]), so a
 /// Project-scoped posting has to name one. `Ok(None)` when the matter has no
-/// notation at all: a Xero receipt for such a matter is skipped and counted
+/// notation at all: a the accounting source receipt for such a matter is skipped and counted
 /// rather than anchored to something invented.
 ///
 /// # Errors
@@ -712,9 +712,9 @@ pub async fn position_for_project(
 }
 
 /// Whether this matter's ledger already carries a movement mirrored from
-/// `external_ref` — the Xero bank-transaction id.
+/// `external_ref` — the bank-transaction id.
 ///
-/// The nightly mirror re-reads the same Xero transactions every night, so
+/// The nightly mirror re-reads the same bank transactions every night, so
 /// this is what keeps a deposit from being counted twice. The reference is
 /// the provider's own id, which makes the check exact rather than heuristic.
 ///
@@ -749,8 +749,8 @@ pub enum Recorded {
 /// Append one movement to a **matter's** ledger, idempotently on its
 /// `external_ref`.
 ///
-/// This is the seam the Xero mirror posts through: it resolves the
-/// engagement anchor itself, refuses to double-post a Xero transaction it
+/// This is the seam the the accounting source mirror posts through: it resolves the
+/// engagement anchor itself, refuses to double-post a bank transaction it
 /// has already mirrored, and attributes the posting to the anchor notation's
 /// own person — the journal's existing fallback — because a nightly mirror
 /// has no acting human.
