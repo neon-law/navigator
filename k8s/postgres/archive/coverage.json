@@ -1098,7 +1098,21 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "matter_invoice_credit",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "matter_invoice_payment",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "matter_invoice_replacement",
         "kind": "table",
         "accessible": true
       },

@@ -247,6 +247,7 @@ impl<'a> StripeInvoiceClient<'a> {
         &self,
         key: Uuid,
         id: &str,
+        expected_total: Option<i64>,
     ) -> Result<SentInvoice, BillingError> {
         if !stripe_identifier(id, "in_") {
             return Err(provider_error("invalid invoice identity"));
@@ -259,6 +260,21 @@ impl<'a> StripeInvoiceClient<'a> {
                 &[("auto_advance", "false")],
             )
             .await?;
+        if finalized.id != id
+            || finalized.livemode != self.live_mode()
+            || finalized.status == "draft"
+        {
+            return Err(provider_error(
+                "Finalized Stripe invoice does not match the request",
+            ));
+        }
+        if expected_total
+            .is_some_and(|cents| finalized.total != cents || finalized.currency != "usd")
+        {
+            return Err(provider_error(
+                "Replacement balance differs from the reviewed invoice",
+            ));
+        }
         let sent = if finalized.total == 0 {
             finalized
         } else {
@@ -1437,6 +1453,27 @@ mod one_off_tests {
             Some("https://invoice.stripe.com/i/synthetic")
         );
         assert!(!invoice.paid(10_000));
+    }
+
+    #[tokio::test]
+    async fn a_replacement_with_a_changed_stripe_total_is_never_sent() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/invoices/in_synthetic/finalize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(sent("open", 0)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(matchers::path("/v1/invoices/in_synthetic/send"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let error = client(&server)
+            .finalize_and_send(Uuid::nil(), "in_synthetic", Some(7_500))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Replacement balance differs"));
     }
 
     #[tokio::test]

@@ -4696,6 +4696,11 @@ a.lawyer-detail__fact-value:focus-visible {
   fill-opacity: 0.55;
 }
 
+.firm-invoice-bar--due {
+  fill: none;
+  stroke: var(--nav-color-primary);
+}
+
 .firm-invoice-currency__code {
   color: var(--nav-color-text-muted);
 }

@@ -76,6 +76,16 @@ pub struct TrustView {
     /// lines: the pooled transfer they were part of is a firm-side number.
     #[serde(default)]
     pub allocations: Vec<TrustAllocationView>,
+    #[serde(default)]
+    pub journal_activity: Option<ClearedTrustView>,
+}
+
+/// Cleared activity in the Firm journal shown in the matter’s lawyer view.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct ClearedTrustView {
+    pub received: String,
+    pub withdrawn: String,
+    pub net: String,
 }
 
 /// One line of a pooled withdrawal that belonged to **this** matter: how
@@ -107,6 +117,7 @@ pub fn trust_view(
     allocations: &[store::iolta_withdrawals::IoltaAllocation],
 ) -> TrustView {
     TrustView {
+        journal_activity: None,
         deposited: format_usd(position.deposited_cents),
         held: format_usd(position.held_cents()),
         drawn: format_usd(position.earned_cents),

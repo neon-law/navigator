@@ -339,6 +339,45 @@ impl RelationTarget<'_> {
     }
 }
 
+// Recovery copies the reservation rows themselves. The invoice write triggers
+// enforce live mutations and would reapply those reservations during the copy.
+async fn invoice_restore_triggers(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: &TableSchema,
+    relation: &str,
+) -> Result<Vec<String>> {
+    if schema.relation.schema != "public" {
+        return Ok(Vec::new());
+    }
+    let names: &[&str] = match schema.relation.name.as_str() {
+        "matter_invoice" => &[
+            "matter_invoice_credit_reservation",
+            "matter_invoice_replacement_reservation",
+        ],
+        "matter_invoice_payment" => &["matter_invoice_replacement_payment"],
+        _ => return Ok(Vec::new()),
+    };
+    // Older recovery plans may predate these triggers.
+    let enabled: Vec<String> = sqlx::query_scalar(
+        "SELECT tgname::text FROM pg_catalog.pg_trigger
+         WHERE tgrelid=pg_catalog.to_regclass($1) AND tgenabled='O'
+           AND NOT tgisinternal AND tgname::text=ANY($2::text[])",
+    )
+    .bind(relation)
+    .bind(names)
+    .fetch_all(&mut **tx)
+    .await?;
+    for trigger in &enabled {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "ALTER TABLE {relation} DISABLE TRIGGER {}",
+            ident(trigger)
+        )))
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(enabled)
+}
+
 async fn copy_staged_relation(
     tx: &mut Transaction<'_, Postgres>,
     schema: &TableSchema,
@@ -362,7 +401,27 @@ async fn copy_staged_relation(
     sqlx::raw_sql("SET LOCAL search_path=pg_catalog,public")
         .execute(&mut **tx)
         .await?;
-    sqlx::raw_sql(AssertSqlSafe(format!("INSERT INTO {}.{} ({columns}) OVERRIDING SYSTEM VALUE SELECT {columns} FROM pg_temp.{}{conflict}",ident(&schema.relation.schema),ident(&schema.relation.name),ident(staging)))) .execute(&mut **tx).await.with_context(|| format!("restore relation {}.{}", schema.relation.schema, schema.relation.name))?;
+    let relation = format!(
+        "{}.{}",
+        ident(&schema.relation.schema),
+        ident(&schema.relation.name)
+    );
+    let triggers = invoice_restore_triggers(tx, schema, &relation).await?;
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "INSERT INTO {relation} ({columns}) OVERRIDING SYSTEM VALUE SELECT {columns} FROM pg_temp.{}{conflict}",
+        ident(staging)
+    )))
+    .execute(&mut **tx)
+    .await
+    .with_context(|| format!("restore relation {relation}"))?;
+    for trigger in triggers {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "ALTER TABLE {relation} ENABLE TRIGGER {}",
+            ident(&trigger)
+        )))
+        .execute(&mut **tx)
+        .await?;
+    }
     sqlx::raw_sql("SET LOCAL search_path=pg_catalog")
         .execute(&mut **tx)
         .await?;

@@ -1278,6 +1278,13 @@ erDiagram
         string trust_state
         datetime updated_at
     }
+    matter_invoice_credit {
+        int amount_cents
+        uuid invoice_id
+        uuid payment_id
+        uuid transfer_entry_id
+        string transfer_key
+    }
     matter_invoice_payment {
         int amount_cents
         boolean client_visible
@@ -1290,6 +1297,13 @@ erDiagram
         datetime received_on
         uuid recorded_by
         string source
+    }
+    matter_invoice_replacement {
+        datetime approved_at
+        uuid approved_by
+        int carried_cents
+        uuid original_invoice_id
+        uuid replacement_invoice_id
     }
     matter_outcome {
         uuid author_person_id
@@ -2600,8 +2614,13 @@ erDiagram
     invoice_destination_approval }o--|| matter_invoice : references
     person }o--|| matter_invoice : references
     project }o--|| matter_invoice : references
+    journal_entry }o--|| matter_invoice_credit : references
+    matter_invoice }o--|| matter_invoice_credit : references
+    matter_invoice_payment }o--|| matter_invoice_credit : references
     matter_invoice }o--|| matter_invoice_payment : references
     person }o--|| matter_invoice_payment : references
+    matter_invoice }o--|| matter_invoice_replacement : references
+    person }o--|| matter_invoice_replacement : references
     matter_outcome }o--|| matter_outcome : references
     person }o--|| matter_outcome : references
     project }o--|| matter_outcome : references
