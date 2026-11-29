@@ -221,7 +221,7 @@ fn DirectoryPage(documents: bool) -> Element {
     rsx! {
         document::Title { "{title} · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        crate::components::AppNavbar { main_id: "workspace-main", destinations: view.counts.destinations(view.role, view.firm), logo:view.logo.clone() }
+        crate::components::AppNavbar { main_id: "workspace-main", destinations: view.counts.destinations(view.role, view.firm, true), logo:view.logo.clone() }
         main { id: "workspace-main", tabindex: "-1", class: "workspace-agenda nav-theme",
             h1 { "{title}" }
             form { aria_label: "{title} filters", method:"get",

@@ -133,9 +133,21 @@ impl Counts {
         &self,
         role: crate::people::ViewerRole,
         firm: Option<Uuid>,
+        everyone: bool,
     ) -> Vec<crate::components::AppNavLink> {
         let mut destinations = crate::app_chrome::workspace_destinations(role, firm);
         for link in &mut destinations {
+            let selection = match (link.label.as_str(), everyone) {
+                ("Home" | "Deadlines", false) => Some("mine"),
+                ("Tasks", true) => Some("everyone"),
+                _ => None,
+            };
+            if let Some(selection) = selection {
+                let separator = if link.href.contains('?') { '&' } else { '?' };
+                link.href.push(separator);
+                link.href.push_str("assignee=");
+                link.href.push_str(selection);
+            }
             link.count = match link.label.as_str() {
                 "Deadlines" => Some(self.overdue),
                 "Tasks" => Some(self.open_tasks),
@@ -491,12 +503,52 @@ async fn project_calendar_entries(
         )
         .await
         .ok()??;
-    Some(
-        events
-            .into_iter()
-            .filter_map(|event| calendar_entry(&project.code, &project.name, event))
-            .collect(),
-    )
+    Some(calendar_rows(&project.code, &project.name, events))
+}
+
+#[cfg(feature = "server")]
+fn calendar_rows(
+    code: &str,
+    name: &str,
+    events: Vec<cloud::calendar::ProjectCalendarEvent>,
+) -> Vec<Entry> {
+    let mut rows = Vec::<Entry>::new();
+    let mut occurrences = std::collections::HashMap::new();
+    for event in events {
+        let timed = |value: &cloud::calendar::ProjectCalendarEventTime| {
+            chrono::DateTime::parse_from_rfc3339(value.date_time.as_deref()?).ok()
+        };
+        // A recurring event shares an iCalUID across occurrences. A moved time
+        // stays visible until the lawyer resolves the conflicting records.
+        let key = event
+            .ical_uid
+            .clone()
+            .filter(|uid| !uid.is_empty())
+            .zip(timed(&event.start))
+            .zip(timed(&event.end));
+        let private = matches!(
+            event.visibility.as_deref(),
+            Some("private" | "confidential")
+        );
+        let Some(row) = calendar_entry(code, name, event) else {
+            continue;
+        };
+        if let Some(key) = key {
+            match occurrences.entry(key) {
+                std::collections::hash_map::Entry::Occupied(existing) => {
+                    if private {
+                        rows[*existing.get()] = row;
+                    }
+                    continue;
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(rows.len());
+                }
+            }
+        }
+        rows.push(row);
+    }
+    rows
 }
 
 #[cfg(feature = "server")]
@@ -671,7 +723,11 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
         open_tasks,
         unread: view.unread,
     }
-    .destinations(view.role, view.firm);
+    .destinations(
+        view.role,
+        view.firm,
+        surface == Surface::Calendar || everyone,
+    );
     let assignee_query = if everyone { "" } else { "&assignee=mine" };
     let firm_query = view
         .firm
@@ -946,6 +1002,56 @@ mod tests {
     use super::*;
     #[cfg(feature = "server")]
     #[test]
+    fn a_repeated_calendar_occurrence_keeps_an_overlapping_meeting_and_the_next_hearing() {
+        let event = |id, uid, title, start, end| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "iCalUID": uid, "summary": title,
+                "start": {"dateTime": start}, "end": {"dateTime": end}
+            }))
+            .unwrap()
+        };
+        let events = vec![
+            event(
+                "hearing",
+                "series",
+                "Hearing",
+                "2026-12-01T09:00:00-06:00",
+                "2026-12-01T10:00:00-06:00",
+            ),
+            event(
+                "copy",
+                "series",
+                "Hearing",
+                "2026-12-01T15:00:00Z",
+                "2026-12-01T16:00:00Z",
+            ),
+            event(
+                "meeting",
+                "call",
+                "Consultation",
+                "2026-12-01T09:15:00-06:00",
+                "2026-12-01T09:45:00-06:00",
+            ),
+            event(
+                "later",
+                "series",
+                "Hearing",
+                "2026-12-08T09:00:00-06:00",
+                "2026-12-08T10:00:00-06:00",
+            ),
+        ];
+        let rows = calendar_rows("synthetic", "Synthetic matter", events);
+        assert_eq!(rows.iter().filter(|row| row.title == "Hearing").count(), 2);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.title == "Consultation")
+                .count(),
+            1
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
     fn live_calendar_rows_preserve_the_civil_day_mask_private_titles_and_skip_mirrored_deadlines() {
         let mut event = serde_json::json!({"id":"synthetic","summary":"Synthetic preparation","start":{"dateTime":"2026-12-04T23:30:00-08:00"},"end":{"dateTime":"2026-12-05T00:30:00-08:00"}});
         let read = |json: &serde_json::Value| {
@@ -1086,7 +1192,7 @@ mod tests {
         for mode in ["focused", "detailed"] {
             view.filters.mode = Some(mode.into());
             let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Home));
-            let metric = html.split("Overdue deadlines</a>").nth(1).unwrap();
+            let (_, metric) = html.rsplit_once("Overdue deadlines</a>").unwrap();
             assert!(metric.starts_with("</dt><dd>1</dd>"), "{mode}");
             assert!(
                 html.contains("status=overdue&amp;assignee=mine")

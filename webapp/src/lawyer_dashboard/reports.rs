@@ -71,7 +71,7 @@ pub fn Reports() -> Element {
     rsx! {
         document::Title { "Reports · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        crate::components::AppNavbar {main_id:"workspace-main", destinations:view.counts.destinations(view.role,view.firm)}
+        crate::components::AppNavbar {main_id:"workspace-main", destinations:view.counts.destinations(view.role,view.firm,true)}
         main {id:"workspace-main",tabindex:"-1", class: "workspace-agenda nav-theme",
             h1 {"Reports"}
             form {method:"get", aria_label:"Report filters",
