@@ -355,16 +355,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
         // The shared footer sets its wordmark in EB Garamond.
         format!("{brand_fonts}{}", GUIEB_SHOOK_HEAD.as_str())
     };
-    // The production template declares the viewport. Native SSR's bare template
-    // needs the same declaration for phone breakpoints and browser zoom.
-    let viewport = if rendered
-        .split_once("</head>")
-        .is_some_and(|(head, _)| !head.contains(r#"name="viewport""#))
-    {
-        r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#
-    } else {
-        ""
-    };
+    let viewport = viewport_if_missing(&rendered);
     let html = stamp_html_lang(&rendered, lang);
     let html = if same_day_app {
         html
@@ -431,6 +422,18 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     // The body length changed; drop any stale content-length so axum recomputes.
     parts.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(parts, Body::from(html))
+}
+
+/// The bundled template declares a viewport. Bare SSR needs one for phone breakpoints and zoom.
+fn viewport_if_missing(rendered: &str) -> &'static str {
+    if rendered
+        .split_once("</head>")
+        .is_some_and(|(head, _)| !head.contains(r#"name="viewport""#))
+    {
+        r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#
+    } else {
+        ""
+    }
 }
 
 /// The CLax overlay's loader tag for this request: an authenticated `/app`

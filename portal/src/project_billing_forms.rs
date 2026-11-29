@@ -469,26 +469,18 @@ pub(crate) async fn save_for_review(
     }
     let mut rows = Vec::new();
     for row in fields.split_inclusive(|(name, _)| name == "hours") {
-        let [(id_key, id), (project_key, code), (day_key, day), (activity_key, activity), (desc_key, description), (hours_key, hours)] =
-            row
+        let [(_, id), (_, code), (_, day), (_, activity), (_, description), (_, hours)] = row
         else {
             return axum::http::StatusCode::BAD_REQUEST.into_response();
         };
-        if [
-            id_key.as_ref(),
-            project_key.as_ref(),
-            day_key.as_ref(),
-            activity_key.as_ref(),
-            desc_key.as_ref(),
-            hours_key.as_ref(),
-        ] != [
+        if !row.iter().map(|(key, _)| key.as_ref()).eq([
             "request_id",
             "project",
             "day",
             "activity",
             "description",
             "hours",
-        ] {
+        ]) {
             return axum::http::StatusCode::BAD_REQUEST.into_response();
         }
         if [code, activity, description, hours]
