@@ -308,6 +308,17 @@ async fn reconcile_rows(
         )
         .await;
     }
+    remove_stale_events(calendar, calendar_id, stored, &live, &mut report).await;
+    Ok(report)
+}
+
+async fn remove_stale_events(
+    calendar: &dyn CalendarService,
+    calendar_id: &str,
+    stored: Vec<StoredEvent>,
+    live: &BTreeSet<String>,
+    report: &mut MirrorReport,
+) {
     for event in stored {
         let Some(deadline_id) = event.private_properties.get(DEADLINE_ID_KEY) else {
             continue;
@@ -321,7 +332,7 @@ async fn reconcile_rows(
                 event.id,
                 CalendarError::UnverifiedEvent
             ));
-        } else if dry_run {
+        } else if report.dry_run {
             report.deleted.push(event.id.clone());
         } else if let Err(error) = calendar.delete_event(calendar_id, &event).await {
             report.failures.push(format!("event {}: {error}", event.id));
@@ -329,7 +340,6 @@ async fn reconcile_rows(
             report.deleted.push(event.id.clone());
         }
     }
-    Ok(report)
 }
 
 async fn reconcile_event(
