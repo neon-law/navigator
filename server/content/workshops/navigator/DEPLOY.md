@@ -1539,8 +1539,9 @@ dev staging` lane, not a persistent hosted row.
 `store::seed::seed_environment` applies the canonical catalog and the selected Brand's baseline in every profile. It
 inserts sample Projects, participants, and walkthrough records only on `dev`. Production-profile boot never inserts that
 fixture, even when `NAVIGATOR_SIMULATED_MATTERS=true` announces a separately prepared demonstration portfolio. Provider
-simulation is independent: the test harness permits fakes, while non-harness dev uses sandbox integrations. Test suites
-add further records inside isolated test schemas.
+simulation is independent. The test harness uses `StubBillingProvider` for simulated billing workflows and
+`StubContractReviewer` without Vertex. Dev outside the harness uses sandbox integrations. Test suites add further
+records inside isolated test schemas.
 
 ## Configure the Trust Boundaries
 
