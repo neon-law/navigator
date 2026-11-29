@@ -41,29 +41,101 @@ impl CalculateChart for AstrologyChartProvider {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct ChartCalculator(Option<Arc<dyn CalculateChart>>);
+/// The loaded calculator, once verified sources are available. Loading from
+/// object storage finishes after boot, so the door answers 503 until then.
+#[derive(Clone, Default)]
+pub(crate) struct ChartCalculator(Arc<std::sync::OnceLock<Arc<dyn CalculateChart>>>);
+
+/// The object-storage prefix that holds the pinned kernels, by manifest name.
+pub(crate) const STORAGE_PREFIX: &str = "ephemeris/";
+
+fn manifest() -> Result<ephemeris::EphemerisManifest, serde_json::Error> {
+    serde_json::from_str(include_str!("../../ephemeris/manifest.json"))
+}
+
+fn unavailable() {
+    tracing::warn!("private chart calculation unavailable: verified sources required");
+}
+
+/// Pinned kernel bytes already read from object storage.
+struct FetchedStore(std::collections::HashMap<String, Vec<u8>>);
+
+impl ephemeris::EphemerisStore for FetchedStore {
+    fn read(&self, name: &str) -> Result<Vec<u8>, ephemeris::EphemerisError> {
+        self.0
+            .get(name)
+            .cloned()
+            .ok_or_else(|| ephemeris::EphemerisError::Io {
+                path: format!("{STORAGE_PREFIX}{name}"),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "kernel not stored"),
+            })
+    }
+}
 
 impl ChartCalculator {
-    /// Loading is opt-in through the existing local kernel-directory setting.
-    /// A missing or unverified source keeps this calculation door unavailable.
-    pub(crate) fn from_env() -> Self {
-        if std::env::var_os(ephemeris::DATA_DIR_ENV).is_none() {
-            return Self(None);
-        }
-        let loaded = (|| {
-            let manifest = serde_json::from_str(include_str!("../../ephemeris/manifest.json"))?;
-            let store = ephemeris::FilesystemStore::from_env()?;
-            let provider = AstrologyChartProvider::load(&store, &manifest, NonZeroUsize::MIN)?;
-            Ok::<_, Box<dyn std::error::Error>>(provider)
-        })();
-        if let Ok(provider) = loaded {
-            Self(Some(Arc::new(provider)))
-        } else {
-            tracing::warn!(
-                "private chart calculation unavailable: verified local sources required"
+    fn ready(provider: AstrologyChartProvider) -> Self {
+        let calculator = Self::default();
+        let _ = calculator.0.set(Arc::new(provider));
+        calculator
+    }
+
+    fn get(&self) -> Option<Arc<dyn CalculateChart>> {
+        self.0.get().cloned()
+    }
+
+    /// Load verified kernels from `NAVIGATOR_EPHEMERIS_DIR` when it is set
+    /// (local development), otherwise from the deployment's private object
+    /// storage under [`STORAGE_PREFIX`]. Either way every file must match its
+    /// pinned SHA-256; a missing or unverified source keeps the door at 503.
+    pub(crate) fn from_env_or_storage(storage: Arc<dyn cloud::StorageService>) -> Self {
+        if std::env::var_os(ephemeris::DATA_DIR_ENV).is_some() {
+            let loaded = manifest()
+                .map_err(|error| error.to_string())
+                .and_then(|manifest| {
+                    let store = ephemeris::FilesystemStore::from_env().map_err(|e| e.to_string())?;
+                    AstrologyChartProvider::load(&store, &manifest, NonZeroUsize::MIN)
+                        .map_err(|e| e.to_string())
+                });
+            return loaded.map_or_else(
+                |_| {
+                    unavailable();
+                    Self::default()
+                },
+                Self::ready,
             );
-            Self(None)
+        }
+        let calculator = Self::default();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let slot = calculator.clone();
+            runtime.spawn(async move { slot.load_from_storage(storage.as_ref()).await });
+        }
+        calculator
+    }
+
+    async fn load_from_storage(&self, storage: &dyn cloud::StorageService) {
+        let Ok(manifest) = manifest() else {
+            return unavailable();
+        };
+        let mut files = std::collections::HashMap::new();
+        for file in &manifest.files {
+            match storage.get(&format!("{STORAGE_PREFIX}{}", file.name)).await {
+                Ok(object) => {
+                    files.insert(file.name.clone(), object.bytes);
+                }
+                Err(_) => return unavailable(),
+            }
+        }
+        let store = FetchedStore(files);
+        let loaded = tokio::task::spawn_blocking(move || {
+            AstrologyChartProvider::load(&store, &manifest, NonZeroUsize::MIN)
+        })
+        .await;
+        match loaded {
+            Ok(Ok(provider)) => {
+                let _ = self.0.set(Arc::new(provider));
+                tracing::info!("private chart calculation loaded verified kernels from storage");
+            }
+            _ => unavailable(),
         }
     }
 }
@@ -373,7 +445,7 @@ fn respond(
     calculator: Option<Extension<ChartCalculator>>,
     request: &AstrologyChartRequest,
 ) -> Response {
-    let Some(Extension(ChartCalculator(Some(calculator)))) = calculator else {
+    let Some(calculator) = calculator.and_then(|Extension(calculator)| calculator.get()) else {
         return refusal(
             StatusCode::SERVICE_UNAVAILABLE,
             "verified calculation sources are unavailable",
@@ -470,11 +542,11 @@ mod tests {
         calculator: Option<Arc<dyn CalculateChart>>,
         body: Json<PersonalChartInput>,
     ) -> StatusCode {
-        calculate_personal(
-            AuthedSession(session),
-            Some(Extension(ChartCalculator(calculator))),
-            Ok(body),
-        )
+        let chart = ChartCalculator::default();
+        if let Some(calculator) = calculator {
+            let _ = chart.0.set(calculator);
+        }
+        calculate_personal(AuthedSession(session), Some(Extension(chart)), Ok(body))
         .await
         .status()
     }
@@ -587,5 +659,43 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn kernels_load_from_private_storage_only_when_every_pin_verifies() {
+        let root = tempfile::tempdir().expect("temporary storage");
+        let storage = cloud::fs::FsStorage::new(root.path()).await.expect("storage");
+        let calculator = ChartCalculator::default();
+        calculator.load_from_storage(&storage).await;
+        assert!(calculator.get().is_none(), "missing kernels keep the door closed");
+        for file in manifest().expect("pinned manifest").files {
+            cloud::StorageService::put(
+                &storage,
+                &format!("{STORAGE_PREFIX}{}", file.name),
+                b"not the pinned kernel",
+                "application/octet-stream",
+            )
+            .await
+            .expect("stored");
+        }
+        calculator.load_from_storage(&storage).await;
+        assert!(calculator.get().is_none(), "unverified bytes keep the door closed");
+        let Some(dir) = std::env::var_os(ephemeris::DATA_DIR_ENV) else {
+            eprintln!("skipping verified load: pinned reference kernels are unavailable");
+            return;
+        };
+        for file in manifest().expect("pinned manifest").files {
+            let bytes = std::fs::read(std::path::Path::new(&dir).join(&file.name)).expect("kernel");
+            cloud::StorageService::put(
+                &storage,
+                &format!("{STORAGE_PREFIX}{}", file.name),
+                &bytes,
+                "application/octet-stream",
+            )
+            .await
+            .expect("stored");
+        }
+        calculator.load_from_storage(&storage).await;
+        assert!(calculator.get().is_some(), "verified kernels load from storage");
     }
 }
