@@ -110,7 +110,7 @@ pub const SCENARIOS: &[Scenario] = &[
         id: "client.documents-portal",
         lens: Lens::Client,
         actor_email: "client@neonlaw.com",
-        route: "/app/projects/synthetic-portfolio-001",
+        route: "/app/projects/synthetic-portfolio-001/documents?folder=Engagement",
         status: 200,
         present: &[
             "synthetic-portfolio-intake.md",
@@ -129,7 +129,7 @@ pub const SCENARIOS: &[Scenario] = &[
         id: "client.offboarding-document",
         lens: Lens::Client,
         actor_email: "client@neonlaw.com",
-        route: "/app/projects/synthetic-portfolio-closed-pitch",
+        route: "/app/projects/synthetic-portfolio-closed-pitch/documents?folder=Work%20Product",
         status: 200,
         present: &[
             "Fixture Fenwick Robotics — Declined Pitch",
