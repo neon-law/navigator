@@ -585,4 +585,30 @@ async fn saving_multiple_rows_for_review_is_atomic_and_replayable() {
     assert_ne!(saved[0].id, saved[1].id);
     assert!(saved.iter().all(|row| row.status == "pending_review"));
     assert_eq!(add_batch(&pg, matter.lawyer, &rows).await.unwrap(), saved);
+    assert!(
+        crate::time_entries::list_for_project(&pg, matter.project_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let approval = Approval {
+        decision: Decision::Bill,
+        claim_id: None,
+        narrative: None,
+        minutes: None,
+    };
+    for _ in 0..2 {
+        for row in &saved {
+            approve(&pg, matter.project_id, matter.lawyer, row.id, &approval)
+                .await
+                .unwrap();
+        }
+    }
+    let entries = crate::time_entries::list_for_project(&pg, matter.project_id)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries
+        .iter()
+        .all(|row| row.minutes == 18 && row.rate_cents_per_hour == 30_000));
 }
