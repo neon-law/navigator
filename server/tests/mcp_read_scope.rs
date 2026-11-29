@@ -68,6 +68,7 @@ async fn cli_bearer(
         .await
         .unwrap();
     let mut session = SessionData::fresh(email, role);
+    session.person_id = Some(person.id);
     session.email = Some(email.to_string());
     session.source = portal::SessionSource::Cli;
     (
@@ -331,7 +332,7 @@ async fn an_authenticated_stranger_is_refused_before_project_lookup() {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     })
     .await;
 }

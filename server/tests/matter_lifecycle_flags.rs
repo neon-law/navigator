@@ -297,43 +297,53 @@ async fn body_string(resp: axum::http::Response<Body>) -> String {
 
 #[tokio::test]
 async fn projects_list_reports_a_loader_failure_as_a_server_error() {
-    // The lawyer-lens query runs against a handle with no engine behind it, so
-    // it fails. The endpoint must surface that as a real 500 (the explicit
-    // server error the retired `projects_index` handler returned), not a 200
-    // with an error body — availability monitoring and HTTP clients must see the
-    // matter directory as unavailable, not served.
-    //
-    // The lever is the Surreal handle because every row this listing reads is
-    // Surreal-resident, so an unreachable Surreal handle is the only thing
-    // that can make the listing fail.
-    let application_store = store::application_store::ApplicationStore::uninitialized();
-    let state = AppState {
-        sessions: SessionStore::new(SESSION_KEY),
-        ..portal::test_support::app_state(application_store.clone()).await
-    };
-    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
-
-    let admin = SessionData::fresh("admin-sub", Role::Admin);
-    let cookie = format!(
-        "{SESSION_COOKIE_NAME}={}",
-        SessionStore::new(SESSION_KEY).encode(&admin)
-    );
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .uri("/app/projects")
-                .header("authorization", "Bearer dev")
-                .header("cookie", cookie)
-                .body(Body::empty())
-                .unwrap(),
+    store::test_support::with_postgres(async {
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let application_store = store::application_store::ApplicationStore::from(pg.clone());
+        let person = store::persons::create(
+            &application_store,
+            &store::persons::NewPerson::with_role(
+                "Synthetic Admin",
+                "matter-admin@example.test",
+                Role::Admin,
+            ),
         )
         .await
         .unwrap();
+        sqlx::query("ALTER TABLE project RENAME TO unavailable_project")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let state = AppState {
+            sessions: SessionStore::new(SESSION_KEY),
+            ..portal::test_support::app_state(application_store.clone()).await
+        };
+        let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
 
-    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let html = body_string(resp).await;
-    assert!(
-        html.contains("Failed to load projects."),
-        "the failed load must still render the error state under the 500; got: {html}",
-    );
+        let mut admin = SessionData::fresh("admin-sub", Role::Admin);
+        admin.person_id = Some(person.id);
+        let cookie = format!(
+            "{SESSION_COOKIE_NAME}={}",
+            SessionStore::new(SESSION_KEY).encode(&admin)
+        );
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/app/projects")
+                    .header("authorization", "Bearer dev")
+                    .header("cookie", cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let html = body_string(resp).await;
+        assert!(
+            html.contains("Failed to load projects."),
+            "the failed load must still render the error state under the 500; got: {html}",
+        );
+    })
+    .await;
 }

@@ -96,10 +96,11 @@ async fn seed_tier_bearers(
         if role == Role::Admin {
             let pg = PostgresDb::application().await.unwrap();
             sqlx::query(
-                "INSERT INTO person_firm_role(firm_id,person_id,membership) VALUES ($1,$2,'admin')",
+                "INSERT INTO person_firm_role(firm_id,person_id,membership,is_dri) VALUES ($1,$2,'admin',$3)",
             )
             .bind(firm_id)
             .bind(person.id)
+            .bind(seated)
             .execute(pg.pool())
             .await
             .unwrap();
@@ -212,12 +213,11 @@ async fn build_fixture() -> Fixture {
     let pg = PostgresDb::application().await.unwrap();
     let entity_id = seed_fixture_entity_and_brand(&pg).await;
     let firm_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO firm(name,slug,status)
-         VALUES ('Fixture Firm','fixture-firm','active') RETURNING id",
-    )
-    .fetch_one(pg.pool())
-    .await
-    .unwrap();
+        "INSERT INTO firm(name,slug,status,entity_id) VALUES ('Example Firm','example-firm','active',$1) RETURNING id",
+    ).bind(entity_id).fetch_one(pg.pool()).await.unwrap();
+    store::firms::move_brand(&application_store, Role::Owner, None, "neon", firm_id)
+        .await
+        .unwrap();
     let project = store::projects::create(
         &application_store,
         &store::projects::NewProject {
@@ -521,14 +521,7 @@ async fn seed_sibling_brand(fx: &Fixture) -> (store::projects::Project, store::p
         .await
         .unwrap()
         .unwrap();
-    let firm: Uuid = sqlx::query_scalar(
-        "INSERT INTO firm(name,slug,status,entity_id)
-         VALUES ('Example Firm','example-firm','active',$1) RETURNING id",
-    )
-    .bind(project.entity_id)
-    .fetch_one(pg.pool())
-    .await
-    .unwrap();
+    let firm = project.firm_id.unwrap();
     sqlx::query("INSERT INTO brand(name,brand_key) VALUES ('Sibling Brand','delete-your-data')")
         .execute(pg.pool())
         .await
@@ -596,12 +589,16 @@ async fn legal_plan_configuration_requires_firm_management() {
                     .unwrap(),
             )
         };
+        let outside_admin = bearer_common::bearer_new_person(
+            &fx.application_store,
+            "plan-outsider@example.test",
+            Role::Admin,
+            None,
+        )
+        .await;
         let plan = r#"{"name":"Sample Panel"}"#;
         assert_eq!(
-            apply(&fx.unassigned_admin, &path, plan)
-                .await
-                .unwrap()
-                .status(),
+            apply(&outside_admin, &path, plan).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
@@ -1262,7 +1259,10 @@ async fn a_client_project_payload_redacts_the_firm_private_coordinates() {
         let fx = build_fixture().await;
         // Retain the default Brand host so the connected client can read its Project.
         let db = &fx.application_store;
-        let firm = store::test_support::seed_firm_with_brand(db, "neon").await;
+        let firm = store::firms::firm_id_for_brand_key(db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
         let admin = store::firms::memberships_for_firm(db, firm)
             .await
             .unwrap()
@@ -1270,13 +1270,6 @@ async fn a_client_project_payload_redacts_the_firm_private_coordinates() {
             .find(|membership| membership.is_dri)
             .unwrap()
             .person_id;
-        let pg = PostgresDb::application().await.unwrap();
-        sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
-            .bind(firm)
-            .bind(fx.project_id)
-            .execute(pg.pool())
-            .await
-            .unwrap();
         connect_collaboration_providers(db, firm, admin).await;
 
         let client_view = project_json(&fx, Some(&fx.client)).await;

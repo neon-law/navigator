@@ -227,7 +227,7 @@ async fn assert_view_or_unconfigured(app: &axum::Router, path: &str, bearer: &st
     // caller was authorized; the store just is not there.
     if store::postgres::PostgresDb::from_env().await.is_err() {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body:?}");
-        assert_eq!(body["error"], "graph_requires_postgresql");
+        assert!(body.is_null());
     } else {
         assert!(status.is_success(), "{body:?}");
         assert!(body["nodes"].is_array(), "{body:?}");
@@ -298,13 +298,13 @@ async fn an_unauthenticated_or_client_caller_is_refused_before_scope() {
 /// A separate process guarantees no application PostgreSQL configuration or
 /// inherited task-local pool, even when the parent runs the native fixtures.
 #[tokio::test]
-async fn unavailable_graph_answers_503_for_an_authorized_self_view() {
+async fn unavailable_identity_store_refuses_graph_reads() {
     const CHILD: &str = "NAV_GRAPH_UNAVAILABLE_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child.args([
             "--exact",
-            "unavailable_graph_answers_503_for_an_authorized_self_view",
+            "unavailable_identity_store_refuses_graph_reads",
             "--nocapture",
         ]);
         child.env(CHILD, "1");
@@ -331,5 +331,5 @@ async fn unavailable_graph_answers_503_for_an_authorized_self_view() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body:?}");
-    assert_eq!(body["error"], "graph_requires_postgresql");
+    assert!(body.is_null());
 }

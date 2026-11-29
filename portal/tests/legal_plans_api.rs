@@ -130,6 +130,7 @@ async fn run() {
             name: "Synthetic Plan Matter".into(),
             status: "open".into(),
             entity_id,
+            brand: store::test_support::project_brand_for_firm(&application_store, firm.id).await,
             firm_id: Some(firm.id),
             ..Default::default()
         },

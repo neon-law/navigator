@@ -45,7 +45,8 @@ async fn exercise() {
     let (_, other_id) = store::test_support::seed_firm_with_new_brand(&db, "synthetic-other").await;
     let dri = bearer_common::bearer(dri_id, Role::Admin);
     let other_admin = bearer_common::bearer(other_id, Role::Admin);
-    let owner = bearer_common::bearer(other_id, Role::Owner);
+    let owner =
+        bearer_common::bearer_new_person(&db, "stripe-owner@example.test", Role::Owner, None).await;
     let mut state = portal::test_support::app_state(db.clone()).await;
     state.sessions = portal::SessionStore::new(portal::test_support::TEST_SESSION_KEY);
     state.runtime_kms = std::sync::Arc::new(cloud::FakeKms::new("api-admin-firm-secrets-test-kms"));

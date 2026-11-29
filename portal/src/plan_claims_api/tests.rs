@@ -178,7 +178,8 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         }).await.unwrap();
         let project = projects::create(&db, &NewProject {
             code: "synthetic-closed-claim".into(), name: "Synthetic closed claim".into(),
-            status: "closed".into(), firm_id: Some(firm), entity_id: entity,
+            status: "closed".into(), brand: store::test_support::project_brand_for_firm(&db, firm).await,
+                firm_id: Some(firm), entity_id: entity,
             ..Default::default()
         }).await.unwrap();
         participation::add_participant(&db, &AddParticipantCommand {

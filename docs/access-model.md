@@ -54,7 +54,7 @@ relationships, and disclosures. If relevant historical evidence lacks reviewed o
 hold. The tenant sees the hold without party names, paths, or disclosure text. Once an authorized reviewer records
 ownership, intake evaluates the matter again under the owning Firm.
 
-## Staff offboarding
+## Firm member offboarding
 
 An authorized administrator starts from the approved private offboarding record. Record the effective time, the Person,
 the services in scope, and the administrator responsible for verifying removal there. Suspend sign-in and revoke active

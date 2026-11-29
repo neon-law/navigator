@@ -210,10 +210,17 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>) -> SentLoop {
     .await
     .unwrap();
     // The browser and CLI act as the same participating lawyer.
-    let lawyer = store::persons::default_firm_dri(&application_store)
-        .await
-        .unwrap()
-        .expect("canonical seed has a firm principal");
+    let lawyer = store::persons::create(
+        &application_store,
+        &store::persons::NewPerson::with_role(
+            "Synthetic Lawyer",
+            "signature-lawyer@example.test",
+            store::persons::Role::Lawyer,
+        ),
+    )
+    .await
+    .unwrap()
+    .id;
     store::projects::add_participation(&application_store, proj.id, lawyer, "lawyer")
         .await
         .unwrap();

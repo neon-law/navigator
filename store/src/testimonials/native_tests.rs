@@ -8,7 +8,8 @@ async fn postgres_fixture() -> Option<(crate::postgres::PostgresDb, ApplicationS
     let pg = connect(&options, &database).await;
     activate_application(&pg).await;
     let (person, notation, _) = workflow_fixture(&pg).await;
-    let (_, project) = firm_for_notation(&pg, notation).await;
+    let (firm, project) = firm_for_notation(&pg, notation).await;
+    crate::test_support::seed_project_brand(&pg, firm, "neon").await;
     sqlx::query("UPDATE person SET name = 'A. Client', title = 'Founder', profile_image_url = '/images/testimonial.webp' WHERE id = $1")
         .bind(person)
         .execute(pg.pool())

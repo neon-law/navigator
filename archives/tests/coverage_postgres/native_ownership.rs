@@ -204,6 +204,7 @@ async fn seed(pg: &PostgresDb) -> Domain {
         .fetch_one(pg.pool())
         .await
         .unwrap();
+    store::test_support::seed_project_brand(pg, firm, &brand).await;
     let epoch: Uuid =
         sqlx::query_scalar("SELECT ownership_epoch FROM durable_object_ownership WHERE singleton")
             .fetch_one(pg.pool())

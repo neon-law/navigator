@@ -2307,6 +2307,10 @@ mod tests {
         // seed_notation makes libra@example.com the client on one open matter.
         let notation_id = store::test_support::seed_notation(&application_store).await;
         let project_id = project_of(&application_store, notation_id).await;
+        let firm = cfg().inbox_firm_id.unwrap();
+        sqlx::query("UPDATE project SET firm_id=$2 WHERE id=$1")
+            .bind(project_id).bind(firm)
+            .execute(application_store.postgres().await.unwrap().pool()).await.unwrap();
         let cap = CapturingEmail::new();
 
         // First contact (no token) from that known client.
@@ -3150,16 +3154,6 @@ mod tests {
         )
         .await
         .unwrap();
-        let admin = store::persons::create(
-            application_store,
-            &store::persons::NewPerson::with_role(
-                "Admin",
-                "admin-inbox@example.com",
-                store::persons::Role::Admin,
-            ),
-        )
-        .await
-        .unwrap();
         let lawyer = store::persons::create(
             application_store,
             &store::persons::NewPerson::with_role(
@@ -3186,17 +3180,7 @@ mod tests {
             .await
             .unwrap(),
         };
-        let firm = store::firms::create(
-            application_store,
-            &store::firms::NewFirm {
-                name: "Practice".into(),
-                status: "active".into(),
-                entity_id: store::test_support::seed_entity(application_store).await,
-                admin_dri_person_id: admin.id,
-            },
-        )
-        .await
-        .unwrap();
+        let firm = cfg().inbox_firm_id.unwrap();
         let project = store::projects::create(
             application_store,
             &store::projects::NewProject {
@@ -3204,7 +3188,7 @@ mod tests {
                 name: "Inbox Matter".into(),
                 status: "open".into(),
                 entity_id: store::test_support::seed_entity(application_store).await,
-                firm_id: Some(firm.id),
+                firm_id: Some(firm),
                 ..Default::default()
             },
         )
@@ -3228,7 +3212,7 @@ mod tests {
         .unwrap();
         OpenClerkProject {
             owner: owner.id,
-            firm: firm.id,
+            firm,
             project: project.id,
             participation: participation.id,
         }

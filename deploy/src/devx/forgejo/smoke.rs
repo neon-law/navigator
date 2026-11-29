@@ -1519,6 +1519,14 @@ async fn seed_firm_project(
         },
     )
     .await?;
+    store::firms::attach_brand(
+        application_store,
+        store::persons::Role::Owner,
+        None,
+        firm.id,
+        &brand.key,
+    )
+    .await?;
     let project = store::projects::create(
         application_store,
         &store::projects::NewProject {

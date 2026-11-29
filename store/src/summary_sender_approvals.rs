@@ -269,6 +269,7 @@ mod tests {
                 name: "Summary matter".into(),
                 status: "open".into(),
                 entity_id: entity,
+                brand: crate::test_support::project_brand_for_firm(&db, firm.id).await,
                 firm_id: Some(firm.id),
                 ..Default::default()
             },
@@ -501,6 +502,7 @@ mod tests {
                     name: "Other matter".into(),
                     status: "open".into(),
                     entity_id: entity,
+                    brand: crate::test_support::project_brand_for_firm(&db, firm).await,
                     firm_id: Some(firm),
                     ..Default::default()
                 },

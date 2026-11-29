@@ -286,6 +286,40 @@ pub async fn seed_entity_with_parents(db: &crate::application_store::Application
     .id
 }
 
+/// Link a synthetic Brand to its owning Firm before seeding a Project.
+pub async fn seed_project_brand(pg: &crate::postgres::PostgresDb, firm: Uuid, brand: &str) {
+    sqlx::query(
+        "INSERT INTO brand (name, brand_key) VALUES ($1,$1) ON CONFLICT (brand_key) DO NOTHING",
+    )
+    .bind(brand)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO firm_brand (firm_id,brand_key) VALUES ($1,$2) ON CONFLICT (firm_id,brand_key) DO NOTHING")
+        .bind(firm).bind(brand).execute(pg.pool()).await.unwrap();
+}
+
+/// Reuse a fixture Firm's Brand or give it one of its own.
+pub async fn project_brand_for_firm(
+    db: &crate::application_store::ApplicationStore,
+    firm: Uuid,
+) -> String {
+    let pg = db.postgres().await.unwrap();
+    if let Some(key) = sqlx::query_scalar(
+        "SELECT brand_key FROM firm_brand WHERE firm_id=$1 ORDER BY brand_key LIMIT 1",
+    )
+    .bind(firm)
+    .fetch_optional(pg.pool())
+    .await
+    .unwrap()
+    {
+        return key;
+    }
+    let key = format!("synthetic-{firm}");
+    seed_project_brand(&pg, firm, &key).await;
+    key
+}
+
 /// Create a synthetic Firm, administrator, and owned Brand through canonical accessors.
 pub async fn seed_firm_with_new_brand(
     db: &crate::application_store::ApplicationStore,
@@ -490,6 +524,10 @@ pub async fn seed_project_on_firm(
             name: name.to_string(),
             status: "open".to_string(),
             entity_id,
+            brand: match firm_id {
+                Some(firm) => project_brand_for_firm(application_store, firm).await,
+                None => crate::projects::NewProject::default().brand,
+            },
             firm_id,
             ..Default::default()
         },

@@ -486,9 +486,11 @@ mod tests {
     #[tokio::test]
     async fn tools_call_list_templates_clarifies_work_in_progress() {
         store::test_support::with_postgres(async {
-        let router = build_router(state(&crate::test_fixtures::handle()));
-        let (status, body) = call(
-            router,
+        let db = crate::test_fixtures::handle();
+        let actor = lawyer(&db).await;
+        let router = build_router(state(&db));
+        let (status, body) = call_as(
+            router, Some(&actor),
             json!({
                 "jsonrpc": "2.0",
                 "id": 3,
