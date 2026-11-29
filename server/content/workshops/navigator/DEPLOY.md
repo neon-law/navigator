@@ -1503,7 +1503,6 @@ the distinction visible when debugging: changing an admin role cannot repair a m
 | --- | --- |
 | Operator-local DNSimple CLI | See the operator-shell list below; never store it in a deployment config |
 | GitHub release authentication | `GITHUB_TOKEN` |
-| Stripe invoice webhooks | `NAVIGATOR_STRIPE_WEBHOOK_SECRETS` |
 | Nightly Stripe invoice reconciliation | `NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED` |
 | Stripe sandbox invoices | `STRIPE_SANDBOX_NEVADA_SECRET_KEY`, `STRIPE_SANDBOX_OPERATING_SECRET_KEY` |
 | Engineering Slack routing | `SLACK_OPS_MENTION` |
@@ -1913,11 +1912,9 @@ account for each approved trust destination. Verify the applicable rules and pay
 
 [Stripe payout limits](https://support.stripe.com/questions/can-i-add-more-than-one-bank-account-for-payouts)
 
-### Turn on the route and set the Firm key
+### Set the Firm key
 
-- `STRIPE_DEFAULT` enables the Firm credential for operating drafts and connected trust accounts.
-- `STRIPE_NEVADA` enables the Nevada route.
-- Set each credential in the Firm's Integration Secrets.
+- Set each credential in the Firm's Integration Secrets. A stored key makes that account usable.
 - Sync `project.jurisdiction: NV` from the Project repository's `navigator.yaml`.
 
 ---

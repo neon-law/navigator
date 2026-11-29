@@ -488,9 +488,6 @@ pub(crate) async fn stripe_credential(
     kind: store::firm_secrets::IntegrationSecretKind,
 ) -> Result<Option<store::firm_secrets::ResolvedCredential>, InvoiceGenerationError> {
     use store::firm_secrets::{IntegrationProvider, SecretStoreError};
-    if !store::firm_secrets::stripe_billing_enabled(kind) {
-        return Ok(None);
-    }
     match store::firm_secrets::resolve_firm_credential(
         application_store,
         firm,

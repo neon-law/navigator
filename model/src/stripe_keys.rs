@@ -16,6 +16,8 @@ pub enum Account {
 pub enum KeyKind {
     Publishable,
     Secret,
+    /// The signing secret of the account's webhook destination.
+    Webhook,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Display, EnumString)]
@@ -34,6 +36,7 @@ impl Mode {
             (Self::Sandbox, KeyKind::Secret) => &["sk_test_", "rk_test_"],
             (Self::Live, KeyKind::Publishable) => &["pk_live_"],
             (Self::Live, KeyKind::Secret) => &["sk_live_", "rk_live_"],
+            (_, KeyKind::Webhook) => &["whsec_"],
         };
         prefixes.iter().any(|&prefix| {
             value.strip_prefix(prefix).is_some_and(|suffix| {
@@ -71,7 +74,7 @@ mod tests {
             ("sk_live_example", KeyKind::Secret, Mode::Live),
             ("rk_live_example", KeyKind::Secret, Mode::Live),
         ] {
-            for kind in [KeyKind::Publishable, KeyKind::Secret] {
+            for kind in [KeyKind::Publishable, KeyKind::Secret, KeyKind::Webhook] {
                 for mode in [Mode::Sandbox, Mode::Live] {
                     assert_eq!(
                         mode.accepts(kind, value),
@@ -79,6 +82,10 @@ mod tests {
                     );
                 }
             }
+        }
+        for mode in [Mode::Sandbox, Mode::Live] {
+            assert!(mode.accepts(KeyKind::Webhook, "whsec_example"));
+            assert!(!mode.accepts(KeyKind::Webhook, "sk_live_example"));
         }
         for invalid in ["", "sk_test_", "rk_test_", "sk_test_a\nsk_test_b"] {
             assert!(!Mode::Sandbox.accepts(KeyKind::Secret, invalid));

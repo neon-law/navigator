@@ -285,9 +285,6 @@ impl workflows::dbos_engine::purchase_activation::ActivationSource for StoreActi
 struct PageState {
     app: AppState,
     copy: Option<PurchaseCopy>,
-    /// Whether the deployment collects through a Firm's Stripe Operating
-    /// account. Without it the page refuses to sell a one-time Offering.
-    stripe: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -301,17 +298,9 @@ struct BuyForm {
 /// Build the purchase page and its buy command. `copy` is the mounted
 /// brand's catalog `purchase` block; the page refuses when it has none.
 pub fn routes(state: &AppState, copy: Option<PurchaseCopy>) -> Router {
-    let stripe = store::firm_secrets::stripe_billing_enabled(
-        store::firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
-    );
-    routes_with(state, copy, stripe)
-}
-
-fn routes_with(state: &AppState, copy: Option<PurchaseCopy>, stripe: bool) -> Router {
     let page_state = PageState {
         app: state.clone(),
         copy: copy.filter(|copy| !copy.offerings.is_empty()),
-        stripe,
     };
     let render = Router::<FullstackState>::new()
         .route(
@@ -633,10 +622,6 @@ async fn post_buy(
             )
                 .into_response(),
         };
-    }
-    if !state.stripe {
-        audit(&person, &offering.id, "rejected_unavailable");
-        return Redirect::to(PURCHASES_PATH).into_response();
     }
     match buy(&state.app.application_store, &pg, &person, offering, now).await {
         Ok(purchase) => {

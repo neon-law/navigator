@@ -20,7 +20,6 @@ fn checkout_enabled(activation: Option<&str>) -> bool {
 
 pub(crate) fn enabled() -> bool {
     checkout_enabled(std::env::var("STRIPE_SUBSCRIPTIONS").ok().as_deref())
-        && store::firm_secrets::stripe_billing_enabled(IntegrationSecretKind::StripeOperatingAppKey)
 }
 
 pub(crate) async fn credential(

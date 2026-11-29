@@ -68,32 +68,52 @@ fn valid_signature(secret: &str, header: &str, body: &[u8], now: i64) -> bool {
         })
 }
 
+/// The Firm's stored webhook signing secrets, one per Stripe account.
+async fn signing_secrets(state: &AppState, firm: uuid::Uuid) -> Vec<String> {
+    use model::stripe_keys::{Account, KeyKind};
+    use store::firm_secrets::{
+        resolve_firm_credential, IntegrationProvider, IntegrationSecretKind,
+    };
+    let mut secrets = Vec::new();
+    for account in [Account::Operating, Account::Nevada] {
+        let kind = IntegrationSecretKind::stripe(account, KeyKind::Webhook);
+        if let Ok(secret) = resolve_firm_credential(
+            &state.application_store,
+            firm,
+            IntegrationProvider::Stripe,
+            kind,
+            state.runtime_kms.as_ref(),
+        )
+        .await
+        {
+            secrets.push(secret.expose_for_provider_call().to_owned());
+        }
+    }
+    secrets
+}
+
 pub(crate) async fn webhook(
     State(state): State<AppState>,
-    Path(account): Path<String>,
+    Path((firm, account)): Path<(uuid::Uuid, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> StatusCode {
     if body.len() > MAX_EVENT_BYTES {
         return StatusCode::PAYLOAD_TOO_LARGE;
     }
-    let secrets = std::env::var("NAVIGATOR_STRIPE_WEBHOOK_SECRETS")
-        .ok()
-        .and_then(|value| {
-            serde_json::from_str::<std::collections::HashMap<String, String>>(&value).ok()
-        });
-    let Some(secret) = secrets
-        .as_ref()
-        .and_then(|secrets| secrets.get(&account))
-        .filter(|value| value.starts_with("whsec_"))
-    else {
+    let secrets = signing_secrets(&state, firm).await;
+    if secrets.is_empty() {
         return StatusCode::NOT_FOUND;
-    };
+    }
     let header = headers
         .get("stripe-signature")
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    if !valid_signature(secret, header, &body, Utc::now().timestamp()) {
+    let now = Utc::now().timestamp();
+    if !secrets
+        .iter()
+        .any(|secret| valid_signature(secret, header, &body, now))
+    {
         return StatusCode::UNAUTHORIZED;
     }
     // Authenticate the original bytes and read a single JSON envelope with
@@ -116,7 +136,16 @@ pub(crate) async fn webhook(
             Err(status) => return status,
         };
     let result = async {
-        if let Some(invoice) = matter_invoices::for_stripe_account(&account, id).await? {
+        let invoice = matter_invoices::for_stripe_account(&account, id).await?;
+        let project = match &invoice {
+            Some(invoice) => {
+                store::projects::find_by_id(&state.application_store, invoice.project_id).await?
+            }
+            None => None,
+        };
+        // A Firm's signature refreshes only that Firm's invoices.
+        if let Some(invoice) = invoice.filter(|_| project.is_some_and(|p| p.firm_id == Some(firm)))
+        {
             refresh(
                 &state.application_store,
                 state.runtime_kms.as_ref(),
