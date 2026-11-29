@@ -3399,7 +3399,7 @@ async fn stored_project_envelopes(
             )
             .await;
             if signature.signature_request_id.is_some() {
-                crate::signature_status::read_signer_identities(
+                crate::signature_status::refresh_envelope_status(
                     &mut signature,
                     &state.application_store,
                     notation.project_id,
@@ -3436,6 +3436,13 @@ async fn stored_project_envelopes(
                 .iter_mut()
                 .find(|entry| entry["envelope"]["envelopeId"].as_str() == Some(&key))
             {
+                // A saved observation can predate a terminal webhook or the live read above.
+                if matches!(
+                    entry["envelope"]["status"].as_str(),
+                    Some("completed" | "declined" | "voided" | "expired")
+                ) && entry["envelope"]["status"].as_str() != Some(observed.status.as_str()) {
+                    continue;
+                }
                 entry["envelope"] =
                     serde_json::to_value(observed).map_err(crate::signature_adoption::internal)?;
             } else {

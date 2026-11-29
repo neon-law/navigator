@@ -635,6 +635,55 @@ async fn postgres_status_reports_repository_remotes_and_requested_envelopes() {
     assert_eq!(body["envelopes"][0]["envelope"]["envelopeId"], envelope);
     assert_eq!(body["envelopes"][0]["envelope"]["status"], "requested");
     assert!(body["adopted_envelopes"].as_array().unwrap().is_empty());
+    let firm = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO firm(id,name,slug,status) VALUES($1,'Example Firm','example','active')",
+    )
+    .bind(firm)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+    fx.assign_project_firm(firm).await;
+    let observed = serde_json::from_value(serde_json::json!({
+        "envelopeId": envelope, "status": "delivered"
+    }))
+    .unwrap();
+    store::project_envelopes::observe(
+        &fx.pg,
+        firm,
+        Uuid::now_v7(),
+        fx.project,
+        chrono::Utc::now(),
+        &observed,
+    )
+    .await
+    .unwrap();
+    PostgresDb::with_test_db(fx.pg.clone(), async {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let provider = store::signatures::SignatureProvider::DocuSign;
+        store::signatures::record_signer_completion(&db, provider, &envelope, "client")
+            .await
+            .unwrap();
+        store::signatures::stamp_voided(&db, provider, &envelope)
+            .await
+            .unwrap();
+    })
+    .await;
+    let project = fx.status().await;
+    let summary = &project["envelopes"][0]["envelope"];
+    assert_eq!(summary["status"], "voided");
+    assert_eq!(summary["signers"][0]["status"], "completed");
+    let response = fx
+        .get(
+            &format!("/app/api/notations/{notation}/signature"),
+            Some(Role::Lawyer),
+            Some(fx.lawyer),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let notation = json(response).await;
+    assert_eq!(notation["state"], "voided");
+    assert_eq!(notation["signers"][0]["signed"], true);
 }
 
 #[tokio::test]
