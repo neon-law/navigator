@@ -174,7 +174,7 @@ pub fn AppNavbar(
                         }
                     }
                 }
-                RunningTimer {}
+                crate::project_billing::RunningTimer {}
                 details { class: "workspace-create",
                     summary { class:"nav-btn nav-btn--primary", "New" }
                     div { class:"workspace-create__menu",
@@ -190,68 +190,6 @@ pub fn AppNavbar(
 fn deadline_filter_href(deadlines: &str, status: &str) -> String {
     let separator = if deadlines.contains('?') { '&' } else { '?' };
     format!("{deadlines}{separator}status={status}")
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct WorkspaceTimer {
-    code: String,
-    started_at: i64,
-    elapsed: String,
-}
-
-#[server]
-async fn get_workspace_timer() -> Result<Option<WorkspaceTimer>, ServerFnError> {
-    crate::server_store::with_request_store(Box::pin(workspace_timer_data())).await
-}
-
-#[cfg(feature = "server")]
-async fn workspace_timer_data() -> Result<Option<WorkspaceTimer>, ServerFnError> {
-    let role = crate::admin_listing::require_lawyer().await?;
-    let Some(actor) = crate::admin_listing::injected_person_id().await else {
-        return Ok(None);
-    };
-    let pg = store::postgres::PostgresDb::application()
-        .await
-        .map_err(crate::lawyer_project_detail::server_error)?;
-    let Some(timer) = store::timers::running_for_person(&pg, actor)
-        .await
-        .map_err(crate::lawyer_project_detail::server_error)?
-    else {
-        return Ok(None);
-    };
-    let db = consume_context::<store::application_store::ApplicationStore>();
-    let projects = store::access::visible_projects_as_lawyer(
-        &db,
-        Some(actor),
-        crate::lawyer_dashboard::store_role(role),
-    )
-    .await
-    .map_err(crate::lawyer_project_detail::server_error)?;
-    Ok(projects
-        .into_iter()
-        .find(|p| p.id == timer.project_id)
-        .map(|p| WorkspaceTimer {
-            code: p.code,
-            started_at: timer.started_at.timestamp_millis(),
-            elapsed: crate::project_billing::format_elapsed(
-                (chrono::Utc::now() - timer.started_at).num_seconds(),
-            ),
-        }))
-}
-
-#[component]
-fn RunningTimer() -> Element {
-    let resource = use_server_future(get_workspace_timer)?;
-    let value = resource.read();
-    let Some(Ok(Some(timer))) = value.as_ref() else {
-        return rsx! {};
-    };
-    rsx! {
-        document::Script { src: "/public/js/timer-widget.js", defer: true }
-        a { class: "nav-link", href: "/app/projects/{timer.code}/finances",
-            "Running timer " span { role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
-        }
-    }
 }
 
 /// The avatar trigger and disclosure shared by migrated and legacy `/app`
