@@ -590,7 +590,7 @@ fn view_href(view: &ProjectListView, sort: &str, filters: &[(String, String)]) -
 
 fn star_button(row: &ProjectRow) -> Element {
     rsx! { button { class: "nav-btn nav-btn--secondary", r#type:"button", hidden:true,
-        "data-star-matter":"{row.id}", aria_label:"Star {row.name}", aria_pressed:"false", "Star"
+        "data-star-project":"{row.id}", aria_label:"Star {row.name}", aria_pressed:"false", "Star"
     } }
 }
 
@@ -610,10 +610,10 @@ fn stage_board(
             for (stage, matters) in columns {
                 section {
                     h2 { "{stage}" }
-                    ul { for matter in matters { li { "data-matter-row":"{matter.id}",
-                        {star_button(matter)}
-                        a { href: "/app/projects/{matter.code}", "{matter.name}" }
-                        p { "{matter.code} · {matter.lifecycle_label}" }
+                    ul { for project in matters { li { "data-project-row":"{project.id}",
+                        {star_button(project)}
+                        a { href: "/app/projects/{project.code}", "{project.name}" }
+                        p { "{project.code} · {project.lifecycle_label}" }
                     } } }
                 }
             }
@@ -798,23 +798,23 @@ pub fn LawyerProjects() -> Element {
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/projects/new", "Add project" } }
             }
             crate::components::Tabs {
-                aria_label: "Matter views".to_string(),
+                aria_label: "Project views".to_string(),
                 tabs: vec![
                     crate::components::Tab::new("List", list_url, view.board.is_none()),
                     crate::components::Tab::new("Case Stage board", board_url, view.board.is_some()),
                 ],
             }
             if let Some(person) = view.person_id {
-                document::Script { src: "/public/js/matter-views.js", defer: true }
-                label { id:"starred-filter",hidden:true,input { class: "nav-checkbox", r#type:"checkbox" } "Starred matters only" }
-                p {id:"starred-empty",hidden:true,role:"status","No starred matters match these filters."}
-                details { id: "saved-matter-views", hidden:true, "data-person": "{person}",
+                document::Script { src: "/public/js/project-views.js", defer: true }
+                label { id:"starred-filter",hidden:true,input { class: "nav-checkbox", r#type:"checkbox" } "Starred projects only" }
+                p {id:"starred-empty",hidden:true,role:"status","No starred projects match these filters."}
+                details { id: "saved-project-views", hidden:true, "data-person": "{person}",
                     summary { "Saved views" }
-                    form { id: "save-matter-view",
+                    form { id: "save-project-view",
                         label { "View name" input { class: "nav-input", name:"name", maxlength: 80, required:true } }
                         button { class: "nav-btn nav-btn--secondary", "Save current view" }
                     }
-                    ul { class:"saved-matter-views__list" }
+                    ul { class:"saved-project-views__list" }
                     p { role:"status" }
                 }
             }
@@ -842,7 +842,7 @@ pub fn LawyerProjects() -> Element {
                     base_path: "/app/projects".to_string(),
                     extra_query,
                     for row in view.rows.iter() {
-                        tr { class: "project-row", "data-matter-row":"{row.id}",
+                        tr { class: "project-row", "data-project-row":"{row.id}",
                             td { class: "project-code",
                                 a {
                                     class: "nav-link",

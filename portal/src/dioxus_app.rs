@@ -551,8 +551,8 @@ fn workspace_appearance(req: &Request, path: &str) -> Option<&'static str> {
         .get::<crate::session::SessionData>()
         .filter(|_| path == "/app" || path.starts_with("/app/"))
         .map(|session| {
-            if session.uses_staff_workspace() {
-                "staff"
+            if session.uses_firm_workspace() {
+                "firm"
             } else {
                 "client"
             }
@@ -567,7 +567,7 @@ fn document_brand_assets(
     same_day_app: bool,
 ) -> String {
     let navigator_favicon = if is_navigator_page(path) && !same_day_app {
-        navigator_favicon_fragment(if workspace == Some("staff") {
+        navigator_favicon_fragment(if workspace == Some("firm") {
             views::brand::BrandKey::Neon
         } else {
             views::brand::brand_key()

@@ -3010,7 +3010,7 @@ fn is_probe_path(path: &str) -> bool {
 /// request's brand: the [`webapp::firm_footer::FirmFooterModel`] every
 /// footer (`/app`'s and the public chrome's) draws from, and the
 /// [`webapp::app_chrome::AppBrandMark`] the `/app` navbar draws from (ENG-590:
-/// preferring an uploaded brand logo over the compiled one). The host supplies the client mark and its owning Firm names the staff workspace. Runs inside
+/// preferring an uploaded brand logo over the compiled one). The host supplies the client mark and its owning Firm names the firm workspace. Runs inside
 /// `host_layer` so the resolved [`views::brand::BrandKey`] is already on the
 /// request, and wraps the whole merged router once rather than per route, so
 /// every per-route layer that reads either extension — `inject_app_brand_mark`

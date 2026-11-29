@@ -1210,10 +1210,10 @@ async fn project_show_opens_and_exits_the_client_preview() {
 async fn star_first_matter_and_filter(c: &Client) -> String {
     let star = c
         .wait()
-        .for_element(Locator::Css("[data-star-matter]:not([hidden])"))
+        .for_element(Locator::Css("[data-star-project]:not([hidden])"))
         .await
         .unwrap();
-    let matter_id = star.attr("data-star-matter").await.unwrap().unwrap();
+    let matter_id = star.attr("data-star-project").await.unwrap().unwrap();
     star.click().await.unwrap();
     assert_eq!(
         star.attr("aria-pressed").await.unwrap().as_deref(),
@@ -1241,7 +1241,7 @@ async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
     .await
     .unwrap();
     let matter_id = star_first_matter_and_filter(&c).await;
-    let disclosure = "#saved-matter-views:not([hidden]) > summary";
+    let disclosure = "#saved-project-views:not([hidden]) > summary";
     c.wait()
         .for_element(Locator::Css(disclosure))
         .await
@@ -1249,8 +1249,8 @@ async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
         .click()
         .await
         .unwrap();
-    fill_text_field(&c, "#save-matter-view input", "Open matters").await;
-    c.find(Locator::Css("#save-matter-view button"))
+    fill_text_field(&c, "#save-project-view input", "Open matters").await;
+    c.find(Locator::Css("#save-project-view button"))
         .await
         .unwrap()
         .click()
@@ -1267,19 +1267,19 @@ async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
         .await
         .unwrap();
     let saved = c
-        .find(Locator::Css("#saved-matter-views li a"))
+        .find(Locator::Css("#saved-project-views li a"))
         .await
         .unwrap();
     assert_eq!(saved.text().await.unwrap(), "Open matters");
     saved.click().await.unwrap();
     c.wait()
         .for_element(Locator::Css(
-            r#"nav[aria-label="Matter views"] [aria-current="page"][href*="view=board"]"#,
+            r#"nav[aria-label="Project views"] [aria-current="page"][href*="view=board"]"#,
         ))
         .await
         .unwrap();
     let matching =
-        format!(r#"[data-matter-row="{matter_id}"]:not([hidden]) [aria-pressed="true"]"#);
+        format!(r#"[data-project-row="{matter_id}"]:not([hidden]) [aria-pressed="true"]"#);
     c.wait()
         .for_element(Locator::Css(&matching))
         .await
@@ -1307,14 +1307,14 @@ async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
         .click()
         .await
         .unwrap();
-    c.find(Locator::Css("#saved-matter-views li button"))
+    c.find(Locator::Css("#saved-project-views li button"))
         .await
         .unwrap()
         .click()
         .await
         .unwrap();
     assert!(c
-        .find(Locator::Css("#saved-matter-views li"))
+        .find(Locator::Css("#saved-project-views li"))
         .await
         .is_err());
     c.close().await.unwrap();

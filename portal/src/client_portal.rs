@@ -18,8 +18,8 @@ pub(crate) use views::brand::project_origin;
 #[derive(Clone)]
 pub(crate) struct WorkspaceFirm(pub String);
 
-/// Staff carry the same palette on every host and see the owning Firm in the sidebar.
-pub(crate) fn apply_staff_mark(request: &mut Request, role: store::persons::Role) {
+/// Firm users carry the same palette on every host and see the owning Firm in the sidebar.
+pub(crate) fn apply_firm_mark(request: &mut Request, role: store::persons::Role) {
     use webapp::{app_chrome::AppBrandMark, components::AppLogo};
     let Some(WorkspaceFirm(name)) = request.extensions().get::<WorkspaceFirm>() else {
         return;

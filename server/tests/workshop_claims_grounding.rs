@@ -426,39 +426,22 @@ fn the_readme_publishes_the_password_the_rauthy_fixture_sets() {
 fn the_readme_landing_routes_are_the_ones_post_login_landing_returns() {
     let readme = prose(&repo_file(README));
 
-    // The neutral default: no `return_to`, so the tier landing decides.
-    let client_landing = portal::oauth::post_login_landing(Role::Client, "");
-    assert_eq!(
-        client_landing,
-        portal::dioxus_app::PROJECTS_PATH,
-        "a client's landing is the matter list",
-    );
-
-    for role in [Role::Owner, Role::Admin, Role::Lawyer, Role::Clerk] {
+    let home = webapp::workspace_agenda::Surface::Home.path();
+    for (role, expected) in [
+        (Role::Owner, home),
+        (Role::Admin, home),
+        (Role::Lawyer, home),
+        (Role::Clerk, webapp::app_chrome::APP_TEAM_HREF),
+        (Role::Client, portal::dioxus_app::PROJECTS_PATH),
+    ] {
         let landing = portal::oauth::post_login_landing(role, "");
-        assert_eq!(
-            landing,
-            webapp::billing_dashboard::PATH,
-            "the `{}` tier is a firm tier and lands on the billing dashboard",
-            role.as_str(),
-        );
+        assert_eq!(landing, expected, "default landing for {}", role.as_str());
         assert!(
             readme.contains(&landing),
             "the Using deck must name `{landing}`, where the `{}` tier lands",
             role.as_str(),
         );
     }
-
-    assert!(
-        readme.contains(&client_landing),
-        "the Using deck must name `{client_landing}`, where the client tier lands",
-    );
-    assert_ne!(
-        client_landing,
-        webapp::billing_dashboard::PATH,
-        "if the two tiers land in the same place the deck's sign-in slide is teaching a \
-         distinction that no longer exists",
-    );
 }
 
 /// The deck sends readers to the matter show page, never to the retired Portal.

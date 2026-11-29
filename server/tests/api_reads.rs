@@ -1098,7 +1098,7 @@ async fn check_two_brand_portal() {
             let response = request(host, "/app/projects", role).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let body = response_text(response).await;
-            assert!(body.contains(r#"data-navigator-workspace="staff""#));
+            assert!(body.contains(r#"data-navigator-workspace="firm""#));
             let document = scraper::Html::parse_document(&body);
             let sidebar = scraper::Selector::parse(".lawyer-nav__brand").unwrap();
             assert_eq!(

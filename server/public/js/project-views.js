@@ -1,6 +1,6 @@
 // A saved view stores a filter and sort on this device. Each visit rechecks matter access.
 (() => {
-  const host = document.getElementById("saved-matter-views");
+  const host = document.getElementById("saved-project-views");
   if (!host) return;
   const key = "navigator.matter-views." + host.dataset.person;
   const form = host.querySelector("form");
@@ -20,7 +20,7 @@
   function enableStars(starFilter) {
     const starKey = "navigator.starred-matters." + host.dataset.person;
     const emptyStars = document.getElementById("starred-empty");
-    const rows = Array.from(document.querySelectorAll("[data-matter-row]"));
+    const rows = Array.from(document.querySelectorAll("[data-project-row]"));
     let stars;
     try {
       const stored = JSON.parse(localStorage.getItem(starKey) || "[]");
@@ -28,17 +28,17 @@
     } catch { stars = new Set(); }
     function renderStars() {
       for (const row of rows) {
-        const selected = stars.has(row.dataset.matterRow);
+        const selected = stars.has(row.dataset.projectRow);
         row.hidden = starFilter.checked && !selected;
-        const button = row.querySelector("[data-star-matter]");
+        const button = row.querySelector("[data-star-project]");
         button.hidden = false;
         button.setAttribute("aria-pressed", String(selected));
       }
       emptyStars.hidden = !starFilter.checked || rows.some(row => !row.hidden);
     }
     for (const row of rows) {
-      row.querySelector("[data-star-matter]").addEventListener("click", () => {
-        const id = row.dataset.matterRow;
+      row.querySelector("[data-star-project]").addEventListener("click", () => {
+        const id = row.dataset.projectRow;
         const next = new Set(stars);
         if (next.has(id)) next.delete(id); else next.add(id);
         try { localStorage.setItem(starKey, JSON.stringify(Array.from(next))); }

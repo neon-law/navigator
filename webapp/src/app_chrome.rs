@@ -422,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn matters_and_notations_are_available_to_clients_and_staff_work_requires_the_right_tier() {
+    fn matters_and_notations_are_available_to_clients_and_firm_work_requires_the_right_tier() {
         for role in [
             ViewerRole::Client,
             ViewerRole::Clerk,
