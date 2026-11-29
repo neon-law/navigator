@@ -415,11 +415,13 @@ mod tests {
             == store::firm_secrets::Mode::Live
     }
 
-    async fn post(account: &str, body: &[u8], signature: Option<&str>) -> StatusCode {
-        let state = crate::test_support::app_state(
-            store::application_store::ApplicationStore::uninitialized(),
-        )
-        .await;
+    async fn post(
+        state: &crate::AppState,
+        firm: uuid::Uuid,
+        account: &str,
+        body: &[u8],
+        signature: Option<&str>,
+    ) -> StatusCode {
         let mut headers = HeaderMap::new();
         if let Some(signature) = signature {
             headers.insert(
@@ -428,129 +430,168 @@ mod tests {
             );
         }
         webhook(
-            State(state),
-            Path(account.to_string()),
+            State(state.clone()),
+            Path((firm, account.to_string())),
             headers,
             Bytes::copy_from_slice(body),
         )
         .await
     }
 
-    struct Restore(Vec<(&'static str, Option<String>)>);
-
-    impl Restore {
-        fn set(pairs: &[(&'static str, &str)]) -> Self {
-            let saved = pairs
-                .iter()
-                .map(|(key, value)| {
-                    let previous = std::env::var(key).ok();
-                    std::env::set_var(key, value);
-                    (*key, previous)
-                })
-                .collect();
-            Self(saved)
-        }
+    async fn state_with_webhook_secret(
+        db: store::application_store::ApplicationStore,
+        firm: uuid::Uuid,
+        secret: &str,
+    ) -> crate::AppState {
+        let dri = store::firms::memberships_for_firm(&db, firm)
+            .await
+            .expect("firm memberships")
+            .into_iter()
+            .find(|row| row.is_dri && row.membership == store::firms::FirmMembership::Admin)
+            .expect("fixture firm has an admin DRI");
+        let kms = cloud::FakeKms::new("stripe-webhook-coverage");
+        store::firm_secrets::put(
+            &db,
+            store::firm_secrets::SecretPutRequest {
+                actor_role: store::persons::Role::Admin,
+                actor_person_id: Some(dri.person_id),
+                firm_id: firm,
+                provider: store::firm_secrets::IntegrationProvider::Stripe,
+                kind: store::firm_secrets::IntegrationSecretKind::stripe(
+                    model::stripe_keys::Account::Operating,
+                    model::stripe_keys::KeyKind::Webhook,
+                ),
+                value: secret,
+            },
+            &kms,
+        )
+        .await
+        .expect("store the webhook secret");
+        let mut state = crate::test_support::app_state(db).await;
+        state.runtime_kms = std::sync::Arc::new(kms);
+        state
     }
 
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            for (key, previous) in &self.0 {
-                match previous {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
+    async fn seeded_firm(
+        db: &store::application_store::ApplicationStore,
+        name: &str,
+    ) -> (store::projects::Project, uuid::Uuid) {
+        store::test_support::seed_compiled_brands_postgres(db).await;
+        let firm = store::firms::firm_id_for_brand_key(db, store::firms::CLOSED_BRAND_KEYS[0])
+            .await
+            .expect("brand firm lookup")
+            .expect("fixture brand belongs to a firm");
+        let project = store::test_support::seed_project_on_firm(db, Some(firm), name).await;
+        (project, firm)
     }
-
-    static STRIPE_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn the_webhook_refuses_an_oversized_unsigned_or_unreadable_body() {
-        let _guard = STRIPE_ENV.lock().await;
         let account = "acct_sample";
+        let firm = uuid::Uuid::now_v7();
+        let bare = crate::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
         let huge = vec![b'{'; MAX_EVENT_BYTES + 1];
         assert_eq!(
-            post(account, &huge, None).await,
+            post(&bare, firm, account, &huge, None).await,
             StatusCode::PAYLOAD_TOO_LARGE
         );
-
-        let absent = Restore::set(&[("NAVIGATOR_STRIPE_WEBHOOK_SECRETS", "")]);
-        assert_eq!(post(account, b"{}", None).await, StatusCode::NOT_FOUND);
-        drop(absent);
-
-        let bad_map = Restore::set(&[("NAVIGATOR_STRIPE_WEBHOOK_SECRETS", "not-json")]);
-        assert_eq!(post(account, b"{}", None).await, StatusCode::NOT_FOUND);
-        drop(bad_map);
-
-        let plain = Restore::set(&[(
-            "NAVIGATOR_STRIPE_WEBHOOK_SECRETS",
-            &serde_json::json!({ account: "secret" }).to_string(),
-        )]);
-        assert_eq!(post(account, b"{}", None).await, StatusCode::NOT_FOUND);
-        drop(plain);
-
-        let secret = "whsec_test_secret";
-        let _secrets = Restore::set(&[(
-            "NAVIGATOR_STRIPE_WEBHOOK_SECRETS",
-            &serde_json::json!({ account: secret }).to_string(),
-        )]);
-        let body = b"{}";
         assert_eq!(
-            post(account, body, Some("t=1,v1=00")).await,
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(post(account, body, None).await, StatusCode::UNAUTHORIZED);
-
-        let now = Utc::now().timestamp();
-        assert_eq!(
-            post(account, b"{", Some(&sign(secret, b"{", now))).await,
-            StatusCode::BAD_REQUEST
-        );
-        let trailing = b"{}{}";
-        assert_eq!(
-            post(account, trailing, Some(&sign(secret, trailing, now))).await,
-            StatusCode::BAD_REQUEST
+            post(&bare, firm, account, b"{}", None).await,
+            StatusCode::NOT_FOUND
         );
 
-        let live = livemode();
-        let ignored = serde_json::to_vec(&serde_json::json!({
-            "type": "customer.created",
-            "account": account,
-            "livemode": live,
-            "data": { "object": { "id": "cus_sample" } }
-        }))
-        .unwrap();
-        assert_eq!(
-            post(account, &ignored, Some(&sign(secret, &ignored, now))).await,
-            StatusCode::NO_CONTENT
-        );
-        let mismatch = serde_json::to_vec(&serde_json::json!({
-            "type": "invoice.created",
-            "account": "acct_other",
-            "livemode": live,
-            "data": { "object": { "id": "in_sample" } }
-        }))
-        .unwrap();
-        assert_eq!(
-            post(account, &mismatch, Some(&sign(secret, &mismatch, now))).await,
-            StatusCode::BAD_REQUEST
-        );
-        let missing_type = serde_json::to_vec(&serde_json::json!({
-            "account": account,
-            "livemode": live,
-            "data": { "object": { "id": "in_sample" } }
-        }))
-        .unwrap();
-        assert_eq!(
-            post(
-                account,
-                &missing_type,
-                Some(&sign(secret, &missing_type, now))
-            )
-            .await,
-            StatusCode::BAD_REQUEST
-        );
+        let secret = "whsec_testsecret";
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (_project, firm) = seeded_firm(&db, "stripe webhook refusal").await;
+            let state = state_with_webhook_secret(db, firm, secret).await;
+            let body = b"{}";
+            assert_eq!(
+                post(&state, firm, account, body, Some("t=1,v1=00")).await,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                post(&state, firm, account, body, None).await,
+                StatusCode::UNAUTHORIZED
+            );
+
+            let now = Utc::now().timestamp();
+            assert_eq!(
+                post(&state, firm, account, b"{", Some(&sign(secret, b"{", now))).await,
+                StatusCode::BAD_REQUEST
+            );
+            let trailing = b"{}{}";
+            assert_eq!(
+                post(
+                    &state,
+                    firm,
+                    account,
+                    trailing,
+                    Some(&sign(secret, trailing, now))
+                )
+                .await,
+                StatusCode::BAD_REQUEST
+            );
+
+            let live = livemode();
+            let ignored = serde_json::to_vec(&serde_json::json!({
+                "type": "customer.created",
+                "account": account,
+                "livemode": live,
+                "data": { "object": { "id": "cus_sample" } }
+            }))
+            .unwrap();
+            assert_eq!(
+                post(
+                    &state,
+                    firm,
+                    account,
+                    &ignored,
+                    Some(&sign(secret, &ignored, now))
+                )
+                .await,
+                StatusCode::NO_CONTENT
+            );
+            let mismatch = serde_json::to_vec(&serde_json::json!({
+                "type": "invoice.created",
+                "account": "acct_other",
+                "livemode": live,
+                "data": { "object": { "id": "in_sample" } }
+            }))
+            .unwrap();
+            assert_eq!(
+                post(
+                    &state,
+                    firm,
+                    account,
+                    &mismatch,
+                    Some(&sign(secret, &mismatch, now))
+                )
+                .await,
+                StatusCode::BAD_REQUEST
+            );
+            let missing_type = serde_json::to_vec(&serde_json::json!({
+                "account": account,
+                "livemode": live,
+                "data": { "object": { "id": "in_sample" } }
+            }))
+            .unwrap();
+            assert_eq!(
+                post(
+                    &state,
+                    firm,
+                    account,
+                    &missing_type,
+                    Some(&sign(secret, &missing_type, now))
+                )
+                .await,
+                StatusCode::BAD_REQUEST
+            );
+        })
+        .await;
     }
 
     async fn ledger_invoice(
@@ -596,6 +637,35 @@ mod tests {
             hosted_invoice_url: None,
         }
     }
+
+    struct Restore(Vec<(&'static str, Option<String>)>);
+
+    impl Restore {
+        fn set(pairs: &[(&'static str, &str)]) -> Self {
+            let saved = pairs
+                .iter()
+                .map(|(key, value)| {
+                    let previous = std::env::var(key).ok();
+                    std::env::set_var(key, value);
+                    (*key, previous)
+                })
+                .collect();
+            Self(saved)
+        }
+    }
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, previous) in &self.0 {
+                match previous {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    static STRIPE_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn a_snapshot_updates_the_ledger_or_refuses_a_different_total() {
@@ -825,11 +895,9 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::items_after_statements)]
     async fn a_stored_invoice_refreshes_or_the_queue_skips_a_missing_one() {
-        let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();
-            store::test_support::seed_compiled_brands_postgres(&db).await;
-            let project = store::test_support::seed_project(&db, "stripe webhook").await;
+            let (project, firm) = seeded_firm(&db, "stripe webhook").await;
             let person = store::persons::create(
                 &db,
                 &store::persons::NewPerson::new("Webhook Lawyer", "webhook-lawyer@example.com"),
@@ -857,12 +925,8 @@ mod tests {
             )
             .await
             .unwrap();
-            let state = crate::test_support::app_state(db).await;
             let secret = "whsec_queue";
-            let _secrets = Restore::set(&[(
-                "NAVIGATOR_STRIPE_WEBHOOK_SECRETS",
-                &serde_json::json!({ "acct_sample": secret }).to_string(),
-            )]);
+            let state = state_with_webhook_secret(db, firm, secret).await;
             let now = Utc::now().timestamp();
             let live = livemode();
             let body = serde_json::to_vec(&serde_json::json!({
@@ -880,7 +944,7 @@ mod tests {
             assert_eq!(
                 webhook(
                     State(state.clone()),
-                    Path("acct_sample".to_string()),
+                    Path((firm, "acct_sample".to_string())),
                     headers,
                     Bytes::from(body)
                 )
@@ -902,7 +966,7 @@ mod tests {
             assert_eq!(
                 webhook(
                     State(state.clone()),
-                    Path("acct_sample".to_string()),
+                    Path((firm, "acct_sample".to_string())),
                     headers,
                     Bytes::from(absent)
                 )
