@@ -455,6 +455,15 @@ pub async fn admitted_oidc_person(
     crate::postgres::people::by_subject(&pg, "oidc_subject", subject, true).await
 }
 
+/// Resolve a verified mailbox to its currently admitted Person and role.
+pub async fn admitted_person_by_email(
+    _db: &ApplicationStore,
+    email: &str,
+) -> Result<Option<Person>, PersonError> {
+    let pg = postgres_authority().await?;
+    crate::postgres::people::by_subject(&pg, "email", email.trim(), true).await
+}
+
 /// Resolve a person by their Microsoft `sub` claim.
 ///
 /// # Errors
@@ -705,10 +714,7 @@ pub async fn set_profile_image_url(
 
 /// Read the explicit admission decision for a person.
 ///
-/// The field was added after person rows already existed, so a missing value
-/// is the compatible historical shape and means admitted. This is deliberately
-/// separate from [`Role`] and project participation: it answers only whether
-/// the row may mint a session.
+/// A session requires an existing, admitted Person.
 pub async fn is_admitted(_db: &ApplicationStore, id: Uuid) -> Result<bool, PersonError> {
     let pg = postgres_authority().await?;
     Box::pin(crate::postgres::people::is_admitted(&pg, id)).await

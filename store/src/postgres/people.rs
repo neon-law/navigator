@@ -236,8 +236,16 @@ pub(crate) async fn directory_page(
     } else {
         format!("WHERE {}", clauses.join(" AND "))
     };
+    let firm_names = match visible_to_firms {
+        Some(_) => format!(
+            "ARRAY(SELECT f.name FROM person_firm_role r JOIN firm f ON f.id = r.firm_id
+             WHERE r.person_id = person_directory.id AND r.firm_id = ANY(${firms_bind})
+             ORDER BY r.inserted_at, r.id)"
+        ),
+        None => "firm_names".to_owned(),
+    };
     let sql = format!(
-        "SELECT {COLUMNS}, firm_names FROM person_directory {filter} \
+        "SELECT {COLUMNS}, {firm_names} AS firm_names FROM person_directory {filter} \
          ORDER BY {} LIMIT ${limit_bind}",
         listing::pg_order(params, &columns)
     );
@@ -330,7 +338,7 @@ pub(crate) async fn is_admitted(pg: &PostgresDb, id: Uuid) -> Result<bool, Perso
             .fetch_optional(&pg.0)
             .await
             .map_err(database)?
-            .unwrap_or(true),
+            .unwrap_or(false),
     )
 }
 

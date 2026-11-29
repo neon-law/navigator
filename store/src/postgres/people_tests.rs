@@ -173,13 +173,12 @@ async fn postgres_people_helpers_read_filter_write_and_guard_columns() {
         // The default DRI prefers the highest authority tier, tie-broken by id.
         assert_eq!(super::default_firm_dri(&pg).await.unwrap(), Some(owner.id));
 
-        // The mailbox holder reads the authoritative claim; a missing row and a
-        // missing person both fail open for admission.
+        // Admission requires a persisted identity.
         assert_eq!(
             super::mailbox_holder(&pg, &owner.email).await.unwrap(),
             Some(owner.id)
         );
-        assert!(super::is_admitted(&pg, Uuid::new_v4()).await.unwrap());
+        assert!(!super::is_admitted(&pg, Uuid::new_v4()).await.unwrap());
 
         // Guard rails: unsupported columns and subjects are refused, not written.
         assert!(
@@ -367,6 +366,7 @@ async fn directory_views_join_firm_names_and_scope_to_visible_people() {
         .await
         .unwrap();
     assert_eq!(ids(&scoped), vec![participant.id, member.id]);
+    assert_eq!(scoped.items[1].1, vec!["First Firm"]);
 
     // Filters still apply, match literally, and no Firm admits nobody.
     let filtered = super::directory_page(&pg, &params("filter[name]=PARTICIPANT"), Some(&[first]))

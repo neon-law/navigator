@@ -162,11 +162,7 @@ impl GoogleOauthConfig {
         }
         let info: TokenInfo =
             serde_json::from_str(&body).map_err(|e| format!("tokeninfo parse: {e}"))?;
-        // aud OR azp must match an allowlisted client; tokeninfo
-        // returns both for some flows, only one for others. Normalize
-        // both sides (drop the `.apps.googleusercontent.com` suffix)
-        // so a bare numeric ID in the token still matches a
-        // fully-qualified entry in the allowlist (and vice versa).
+        // Require the intended audience and, when supplied, an authorized presenter.
         let normalized_allowed: HashSet<&str> = allowed
             .iter()
             .map(|s| strip_oauth_suffix_borrowed(s))
@@ -176,7 +172,7 @@ impl GoogleOauthConfig {
         };
         let aud_match = info.aud.as_deref().is_some_and(matches_allowed);
         let azp_match = info.azp.as_deref().is_some_and(matches_allowed);
-        if !aud_match && !azp_match {
+        if !aud_match || (info.azp.is_some() && !azp_match) {
             return Err(format!(
                 "aud={:?} azp={:?} not in allowlist (size {})",
                 info.aud,
@@ -324,7 +320,7 @@ async fn resolve_person(
     application_store: Option<&store::application_store::ApplicationStore>,
     email: &str,
 ) -> Option<store::persons::Person> {
-    store::persons::find_by_email_ci(application_store?, email)
+    store::persons::admitted_person_by_email(application_store?, email)
         .await
         .ok()
         .flatten()
@@ -483,7 +479,7 @@ mod tests {
             .and(path("/tokeninfo"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "aud": "999999999.apps.googleusercontent.com",
-                "azp": "999999999.apps.googleusercontent.com",
+                "azp": ALLOWED_CLIENT,
                 "sub": "x",
                 "email": "x@example.com",
                 "email_verified": "true"
