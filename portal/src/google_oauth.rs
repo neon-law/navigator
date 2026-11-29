@@ -347,6 +347,7 @@ mod tests {
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    const GOOGLE_TEST_BEARER: &str = "ya29.synthetic";
     const ALLOWED_CLIENT: &str =
         "123456789012-abcdefghijklmnopqrstuvwxyzabcdef.apps.googleusercontent.com";
 
@@ -383,7 +384,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/tokeninfo"))
-            .and(query_param("access_token", "ya29.synthetic"))
+            .and(query_param("access_token", GOOGLE_TEST_BEARER))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "aud": ALLOWED_CLIENT,
                 "azp": ALLOWED_CLIENT,
@@ -397,7 +398,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("ya29.synthetic")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"libra@example.com");
@@ -513,7 +514,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("ya29.synthetic")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -533,7 +534,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("ya29.synthetic")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -553,7 +554,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("ya29.synthetic")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 
@@ -577,7 +578,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("ya29.synthetic")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::OK);
     }
 }
