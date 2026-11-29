@@ -1,4 +1,5 @@
 /target
+**/*.profraw
 /.worktrees/
 # Claude Code state is entirely local now that the contract is AGENTS.md and the
 # catalog is /.agents/skills — nothing under here is source. It also holds the
