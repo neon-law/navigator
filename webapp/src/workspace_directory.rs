@@ -49,6 +49,7 @@ struct Matter {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Directory {
+    counts: crate::workspace_agenda::Counts,
     role: crate::people::ViewerRole,
     logo: Option<crate::components::AppLogo>,
     firms: Vec<(Uuid, String)>,
@@ -134,6 +135,7 @@ async fn load_directory_data(documents: bool) -> Result<Directory, ServerFnError
     }
     let db = consume_context::<store::application_store::ApplicationStore>();
     let scope = crate::workspace_agenda::project_scope(&db).await?;
+    let counts = crate::workspace_agenda::Counts::for_projects(&scope.projects).await?;
     let axum::extract::Query(filter) =
         FullstackContext::extract::<axum::extract::Query<Filter>, _>().await?;
     let term = filter.term.unwrap_or_default().trim().to_lowercase();
@@ -197,6 +199,7 @@ async fn load_directory_data(documents: bool) -> Result<Directory, ServerFnError
     }
     matters.sort_by(|a, b| (&a.name, &a.code).cmp(&(&b.name, &b.code)));
     Ok(Directory {
+        counts,
         role: scope.role,
         logo: crate::app_chrome::app_logo_from_context().await,
         firms: scope.firms,
@@ -218,7 +221,7 @@ fn DirectoryPage(documents: bool) -> Element {
     rsx! {
         document::Title { "{title} · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        crate::components::AppNavbar { main_id: "workspace-main", destinations: crate::app_chrome::workspace_destinations(view.role, view.firm), logo:view.logo.clone() }
+        crate::components::AppNavbar { main_id: "workspace-main", destinations: view.counts.destinations(view.role, view.firm), logo:view.logo.clone() }
         main { id: "workspace-main", tabindex: "-1", class: "workspace-agenda nav-theme",
             h1 { "{title}" }
             form { aria_label: "{title} filters", method:"get",

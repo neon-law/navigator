@@ -57,6 +57,7 @@ pub struct LabelFacet {
 /// to the client build).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct ProjectRow {
+    pub id: uuid::Uuid,
     pub code: String,
     pub name: String,
     /// The Brand's display name, or the raw key when no `brand` row matches.
@@ -76,6 +77,8 @@ pub struct ProjectRow {
 /// The rendered projects list.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct ProjectListView {
+    #[serde(default)]
+    pub firm: Option<uuid::Uuid>,
     #[serde(default)]
     pub person_id: Option<uuid::Uuid>,
     #[serde(default)]
@@ -114,6 +117,7 @@ pub struct ProjectListView {
 /// The projects list query.
 #[derive(Deserialize, Default)]
 pub struct ProjectListQuery {
+    pub firm: Option<uuid::Uuid>,
     pub view: Option<String>,
     #[serde(default)]
     pub sort: Option<String>,
@@ -298,6 +302,7 @@ fn project_row(
         missing_offboarding_letter,
     );
     ProjectRow {
+        id: m.id,
         brand_name,
         labels,
         code: m.code,
@@ -390,16 +395,10 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
         person_id,
         crate::lawyer_dashboard::store_role(role),
         query.view.as_deref() == Some("board"),
+        query.firm,
     )
     .await?;
-    let mut brands = store::brands::system_wide(&application_store)
-        .await
-        .map_err(loader_error)?;
-    brands.extend(
-        store::brands::all_firm_scoped(&application_store)
-            .await
-            .map_err(loader_error)?,
-    );
+    let brands = directory_brands(&application_store).await?;
     // A failed lifecycle lookup propagates rather than badging every matter
     // as a pitch.
     let (_, has_closing) = store::projects::matter_lifecycle_sets(&application_store, &matters)
@@ -451,6 +450,7 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
         .collect();
 
     Ok(ProjectListView {
+        firm: query.firm,
         person_id,
         board,
         firm_name: crate::app_chrome::firm_name_from_context().await,
@@ -469,11 +469,25 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
 }
 
 #[cfg(feature = "server")]
+async fn directory_brands(
+    db: &store::application_store::ApplicationStore,
+) -> Result<Vec<store::brands::Brand>, ServerFnError> {
+    let mut brands = store::brands::system_wide(db).await.map_err(loader_error)?;
+    brands.extend(
+        store::brands::all_firm_scoped(db)
+            .await
+            .map_err(loader_error)?,
+    );
+    Ok(brands)
+}
+
+#[cfg(feature = "server")]
 async fn list_matters(
     db: &store::application_store::ApplicationStore,
     person_id: Option<uuid::Uuid>,
     store_role: store::persons::Role,
     board: bool,
+    firm: Option<uuid::Uuid>,
 ) -> Result<
     (
         Vec<store::projects::Project>,
@@ -481,21 +495,28 @@ async fn list_matters(
     ),
     ServerFnError,
 > {
-    if board {
-        let matters = store::access::visible_projects_as_lawyer(db, person_id, store_role)
+    let mut matters = if board {
+        store::access::visible_projects_as_lawyer(db, person_id, store_role)
             .await
-            .map_err(loader_error)?;
+            .map_err(loader_error)?
+    } else {
+        accessible_projects(db, person_id, store_role).await?
+    };
+    store::access::filter_workspace_projects(&mut matters, firm);
+    let stages = if board {
         let ids = matters.iter().map(|p| p.id).collect::<Vec<_>>();
         let pg = store::postgres::PostgresDb::from_env()
             .await
             .map_err(loader_error)?;
-        let stages = store::case_stages::board_stages(&pg, &ids)
-            .await
-            .map_err(loader_error)?;
-        Ok((matters, Some(stages)))
+        Some(
+            store::case_stages::board_stages(&pg, &ids)
+                .await
+                .map_err(loader_error)?,
+        )
     } else {
-        Ok((accessible_projects(db, person_id, store_role).await?, None))
-    }
+        None
+    };
+    Ok((matters, stages))
 }
 
 #[cfg(feature = "server")]
@@ -558,10 +579,19 @@ struct FilterChip {
 
 fn view_href(view: &ProjectListView, sort: &str, filters: &[(String, String)]) -> String {
     let mut pairs = filters.to_vec();
+    if let Some(id) = view.firm {
+        pairs.push(("firm".into(), id.to_string()));
+    }
     if view.board.is_some() {
         pairs.push(("view".into(), "board".into()));
     }
     list_href(sort, &pairs)
+}
+
+fn star_button(row: &ProjectRow) -> Element {
+    rsx! { button { class: "nav-btn nav-btn--secondary", r#type:"button", hidden:true,
+        "data-star-matter":"{row.id}", aria_label:"Star {row.name}", aria_pressed:"false", "Star"
+    } }
 }
 
 fn stage_board(
@@ -580,7 +610,8 @@ fn stage_board(
             for (stage, matters) in columns {
                 section {
                     h2 { "{stage}" }
-                    ul { for matter in matters { li {
+                    ul { for matter in matters { li { "data-matter-row":"{matter.id}",
+                        {star_button(matter)}
                         a { href: "/app/projects/{matter.code}", "{matter.name}" }
                         p { "{matter.code} · {matter.lifecycle_label}" }
                     } } }
@@ -727,7 +758,10 @@ pub fn LawyerProjects() -> Element {
     };
 
     let sort = SortState::parse(Some(&view.sort));
-    let extra_query = filters_query(&view.statuses, &view.brands, &view.labels);
+    let mut extra_query = filters_query(&view.statuses, &view.brands, &view.labels);
+    if let Some(id) = view.firm {
+        extra_query.push(("firm".into(), id.to_string()));
+    }
     let status_chips = status_chip_row(&view);
     let brand_chips = brand_chip_row(&view);
     let filters_active = !extra_query.is_empty();
@@ -755,7 +789,7 @@ pub fn LawyerProjects() -> Element {
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
             main_id: "projects",
-            destinations: crate::app_chrome::app_destinations(view.role),
+            destinations: crate::app_chrome::workspace_destinations(view.role,view.firm),
             logo: view.logo.clone(),
         }
         main { id: "projects", "data-workspace-projects": "true", tabindex: "-1", class: "nav-theme",
@@ -772,6 +806,8 @@ pub fn LawyerProjects() -> Element {
             }
             if let Some(person) = view.person_id {
                 document::Script { src: "/public/js/matter-views.js", defer: true }
+                label { id:"starred-filter",hidden:true,input { class: "nav-checkbox", r#type:"checkbox" } "Starred matters only" }
+                p {id:"starred-empty",hidden:true,role:"status","No starred matters match these filters."}
                 details { id: "saved-matter-views", hidden:true, "data-person": "{person}",
                     summary { "Saved views" }
                     form { id: "save-matter-view",
@@ -806,7 +842,7 @@ pub fn LawyerProjects() -> Element {
                     base_path: "/app/projects".to_string(),
                     extra_query,
                     for row in view.rows.iter() {
-                        tr { class: "project-row",
+                        tr { class: "project-row", "data-matter-row":"{row.id}",
                             td { class: "project-code",
                                 a {
                                     class: "nav-link",
@@ -816,7 +852,7 @@ pub fn LawyerProjects() -> Element {
                                     "{row.code}"
                                 }
                             }
-                            td { class: "project-name", "{row.name}" }
+                            td { class: "project-name", "{row.name}" {star_button(row)} }
                             td { class: "project-brand", "{row.brand_name}" }
                             td { class: "project-status",
                                 span {

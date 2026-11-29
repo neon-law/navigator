@@ -625,7 +625,13 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             return;
         };
         login_as_lawyer(&c).await;
-        for path in ["/app/team", "/app/home", "/app/portal", "/app/calendar"] {
+        for path in [
+            "/app/team",
+            "/app/home",
+            "/app/portal",
+            "/app/calendar",
+            "/app/lawyer/reports",
+        ] {
             assert_route_passes_axe(&c, path, DOCUMENT_AXE_SCOPE, scheme).await;
             if path != "/app/team" {
                 c.find(Locator::Css("main#workspace-main"))

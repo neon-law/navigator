@@ -194,6 +194,12 @@ pub fn AppNavbar(
                     summary { class:"nav-btn nav-btn--primary", "New" }
                     div { class:"workspace-create__menu",
                         a { class:"nav-link", href:"/app/projects/new", "New matter" }
+                        if let Some(deadlines) = workspace.iter().find(|link| link.label == "Deadlines") {
+                            a { class:"nav-link", href:"{deadlines.href}#deadline-proposals", "Review a proposed deadline or court date" }
+                        }
+                        if let Some(calendar) = workspace.iter().find(|link| link.label == "Calendar") {
+                            a { class:"nav-link", href:"{calendar.href}#book-meeting", "Book a meeting" }
+                        }
                         if let Some(tasks) = workspace.iter().find(|link| link.label == "Tasks") {
                             a { class:"nav-link", href:"{tasks.href}#new-task", "Task" }
                         }

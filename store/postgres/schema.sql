@@ -7144,3 +7144,24 @@ SELECT p.firm_id, r.person_id FROM person_project_role r
 JOIN project p ON p.id = r.project_id WHERE p.firm_id IS NOT NULL
 UNION
 SELECT originating_firm_id, id FROM person WHERE originating_firm_id IS NOT NULL;
+
+-- Migration: 20261129195000_deadline_completed_at.sql
+-- Existing completed rows have no verified completion instant.
+ALTER TABLE project_deadlines ADD COLUMN completed_at TIMESTAMPTZ;
+
+CREATE FUNCTION record_deadline_completion() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status <> 'complete' THEN
+        NEW.completed_at := NULL;
+    ELSIF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status THEN
+        NEW.completed_at := statement_timestamp();
+    ELSE
+        NEW.completed_at := OLD.completed_at;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER record_deadline_completion
+BEFORE INSERT OR UPDATE OF status ON project_deadlines
+FOR EACH ROW EXECUTE FUNCTION record_deadline_completion();

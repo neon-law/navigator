@@ -96,7 +96,10 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
             crate::workspace_directory::DOCUMENTS,
         ));
         destinations.push(AppNavLink::new("Billing", crate::billing_dashboard::PATH));
-        destinations.push(AppNavLink::new("Reports", APP_LAWYER_HREF));
+        destinations.push(AppNavLink::new(
+            "Reports",
+            crate::lawyer_dashboard::reports::PATH,
+        ));
     }
     destinations.push(AppNavLink::new("Notations", "/notations"));
     if role.is_admin_tier() {
@@ -126,8 +129,10 @@ pub fn workspace_destinations(role: ViewerRole, firm: Option<uuid::Uuid>) -> Vec
             if matches!(
                 link.href.as_str(),
                 "/app/home"
+                    | APP_PROJECTS_HREF
                     | "/app/calendar"
                     | "/app/deadlines"
+                    | crate::lawyer_dashboard::reports::PATH
                     | "/app/tasks"
                     | "/app/contacts"
                     | "/app/documents"

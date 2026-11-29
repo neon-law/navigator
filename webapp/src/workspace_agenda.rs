@@ -81,10 +81,90 @@ pub struct Agenda {
     today: NaiveDate,
     entries: Vec<Entry>,
     unread: usize,
+    receipts: Vec<(String, chrono::DateTime<chrono::Utc>)>,
+    bookings: Vec<(String, String)>,
     calendar_unavailable: bool,
     review: Vec<(String, String, String, Uuid)>,
     filters: Filters,
     matters: Vec<(String, String)>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Counts {
+    overdue: usize,
+    open_tasks: usize,
+    unread: usize,
+}
+
+impl Counts {
+    pub(crate) fn destinations(
+        &self,
+        role: crate::people::ViewerRole,
+        firm: Option<Uuid>,
+    ) -> Vec<crate::components::AppNavLink> {
+        let mut destinations = crate::app_chrome::workspace_destinations(role, firm);
+        for link in &mut destinations {
+            link.count = match link.label.as_str() {
+                "Deadlines" => Some(self.overdue),
+                "Tasks" => Some(self.open_tasks),
+                "Inbox" => Some(self.unread),
+                _ => None,
+            };
+        }
+        destinations
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) async fn for_projects(
+        projects: &[store::projects::Project],
+    ) -> Result<Self, ServerFnError> {
+        use crate::lawyer_project_detail::server_error;
+        let ids: Vec<_> = projects.iter().map(|project| project.id).collect();
+        let deadlines = store::project_deadlines::list_for_projects(&ids).await;
+        let today = chrono::Utc::now().date_naive();
+        let mut overdue = 0;
+        for deadline in deadlines.map_err(server_error)? {
+            if deadline.status == store::project_deadlines::STATUS_OPEN
+                && deadline_day(&deadline)? < today
+            {
+                overdue += 1;
+            }
+        }
+        Self::with_overdue(&ids, overdue).await
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) async fn with_overdue(ids: &[Uuid], overdue: usize) -> Result<Self, ServerFnError> {
+        use crate::lawyer_project_detail::server_error;
+        let pg = store::postgres::PostgresDb::application()
+            .await
+            .map_err(server_error)?;
+        let (tasks, unread) = tokio::join!(
+            store::tasks::list_for_projects(&pg, ids),
+            store::inbox::unread_count_for_projects(ids)
+        );
+        Ok(Self {
+            overdue,
+            open_tasks: tasks
+                .map_err(server_error)?
+                .iter()
+                .filter(|task| task.state.as_str() != "done")
+                .count(),
+            unread: usize::try_from(unread.map_err(server_error)?).map_err(server_error)?,
+        })
+    }
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn deadline_day(
+    deadline: &store::project_deadlines::Deadline,
+) -> Result<NaiveDate, ServerFnError> {
+    if let Some(civil) = &deadline.due_on {
+        return Ok(civil.date);
+    }
+    chrono::DateTime::parse_from_rfc3339(&deadline.due_at)
+        .map(|time| time.date_naive())
+        .map_err(crate::lawyer_project_detail::server_error)
 }
 
 #[cfg(feature = "server")]
@@ -114,7 +194,11 @@ pub(crate) async fn project_scope(
         .map(|s| s.parse::<Uuid>())
         .transpose()
         .map_err(server_error)?;
-    let role = crate::admin_listing::require_lawyer().await?;
+    let role = crate::admin_listing::require_lawyer()
+        .await
+        .inspect_err(|_| {
+            FullstackContext::commit_http_status(axum::http::StatusCode::FORBIDDEN, None);
+        })?;
     let person = crate::admin_listing::injected_person_id().await;
 
     let mut projects = store::access::visible_projects_as_lawyer(
@@ -149,6 +233,23 @@ pub(crate) async fn project_scope(
 #[server]
 pub async fn load_agenda() -> Result<Agenda, ServerFnError> {
     crate::server_store::with_request_store(Box::pin(load_agenda_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn detailed_receipts(
+    pg: &store::postgres::PostgresDb,
+    ids: &[Uuid],
+    filters: &Filters,
+) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>)>, ServerFnError> {
+    if filters.mode.as_deref() != Some("detailed") {
+        return Ok(Vec::new());
+    }
+    store::project_surfaces::activity_receipts(
+        pg,
+        store::project_surfaces::ActivityScope::Projects(ids),
+    )
+    .await
+    .map_err(crate::lawyer_project_detail::server_error)
 }
 
 #[cfg(feature = "server")]
@@ -223,6 +324,7 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
     Ok(Agenda {
         csrf: csrf.0,
         calendar_unavailable,
+        receipts: detailed_receipts(&pg, &ids, &filters).await?,
         person: actor,
         role,
         logo: crate::app_chrome::app_logo_from_context().await,
@@ -238,6 +340,13 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
         .map_err(server_error)?,
         review,
         filters,
+        bookings: projects
+            .iter()
+            .filter_map(|project| {
+                let url = url::Url::parse(project.booking_url.as_deref()?).ok()?;
+                (url.scheme() == "https").then(|| (project.name.clone(), url.to_string()))
+            })
+            .collect(),
         matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
     })
 }
@@ -265,12 +374,7 @@ async fn recorded_agenda_entries(
         let Some(p) = by_id.get(&d.project_id) else {
             continue;
         };
-        let date = match d.due_on {
-            Some(civil) => civil.date,
-            None => chrono::DateTime::parse_from_rfc3339(&d.due_at)
-                .map_err(server_error)?
-                .date_naive(),
-        };
+        let date = deadline_day(&d)?;
         entries.push(Entry {
             mine: actor.is_some() && actor == d.owner_person_id,
             date: Some(date),
@@ -403,6 +507,20 @@ fn AgendaPage(surface: Surface) -> Element {
     agenda_body(view, surface)
 }
 
+pub(crate) fn activity_receipts(receipts: &[(String, chrono::DateTime<chrono::Utc>)]) -> Element {
+    rsx! {
+        section { class: "workspace-card", h2 { "Integration activity" }
+            if receipts.is_empty() { p { "No integration activity recorded for this scope." } }
+            else { dl {
+                for (source, recorded) in receipts {
+                    dt { "{source}" }
+                    dd { time { datetime: recorded.to_rfc3339(), {recorded.format("%Y-%m-%d %H:%M UTC").to_string()} } }
+                }
+            } }
+        }
+    }
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "The four agenda views share one Dioxus layout and filter form."
@@ -509,15 +627,12 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                     .is_some_and(|d| d >= view.today && d < view.today + Days::new(14))
         })
         .collect();
-    let mut destinations = crate::app_chrome::workspace_destinations(view.role, view.firm);
-    for link in &mut destinations {
-        link.count = match link.label.as_str() {
-            "Deadlines" => Some(overdue),
-            "Tasks" => Some(open_tasks),
-            "Inbox" => Some(view.unread),
-            _ => None,
-        };
+    let destinations = Counts {
+        overdue,
+        open_tasks,
+        unread: view.unread,
     }
+    .destinations(view.role, view.firm);
     let firm_query = view
         .firm
         .map_or_else(String::new, |id| format!("&firm={id}"));
@@ -592,6 +707,12 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 if surface!=Surface::Home { label {"Search" input {class: "nav-input",name:"term",value:"{term}"} } }
                 button { class: "nav-btn nav-btn--secondary", "Apply" }
             }
+            if surface == Surface::Calendar {
+                section {id: "book-meeting", h2 {"Book a meeting"}
+                    if view.bookings.is_empty() { p {"No booking link is configured for these matters."} }
+                    else { ul {for (name, url) in &view.bookings {li {a {href:"{url}", "Book a meeting for {name}"}}}} }
+                }
+            }
             if surface == Surface::Calendar && view.calendar_unavailable {
                 p { role: "status", "The Project Calendar could not be read. Recorded matter dates are shown." }
             }
@@ -627,6 +748,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                     }
                 }
                 if mode=="detailed" {
+                    {activity_receipts(&view.receipts)}
                     {calendar_grid(day, false, view.entries.iter().collect())}
                     section { class: "workspace-card", h2 { "Court dates in the next 14 days" } {agenda_list(&court_dates)} }
                 }
@@ -839,6 +961,8 @@ mod tests {
             today,
             entries: vec![pending, finished],
             unread: 0,
+            receipts: Vec::new(),
+            bookings: Vec::new(),
             calendar_unavailable: false,
             review: Vec::new(),
             matters: Vec::new(),

@@ -129,6 +129,7 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         "/app/tasks" => workspace_agenda::WorkspaceTasks,
         workspace_directory::DOCUMENTS => workspace_directory::Documents,
         workspace_directory::CONTACTS => workspace_directory::Contacts,
+        webapp::lawyer_dashboard::reports::PATH => webapp::lawyer_dashboard::reports::Reports,
         billing_dashboard::PATH => billing_dashboard::BillingDashboard,
         _ => return None,
     })

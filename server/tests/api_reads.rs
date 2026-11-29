@@ -1051,6 +1051,43 @@ async fn check_two_brand_portal() {
             StatusCode::OK
         );
     }
+    let reports_path = webapp::lawyer_dashboard::reports::PATH;
+    for (firm, has_open_matters) in [(sibling.firm_id.unwrap(), true), (Uuid::new_v4(), false)] {
+        let response = request(
+            invited_host,
+            &format!("{reports_path}?firm={firm}"),
+            &lawyer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = scraper::Html::parse_document(&response_text(response).await);
+        let section = page
+            .select(&scraper::Selector::parse("main section").unwrap())
+            .find(|section| {
+                section
+                    .text()
+                    .any(|text| text == "Open matters by Case Stage")
+            })
+            .expect("the reports use the participating lawyer's scoped projects");
+        assert_eq!(
+            section
+                .select(&scraper::Selector::parse("dd").unwrap())
+                .count()
+                > 0,
+            has_open_matters
+        );
+        assert!(!section.html().contains("unavailable"));
+    }
+    for lower_tier in [&client, &clerk] {
+        assert_ne!(
+            request(invited_host, reports_path, lower_tier)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
     for role in [
         &clerk,
         &lawyer,

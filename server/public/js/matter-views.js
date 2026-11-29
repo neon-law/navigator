@@ -14,10 +14,55 @@
     ) : [];
   } catch { return; }
 
+  const starFilter = document.querySelector("#starred-filter input");
+  if (starFilter) enableStars(starFilter);
+
+  function enableStars(starFilter) {
+    const starKey = "navigator.starred-matters." + host.dataset.person;
+    const emptyStars = document.getElementById("starred-empty");
+    const rows = Array.from(document.querySelectorAll("[data-matter-row]"));
+    let stars;
+    try {
+      const stored = JSON.parse(localStorage.getItem(starKey) || "[]");
+      stars = new Set(Array.isArray(stored) ? stored : []);
+    } catch { stars = new Set(); }
+    function renderStars() {
+      for (const row of rows) {
+        const selected = stars.has(row.dataset.matterRow);
+        row.hidden = starFilter.checked && !selected;
+        const button = row.querySelector("[data-star-matter]");
+        button.hidden = false;
+        button.setAttribute("aria-pressed", String(selected));
+      }
+      emptyStars.hidden = !starFilter.checked || rows.some(row => !row.hidden);
+    }
+    for (const row of rows) {
+      row.querySelector("[data-star-matter]").addEventListener("click", () => {
+        const id = row.dataset.matterRow;
+        const next = new Set(stars);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        try { localStorage.setItem(starKey, JSON.stringify(Array.from(next))); }
+        catch { emptyStars.textContent = "This browser could not save the change."; emptyStars.hidden = false; return; }
+        stars = next;
+        renderStars();
+        if (row.hidden) starFilter.focus();
+      });
+    }
+    starFilter.checked = new URLSearchParams(location.search).get("starred") === "1";
+    starFilter.parentElement.hidden = false;
+    starFilter.addEventListener("change", () => {
+      const url = new URL(location.href);
+      if (starFilter.checked) url.searchParams.set("starred", "1"); else url.searchParams.delete("starred");
+      history.replaceState(null, "", url);
+      renderStars();
+    });
+    renderStars();
+  }
+
   function filters(query) {
     const source = new URLSearchParams(query);
     const result = new URLSearchParams();
-    for (const field of ["view", "sort", "brand", "label", "status"]) {
+    for (const field of ["view", "sort", "brand", "label", "status", "firm", "starred"]) {
       if (source.get(field)) result.set(field, source.get(field));
     }
     return result.toString();

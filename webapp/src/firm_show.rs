@@ -130,6 +130,8 @@ pub struct FirmFinances {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct FirmFields {
+    #[serde(default)]
+    pub receipts: Vec<(String, chrono::DateTime<chrono::Utc>)>,
     pub name: String,
     pub status: String,
     pub entity_name: String,
@@ -634,8 +636,18 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
     .map(|axum::extract::Query(q)| q)
     .unwrap_or_default();
 
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(crate::lawyer_project_detail::server_error)?;
+    let receipts = store::project_surfaces::activity_receipts(
+        &pg,
+        store::project_surfaces::ActivityScope::Firm(id),
+    )
+    .await
+    .map_err(crate::lawyer_project_detail::server_error)?;
     Ok(FirmShowView {
         fields: Some(FirmFields {
+            receipts,
             name: firm.name,
             status: firm.status,
             entity_name,
@@ -804,6 +816,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                     p { class: "nav-muted", "An Owner manages shared app keys through the production SOPS workflow." }
                 }
             }
+            {crate::workspace_agenda::activity_receipts(&fields.receipts)}
             if fields.can_view_secrets && !fields.docusign_review.is_empty() {
                 section { id: "docusign-review",
                     h2 { "DocuSign completion review" }

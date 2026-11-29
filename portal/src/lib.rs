@@ -1906,6 +1906,14 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let workspace_reports = dioxus_app::csrf_page_router(
+        webapp::lawyer_dashboard::reports::PATH,
+        webapp::lawyer_dashboard::reports::Reports,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     let workspace_tasks = dioxus_app::csrf_page_router(
         webapp::workspace_agenda::Surface::Tasks.path(),
         webapp::workspace_agenda::WorkspaceTasks,
@@ -2398,6 +2406,7 @@ pub fn bootstrap_with_forgejo_oidc(
         workspace_calendar,
         workspace_deadlines,
         workspace_tasks,
+        workspace_reports,
         billing_dashboard,
         dioxus_app_brands,
         dioxus_app_brands_edit,

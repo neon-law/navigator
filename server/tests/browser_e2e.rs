@@ -1214,11 +1214,28 @@ async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
     };
     login_as_lawyer(&c).await;
     c.goto(&format!(
-        "{}/app/projects?view=board&status=open",
+        "{}/app/projects?view=board&status=open,pitch,active",
         base_url()
     ))
     .await
     .unwrap();
+    let star = c
+        .wait()
+        .for_element(Locator::Css("[data-star-matter]:not([hidden])"))
+        .await
+        .unwrap();
+    let matter_id = star.attr("data-star-matter").await.unwrap().unwrap();
+    star.click().await.unwrap();
+    assert_eq!(
+        star.attr("aria-pressed").await.unwrap().as_deref(),
+        Some("true")
+    );
+    c.find(Locator::Css("#starred-filter input"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
     let disclosure = "#saved-matter-views:not([hidden]) > summary";
     c.wait()
         .for_element(Locator::Css(disclosure))
@@ -1256,6 +1273,19 @@ async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
         ))
         .await
         .unwrap();
+    let matching =
+        format!(r#"[data-matter-row="{matter_id}"]:not([hidden]) [aria-pressed="true"]"#);
+    c.wait()
+        .for_element(Locator::Css(&matching))
+        .await
+        .expect("the saved view restores the starred matter");
+    assert!(c
+        .find(Locator::Css("#starred-filter input"))
+        .await
+        .unwrap()
+        .is_selected()
+        .await
+        .unwrap());
     c.find(Locator::Css(r#"a[aria-label="open, remove filter"]"#))
         .await
         .expect("the saved status filter is active");
@@ -1264,7 +1294,7 @@ async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
         .await
         .unwrap()
         .query_pairs()
-        .any(|(key, value)| key == "status" && value == "open"));
+        .any(|(key, value)| key == "status" && value == "open,pitch,active"));
     c.wait()
         .for_element(Locator::Css(disclosure))
         .await

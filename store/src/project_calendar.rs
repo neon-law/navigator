@@ -746,6 +746,7 @@ mod tests {
     #[tokio::test]
     async fn replay_keeps_each_calendar_event_revision_once() {
         use super::backup_events;
+        use crate::project_surfaces::{activity_receipts, ActivityScope};
         use cloud::calendar::CalendarEventBackup;
 
         crate::test_support::with_postgres(async {
@@ -766,6 +767,16 @@ mod tests {
             let pg = crate::postgres::PostgresDb::application().await.unwrap();
             let saved = sqlx::query_scalar::<_, String>("SELECT ics FROM project_calendar_event_backup WHERE project_id=$1 ORDER BY etag")
                 .bind(project).fetch_all(pg.pool()).await.unwrap();
+            crate::docusign_completion::checkpoint(&pg,firm,uuid::Uuid::new_v4(),chrono::Utc::now()).await.unwrap();
+            for scope in [ActivityScope::Projects(&[project]), ActivityScope::Firm(firm)] {
+                let firm_scope = matches!(scope, ActivityScope::Firm(_));
+                let receipts = activity_receipts(&pg, scope).await.unwrap();
+                assert_eq!(receipts.iter().any(|(source, _)| source == "DocuSign completion sync"),firm_scope);
+                assert!(receipts.iter().any(|(source, _)| source == "Project Calendar backup"));
+            }
+            for scope in [ActivityScope::Projects(&[]), ActivityScope::Firm(uuid::Uuid::new_v4())] {
+                assert!(activity_receipts(&pg, scope).await.unwrap().is_empty());
+            }
             assert_eq!(saved.len(), 2);
             assert!(saved[0].contains("SUMMARY:one\r\n"));
             assert!(saved[1].contains("SUMMARY:two\r\n"));

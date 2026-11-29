@@ -35,6 +35,7 @@
 
 pub mod billing;
 mod deadlines;
+pub mod reports;
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
