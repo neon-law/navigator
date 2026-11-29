@@ -196,7 +196,7 @@ async fn the_store_source_reads_pending_imports_and_reports_why_one_stops() {
                 .apply(import)
                 .await
                 .expect_err("no forge is configured for the Firm");
-            assert!(reason.contains("forgejo_access_token"), "{reason}");
+            assert!(reason.contains("projected Forgejo identity"), "{reason}");
             assert_eq!(source.pending().await.unwrap(), vec![import]);
 
             pg.pool().close().await;

@@ -1,32 +1,5 @@
-//! A Firm user's SSH public keys on the installation's Forgejo, reconciled
-//! from Navigator (ENG-1219).
-//!
-//! Navigator holds the authoritative list of a Person's SSH public keys
-//! (`store::ssh_public_keys`); this module makes one Forgejo account's keys
-//! match it. The client speaks only to the admin user-key endpoints
-//! (`POST /api/v1/admin/users/{username}/keys`,
-//! `DELETE /api/v1/admin/users/{username}/keys/{id}`), the public key list
-//! (`GET /api/v1/users/{username}/keys`), the admin user list (to find the
-//! account by its exact email), and `GET /api/v1/user` (to prove which
-//! identity holds the token).
-//!
-//! The credential belongs to a dedicated key-sync service identity, never the
-//! reserved `navigator-admin` seat or an operator's own account: every
-//! reconciliation first reads `GET /api/v1/user` and refuses unless the token
-//! answers as the configured service login. Forgejo 15.0.9 serves the admin
-//! key endpoints only to a site administrator, so the account carries that
-//! flag; its token is scoped to `write:admin` and `read:user` alone, with no
-//! repository or organization scope, so it cannot reach a repository merge
-//! (see `docs/forgejo-deployment.md#ssh-public-keys`).
-//!
-//! Reconciliation is idempotent and conservative. A key Navigator added is
-//! titled with [`MANAGED_TITLE_PREFIX`]; only such keys are ever removed. A
-//! desired key already on the account, under any title, is left alone, so a
-//! rerun writes nothing and no key is ever duplicated. A key on the account
-//! that Navigator neither holds nor manages is drift: it is reported by
-//! fingerprint and never silently removed. Keys compare by their OpenSSH
-//! SHA-256 fingerprint, computed here from the key body rather than trusted
-//! from the forge's reply.
+//! Retire managed SSH credentials removed from Navigator's key registry.
+//! A dedicated workload identity can inspect accounts and revoke obsolete keys.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -36,11 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
+use crate::forgejo_organization::{api_base, ForgejoCredential, FORGEJO_IDENTITY_DIR};
 
 /// The Forgejo login of the dedicated key-sync service identity.
 pub const NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN_ENV: &str = "NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN";
-/// The key-sync service identity's access token (`write:admin`, `read:user`).
-pub const NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN_ENV: &str = "NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN";
 /// Every key Navigator writes carries this title prefix; only such keys are
 /// ever removed by reconciliation.
 pub const MANAGED_TITLE_PREFIX: &str = "navigator:";
@@ -53,10 +25,6 @@ const USER_AGENT: &str = concat!("neon-law-navigator/", env!("CARGO_PKG_VERSION"
 const PAGE_LIMIT: usize = 50;
 /// A bound on every paged read, so a misbehaving forge cannot hold a sync open.
 const MAX_PAGES: usize = 200;
-/// Forgejo's key title column is generous, but a short title reads well in
-/// its settings page; the label is cut to fit.
-const TITLE_MAX_CHARS: usize = 50;
-
 /// Why a key reconciliation could not run or finish.
 #[derive(Debug, thiserror::Error)]
 pub enum KeySyncError {
@@ -86,17 +54,6 @@ pub enum KeySyncError {
     TooManyPages { action: &'static str },
 }
 
-/// One key Navigator wants on the account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DesiredKey {
-    /// The canonical `<algorithm> <base64>` line, no comment.
-    pub public_key: String,
-    /// The OpenSSH `SHA256:` fingerprint of `public_key`.
-    pub fingerprint: String,
-    /// The Person's label for the key.
-    pub label: String,
-}
-
 /// One key the forge reports on the account.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ForgeKey {
@@ -124,8 +81,6 @@ impl ForgeKey {
 /// What reconciliation will do (or, in a dry run, would do) to one account.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyPlan {
-    /// Desired keys missing from the account.
-    pub add: Vec<DesiredKey>,
     /// Navigator-managed keys on the account that Navigator no longer holds,
     /// by forge key id and fingerprint.
     pub remove: Vec<(i64, String)>,
@@ -147,8 +102,8 @@ pub struct KeyReconciliation {
 
 /// Compare what Navigator wants with what the forge holds.
 #[must_use]
-pub fn plan(desired: &[DesiredKey], current: &[ForgeKey]) -> KeyPlan {
-    let wanted: BTreeSet<&str> = desired.iter().map(|key| key.fingerprint.as_str()).collect();
+pub fn plan(desired: &[String], current: &[ForgeKey]) -> KeyPlan {
+    let wanted: BTreeSet<&str> = desired.iter().map(String::as_str).collect();
     let mut present = BTreeSet::new();
     let mut plan = KeyPlan::default();
     for key in current {
@@ -164,12 +119,6 @@ pub fn plan(desired: &[DesiredKey], current: &[ForgeKey]) -> KeyPlan {
             plan.remove.push((key.id, fingerprint));
         } else {
             plan.drift.push(fingerprint);
-        }
-    }
-    let mut queued = BTreeSet::new();
-    for key in desired {
-        if !present.contains(&key.fingerprint) && queued.insert(key.fingerprint.clone()) {
-            plan.add.push(key.clone());
         }
     }
     plan
@@ -197,15 +146,6 @@ pub fn fingerprint_of_line(line: &str) -> Option<String> {
     Some(fingerprint_of_blob(&blob))
 }
 
-/// The title a managed key carries on the forge: the prefix plus the
-/// Person's label, cut to fit.
-#[must_use]
-pub fn managed_title(label: &str) -> String {
-    let room = TITLE_MAX_CHARS - MANAGED_TITLE_PREFIX.len();
-    let label: String = label.trim().chars().take(room).collect();
-    format!("{MANAGED_TITLE_PREFIX}{label}")
-}
-
 /// A Forgejo login is safe to place in a URL path only when it is the plain
 /// alphabet Forgejo itself allows.
 fn is_valid_login(login: &str) -> bool {
@@ -224,19 +164,12 @@ struct UserBody {
     email: String,
 }
 
-#[derive(Serialize)]
-struct CreateKey<'a> {
-    key: &'a str,
-    title: &'a str,
-    read_only: bool,
-}
-
 /// The key-sync service identity's client on one Forgejo installation.
 #[derive(Clone)]
 pub struct ForgejoUserKeys {
     api_base: String,
     login: String,
-    token: String,
+    credential: ForgejoCredential,
     http: reqwest::Client,
 }
 
@@ -260,11 +193,6 @@ impl ForgejoUserKeys {
     /// `http` on a loopback test host), the login is malformed or is the
     /// reserved administrator seat, or the token is blank.
     pub fn new(root_url: &str, login: &str, token: &str) -> Result<Self, KeySyncError> {
-        let root = root_url.trim().trim_end_matches('/');
-        let loopback = root.starts_with("http://127.0.0.1") || root.starts_with("http://localhost");
-        if !(root.starts_with("https://") || loopback) {
-            return Err(KeySyncError::InvalidConfig(NAVIGATOR_FORGEJO_ROOT_URL_ENV));
-        }
         let login = login.trim();
         if !is_valid_login(login) {
             return Err(KeySyncError::InvalidConfig(
@@ -277,14 +205,13 @@ impl ForgejoUserKeys {
             ));
         }
         if token.trim().is_empty() {
-            return Err(KeySyncError::InvalidConfig(
-                NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN_ENV,
-            ));
+            return Err(KeySyncError::InvalidConfig(FORGEJO_IDENTITY_DIR));
         }
         Ok(Self {
-            api_base: format!("{root}/api/v1"),
+            api_base: api_base(root_url)
+                .map_err(|_| KeySyncError::InvalidConfig(NAVIGATOR_FORGEJO_ROOT_URL_ENV))?,
             login: login.to_string(),
-            token: token.trim().to_string(),
+            credential: ForgejoCredential::Supplied(token.trim().to_string()),
             http: reqwest::Client::new(),
         })
     }
@@ -295,14 +222,28 @@ impl ForgejoUserKeys {
     ///
     /// # Errors
     /// As [`Self::new`].
-    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, KeySyncError> {
+    pub async fn from_lookup(
+        get: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, KeySyncError> {
         let value = |name: &str| get(name).filter(|value| !value.trim().is_empty());
         match (
             value(NAVIGATOR_FORGEJO_ROOT_URL_ENV),
             value(NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN_ENV),
-            value(NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN_ENV),
+            value(FORGEJO_IDENTITY_DIR),
         ) {
-            (Some(root), Some(login), Some(token)) => Self::new(&root, &login, &token).map(Some),
+            (Some(root), Some(login), Some(dir)) => {
+                let credential = ForgejoCredential::Projected {
+                    directory: std::path::Path::new(&dir).join("key-revocation"),
+                    origin: root.clone(),
+                };
+                let token = credential
+                    .read()
+                    .await
+                    .map_err(|_| KeySyncError::InvalidConfig(FORGEJO_IDENTITY_DIR))?;
+                let mut client = Self::new(&root, &login, &token)?;
+                client.credential = credential;
+                Ok(Some(client))
+            }
             _ => Ok(None),
         }
     }
@@ -311,18 +252,23 @@ impl ForgejoUserKeys {
     ///
     /// # Errors
     /// As [`Self::new`].
-    pub fn from_env() -> Result<Option<Self>, KeySyncError> {
-        Self::from_lookup(|name| std::env::var(name).ok())
+    pub async fn from_env() -> Result<Option<Self>, KeySyncError> {
+        Self::from_lookup(|name| std::env::var(name).ok()).await
     }
 
-    fn request(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        builder
-            .header(
-                reqwest::header::AUTHORIZATION,
-                format!("token {}", self.token),
-            )
+    async fn request(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, KeySyncError> {
+        let token = self
+            .credential
+            .read()
+            .await
+            .map_err(|_| KeySyncError::InvalidConfig(FORGEJO_IDENTITY_DIR))?;
+        Ok(builder
+            .header(reqwest::header::AUTHORIZATION, format!("token {token}"))
             .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT))
     }
 
     fn checked(
@@ -355,7 +301,7 @@ impl ForgejoUserKeys {
     pub async fn verify_identity(&self) -> Result<(), KeySyncError> {
         let action = "reading the key-sync identity";
         let url = format!("{}/user", self.api_base);
-        let response = Self::checked(self.request(self.http.get(url)).send().await, action)?;
+        let response = Self::checked(self.request(self.http.get(url)).await?.send().await, action)?;
         let user: UserBody = Self::json(response, action).await?;
         if user.login != self.login || user.login.eq_ignore_ascii_case(RESERVED_ADMIN_LOGIN) {
             return Err(KeySyncError::WrongIdentity);
@@ -378,7 +324,8 @@ impl ForgejoUserKeys {
                 "{}/admin/users?page={page}&limit={PAGE_LIMIT}",
                 self.api_base
             );
-            let response = Self::checked(self.request(self.http.get(url)).send().await, action)?;
+            let response =
+                Self::checked(self.request(self.http.get(url)).await?.send().await, action)?;
             let users: Vec<UserBody> = Self::json(response, action).await?;
             for user in &users {
                 if user.email.trim().eq_ignore_ascii_case(wanted) {
@@ -410,7 +357,8 @@ impl ForgejoUserKeys {
                 "{}/users/{login}/keys?page={page}&limit={PAGE_LIMIT}",
                 self.api_base
             );
-            let response = Self::checked(self.request(self.http.get(url)).send().await, action)?;
+            let response =
+                Self::checked(self.request(self.http.get(url)).await?.send().await, action)?;
             let batch: Vec<ForgeKey> = Self::json(response, action).await?;
             let last = batch.len() < PAGE_LIMIT;
             keys.extend(batch);
@@ -419,30 +367,6 @@ impl ForgejoUserKeys {
             }
         }
         Err(KeySyncError::TooManyPages { action })
-    }
-
-    /// Add one key to `login`'s account with a managed title.
-    ///
-    /// # Errors
-    /// Transport and API errors; Forgejo answers 422 for a key already on
-    /// another account.
-    pub async fn add_key(&self, login: &str, key: &DesiredKey) -> Result<(), KeySyncError> {
-        let action = "adding an SSH key";
-        if !is_valid_login(login) {
-            return Err(KeySyncError::InvalidConfig("Forgejo account login"));
-        }
-        let url = format!("{}/admin/users/{login}/keys", self.api_base);
-        let title = managed_title(&key.label);
-        let body = CreateKey {
-            key: &key.public_key,
-            title: &title,
-            read_only: false,
-        };
-        Self::checked(
-            self.request(self.http.post(url)).json(&body).send().await,
-            action,
-        )?;
-        Ok(())
     }
 
     /// Remove one key from `login`'s account by its forge id.
@@ -455,7 +379,7 @@ impl ForgejoUserKeys {
             return Err(KeySyncError::InvalidConfig("Forgejo account login"));
         }
         let url = format!("{}/admin/users/{login}/keys/{id}", self.api_base);
-        match self.request(self.http.delete(url)).send().await {
+        match self.request(self.http.delete(url)).await?.send().await {
             Ok(response) if response.status().as_u16() == 404 => Ok(()),
             other => Self::checked(other, action).map(|_| ()),
         }
@@ -471,7 +395,7 @@ impl ForgejoUserKeys {
     pub async fn reconcile(
         &self,
         email: &str,
-        desired: &[DesiredKey],
+        desired: &[String],
         dry_run: bool,
     ) -> Result<Option<KeyReconciliation>, KeySyncError> {
         self.verify_identity().await?;
@@ -484,13 +408,10 @@ impl ForgejoUserKeys {
             for (id, _) in &plan.remove {
                 self.delete_key(&login, *id).await?;
             }
-            for key in &plan.add {
-                self.add_key(&login, key).await?;
-            }
         }
         Ok(Some(KeyReconciliation {
             forgejo_login: login,
-            added: plan.add.into_iter().map(|key| key.fingerprint).collect(),
+            added: Vec::new(),
             removed: plan
                 .remove
                 .into_iter()
@@ -506,7 +427,7 @@ impl ForgejoUserKeys {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wiremock::matchers::{body_partial_json, header, method, path, query_param};
+    use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// Synthetic ed25519 bodies: a 32-byte point of one repeated byte.
@@ -522,13 +443,8 @@ mod tests {
         )
     }
 
-    fn desired(fill: u8, label: &str) -> DesiredKey {
-        let public_key = ed25519(fill);
-        DesiredKey {
-            fingerprint: fingerprint_of_line(&public_key).unwrap(),
-            public_key,
-            label: label.into(),
-        }
+    fn desired(fill: u8) -> String {
+        fingerprint_of_line(&ed25519(fill)).unwrap()
     }
 
     fn forge_key(id: i64, fill: u8, title: &str) -> ForgeKey {
@@ -560,15 +476,14 @@ mod tests {
     }
 
     #[test]
-    fn plan_adds_missing_removes_stale_managed_and_reports_unmanaged() {
-        let want = [desired(1, "laptop"), desired(2, "desktop")];
+    fn plan_removes_stale_managed_and_reports_unmanaged() {
+        let want = [desired(1), desired(2)];
         let current = [
             forge_key(10, 1, "navigator:laptop"),
             forge_key(11, 3, "navigator:old"),
             forge_key(12, 4, "added by hand"),
         ];
         let plan = plan(&want, &current);
-        assert_eq!(plan.add, vec![want[1].clone()]);
         assert_eq!(
             plan.remove,
             vec![(11, fingerprint_of_line(&ed25519(3)).unwrap())]
@@ -578,7 +493,7 @@ mod tests {
 
     #[test]
     fn plan_is_a_no_op_once_converged_whatever_the_title() {
-        let want = [desired(1, "laptop"), desired(2, "desktop")];
+        let want = [desired(1), desired(2)];
         let current = [
             forge_key(10, 1, "navigator:laptop"),
             // A wanted key someone added by hand is present, not drift.
@@ -589,15 +504,14 @@ mod tests {
 
     #[test]
     fn plan_never_duplicates_and_drops_a_managed_duplicate() {
-        let want = [desired(1, "laptop"), desired(1, "laptop again")];
+        let want = [desired(1), desired(1)];
         let plan_empty = plan(&want, &[]);
-        assert_eq!(plan_empty.add.len(), 1, "one add per fingerprint");
+        assert_eq!(plan_empty, KeyPlan::default());
         let current = [
             forge_key(10, 1, "navigator:laptop"),
             forge_key(11, 1, "navigator:laptop"),
         ];
         let plan = plan(&want, &current);
-        assert!(plan.add.is_empty());
         assert_eq!(plan.remove.len(), 1);
         assert_eq!(plan.remove[0].0, 11);
     }
@@ -614,16 +528,8 @@ mod tests {
         assert_eq!(plan.drift.len(), 1);
     }
 
-    #[test]
-    fn managed_title_fits_and_keeps_the_prefix() {
-        assert_eq!(managed_title(" laptop "), "navigator:laptop");
-        let long = managed_title(&"x".repeat(200));
-        assert!(long.starts_with(MANAGED_TITLE_PREFIX));
-        assert_eq!(long.chars().count(), TITLE_MAX_CHARS);
-    }
-
-    #[test]
-    fn configuration_refuses_the_reserved_seat_plain_http_and_blank_tokens() {
+    #[tokio::test]
+    async fn configuration_refuses_the_reserved_seat_plain_http_and_blank_tokens() {
         assert!(
             ForgejoUserKeys::new("https://forge.example.test", "navigator-key-sync", "t").is_ok()
         );
@@ -637,11 +543,12 @@ mod tests {
         assert!(
             ForgejoUserKeys::new("https://forge.example.test", "navigator-key-sync", " ").is_err()
         );
-        let unset = ForgejoUserKeys::from_lookup(|_| None).unwrap();
+        let unset = ForgejoUserKeys::from_lookup(|_| None).await.unwrap();
         assert!(unset.is_none(), "an unconfigured deployment skips the sync");
         let partial = ForgejoUserKeys::from_lookup(|name| {
             (name == NAVIGATOR_FORGEJO_ROOT_URL_ENV).then(|| "https://forge.example.test".into())
         })
+        .await
         .unwrap();
         assert!(partial.is_none());
     }
@@ -683,7 +590,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reconcile_adds_missing_and_removes_stale_managed_keys() {
+    async fn reconcile_only_revokes_stale_managed_keys() {
         let server = MockServer::start().await;
         identity(&server, "navigator-key-sync").await;
         accounts(&server).await;
@@ -697,16 +604,11 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let want = desired(1, "laptop");
+        let want = desired(1);
         Mock::given(method("POST"))
             .and(path("/api/v1/admin/users/synthetic-lawyer/keys"))
-            .and(body_partial_json(json!({
-                "key": want.public_key,
-                "title": "navigator:laptop",
-                "read_only": false,
-            })))
-            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 13})))
-            .expect(1)
+            .respond_with(ResponseTemplate::new(403))
+            .expect(0)
             .mount(&server)
             .await;
         Mock::given(method("DELETE"))
@@ -732,7 +634,7 @@ mod tests {
             .unwrap()
             .expect("the account exists");
         assert_eq!(report.forgejo_login, "synthetic-lawyer");
-        assert_eq!(report.added, vec![want.fingerprint]);
+        assert!(report.added.is_empty());
         assert_eq!(report.removed, vec![fingerprint_of_line(&stale).unwrap()]);
         assert_eq!(report.drift, vec![fingerprint_of_line(&unmanaged).unwrap()]);
     }
@@ -742,11 +644,11 @@ mod tests {
         let server = MockServer::start().await;
         identity(&server, "navigator-key-sync").await;
         accounts(&server).await;
-        let want = desired(1, "laptop");
+        let want = desired(1);
         Mock::given(method("GET"))
             .and(path("/api/v1/users/synthetic-lawyer/keys"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"id": 10, "key": want.public_key, "title": "navigator:laptop"},
+                {"id": 10, "key": ed25519(1), "title": "navigator:laptop"},
                 {"id": 11, "key": ed25519(3), "title": "navigator:old"},
             ])))
             .mount(&server)
@@ -786,11 +688,7 @@ mod tests {
             .mount(&server)
             .await;
         let error = client(&server)
-            .reconcile(
-                "synthetic.lawyer@example.test",
-                &[desired(1, "laptop")],
-                false,
-            )
+            .reconcile("synthetic.lawyer@example.test", &[desired(1)], false)
             .await
             .unwrap_err();
         assert!(matches!(error, KeySyncError::WrongIdentity));
@@ -802,7 +700,7 @@ mod tests {
         identity(&server, "navigator-key-sync").await;
         accounts(&server).await;
         let outcome = client(&server)
-            .reconcile("nobody@example.test", &[desired(1, "laptop")], false)
+            .reconcile("nobody@example.test", &[desired(1)], false)
             .await
             .unwrap();
         assert!(outcome.is_none());

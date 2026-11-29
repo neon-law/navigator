@@ -720,7 +720,7 @@ pub async fn forgejo_for_project(
 pub async fn forgejo_for_firm(
     application_store: &ApplicationStore,
     firm_id: Option<Uuid>,
-    kms: &dyn cloud::RuntimeKms,
+    _kms: &dyn cloud::RuntimeKms,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<cloud::ForgejoForge, SurfaceError> {
     let root = lookup(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
@@ -731,41 +731,25 @@ pub async fn forgejo_for_firm(
             .map_err(|error| SurfaceError::Db(error.to_string()))?,
         None => None,
     };
-    let token = match firm.as_ref() {
-        Some(firm) => {
-            match crate::firm_secrets::resolve_firm_credential(
-                application_store,
-                firm.id,
-                crate::firm_secrets::IntegrationProvider::Forgejo,
-                crate::firm_secrets::IntegrationSecretKind::ForgejoAccessToken,
-                kms,
-            )
-            .await
-            {
-                Ok(token) => Some(token),
-                Err(crate::firm_secrets::SecretStoreError::NotConfigured { .. }) => None,
-                Err(error) => return Err(SurfaceError::ForgejoCredential(error)),
-            }
-        }
-        None => None,
-    };
+    let directory = lookup(cloud::forgejo_organization::FORGEJO_IDENTITY_DIR);
     let mut missing = Vec::new();
     if root.is_none() {
         missing.push(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV);
     }
     if firm.is_none() {
         missing.push("an owning Firm on the Project");
-    } else if token.is_none() {
-        missing.push("the Firm's forgejo_access_token integration secret");
+    } else if directory.is_none() {
+        missing.push("the Firm's projected Forgejo identity");
     }
-    match (root, firm, token) {
-        (Some(root), Some(firm), Some(token)) if missing.is_empty() => {
+    match (root, firm, directory) {
+        (Some(root), Some(firm), Some(directory)) if missing.is_empty() => {
             let namespace = forgejo_namespace(firm.id, firm.slug).await?;
-            Ok(cloud::ForgejoForge::new(
-                &root,
-                &namespace,
-                token.expose_for_provider_call(),
-            )?)
+            let directory = std::path::PathBuf::from(directory).join(firm.id.to_string());
+            cloud::ForgejoForge::projected(&root, &namespace, directory)
+                .await
+                .map_err(|_| {
+                    SurfaceError::ForgejoUnavailable("the Firm's projected Forgejo identity".into())
+                })
         }
         _ => Err(SurfaceError::ForgejoUnavailable(missing.join(", "))),
     }

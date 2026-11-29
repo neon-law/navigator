@@ -961,13 +961,13 @@ fn forgejo_policy_help_requires_explicit_targets_and_names_the_guarded_actions()
     );
     let observer = help(&["ops", "forgejo", "queue-observer", "--help"]);
     assert!(unwrapped(&observer).contains("--url <URL> --repository <REPOSITORY>"));
-    assert!(unwrapped(&observer).contains("repository-read FORGEJO_TOKEN"));
+    assert!(unwrapped(&observer).contains("repository-read workload identity"));
     let ssh_keys = help(&["ops", "forgejo", "ssh-keys", "sync", "--help"]);
     for required in [
         "--dry-run",
         "--person",
         "NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN",
-        "NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN",
+        "NAVIGATOR_FORGEJO_IDENTITY_DIR",
     ] {
         assert!(
             unwrapped(&ssh_keys).contains(required),
@@ -1021,7 +1021,7 @@ fn forgejo_policy_help_requires_explicit_targets_and_names_the_guarded_actions()
         "<REPOSITORY>",
         "--url <URL>",
         "--check-context <CHECK_CONTEXT>",
-        "FORGEJO_TOKEN",
+        "Git OAuth helper",
         "trusted operator host",
     ] {
         assert!(
@@ -1048,7 +1048,7 @@ fn forgejo_runner_help_names_explicit_isolation_and_recovery_controls() {
         "[default: 169.254.20.10]",
         "--cleanup-registration <CLEANUP_REGISTRATION>",
         "--cleanup-job <CLEANUP_JOB>",
-        "FORGEJO_TOKEN",
+        "Git OAuth helper",
         "trusted operator host",
     ] {
         assert!(

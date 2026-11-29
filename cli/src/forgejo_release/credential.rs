@@ -2,6 +2,7 @@
 //! service-account token by replacing its file. Open it for every request.
 
 use anyhow::{ensure, Context, Result};
+#[cfg(test)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -31,32 +32,10 @@ impl Credential {
             Self::Git(origin) => git_credential_token(origin, &[]).map(Cow::Owned),
             Self::Supplied(value) => Ok(Cow::Borrowed(value)),
             Self::Projected(path) => {
-                let value =
+                let raw =
                     std::fs::read_to_string(path).context("read projected Forgejo identity")?;
-                let value = value.trim();
-                let mut parts = value.split('.');
-                let invalid = "invalid projected Forgejo identity";
-                ensure!(parts.next().is_some_and(|s| !s.is_empty()), "{invalid}");
-                let payload = URL_SAFE_NO_PAD
-                    .decode(parts.next().context(invalid)?)
-                    .context(invalid)?;
-                ensure!(
-                    parts.next().is_some_and(|s| !s.is_empty()) && parts.next().is_none(),
-                    "{invalid}"
-                );
-                #[derive(serde::Deserialize)]
-                struct Times {
-                    iat: i64,
-                    exp: i64,
-                }
-                let times: Times = serde_json::from_slice(&payload).context(invalid)?;
-                let now = chrono::Utc::now().timestamp();
-                ensure!(
-                    times.iat <= now
-                        && times.exp > now
-                        && times.exp.saturating_sub(times.iat) <= 600,
-                    "projected Forgejo identity is outside its ten-minute lifetime"
-                );
+                let value = raw.trim();
+                model::forgejo_projection::validate(value, None)?;
                 Ok(Cow::Owned(value.to_owned()))
             }
         }

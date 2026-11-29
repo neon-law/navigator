@@ -13097,8 +13097,7 @@ mod tests {
     #[tokio::test]
     async fn a_firm_missing_its_forgejo_coordinates_is_422_forgejo_unavailable() {
         let response = ApiError::ForgejoUnavailable(
-            "NAVIGATOR_FORGEJO_ROOT_URL_ENV, the Firm's forgejo_access_token integration secret"
-                .to_string(),
+            "NAVIGATOR_FORGEJO_ROOT_URL_ENV, the Firm's projected Forgejo identity".to_string(),
         )
         .into_response();
 
@@ -13115,7 +13114,7 @@ mod tests {
         assert!(json["message"]
             .as_str()
             .expect("the message names the missing pieces")
-            .contains("forgejo_access_token"));
+            .contains("projected Forgejo identity"));
     }
 
     /// A Firm without a usable DocuSign connection is configuration the

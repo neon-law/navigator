@@ -207,17 +207,12 @@ fn store_role(role: ViewerRole) -> store::persons::Role {
     }
 }
 
-/// The closed secret-kind vocabulary as `(slug, label)` pairs for the "add a
-/// secret" select. Plain strings rather than `store::firm_secrets` types: this
-/// function also runs in the client wasm bundle (pre-hydration), which does
-/// not link `store`. Kept in the same order as
-/// `store::firm_secrets::ALL_KINDS`; a store test pins that the sets agree.
+/// Credentials a Firm administrator can enter in the web form.
 fn secret_kind_choices() -> Vec<Choice> {
     vec![
         Choice::new("slack_bot_token", "Slack bot token"),
         Choice::new("notion_token", "Notion token"),
         Choice::new("github_app_private_key", "GitHub App private key"),
-        Choice::new("forgejo_access_token", "Forgejo access token"),
         Choice::new("twilio_auth_token", "Twilio auth token"),
         Choice::new("docusign_connection", "DocuSign connection"),
         Choice::new("stripe_nevada_app_key", "STRIPE_NEVADA_APP_KEY"),

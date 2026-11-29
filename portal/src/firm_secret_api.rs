@@ -21,6 +21,7 @@ impl From<SecretStoreError> for ApiError {
             SecretStoreError::NotAuthorized | SecretStoreError::NotConfigured { .. } => {
                 ApiError::NotFound
             }
+            SecretStoreError::ForgejoWorkloadIdentity => ApiError::MalformedBody(error.to_string()),
             SecretStoreError::InvalidStripeKey => ApiError::MalformedBody(
                 "Stripe key does not match its kind or deployment mode".into(),
             ),

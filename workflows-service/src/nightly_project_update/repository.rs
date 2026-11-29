@@ -123,7 +123,7 @@ pub trait FirmForges: Send + Sync {
 }
 
 /// [`FirmForges`] from the process environment and the runtime KMS that
-/// opens each Firm's encrypted `forgejo_access_token`.
+/// reads each Firm's projected Forgejo identity.
 pub struct EnvFirmForges {
     kms: Arc<dyn cloud::RuntimeKms>,
 }

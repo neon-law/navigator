@@ -36,7 +36,7 @@ pub async fn fast_forward(
     let Ok(Some(verified)) = forgejo.lookup(code, true).await else {
         return SyncResult::Unavailable;
     };
-    let Ok((url, password)) = forgejo.git_access(code) else {
+    let Ok((url, password)) = forgejo.git_access(code).await else {
         return SyncResult::Unavailable;
     };
     if url.strip_suffix(".git") != Some(verified.url.trim_end_matches('/'))

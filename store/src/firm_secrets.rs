@@ -257,6 +257,8 @@ pub enum SecretStoreError {
     InvalidKind,
     #[error("Stripe key type or mode does not match this deployment")]
     InvalidStripeKey,
+    #[error("Forgejo requires a short-lived projected workload identity")]
+    ForgejoWorkloadIdentity,
     #[error("the submitted credential is empty")]
     EmptyValue,
     #[error("no project {0}")]
@@ -400,6 +402,9 @@ async fn write_secret(
     )
     .await?;
     validate_kind(provider, kind)?;
+    if kind == IntegrationSecretKind::ForgejoAccessToken {
+        return Err(SecretStoreError::ForgejoWorkloadIdentity);
+    }
     if value.trim().is_empty() {
         return Err(SecretStoreError::EmptyValue);
     }
@@ -869,6 +874,21 @@ pub async fn resolve_firm_credential_on(
     pg.require_application_history()
         .await
         .map_err(|_| SecretStoreError::Postgres)?;
+    if kind == IntegrationSecretKind::ForgejoAccessToken {
+        let origin = std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+            .map_err(|_| SecretStoreError::ForgejoWorkloadIdentity)?;
+        let directory = std::env::var_os(cloud::forgejo_organization::FORGEJO_IDENTITY_DIR)
+            .ok_or(SecretStoreError::ForgejoWorkloadIdentity)?;
+        let token = cloud::forgejo_organization::projected_credential(
+            &std::path::PathBuf::from(directory).join(firm_id.to_string()),
+            &origin,
+        )
+        .await
+        .map_err(|_| SecretStoreError::ForgejoWorkloadIdentity)?;
+        return Ok(ResolvedCredential {
+            value: token.into_bytes(),
+        });
+    }
     let row=sqlx::query("SELECT * FROM firm_integration_secret WHERE firm_id=$1 AND provider=$2 AND kind=$3 AND status='active' ORDER BY version DESC LIMIT 1")
         .bind(firm_id).bind(provider.as_str()).bind(kind.as_str()).fetch_optional(pg.pool()).await.map_err(|_|SecretStoreError::Postgres)?
         .ok_or_else(||not_configured(provider,kind))?;

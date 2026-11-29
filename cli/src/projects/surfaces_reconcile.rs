@@ -306,7 +306,7 @@ mod tests {
             422,
             serde_json::json!({
                 "error": "forgejo_unavailable",
-                "message": "Forgejo provisioning needs NAVIGATOR_FORGEJO_ROOT_URL_ENV, the Firm's forgejo_access_token integration secret",
+                "message": "Forgejo provisioning needs NAVIGATOR_FORGEJO_ROOT_URL_ENV, the Firm's projected Forgejo identity",
             }),
         )
         .mount(&server)
@@ -327,7 +327,7 @@ mod tests {
             .detail
             .as_deref()
             .expect("the skip names its reason")
-            .contains("forgejo_access_token"));
+            .contains("projected Forgejo identity"));
         assert!(outcomes[0].repository_url.is_none());
         assert_eq!(outcomes[1].outcome, "created", "the sweep continues");
         assert_eq!(exit_code_for(&outcomes), ExitCode::SUCCESS);
@@ -413,8 +413,7 @@ mod tests {
                 outcome: "skipped".to_string(),
                 repository_url: None,
                 detail: Some(
-                    "Forgejo provisioning needs the Firm's forgejo_access_token integration secret"
-                        .to_string(),
+                    "Forgejo provisioning needs the Firm's projected Forgejo identity".to_string(),
                 ),
             },
         ];
@@ -431,7 +430,7 @@ mod tests {
         assert!(
             lines[2].contains("a-longer-code")
                 && lines[2].contains("skipped")
-                && lines[2].contains("forgejo_access_token"),
+                && lines[2].contains("projected Forgejo identity"),
             "{report}"
         );
     }

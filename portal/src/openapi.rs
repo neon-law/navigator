@@ -1386,7 +1386,7 @@ fn canonical_document(base: &str) -> Value {
             "summary": "Create or reconcile a Firm's Forgejo organization",
             "description":
               "Navigator's provisioning identity creates the private organization named by the Firm's slug when it is missing, \
-               makes it private when it is not, and keeps the account the Firm's own `forgejo_access_token` authenticates in its owners team. \
+               makes it private when it is not, and keeps the account the Firm's projected Forgejo identity authenticates in its owners team. \
                A re-run converges: nothing is created or added twice, and the Firm's one record is updated. \
                Owner, or an Admin whose membership admits `manage_membership` on the Firm.",
             "tags": ["Firms"],
@@ -2574,7 +2574,7 @@ fn canonical_document(base: &str) -> Value {
                skips that surface with a reason in the response. Partial or invalid provider \
                configuration fails the request with its initialization error. A Project whose \
                Firm is missing a Forgejo coordinate (the Forgejo root URL, or the Firm's \
-               `forgejo_access_token` integration secret) answers `422 forgejo_unavailable` \
+               projected Forgejo identity) answers `422 forgejo_unavailable` \
                naming every missing piece, so a fleet-wide backfill sweep can report it per \
                Project and continue. \
                Matter-open runs this pass best-effort; this door is the \

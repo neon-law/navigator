@@ -320,7 +320,18 @@ const KEY:&str="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO+kywI2x0e1JcY7eJ50pKflZgKO
 async fn membership_removal_reconciles_keys_and_stamps_only_the_owning_pool() {
     const CHILD: &str = "NAVIGATOR_SSH_SCOPE_PROBE";
     if std::env::var_os(CHILD).is_none() {
-        let server = forgejo_server().await;
+        use base64::Engine as _;
+        let now = chrono::Utc::now().timestamp();
+        let claims = serde_json::json!({"iat":now, "exp":now+600, "iss":"fixture", "sub":"key-retirement", "aud":"test-forge"});
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        let token = format!("fixture.{encoded}.fixture");
+        let server = forgejo_server(&token).await;
+        let mount = tempfile::tempdir().unwrap();
+        let directory = mount.path().join("key-revocation");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("token"), token).unwrap();
+        let binding = serde_json::json!({"origin":server.uri(),"issuer":"fixture","subject":"key-retirement","audience":"test-forge"});
+        std::fs::write(directory.join("binding.json"), binding.to_string()).unwrap();
         let name = format!(
             "{}::membership_removal_reconciles_keys_and_stamps_only_the_owning_pool",
             module_path!().split_once("::").unwrap().1
@@ -334,7 +345,10 @@ async fn membership_removal_reconciles_keys_and_stamps_only_the_owning_pool() {
                     "NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN",
                     "navigator-key-sync".into(),
                 ),
-                ("NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN", "synthetic-token".into()),
+                (
+                    "NAVIGATOR_FORGEJO_IDENTITY_DIR",
+                    mount.path().display().to_string(),
+                ),
             ],
         )
         .await;
@@ -384,13 +398,13 @@ async fn membership_removal_reconciles_keys_and_stamps_only_the_owning_pool() {
     .await;
 }
 
-async fn forgejo_server() -> wiremock::MockServer {
+async fn forgejo_server(token: &str) -> wiremock::MockServer {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v1/user"))
-        .and(header("authorization", "token synthetic-token"))
+        .and(header("authorization", format!("token {token}")))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"login":"navigator-key-sync"})),

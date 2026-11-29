@@ -168,34 +168,16 @@ OIDC](https://forgejo.org/docs/v17.0/user/actions/security-openid-connect/)
 
 ## SSH public keys
 
-A Firm user registers an [SSH Public Key](glossary/ssh-public-key.md) once in Navigator: on `/app/profile`, or with
-`hudson site person ssh-key add ~/.ssh/id_ed25519.pub`. Navigator then makes it a key on their Forgejo account. The same
-verb's `list`, `remove <id-or-fingerprint>`, and `sync` subcommands read, revoke, and re-reconcile. Navigator reconciles
-a Person's account after each registration or revocation and after a Firm membership is removed. The operator sweep
-`hudson ops forgejo ssh-keys sync [--person <id-or-email>] [--dry-run]` reconciles every Person holding a key row. Only
-ed25519 and NIST ECDSA public keys are accepted, and a private key is refused, by the CLI before it is sent.
+Forgejo disables SSH authentication. Navigator retains the [SSH Public Key](glossary/ssh-public-key.md) registry to
+identify and revoke previously provisioned keys. Removing a key or a Firm membership triggers reconciliation. The
+operator can preview outstanding revocations with `hudson ops forgejo ssh-keys sync --dry-run`. Reconciliation removes
+obsolete keys bearing the managed `navigator:` prefix, reports unmanaged keys by fingerprint, and leaves newly
+registered keys unpublished.
 
-Reconciliation finds the Forgejo account whose email exactly matches the Person's. It adds every live key the account
-lacks, titled `navigator:<label>`. It removes every `navigator:`-titled key Navigator no longer holds. A Person without
-a Firm membership wants no keys, so leaving a Firm removes them. A key Navigator neither holds nor manages is drift: the
-sweep prints its fingerprint, leaves it in place, and exits nonzero. A Person who has not yet signed in to Forgejo has
-no account. Their keys arrive on the first reconciliation after that sign-in (`hudson site person ssh-key sync`).
-
-The sync runs as a dedicated service identity, never the reserved `navigator-admin` seat or an operator's account.
-Forgejo 15.0.9 serves `POST`/`DELETE /api/v1/admin/users/{username}/keys` and the admin user list only to a site
-administrator, so the account carries that flag. Its access token is scoped to `write:admin` and `read:user` only. With
-no repository or organization scope, the token cannot reach the forced-merge path described below. Before any write,
-each reconciliation reads `GET /api/v1/user` and refuses unless the token answers as the configured login. The web
-process and the operator sweep read three settings:
-
-| Setting | Value |
-| --- | --- |
-| `NAVIGATOR_FORGEJO_ROOT_URL` | The installation's Forgejo root URL |
-| `NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN` | The service identity's Forgejo login, for example `navigator-key-sync` |
-| `NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN` | Its scoped access token (key material; keep it in the deployment's secrets) |
-
-With any setting unset, reconciliation reports `not_configured`. The base disables SSH authentication. Keep the existing
-registry available to identify and revoke previously provisioned keys during migration.
+The revocation worker reads `NAVIGATOR_FORGEJO_ROOT_URL`, `NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN` and a dedicated projection
+at `NAVIGATOR_FORGEJO_IDENTITY_DIR/key-revocation/`. Bind the grant to its service account and the Forgejo integration
+audience. Grant only the admin key-management and user-read permissions. Before deleting a managed key, the worker
+verifies its own Forgejo login and finds the target account by exact email.
 
 Human Git access uses HTTPS and Forgejo’s authorization-code flow. Configure the Git credential helper for the specific
 Forgejo origin and sign in with the Person’s own account. The server registers the public `git-credential-oauth`
@@ -305,7 +287,7 @@ The verb resolves the Firm from the Firm directory, which lists each visible Fir
 `/app/api/firms/{id}/forgejo-organization`. Owner, or an Admin whose Firm membership admits `manage_membership`, may
 call it. The web process then works through `store::firms::forgejo_organization::provision`:
 
-1. Reads the Firm's own `forgejo_access_token` integration secret and asks Forgejo which account it authenticates.
+1. Reads the Firm's own projected Forgejo identity and asks Forgejo which account it authenticates.
 2. With the provisioning identity, creates the private organization named by `firm.slug`, or adopts it when it exists,
    and makes it private if it is not.
 3. Adds the Firm's account to the organization's owners team, unless it is already there.
@@ -316,11 +298,14 @@ A re-run creates nothing and adds nobody twice. A name held by a user account is
 renamed or suffixed. The Firm's account can then create or copy the Firm's Project repositories into the organization
 with the Firm's own token.
 
-The provisioning identity is a Forgejo account that exists only for Navigator. It is a site administrator, because
-Forgejo grants organization creation to no one else. Its token, `NAVIGATOR_FORGEJO_PROVISIONER_TOKEN`, lives only on the
-web process ([deployment secrets](deployment-secrets.md)). Scope it to `write:organization` and `read:user`. A token
-without `write:repository` cannot reach the forced-merge path described above. Give the account no password login and no
-other token.
+The organization provisioner has a separate Generic JWT grant on a dedicated account with site administration and
+`write:organization` and `read:user` scopes. Each Firm's repository identity belongs to its own organization. Pin each
+grant to the exact Kubernetes issuer, subject and generated audience. Keep the organization and repository duties in
+separate grants. Mount the kubelet's rotating ten-minute token as `token` beside an operator-owned `binding.json`
+containing `origin`, `issuer`, `subject`, and `audience`. Under the absolute path configured by
+`NAVIGATOR_FORGEJO_IDENTITY_DIR`, use `provisioner/` for organization administration and the immutable Firm UUID as the
+directory name for each Firm's credential. Mount only the identities a workload needs. Verify scopes with a synthetic
+organization before enabling a grant in the deployment repository. A missing grant stops the operation.
 
 Deployment Actions defaults off. The KIND tier runs one runner (Forgejo Runner 13.2.0, pinned by digest in
 `k8s/forgejo/runner/`) on the `host` executor to prove registration and a workflow run; it is not an isolation boundary.
