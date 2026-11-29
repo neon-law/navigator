@@ -49,5 +49,8 @@ fn the_de440_true_node_agrees_with_the_analytic_true_node_series() {
     // The five-term series is itself good to about a quarter degree; the mean
     // node departs from it by over 1.5°, so this gate tells true from mean.
     assert!(worst < 0.3, "true node departs from the series by {worst}°");
-    assert!(mean_worst > 1.5, "the series must distinguish the true node from the mean node");
+    assert!(
+        mean_worst > 1.5,
+        "the series must distinguish the true node from the mean node"
+    );
 }

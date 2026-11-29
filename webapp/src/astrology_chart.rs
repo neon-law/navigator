@@ -412,7 +412,10 @@ mod tests {
     fn positions_read_in_truncated_degrees_and_minutes() {
         assert_eq!(position_label(161.956_4), "11°57′ Virgo (162.0° longitude)");
         assert_eq!(position_label(29.999_9), "29°59′ Aries (30.0° longitude)");
-        assert_eq!(position_label(240.0), "0°00′ Sagittarius (240.0° longitude)");
+        assert_eq!(
+            position_label(240.0),
+            "0°00′ Sagittarius (240.0° longitude)"
+        );
     }
 
     #[test]

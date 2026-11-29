@@ -113,7 +113,13 @@ mod tests {
     #[test]
     fn the_page_asks_for_date_time_and_place_and_posts_only_to_the_private_door() {
         let html = render("synthetic-csrf");
-        for name in ["birth-date", "birth-time", "birth-city", "birth-country", "consent"] {
+        for name in [
+            "birth-date",
+            "birth-time",
+            "birth-city",
+            "birth-country",
+            "consent",
+        ] {
             assert!(html.contains(&format!("name=\"{name}\"")), "{name} field");
         }
         for absent in ["birth-zone", "birth-longitude", "birth-latitude"] {

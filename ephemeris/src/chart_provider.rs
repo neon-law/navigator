@@ -323,9 +323,8 @@ fn sample(
             distance_km: Some(state.distance_km),
         });
     }
-    let true_node = || {
-        crate::true_node(ephemeris, instant).map_err(|_| ChartError::CalculationFailed)
-    };
+    let true_node =
+        || crate::true_node(ephemeris, instant).map_err(|_| ChartError::CalculationFailed);
     let position = match body {
         LineBody::TrueNode => true_node()?,
         LineBody::TrueSouthNode => crate::opposite(true_node()?, instant),
@@ -696,10 +695,17 @@ mod tests {
         assert_eq!(names, ["mean_node", "mean_south_node", "mean_lilith"]);
         let opposite = (positions[1].longitude_deg - positions[0].longitude_deg).rem_euclid(360.0);
         assert!((opposite - 180.0).abs() < 1e-9, "South Node is opposite");
-        assert!(positions[0].longitude_speed_deg_per_day < 0.0, "mean node regresses");
-        assert!(positions[2].longitude_speed_deg_per_day > 0.0, "Lilith advances");
-        assert!(positions.iter().all(|position| position.source_id.is_none()
-            && position.distance_km.is_none()));
+        assert!(
+            positions[0].longitude_speed_deg_per_day < 0.0,
+            "mean node regresses"
+        );
+        assert!(
+            positions[2].longitude_speed_deg_per_day > 0.0,
+            "Lilith advances"
+        );
+        assert!(positions
+            .iter()
+            .all(|position| position.source_id.is_none() && position.distance_km.is_none()));
     }
 
     #[test]

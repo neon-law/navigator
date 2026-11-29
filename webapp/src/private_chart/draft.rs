@@ -107,9 +107,9 @@ impl Draft {
             .or_else(|_| chrono::NaiveTime::parse_from_str(&self.time, "%H:%M"))
             .map_err(|_| INVALID)?;
         if !(1900..=2049).contains(&date.year())
-            || [&self.city, &self.country].iter().any(|name| {
-                name.trim().is_empty() || name.chars().count() > MAX_PLACE_CHARS
-            })
+            || [&self.city, &self.country]
+                .iter()
+                .any(|name| name.trim().is_empty() || name.chars().count() > MAX_PLACE_CHARS)
         {
             return Err(INVALID);
         }
@@ -310,14 +310,22 @@ mod tests {
 
     #[test]
     fn a_personal_payload_carries_the_place_not_coordinates() {
-        let value = personal().personal_payload().expect("complete personal input");
+        let value = personal()
+            .personal_payload()
+            .expect("complete personal input");
         assert_eq!(
             value["birth"],
             serde_json::json!({"date":"2000-01-01","time":"12:00:00","city":"Synthetic City","country":"US"})
         );
         assert_eq!(value["houses"], "placidus");
         let bodies = value["bodies"].as_array().expect("bodies");
-        for name in ["true_node", "true_south_node", "mean_lilith", "chiron", "pluto"] {
+        for name in [
+            "true_node",
+            "true_south_node",
+            "mean_lilith",
+            "chiron",
+            "pluto",
+        ] {
             assert!(bodies.iter().any(|body| body == name), "{name} is selected");
         }
         assert!(value.get("longitude_deg").is_none() && value.get("birth_time").is_none());

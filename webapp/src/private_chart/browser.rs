@@ -198,16 +198,15 @@ mod web {
             return;
         };
         let signal = controller.signal();
-        let request =
-            gloo_net::http::Request::post(endpoint)
-                .header("x-csrf-token", &csrf)
-                .credentials(web_sys::RequestCredentials::SameOrigin)
-                .mode(web_sys::RequestMode::SameOrigin)
-                .cache(web_sys::RequestCache::NoStore)
-                .redirect(web_sys::RequestRedirect::Error)
-                .referrer_policy(web_sys::ReferrerPolicy::NoReferrer)
-                .abort_signal(Some(&signal))
-                .json(&payload);
+        let request = gloo_net::http::Request::post(endpoint)
+            .header("x-csrf-token", &csrf)
+            .credentials(web_sys::RequestCredentials::SameOrigin)
+            .mode(web_sys::RequestMode::SameOrigin)
+            .cache(web_sys::RequestCache::NoStore)
+            .redirect(web_sys::RequestRedirect::Error)
+            .referrer_policy(web_sys::ReferrerPolicy::NoReferrer)
+            .abort_signal(Some(&signal))
+            .json(&payload);
         drop(payload);
         drop(csrf);
         let Ok(request) = request else {

@@ -513,7 +513,12 @@ mod tests {
         );
         let recorder = Arc::new(Recorder::default());
         assert_eq!(
-            status(person(), Some(recorder.clone()), input("Atlantis Synthetic", true)).await,
+            status(
+                person(),
+                Some(recorder.clone()),
+                input("Atlantis Synthetic", true)
+            )
+            .await,
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert!(recorder.0.lock().expect("recorder lock").is_none());
@@ -526,7 +531,12 @@ mod tests {
     #[tokio::test]
     async fn the_birth_place_resolves_to_coordinates_and_its_historical_offset() {
         let recorder = Arc::new(Recorder::default());
-        status(person(), Some(recorder.clone()), input("New York City", true)).await;
+        status(
+            person(),
+            Some(recorder.clone()),
+            input("New York City", true),
+        )
+        .await;
         let seen = recorder
             .0
             .lock()
@@ -535,18 +545,31 @@ mod tests {
             .expect("the calculator received the resolved request");
         assert!((seen.longitude - (-74.005_97)).abs() < 1e-5);
         assert!((seen.latitude - 40.714_27).abs() < 1e-5);
-        assert_eq!(seen.offset, Some(-4 * 3600), "June 1990 is daylight time in New York");
+        assert_eq!(
+            seen.offset,
+            Some(-4 * 3600),
+            "June 1990 is daylight time in New York"
+        );
         assert_eq!(seen.houses, HouseSystem::Placidus);
-        assert_eq!(seen.bodies, ["sun", "true_node", "true_south_node", "mean_lilith"]);
+        assert_eq!(
+            seen.bodies,
+            ["sun", "true_node", "true_south_node", "mean_lilith"]
+        );
     }
 
     #[tokio::test]
     async fn personal_chart_responses_are_private_and_refuse_query_inputs() {
         use tower::ServiceExt;
         let app = axum::Router::new()
-            .route(PERSONAL_PATH, axum::routing::post(|| async { "calculated" }))
+            .route(
+                PERSONAL_PATH,
+                axum::routing::post(|| async { "calculated" }),
+            )
             .layer(axum::middleware::from_fn(no_store));
-        for uri in [PERSONAL_PATH.to_owned(), format!("{PERSONAL_PATH}?city=synthetic")] {
+        for uri in [
+            PERSONAL_PATH.to_owned(),
+            format!("{PERSONAL_PATH}?city=synthetic"),
+        ] {
             let response = app
                 .clone()
                 .oneshot(

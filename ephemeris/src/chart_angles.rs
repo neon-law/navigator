@@ -102,7 +102,8 @@ fn placidus(
     ascendant_deg: f64,
     midheaven_deg: f64,
 ) -> Result<[f64; 12], ChartError> {
-    const POLAR: ChartError = ChartError::UnsupportedSetting("Placidus houses inside a polar circle");
+    const POLAR: ChartError =
+        ChartError::UnsupportedSetting("Placidus houses inside a polar circle");
     if latitude_deg.abs() >= 90.0 - obliquity_deg {
         return Err(POLAR);
     }
@@ -130,7 +131,10 @@ fn placidus(
             let next = ra_of(product.asin().to_degrees());
             if ((next - ra + 180.0).rem_euclid(360.0) - 180.0).abs() < 1e-11 {
                 let (sin_ra, cos_ra) = next.to_radians().sin_cos();
-                return Ok(sin_ra.atan2(cos_ra * cos_eps).to_degrees().rem_euclid(360.0));
+                return Ok(sin_ra
+                    .atan2(cos_ra * cos_eps)
+                    .to_degrees()
+                    .rem_euclid(360.0));
             }
             ra = next;
         }
@@ -254,7 +258,9 @@ mod tests {
                         .atan2(longitude.cos())
                         .to_degrees();
                     let dec = (sin_eps * longitude.sin()).asin();
-                    let ad = (latitude.to_radians().tan() * dec.tan()).asin().to_degrees();
+                    let ad = (latitude.to_radians().tan() * dec.tan())
+                        .asin()
+                        .to_degrees();
                     let hour_angle_east = difference(ra, armc);
                     let expected = if diurnal {
                         fraction * (90.0 + ad)

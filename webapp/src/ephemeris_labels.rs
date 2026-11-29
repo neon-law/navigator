@@ -3,7 +3,10 @@
 use ephemeris::lines::{LineBody, CHART_BODIES};
 
 pub(crate) fn line_body_named(name: &str) -> Option<LineBody> {
-    CHART_BODIES.iter().copied().find(|body| body.name() == name)
+    CHART_BODIES
+        .iter()
+        .copied()
+        .find(|body| body.name() == name)
 }
 
 pub(crate) fn body_symbol(body: LineBody) -> &'static str {

@@ -49,7 +49,8 @@ const MOON_MEAN_INCLINATION_DEG: f64 = 5.145_396_4;
 #[must_use]
 pub fn mean_perigee_longitude_degrees(t: TdbSeconds) -> f64 {
     let c = t.0 / SECONDS_PER_CENTURY;
-    (83.353_246_5 + c * (4_069.013_728_7 + c * (-0.010_320_0 + c * (-1.0 / 80_053.0 + c / 18_999_000.0))))
+    (83.353_246_5
+        + c * (4_069.013_728_7 + c * (-0.010_320_0 + c * (-1.0 / 80_053.0 + c / 18_999_000.0))))
         .rem_euclid(360.0)
 }
 
@@ -112,7 +113,11 @@ pub fn true_node(ephemeris: &Ephemeris, t: TdbSeconds) -> Result<ApparentPositio
         let e = std::array::from_fn::<f64, 3, _>(|row| {
             rotation[row][0] * icrf[0] + rotation[row][1] * icrf[1] + rotation[row][2] * icrf[2]
         });
-        Ok([e[0], e[1] * cos_eps + e[2] * sin_eps, -e[1] * sin_eps + e[2] * cos_eps])
+        Ok([
+            e[0],
+            e[1] * cos_eps + e[2] * sin_eps,
+            -e[1] * sin_eps + e[2] * cos_eps,
+        ])
     };
     let r = ecliptic(t)?;
     let before = ecliptic(TdbSeconds(t.0 - STEP_SECONDS))?;
@@ -231,7 +236,10 @@ mod tests {
             let r = rotate([argument.cos() * 384_400.0, argument.sin() * 384_400.0, 0.0]);
             let v = rotate([-argument.sin(), argument.cos(), 0.0]);
             let longitude = osculating_node_longitude_degrees(r, v).expect("inclined orbit");
-            assert!((longitude - 40.0).abs() < 1e-9, "node {longitude} must be 40°");
+            assert!(
+                (longitude - 40.0).abs() < 1e-9,
+                "node {longitude} must be 40°"
+            );
         }
         assert_eq!(
             osculating_node_longitude_degrees([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
