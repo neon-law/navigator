@@ -81,6 +81,12 @@ const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "ca__substitution_of_attorney",
+        include_str!(
+            "../../templates/notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.fields"
+        ),
+    ),
+    (
         "ca__gender_identity_name_change_petition",
         include_str!(
             "../../templates/notations/forms/united_states/california/california_superior_court/ca__gender_identity_name_change_petition.fields"
@@ -843,5 +849,20 @@ mod tests {
             Some("entity__company.name")
         );
         assert_eq!(canonical_target("nonexistent", &states), None);
+    }
+}
+
+/// Signature and date lines on the first page of the official form, in PDF points.
+pub fn first_page_signing_lines(code: &str) -> &'static [(&'static str, i32, i32)] {
+    match code {
+        "ca__substitution_of_attorney" => &[
+            ("nlsig-client-signature-1", 340, 196),
+            ("nlsig-client-date-1", 78, 211),
+            ("nlsig-former_attorney-signature-1", 340, 135),
+            ("nlsig-former_attorney-date-1", 78, 151),
+            ("nlsig-firm-signature-1", 340, 73),
+            ("nlsig-firm-date-1", 78, 90),
+        ],
+        _ => &[],
     }
 }

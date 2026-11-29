@@ -144,6 +144,9 @@ fn sample_answers(form_code: &str) -> BTreeMap<String, String> {
             ("person__client.given", "María".to_string()),
             ("person__client.middle", "Elena".to_string()),
         ],
+        "ca__substitution_of_attorney" => {
+            vec![("custom_text__case_number", "TEST-123".to_string())]
+        }
         other => court_form_answers(other),
     };
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
@@ -1476,6 +1479,7 @@ fn flattened_text_smoke_values(form_code: &str) -> &'static [&'static str] {
             "1990-04-12",
             "Fresno, California",
         ],
+        "ca__substitution_of_attorney" => &["TEST-123"],
         "ca__civil_case_cover_sheet" => &["Jordan Kim Blake", "Sacramento"],
         "ca__gender_identity_name_change_petition" | "ca__gender_recognition_petition" => &[
             "Casey Finley Harper",

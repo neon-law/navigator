@@ -2192,7 +2192,9 @@ async fn approval_document_payload(
     );
 
     if let Some(form_code) = template.form_code.as_deref() {
-        let addendum = (!fields.is_empty()).then_some(typst_source);
+        let needs_addendum =
+            !fields.is_empty() && forms::reauthor::first_page_signing_lines(form_code).is_empty();
+        let addendum = needs_addendum.then_some(typst_source);
         acroform_payload(deps, notation_id, form_code, &keys, addendum).await
     } else {
         serde_json::to_string(&workflows::DocumentPayload::Typst {

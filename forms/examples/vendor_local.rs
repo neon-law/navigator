@@ -76,7 +76,10 @@ fn main() -> Result<(), BoxErr> {
             .collect(),
         literals: plan.literals,
     };
-    let reauthored = pdf::reauthor(&blank, &spec)?;
+    let reauthored = pdf::acroform::with_signing_lines(
+        pdf::reauthor(&blank, &spec)?,
+        forms::reauthor::first_page_signing_lines(&code),
+    )?;
     println!(
         "re-authored {} fields",
         pdf::field_names(&reauthored)?.len()
@@ -236,54 +239,7 @@ fn fill_sample(
 }
 
 fn object_path_for(code: &str) -> Result<String, BoxErr> {
-    // Mirrors the FormMeta object_path registered for the code.
-    let path: &str = match code {
-        "wa__adult_name_change_petition" => {
-            "forms/united_states/washington/king_county_district_court/wa__adult_name_change_petition.pdf"
-        }
-        "wa__minor_name_change_petition" => {
-            "forms/united_states/washington/king_county_district_court/wa__minor_name_change_petition.pdf"
-        }
-        "wa__small_claims_notice" => {
-            "forms/united_states/washington/king_county_district_court/wa__small_claims_notice.pdf"
-        }
-        "wa__small_claims_plaintiff_packet" => {
-            "forms/united_states/washington/king_county_district_court/wa__small_claims_plaintiff_packet.pdf"
-        }
-        "nv__washoe_adult_name_change_petition" => {
-            "forms/united_states/nevada/second_judicial_district_court/nv__washoe_adult_name_change_petition.pdf"
-        }
-        "nv__washoe_fee_waiver_application" => {
-            "forms/united_states/nevada/second_judicial_district_court/nv__washoe_fee_waiver_application.pdf"
-        }
-        "nv__las_vegas_small_claims_complaint" => {
-            "forms/united_states/nevada/las_vegas_justice_court/nv__las_vegas_small_claims_complaint.pdf"
-        }
-        "nv__las_vegas_small_claims_counterclaim" => {
-            "forms/united_states/nevada/las_vegas_justice_court/nv__las_vegas_small_claims_counterclaim.pdf"
-        }
-        "ny__nc1_adult_name_change_petition" => {
-            "forms/united_states/new_york/new_york_supreme_court/ny__nc1_adult_name_change_petition.pdf"
-        }
-        "ny__nc2_minor_name_change_petition" => {
-            "forms/united_states/new_york/new_york_supreme_court/ny__nc2_minor_name_change_petition.pdf"
-        }
-        "ny__nc3_lip_name_change_petition" => {
-            "forms/united_states/new_york/new_york_supreme_court/ny__nc3_lip_name_change_petition.pdf"
-        }
-        "ny__nc4_family_name_change_petition" => {
-            "forms/united_states/new_york/new_york_supreme_court/ny__nc4_family_name_change_petition.pdf"
-        }
-        "ny__nc5_family_name_change_supplement" => {
-            "forms/united_states/new_york/new_york_supreme_court/ny__nc5_family_name_change_supplement.pdf"
-        }
-        "ny__civ_sc50_statement_of_claim" => {
-            "forms/united_states/new_york/nyc_civil_court/ny__civ_sc50_statement_of_claim.pdf"
-        }
-        "ny__probate_petition" => {
-            "forms/united_states/new_york/new_york_surrogates_court/ny__probate_petition.pdf"
-        }
-        other => return Err(format!("unknown example code {other}").into()),
-    };
-    Ok(path.to_string())
+    forms::get(code)?
+        .map(|form| form.object_path.to_string())
+        .ok_or_else(|| format!("unknown form code: {code}").into())
 }

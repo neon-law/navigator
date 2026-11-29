@@ -279,7 +279,10 @@ fn reauthor_bytes(
             .collect(),
         literals: plan.literals,
     };
-    Ok(pdf::reauthor(&blank, &spec)?)
+    Ok(pdf::acroform::with_signing_lines(
+        pdf::reauthor(&blank, &spec)?,
+        forms::reauthor::first_page_signing_lines(&map.form_code),
+    )?)
 }
 
 /// The sibling notation's declared questionnaire states — the resolution
