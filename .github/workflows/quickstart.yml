@@ -215,7 +215,8 @@ jobs:
           kill "$(cat /tmp/quickstart-restarted.pid)" 2>/dev/null || true
           target/debug/hudson dev worktree-env down --path "$PWD" || true
 'on':
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - deploy/src/devx/quickstart.rs
       - portal/src/hosting.rs
