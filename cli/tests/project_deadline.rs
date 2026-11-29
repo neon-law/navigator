@@ -66,7 +66,7 @@ async fn mount(server: &MockServer, project_id: Uuid, deadline_id: Uuid) -> Stor
         .and(path("/app/api/lawyer/deadline-projects"))
         .and(header("authorization", "Bearer test-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "projects": [{"id": project_id, "code": "acme"}],
+            "projects": [{"id": project_id, "code": "acme", "name": "Acme", "status": "open"}],
             "deadlines": listed.clone()
         })))
         .mount(server)
@@ -358,23 +358,28 @@ async fn deadline_lifecycle() {
     let project_id = project.id;
     // The cross-matter list reads the Firm-scoped batch route, so the test
     // brand needs a Firm; the matter itself stays a legacy `firm_id IS NULL`
-    // row retained through the brand match.
-    sqlx::query("INSERT INTO brand(id,name,brand_key) VALUES ($1,'Synthetic List Brand','neon')")
-        .bind(Uuid::now_v7())
-        .execute(pg.pool())
-        .await
-        .unwrap();
-    let firm_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO firm(id,name,status) VALUES ($1,'Synthetic List Firm','active')")
-        .bind(firm_id)
-        .execute(pg.pool())
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO firm_brand(firm_id,brand_key) VALUES ($1,'neon')")
-        .bind(firm_id)
-        .execute(pg.pool())
-        .await
-        .unwrap();
+    // row retained through the brand match. The fixture already seeds the
+    // `neon` brand, so only the Firm binding may be missing.
+    if sqlx::query_scalar::<_, Uuid>(
+        "SELECT firm_id FROM firm_brand WHERE brand_key = 'neon'",
+    )
+    .fetch_optional(pg.pool())
+    .await
+    .unwrap()
+    .is_none()
+    {
+        let firm_id = Uuid::now_v7();
+        sqlx::query("INSERT INTO firm(id,name,status) VALUES ($1,'Synthetic List Firm','active')")
+            .bind(firm_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO firm_brand(firm_id,brand_key) VALUES ($1,'neon')")
+            .bind(firm_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+    }
     let person = store::persons::create(
         &application_store,
         &store::persons::NewPerson::with_role(
