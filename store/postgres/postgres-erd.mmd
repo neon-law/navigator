@@ -395,6 +395,15 @@ erDiagram
         datetime updated_at
         string wrapped_key
     }
+    derived_relationship_log {
+        uuid anchor_id
+        string graph_scope
+        uuid id
+        datetime inserted_at
+        uuid project_id
+        uuid source_log_id
+        datetime updated_at
+    }
     disclosure {
         uuid entity_id
         uuid id

@@ -21,15 +21,19 @@ A row may name the [Project](project.md) whose work produced it in `project_id`,
 rows newest first. The Project scopes the row; it grants no role on it. A Project-scoped seed session stamps its own
 Project and refuses a row naming another; `docket ingest` stamps the checkout's Project.
 
-A signed-in lawyer can record an observation about an existing Person or Entity with `navigator relationship add`.
-Project scope uses `--project <code>` or the current Project checkout. Attorney and Firm scopes require `--firm <id>`.
-Supply `--person <id>` or `--entity <id>`, a type such as `witness` with `--type`, and `--detail <text>`. The site
-records the signed-in author and checks Firm membership and Project participation. Use `--request-id <uuid>` to retry
-the same observation without appending it twice.
+A signed-in lawyer records an observation about an existing Person or Entity on a Project with `navigator relationship
+add`, using `--project <code>` or the current Project checkout. Matter work writes at Project scope only. Supply
+`--person <id>` or `--entity <id>`, a type such as `witness` or `adverse_to` with `--type`, and `--detail <text>`. The
+site records the signed-in author and checks Firm membership and firm-side Project participation. Use `--request-id
+<uuid>` to retry the same observation without appending it twice.
 
-The Project graph shows the Project's observations, the lawyer's own graph shows their Project and attorney
-observations, and the Firm graph shows its Project and Firm observations to Firm members. Graph views show the subject
-and type. The audit entry holds the detail. A logged observation grants no participation.
+The Project graph shows the Project's observations. The lawyer and Firm graphs read the [Derived Relationship
+Log](derived-relationship-log.md), which a DBOS schedule keeps equal to the Project rows within about a minute. A lawyer
+sees a Project observation when they are a lawyer or admin of the Project's Firm and wrote it, are the Project's Lawyer
+DRI, or participate firm-side. The Firm sees every observation on its own Projects. Each derived observation names its
+source row and Project. Attorney and Firm observations recorded before writes became Project-only stay in their own
+graph. Graph views show the subject, type, and Project. The audit entry holds the detail. A logged observation grants no
+participation.
 
 - Schema and queries: [`store::relationship_logs`](../../store/src/relationship_logs.rs) — Lives
   in: `relationship_log` table

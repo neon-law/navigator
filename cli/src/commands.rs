@@ -6096,15 +6096,13 @@ mod gate_helpers_tests {
     }
 
     #[test]
-    fn relationship_add_requires_a_scope_and_an_existing_subject() {
+    fn relationship_add_records_on_a_project_and_names_an_existing_subject() {
         let args = [
             "navigator",
             "relationship",
             "add",
-            "--scope",
-            "firm",
-            "--firm",
-            "00000000-0000-0000-0000-000000000001",
+            "--project",
+            "sample",
             "--person",
             "00000000-0000-0000-0000-000000000002",
             "--type",
@@ -6116,16 +6114,12 @@ mod gate_helpers_tests {
         assert!(Cli::try_parse_from(
             args.into_iter()
                 .enumerate()
-                .filter_map(|(i, arg)| { (!(3..=4).contains(&i)).then_some(arg) })
+                .filter_map(|(i, arg)| { (!(5..=6).contains(&i)).then_some(arg) })
         )
         .is_err());
-        assert!(Cli::try_parse_from(
-            args.into_iter()
-                .enumerate()
-                .filter_map(|(i, arg)| { (!(7..=8).contains(&i)).then_some(arg) })
-        )
-        .is_err());
-        assert!(Cli::try_parse_from(args.into_iter().chain(["--actor", args[8]])).is_err());
+        for refused in [["--actor", args[6]], ["--scope", "firm"]] {
+            assert!(Cli::try_parse_from(args.into_iter().chain(refused)).is_err());
+        }
     }
 
     // ------------------------------------------------------------------
