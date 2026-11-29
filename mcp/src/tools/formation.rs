@@ -16,17 +16,30 @@ pub fn descriptors() -> [Value; 3] {
     let project = json!({"type":"string","format":"uuid","description":"Client Project selected in chat and authorized during sign-in. Omit for personal drafts."});
     let id = json!({"type":"string","format":"uuid"});
     [
-        descriptor(START,"Start or resume a Nevada LLC draft in the chosen personal or authorized client Project.",json!({"project_id":project}),json!([]),false),
-        descriptor(STEP,"Return the current question or draft PDF link for one of the user's Nevada LLC formations.",json!({"project_id":project,"notation_id":id}),json!(["notation_id"]),true),
-        descriptor(ANSWER,"Save the user's answer to the current question in their selected Nevada LLC draft. Show the next question.",json!({"project_id":project,"notation_id":id,"question_code":{"type":"string"},"value":{"type":"string"}}),json!(["notation_id","question_code","value"]),false),
+        descriptor(
+            START,
+            "Start or resume a Nevada LLC draft in the chosen personal or authorized client Project.",
+            &json!({"project_id":project}), &[], false,
+        ),
+        descriptor(
+            STEP,
+            "Return the current question or draft PDF link for one of the user's Nevada LLC formations.",
+            &json!({"project_id":project,"notation_id":id}), &["notation_id"], true,
+        ),
+        descriptor(
+            ANSWER,
+            "Save the user's answer to the current question in their selected Nevada LLC draft. Show the next question.",
+            &json!({"project_id":project,"notation_id":id,"question_code":{"type":"string"},"value":{"type":"string"}}),
+            &["notation_id","question_code","value"], false,
+        ),
     ]
 }
 
 fn descriptor(
     name: &str,
     description: &str,
-    properties: Value,
-    required: Value,
+    properties: &Value,
+    required: &[&str],
     read_only: bool,
 ) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
@@ -59,6 +72,41 @@ fn unavailable(_: impl std::fmt::Display) -> ToolError {
     ToolError::Internal("The formation could not be loaded or saved.".into())
 }
 
+#[derive(Default)]
+struct FormationArguments {
+    requested: Option<Uuid>,
+    selected: Option<Uuid>,
+    answer: Option<Answer>,
+}
+
+fn formation_arguments(name: &str, arguments: &Value) -> Result<FormationArguments, ToolError> {
+    match name {
+        START => Ok(FormationArguments {
+            requested: super::decode_args::<Option<Start>>(arguments)?
+                .unwrap_or_default()
+                .project_id,
+            ..Default::default()
+        }),
+        STEP => {
+            let input = super::decode_args::<Resume>(arguments)?;
+            Ok(FormationArguments {
+                requested: input.project_id,
+                selected: Some(input.notation_id),
+                answer: None,
+            })
+        }
+        ANSWER => {
+            let input = super::decode_args::<Answer>(arguments)?;
+            Ok(FormationArguments {
+                requested: input.project_id,
+                selected: Some(input.notation_id),
+                answer: Some(input),
+            })
+        }
+        _ => Err(ToolError::Unknown(name.into())),
+    }
+}
+
 pub async fn call(
     state: &McpState,
     owner: Uuid,
@@ -75,24 +123,11 @@ pub async fn call(
         .await
         .map_err(unavailable)?;
     let storage = state.storage.as_ref();
-    let (requested, selected, answer) = match name {
-        START => (
-            super::decode_args::<Option<Start>>(arguments)?
-                .unwrap_or_default()
-                .project_id,
-            None,
-            None,
-        ),
-        STEP => {
-            let input = super::decode_args::<Resume>(arguments)?;
-            (input.project_id, Some(input.notation_id), None)
-        }
-        ANSWER => {
-            let input = super::decode_args::<Answer>(arguments)?;
-            (input.project_id, Some(input.notation_id), Some(input))
-        }
-        _ => return Err(ToolError::Unknown(name.into())),
-    };
+    let FormationArguments {
+        requested,
+        selected,
+        answer,
+    } = formation_arguments(name, arguments)?;
     let draft = if let Some(id) = requested {
         if permitted_project != Some(id) {
             return Err(ToolError::Forbidden(
@@ -126,7 +161,7 @@ pub async fn call(
                     .map(|row| json!({"notation_id":row.id,"name":row.label}))
                     .collect();
                 return Ok(payload(
-                    json!({"status":"choose_formation","formations":choices}),
+                    &json!({"status":"choose_formation","formations":choices}),
                 ));
             }
         }
@@ -212,7 +247,7 @@ async fn formation_response(
             json!({"status":"draft","notation_id":draft.id,"answers":answers,"draft_pdf":format!("{site}{path}"), "review_url":format!("{site}/contact"),"notice":"Download the draft for self-filing. Legal advice requires an active retainer for this matter. Lawyer review is optional and you pay only after final fee approval."})
         }
     };
-    Ok(payload(value))
+    Ok(payload(&value))
 }
 
 async fn client_draft(
@@ -306,6 +341,6 @@ fn validate_answer(
     Ok(())
 }
 
-fn payload(value: Value) -> Value {
+fn payload(value: &Value) -> Value {
     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value})
 }

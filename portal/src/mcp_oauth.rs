@@ -123,16 +123,15 @@ async fn consent(
         Ok(false)=>return (StatusCode::FORBIDDEN,Html("<p>Contact Neon Law to request Navigator access for ChatGPT.</p><a href='/contact'>Contact Neon Law</a>")).into_response(),
         Err(_)=>return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    let projects = match store::access::formation_projects_for_lawyer(
+    let Ok(projects) = store::access::formation_projects_for_lawyer(
         &o.app.application_store,
         user.person_id,
         user.role,
         views::brand::brand_key().as_str(),
     )
     .await
-    {
-        Ok(rows) => rows,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let mut selector = String::new();
     if !projects.is_empty() {

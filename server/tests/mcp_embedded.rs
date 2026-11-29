@@ -333,13 +333,23 @@ async fn connect_chatgpt(
     let pairs: std::collections::HashMap<_, _> = redirect.query_pairs().collect();
     assert_eq!(pairs["iss"], issuer);
     assert_eq!(pairs["state"], "sample");
+    exchange_grant(app, &verifier, resource, callback, &pairs["code"]).await
+}
+
+async fn exchange_grant(
+    app: &axum::Router,
+    verifier: &str,
+    resource: &str,
+    callback: &str,
+    code: &str,
+) -> String {
     let exchange = |v: &str| {
         let body = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs([
                 ("client_id", "navigator-chatgpt"),
                 ("redirect_uri", callback),
                 ("grant_type", "authorization_code"),
-                ("code", pairs["code"].as_ref()),
+                ("code", code),
                 ("resource", resource),
                 ("code_verifier", v),
             ])
@@ -357,7 +367,7 @@ async fn connect_chatgpt(
             .status(),
         StatusCode::BAD_REQUEST
     );
-    let response = app.clone().oneshot(exchange(&verifier)).await.unwrap();
+    let response = app.clone().oneshot(exchange(verifier)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let token = body_json(response).await["access_token"]
         .as_str()
@@ -365,7 +375,7 @@ async fn connect_chatgpt(
         .to_owned();
     assert_eq!(
         app.clone()
-            .oneshot(exchange(&verifier))
+            .oneshot(exchange(verifier))
             .await
             .unwrap()
             .status(),
@@ -432,22 +442,42 @@ async fn formation_journey() {
         cookies.push(cookie);
         people.push(person.id);
     }
-    let call = |token: String, name: &'static str, arguments: Value| {
-        let app = app.clone();
-        async move {
-            let response = app.oneshot(mcp_request(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),Some(&token))).await.unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
-            body_json(response).await["result"].clone()
-        }
-    };
-    let mut result = call(tokens[0].clone(), "start_formation", json!({})).await;
+    personal_questionnaire(&app, &tokens, &cookies).await;
+    client_project_questionnaire(&app, &state, people[0], &tokens[1]).await;
+    store::mcp_authorization_codes::set_access(people[0], false)
+        .await
+        .unwrap();
+    let revoked = app
+        .oneshot(mcp_request(
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            Some(&tokens[0]),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
+}
+
+async fn formation_call(app: &axum::Router, token: &str, name: &str, arguments: Value) -> Value {
+    let rpc = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+    let response = app
+        .clone()
+        .oneshot(mcp_request(&rpc, Some(token)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    body_json(response).await["result"].clone()
+}
+
+async fn personal_questionnaire(app: &axum::Router, tokens: &[String], cookies: &[String]) {
+    let mut result = formation_call(app, &tokens[0], "start_formation", json!({})).await;
     let id = result["structuredContent"]["notation_id"]
         .as_str()
         .unwrap_or_else(|| panic!("expected a draft: {result}"))
         .to_owned();
     assert_eq!(
-        call(
-            tokens[1].clone(),
+        formation_call(
+            app,
+            &tokens[1],
             "resume_formation",
             json!({"notation_id":id})
         )
@@ -455,7 +485,7 @@ async fn formation_journey() {
         true
     );
     assert_eq!(
-        call(tokens[0].clone(), "start_formation", json!({})).await["structuredContent"]
+        formation_call(app, &tokens[0], "start_formation", json!({})).await["structuredContent"]
             ["notation_id"],
         id
     );
@@ -470,8 +500,9 @@ async fn formation_journey() {
         ),
         ("custom_datetime__formation_date", "2026-11-29"),
     ] {
-        let resumed = call(
-            tokens[0].clone(),
+        let resumed = formation_call(
+            app,
+            &tokens[0],
             "resume_formation",
             json!({"notation_id":id}),
         )
@@ -480,16 +511,18 @@ async fn formation_journey() {
             resumed["structuredContent"]["question_code"], code,
             "{resumed}"
         );
-        result = call(
-            tokens[0].clone(),
+        result = formation_call(
+            app,
+            &tokens[0],
             "answer_formation",
             json!({"notation_id":id,"question_code":code,"value":value}),
         )
         .await;
         assert_ne!(result["isError"], true, "{result}");
     }
-    let replay = call(
-        tokens[0].clone(),
+    let replay = formation_call(
+        app,
+        &tokens[0],
         "answer_formation",
         json!({"notation_id":id,"question_code":"entity__company","value":"Duplicate LLC"}),
     )
@@ -499,6 +532,10 @@ async fn formation_journey() {
         result["structuredContent"]["answers"]["entity__company"],
         "Example Formation LLC"
     );
+    verify_private_pdf(app, &result, cookies).await;
+}
+
+async fn verify_private_pdf(app: &axum::Router, result: &Value, cookies: &[String]) {
     let uri = result["structuredContent"]["draft_pdf"]
         .as_str()
         .expect("private draft URL")
@@ -526,8 +563,19 @@ async fn formation_journey() {
             );
         }
     }
+}
+
+async fn client_project_questionnaire(
+    app: &axum::Router,
+    state: &AppState,
+    founder: uuid::Uuid,
+    other_token: &str,
+) {
+    use store::participation::{AddParticipantCommand, DriActor, DriRequest};
+    use store::projects::DriSide;
+    let db = &state.application_store;
     let lawyer = store::persons::create(
-        &db,
+        db,
         &store::persons::NewPerson::with_role(
             "Example Counsel",
             "counsel@example.test",
@@ -537,13 +585,13 @@ async fn formation_journey() {
     .await
     .unwrap();
     let project = store::projects::create(
-        &db,
+        db,
         &store::projects::NewProject {
             code: "example-company".into(),
             name: "Example Company".into(),
             status: "open".into(),
-            entity_id: store::test_support::seed_entity_with_parents(&db).await,
-            firm_id: store::firms::firm_id_for_brand_key(&db, "neon")
+            entity_id: store::test_support::seed_entity_with_parents(db).await,
+            firm_id: store::firms::firm_id_for_brand_key(db, "neon")
                 .await
                 .unwrap(),
             ..Default::default()
@@ -551,11 +599,9 @@ async fn formation_journey() {
     )
     .await
     .unwrap();
-    use store::participation::{AddParticipantCommand, DriActor, DriRequest};
-    use store::projects::DriSide;
-    for (person, side) in [(lawyer.id, DriSide::Lawyer), (people[0], DriSide::Client)] {
+    for (person, side) in [(lawyer.id, DriSide::Lawyer), (founder, DriSide::Client)] {
         store::participation::add_participant(
-            &db,
+            db,
             &AddParticipantCommand {
                 project_id: project.id,
                 person_id: person,
@@ -566,41 +612,30 @@ async fn formation_journey() {
         .await
         .unwrap();
     }
-    store::test_support::seed_signed_onboarding(&db, project.id, people[0]).await;
+    store::test_support::seed_signed_onboarding(db, project.id, founder).await;
     let mut session = portal::SessionData::fresh(&lawyer.email, lawyer.role);
     session.email = Some(lawyer.email.clone());
     session.person_id = Some(lawyer.id);
     let token = connect_chatgpt(
-        &app,
+        app,
         &session,
         &state.sessions.encode(&session),
         Some(project.id),
     )
     .await;
     let selected = json!({"project_id":project.id});
-    let draft = call(token.clone(), "start_formation", selected).await;
+    let draft = formation_call(app, &token, "start_formation", selected).await;
     let notation = draft["structuredContent"]["notation_id"]
         .as_str()
         .expect("client Project draft");
     let args = json!({"project_id":project.id,"notation_id":notation,"question_code":"person__client","value":"Example Organizer"});
     assert_eq!(
-        call(tokens[1].clone(), "answer_formation", args.clone()).await["isError"],
+        formation_call(app, other_token, "answer_formation", args.clone()).await["isError"],
         true
     );
-    let saved = call(token, "answer_formation", args).await;
+    let saved = formation_call(app, &token, "answer_formation", args).await;
     assert_eq!(
         saved["structuredContent"]["question_code"], "entity__company",
         "{saved}"
     );
-    store::mcp_authorization_codes::set_access(people[0], false)
-        .await
-        .unwrap();
-    let revoked = app
-        .oneshot(mcp_request(
-            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
-            Some(&tokens[0]),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
 }

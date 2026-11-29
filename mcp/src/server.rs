@@ -103,7 +103,7 @@ pub fn build_router(state: McpState) -> Router {
         .with_state(state)
 }
 
-/// Restricts the catalog to formation and discovery for a client account or a ChatGPT OAuth token.
+/// Restricts the catalog to formation and discovery for a client account or a `ChatGPT` OAuth token.
 #[derive(Clone)]
 pub struct PersonalCatalog;
 

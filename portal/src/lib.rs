@@ -1478,7 +1478,7 @@ pub fn bootstrap_with_forgejo_oidc(
                 .map(|host| format!("{}://{host}", scheme_for_authority(host)))
         })
         .unwrap_or_else(mcp::tools::list_templates::public_site_href);
-    mcp_state.site_origin = origin.clone();
+    mcp_state.site_origin.clone_from(&origin);
     let mcp_oauth = mcp_oauth::OAuth::new(&state, &origin);
     let mcp_layered = |mcp_state: mcp::McpState| {
         mcp::build_router(mcp_state)
