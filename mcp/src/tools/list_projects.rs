@@ -233,12 +233,13 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_names_the_tool_and_takes_no_arguments() {
+    fn descriptor_offers_optional_participation_filter() {
         let d = descriptor();
         assert_eq!(d["name"], "list_projects");
         assert_eq!(d["inputSchema"]["additionalProperties"], false);
         let props = d["inputSchema"]["properties"].as_object().unwrap();
-        assert!(props.is_empty());
+        assert_eq!(props["participating_only"]["type"], "boolean");
+        assert_eq!(props["participating_only"]["default"], false);
     }
 
     #[tokio::test]

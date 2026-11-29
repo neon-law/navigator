@@ -619,11 +619,13 @@ fn render_person_show(resource: &Resource<Result<PersonShowView, ServerFnError>>
                             fields: form_fields,
                         }
                         p { a { href: "{LIST_PATH}", "← Cancel" } }
-                        if view.role==ViewerRole::Owner {
-                            form { method:"post",action:"{DETAIL_PATH}/{view.id}/mcp-access",
-                                input {r#type:"hidden",name:"_csrf",value:"{view.csrf_token}"}
-                                button {r#type:"submit",name:"allowed",value:if fields.mcp_access {"false"}else{"true"},
-                                    if fields.mcp_access {"Revoke Navigator MCP access"} else {"Grant Navigator MCP access"}
+                        if view.role == ViewerRole::Owner {
+                            form { method: "post", action: "{DETAIL_PATH}/{view.id}/mcp-access",
+                                input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                                button {
+                                    class: "nav-btn nav-btn--secondary", r#type: "submit", name: "allowed",
+                                    value: if fields.mcp_access { "false" } else { "true" },
+                                    if fields.mcp_access { "Revoke Navigator MCP access" } else { "Grant Navigator MCP access" }
                                 }
                             }
                         }

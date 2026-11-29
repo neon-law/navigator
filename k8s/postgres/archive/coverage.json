@@ -1112,6 +1112,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "mcp_authorization_code",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "message",
         "kind": "table",
         "accessible": true
