@@ -160,7 +160,42 @@ pub async fn post_notice(
             url.trim_end_matches('/')
         );
     }
-    let deadlines = store::project_deadlines::list(application_store, project_id)
+    let has_court_date = append_open_deadlines(&mut text, application_store, &project).await?;
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        super::calendar::upcoming_events(&project),
+    )
+    .await
+    {
+        Ok(Ok(events)) => append_upcoming_events(&mut text, &events, &project.code),
+        _ => text.push_str("\nProject Calendar events are unavailable."),
+    }
+    let correlation = format!("nightly-project-update-{ran_on}-{project_id}");
+    if has_court_date {
+        crate::deadline_slack::post_review_notice(
+            slack,
+            channel_id,
+            &correlation,
+            &text,
+            portal_origin,
+            &project.code,
+        )
+        .await
+        .map_err(slack_error)?;
+    } else {
+        crate::firm_slack::post_once(slack, channel_id, &correlation, &text)
+            .await
+            .map_err(slack_error)?;
+    }
+    Ok(true)
+}
+
+async fn append_open_deadlines(
+    text: &mut String,
+    application_store: &ApplicationStore,
+    project: &store::projects::Project,
+) -> Result<bool, WorkflowStepError> {
+    let deadlines = store::project_deadlines::list(application_store, project.id)
         .await
         .map_err(WorkflowStepError::retryable)?;
     let open: Vec<_> = deadlines
@@ -174,7 +209,7 @@ pub async fn post_notice(
     }
     let timezone = if open.iter().take(20).any(|row| row.due_on.is_none()) {
         Some(
-            store::projects::calendar_timezone(application_store, &project)
+            store::projects::calendar_timezone(application_store, project)
                 .await
                 .map_err(WorkflowStepError::retryable)?,
         )
@@ -209,36 +244,9 @@ pub async fn post_notice(
     if open.len() > 20 {
         text.push_str("\nShowing the first 20 open deadlines; use navigator project deadline list for all records.");
     }
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        super::calendar::upcoming_events(&project),
-    )
-    .await
-    {
-        Ok(Ok(events)) => append_upcoming_events(&mut text, &events, &project.code),
-        _ => text.push_str("\nProject Calendar events are unavailable."),
-    }
-    let correlation = format!("nightly-project-update-{ran_on}-{project_id}");
-    if !open
+    Ok(open
         .iter()
-        .any(|deadline| crate::deadline_slack::eligible(deadline))
-    {
-        crate::firm_slack::post_once(slack, channel_id, &correlation, &text)
-            .await
-            .map_err(slack_error)?;
-    } else {
-        crate::deadline_slack::post_review_notice(
-            slack,
-            channel_id,
-            &correlation,
-            &text,
-            portal_origin,
-            &project.code,
-        )
-        .await
-        .map_err(slack_error)?;
-    }
-    Ok(true)
+        .any(|deadline| crate::deadline_slack::eligible(deadline)))
 }
 
 fn append_upcoming_events(
