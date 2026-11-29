@@ -98,6 +98,7 @@ pub async fn call(
         sort: vec![("name".into(), false)],
         size: MAX_RESULTS,
         cursor: None,
+        offset: None,
     };
     let rows = store::firms::people_directory(application_store, &params, scope)
         .await
