@@ -1356,22 +1356,7 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
         (&second, "Checked the draft", "4", false),
         (&first, "Revised the response", "6", true),
     ] {
-        submit_daily_time(&c, &project.code, description, minutes).await;
-        wait_for_text(&c, "Saved for review.", Duration::from_secs(10)).await;
-        let pending = store::time_proposals::list(
-            &pg,
-            project.id,
-            Some(store::time_proposals::StatusFilter::PendingReview),
-        )
-        .await
-        .unwrap();
-        let proposal = pending.iter().find(|p| p.narrative == description).unwrap();
-        assert!(proposal.entry_id.is_none());
-        approve_daily_proposal(&c, project.id, proposal.id, billable).await;
-        c.goto(&format!("{}/app/lawyer/billing?day={day}", base_url()))
-            .await
-            .unwrap();
-        wait_for_text(&c, description, Duration::from_secs(10)).await;
+        save_and_review_daily_time(&c, &pg, project, day, description, minutes, billable).await;
     }
     let free = store::time_entries::list_for_project(&pg, second.id)
         .await
@@ -1404,19 +1389,7 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
     .unwrap();
     scroll_and_js_click(&c, ".daily-billing__filters button").await;
     wait_for_text(&c, "$420.00/hr", Duration::from_secs(10)).await;
-    submit_daily_time(&c, &first.code, "Reviewed the draft", "5").await;
-    wait_for_text(&c, "Saved for review.", Duration::from_secs(10)).await;
-    let pending = store::time_proposals::list(
-        &pg,
-        first.id,
-        Some(store::time_proposals::StatusFilter::PendingReview),
-    )
-    .await
-    .unwrap();
-    approve_daily_proposal(&c, first.id, pending[0].id, true).await;
-    c.goto(&format!("{}/app/lawyer/billing?day={next_day}", base_url()))
-        .await
-        .unwrap();
+    save_and_review_daily_time(&c, &pg, &first, next_day, "Reviewed the draft", "5", true).await;
     wait_for_text(&c, "$35.00", Duration::from_secs(10)).await;
     let entries = store::time_entries::list_for_project(&pg, first.id)
         .await
@@ -1435,6 +1408,33 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
         ]
     );
     c.close().await.unwrap();
+}
+
+async fn save_and_review_daily_time(
+    c: &Client,
+    pg: &store::postgres::PostgresDb,
+    project: &store::projects::Project,
+    day: chrono::NaiveDate,
+    description: &str,
+    minutes: &str,
+    billable: bool,
+) {
+    submit_daily_time(c, &project.code, description, minutes).await;
+    wait_for_text(c, "Saved for review.", Duration::from_secs(10)).await;
+    let pending = store::time_proposals::list(
+        pg,
+        project.id,
+        Some(store::time_proposals::StatusFilter::PendingReview),
+    )
+    .await
+    .unwrap();
+    let proposal = pending.iter().find(|p| p.narrative == description).unwrap();
+    assert!(proposal.entry_id.is_none());
+    approve_daily_proposal(c, project.id, proposal.id, billable).await;
+    c.goto(&format!("{}/app/lawyer/billing?day={day}", base_url()))
+        .await
+        .unwrap();
+    wait_for_text(c, description, Duration::from_secs(10)).await;
 }
 
 async fn daily_billing_projects(
@@ -2558,6 +2558,15 @@ async fn focus_nav_link(c: &fantoccini::Client) -> bool {
     .unwrap_or(false)
 }
 
+async fn capture_keyboard_screenshot(c: &Client, filename: &str) {
+    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
+        let dir = std::path::Path::new("/tmp/navigator-screenshots");
+        std::fs::create_dir_all(dir).expect("create screenshot directory");
+        std::fs::write(dir.join(filename), c.screenshot().await.unwrap())
+            .expect("write the keyboard screenshot");
+    }
+}
+
 /// The palette's live state in one read: open, whether the filter is focused,
 /// the visible rows' hrefs, and the selected row's href.
 async fn palette_state(c: &fantoccini::Client) -> serde_json::Value {
@@ -2805,15 +2814,7 @@ async fn assert_overlay_lists(c: &fantoccini::Client, rows: &[&str]) {
         serde_json::json!(rows),
         "the overlay lists something other than the registry: {overlay}"
     );
-    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
-        let dir = std::path::Path::new("/tmp/navigator-screenshots");
-        std::fs::create_dir_all(dir).expect("create screenshot directory");
-        std::fs::write(
-            dir.join(format!("keyboard-overlay-{}-rows.png", rows.len())),
-            c.screenshot().await.expect("capture the overlay"),
-        )
-        .expect("write the overlay screenshot");
-    }
+    capture_keyboard_screenshot(c, &format!("keyboard-overlay-{}-rows.png", rows.len())).await;
 
     press_escape(c).await;
     let open = c
@@ -3171,15 +3172,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
         "the first destination is pre-selected: {state}"
     );
 
-    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
-        let dir = std::path::Path::new("/tmp/navigator-screenshots");
-        std::fs::create_dir_all(dir).expect("create screenshot directory");
-        std::fs::write(
-            dir.join("palette-open-unfiltered.png"),
-            c.screenshot().await.expect("capture the open palette"),
-        )
-        .expect("write the palette screenshot");
-    }
+    capture_keyboard_screenshot(&c, "palette-open-unfiltered.png").await;
 
     press_arrow(&c, "ArrowDown").await;
     let state = palette_state(&c).await;
@@ -3251,15 +3244,7 @@ async fn the_palette_filter_narrows_and_enter_navigates() {
         "the selection did not reset to the first match: {state}"
     );
 
-    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
-        let dir = std::path::Path::new("/tmp/navigator-screenshots");
-        std::fs::create_dir_all(dir).expect("create screenshot directory");
-        std::fs::write(
-            dir.join("palette-open-filtered.png"),
-            c.screenshot().await.expect("capture the filtered palette"),
-        )
-        .expect("write the palette screenshot");
-    }
+    capture_keyboard_screenshot(&c, "palette-open-filtered.png").await;
 
     type_text(&c, "zzz").await;
     let state = palette_state(&c).await;
@@ -3444,15 +3429,7 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
         "the client's palette is not the client's destination set: {state}"
     );
 
-    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
-        let dir = std::path::Path::new("/tmp/navigator-screenshots");
-        std::fs::create_dir_all(dir).expect("create screenshot directory");
-        std::fs::write(
-            dir.join("palette-portal-open.png"),
-            c.screenshot().await.expect("capture the portal palette"),
-        )
-        .expect("write the palette screenshot");
-    }
+    capture_keyboard_screenshot(&c, "palette-portal-open.png").await;
 
     type_text(&c, "profile").await;
     let state = palette_state(&c).await;
