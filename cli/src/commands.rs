@@ -2014,7 +2014,7 @@ pub enum DocketCmd {
 pub enum CommunicationCmd {
     /// List the Communications stored on a Project (the firm view).
     List {
-        /// Only this channel, such as `call`.
+        /// Only this channel, such as `call`; `sms` lists inbound and outbound texts.
         #[arg(long)]
         channel: Option<String>,
         /// Only this direction: `inbound`, `outbound`, or `internal`.

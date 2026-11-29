@@ -563,6 +563,38 @@ pub async fn ingest_email(
     ingest_with_details(db, args, details).await
 }
 
+/// Ingest a manually logged text with its counterparty role. The channel
+/// carries the text's own direction (`sms_inbound` / `sms_outbound`); the
+/// row's `direction` stays the caller's visibility choice.
+///
+/// # Errors
+/// Rejects a non-SMS channel or an invalid role; propagates database errors.
+pub async fn ingest_sms(
+    db: &ApplicationStore,
+    args: &IngestArgs<'_>,
+    counterparty_role: Option<&str>,
+) -> Result<Ingested, CommunicationError> {
+    if !matches!(args.channel, channel::SMS_INBOUND | channel::SMS_OUTBOUND) {
+        return Err(CommunicationError::Invalid(
+            "an SMS ingest needs an SMS channel".into(),
+        ));
+    }
+    if counterparty_role.is_some_and(|role| !counterparty_role::ALL.contains(&role)) {
+        return Err(CommunicationError::Invalid(
+            "invalid counterparty role".into(),
+        ));
+    }
+    ingest_with_details(
+        db,
+        args,
+        EmailDetails {
+            counterparty_role,
+            acknowledges: None,
+        },
+    )
+    .await
+}
+
 /// Ingest one message into the conversation log. Idempotent on
 /// `(channel, source_ref)` when `source_ref` is `Some`.
 ///
