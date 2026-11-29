@@ -6,13 +6,14 @@ description: Use Neon Law Navigator to guide an LLM to solve legal problems.
 
 # Agentic Lawyering
 
-A talk for the DBOS and cloud-native communities, and programmers in general. Three stories, in order: one matter, one
-firm, and the people both of them are for. Presenter notes stay below each divider. Claims checked against the
-repository November 26, 2026.
+A talk for the DBOS and cloud-native communities, and programmers in general. Four stories, in order: one matter, the
+durable workflows under it, one firm, and the people all of it is for. Presenter notes stay below each divider. Claims
+checked against the repository November 29, 2026.
 
 - I. One matter: an Oregon probate
-- II. One firm: firm management
-- III. The people it is for
+- II. Notation workflows on DBOS
+- III. One firm: firm management
+- IV. The people it is for
 
 ## Neon Law Navigator
 
@@ -39,6 +40,18 @@ improve tomorrow?
 
 DBOS keeps durable workflows in the same Postgres that holds the matter. A step that crashes resumes from its last
 completed step instead of starting over. Watch for that idea; it comes back on almost every slide.
+
+### Agenda
+
+- One matter: an Oregon probate
+- Notation workflows on DBOS
+- One firm: firm management
+- The people it is for
+
+---
+
+We start with one client and one document, open the hood on the workflows that move it, zoom out to the firm, and end
+with why any of it matters.
 
 ## I. One matter: an Oregon probate
 
@@ -136,7 +149,18 @@ The same format fills a court's own PDF. Our New York probate petition already w
 field on the official form. Oregon is not in the catalog yet. Bigfoot's matter is how the Oregon form notation gets
 written, reviewed, and kept.
 
-### Claude fills the questionnaire
+### MCP: bring your own model
+
+- Navigator speaks MCP, so any capable agent can drive it.
+- Claude Code, Codex, Cursor, or the next frontier model.
+- The rules live in Navigator, not in the prompt.
+
+---
+
+We do not bet the firm on one vendor. The lawyer's review, the conflict check, and the refusal to guess are enforced by
+Navigator, so switching models changes the prose, not the guardrails.
+
+### The agent fills the questionnaire
 
 ```text
 Using the consultation transcript, answer the onboarding questions for Littlefoot. Leave anything he did not tell us
@@ -149,7 +173,7 @@ navigator project onboard --delivery emailed --answers-from answers.yaml
 
 ---
 
-Claude drafts the answers over Navigator's MCP tools; the CLI refuses a partial prefill. A missing fact is a question
+The agent drafts the answers over Navigator's MCP tools; the CLI refuses a partial prefill. A missing fact is a question
 for the lawyer, not a guess for the model. We use LLMs where they help and ordinary Rust for repeatable work, so it does
 not need an LLM call.
 
@@ -219,7 +243,138 @@ pages:
 Each matter declares its Matter Pages in `navigator.yaml`. The lawyer and the client see different lenses on the same
 record. Littlefoot signs in on the Brand he hired and sees his own matter, not a generic dashboard.
 
-## II. One firm: firm management
+## II. Notation workflows on DBOS
+
+### DBOS: the onboarding, drawn
+
+```mermaid
+stateDiagram-v2
+  [*] --> intake_persisted__client
+  intake_persisted__client --> lawyer_review
+  lawyer_review --> generate_pdf__retainer_pdf: approved
+  lawyer_review --> reask__client: changes_requested
+  generate_pdf__retainer_pdf --> sent_for_signature__pending
+  sent_for_signature__pending --> [*]: signature_received
+```
+
+---
+
+The YAML from Littlefoot's onboarding, as a picture. Every arrow is one durable workflow. Between arrows nothing runs:
+the Notation waits in Postgres for a person, the lawyer's approval or DocuSign's webhook, to send the next signal.
+
+### DBOS: one transition, one workflow
+
+```mermaid
+sequenceDiagram
+  participant P as Lawyer, client, or webhook
+  participant I as Worker ingress
+  participant W as NotationTransition
+  participant D as PostgreSQL
+  P->>I: start, signal, or approve
+  I->>W: run exactly one transition
+  W->>D: take the Notation's advisory lock
+  W->>D: compare-and-set notation_machine_state
+  W->>W: dispatch the side effect as a step
+  W->>D: checkpoint the step
+  W-->>I: the new state
+```
+
+---
+
+The lock serializes transitions for one Notation, and compare-and-set means a replay after a crash lands on the same
+state without overwriting a newer one. A checkpointed step is not exactly-once: an effect can repeat if the process dies
+between the send and the checkpoint, so every external write carries its own idempotency key.
+
+### DBOS: waiting on a lawyer
+
+```mermaid
+flowchart LR
+  A["Agent drafts a court date"] --> R["ReviewCourtDate parks"]
+  R -->|"lawyer-reviewed"| C{"Decision in PostgreSQL"}
+  C -->|approved| P["Publish the Deadline"]
+  C -->|"new revision"| R
+```
+
+---
+
+`ReviewCourtDate` parks each draft revision until a lawyer records a decision. The notification only wakes the workflow;
+PostgreSQL, not the message, authorizes publication. An agent can propose a deadline. Only a lawyer can make it real.
+
+### DBOS: the daily clock
+
+```mermaid
+flowchart TB
+  subgraph weekly["Weekly"]
+    BC["Sunday 14:00 UTC BillingCanary"]
+    CD["Monday 14:00 UTC CeoDigest"]
+  end
+  subgraph morning["Morning briefs"]
+    RI["11:00 UTC ReconcileInvoices"]
+    CA["12:00 UTC CeoDigestAlert, weekdays"]
+    BD["13:00 UTC BillingDigest"]
+    PD["14:00 UTC ProfitDigest"]
+  end
+  subgraph night["Overnight"]
+    RP["03:17 UTC RetentionPurge"]
+    NPU["03:33 UTC NightlyProjectUpdate"]
+    DM["04:03 UTC DeadlineMirror"]
+    NR["04:20 UTC NotationReset"]
+    FP["04:44 New York ProjectForgeParity"]
+  end
+  subgraph often["All day"]
+    PA["PurchaseActivation, 5 min"]
+    SI["SourceImport, 5 min"]
+    PR["ProjectRecovery, 15 min"]
+    DS["DeadlineSlackSweep, 15 min"]
+    HB["Heartbeat, 6 hours"]
+  end
+```
+
+---
+
+Each run's workflow ID names its slot, like `NotationReset-2026-11-29`, so two replicas join one run instead of racing,
+and a restart resumes the same run. An executor that boots after its slot follows that job's late-start policy: catch
+up, or wait for tomorrow. Each deployment turns its schedules on explicitly. `Heartbeat` depends on nothing but Slack,
+so a posted line proves the engine itself is alive.
+
+### DBOS: schedules start workflows
+
+```mermaid
+flowchart LR
+  NPU["NightlyProjectUpdate"] --> MEM["Membership, per Project"]
+  NPU --> CAL["Calendar, per Project"]
+  NPU --> SLK["Slack, per Project"]
+  NPU --> REP["Repository, per Project"]
+  FP["ProjectForgeParity"] --> APR["ApplyProjectRelease"]
+  LPR["LegalPlanRetainers"] --> ENV["Onboarding envelope"]
+  DS["DeadlineSlackSweep"] --> DR["DeadlineSlackReminder"]
+```
+
+---
+
+A schedule is a small parent. It reads what is, and starts or enqueues a child workflow for each gap: one per Project
+and tag, one release per stale pin, one reminder per Deadline. A child that fails is counted against that Project and
+the sweep moves on.
+
+### DBOS: why it simplifies deployment
+
+```mermaid
+flowchart LR
+  APP["Navigator, with DBOS as a library"] --> PG[("PostgreSQL with Apache AGE")]
+  APP --> OBJ[("Object storage")]
+```
+
+- No workflow server, no queue broker, no separate cron service.
+- Records, the conflict graph, and workflow checkpoints share one database.
+- PostgreSQL, Apache AGE, and DBOS are all open source.
+
+---
+
+DBOS is a crate we link, not a cluster we run. Its checkpoints live in Postgres beside the matter, so one backup and one
+restore drill cover both the records and where every workflow stopped. Documents go to object storage. That is the whole
+durable core a small firm or a legal aid office has to operate.
+
+## III. One firm: firm management
 
 ### Daily reconciliation (DBOS)
 
@@ -252,21 +407,58 @@ project:
 This is the pin the nightly workflow bumps. The host selects the site; it does not by itself establish the Firm, Brand,
 scope of representation, or access rights.
 
-### Claude as CEO
+### Conflicts: write once, in the Project
 
-- Every morning we ask Claude to be CEO for the day.
+```mermaid
+flowchart LR
+  L["Lawyer on the Project"] --> LOG[("Project relationship log")]
+  LOG --> R["DBOS reconciliation"]
+  R --> A["Lawyer conflict graph"]
+  R --> F["Firm conflict graph"]
+```
+
+- A lawyer records relationships only inside a Project they work on.
+- DBOS derives the lawyer graph and the Firm graph from those rows.
+- Each derived edge cites the Project row it came from.
+
+---
+
+Nobody is asked "which scope?" again. The lawyer writes where they learned the fact, and DBOS carries it up: to that
+lawyer's own graph and to the whole Firm's. A replay writes nothing new, removing the Project row removes what it
+derived, and another Firm sees none of it.
+
+### Conflicts: the firm-wide check
+
+```mermaid
+flowchart LR
+  N["Proposed client and entity"] --> G["Apache AGE walk, three hops"]
+  G --> S["Rust scores each path"]
+  S -->|"direct adverse_to a current client"| B["Block the open"]
+  S -->|"softer entanglement"| R["Lawyer acknowledges"]
+  S -->|"nothing found"| C["Lawyer attests clear"]
+```
+
+---
+
+Imputed conflicts under Model Rule 1.10 live on other lawyers' matters, so the check reads across the whole Firm. The
+graph can raise a conflict; only a lawyer clears one. Automation adds identity and log entries, never a typed edge, so
+an email thread cannot quietly invent the relationship a conflict check relies on.
+
+### Frontier as CEO
+
+- Every morning we ask a frontier model to be CEO for the day.
 - It reads the firm's numbers and tells us where to post.
 - The model writes around numbers it was given, never instead of them.
 
 ---
 
-The durable half runs on DBOS: `CeoDigest` emails each Firm's Owners a weekly brief, and `CeoDigestAlert` posts on
-weekdays when the Firm owes replies. That digest writes its prose with Gemini on Vertex. The morning conversation is
-Claude. Each Firm's numbers stay with that Firm.
+"Frontier" means whichever model leads that week; the numbers come from Postgres, not the model. The durable half runs
+on DBOS: `CeoDigest` emails each Firm's Owners a weekly brief, and `CeoDigestAlert` posts on weekdays when the Firm owes
+replies. Today the digest writes its prose with Gemini on Vertex. Each Firm's numbers stay with that Firm.
 
 ### Marketing
 
-- Claude drafts the post; a person approves it.
+- A frontier model drafts the post; a person approves it.
 - Blog Posts are scheduled as durable DBOS workflows.
 - A replayed step never posts twice.
 
@@ -274,6 +466,31 @@ Claude. Each Firm's numbers stay with that Firm.
 
 The social publisher journals each destination as a step and claims the one public write in the database first. If the
 worker dies after Instagram accepted the post, the retry knows. Attorney advertising still gets human review.
+
+### DBOS: estate planning on TikTok and Instagram
+
+```mermaid
+flowchart LR
+  D["Short estate-planning explainer"] --> A{"Lawyer approves the ad"}
+  A --> T["DBOS durable timer until publish time"]
+  T --> C["Claim the public write in PostgreSQL"]
+  C --> TT["TikTok"]
+  C --> IG["Instagram"]
+  C --> YT["YouTube"]
+  TT --> R["Reconciler settles anything unknown"]
+  IG --> R
+  YT --> R
+```
+
+- Meet people where they already scroll, before a crisis.
+- One approved video, scheduled to every channel.
+- A restart keeps the timer; a retry never posts twice.
+
+---
+
+Most people who need a will never call a lawyer. We want Vesta to teach estate planning in sixty seconds on TikTok and
+Instagram, and make the next step a booking link. The timer's wake time is checkpointed, so a deploy at 2 a.m. does not
+lose tomorrow morning's post. Every video is attorney advertising and gets a lawyer's review first.
 
 ### Convention over Configuration
 
@@ -296,11 +513,13 @@ I learned this from Ruby on Rails: shared conventions help the next person find 
 Bigfoot's estate is the first Oregon probate; it should not be the hardest one. Each matter the lawyer reviews leaves
 the next agent run a better place to start.
 
-## III. The people it is for
+## IV. The people it is for
 
 ### Our north star
 
 Improving access to justice.
+
+![Manhattan](img/guieb-shook/manhattan-1.jpg)
 
 - Every hour we automate is an hour with a client.
 - Lower cost means more people we can help.
@@ -322,11 +541,19 @@ be human.
 
 ### Why I chose a cofounder
 
-- [FILL IN]
+![Nick Shook](img/guieb-shook/portraits/nick-shook-square.jpg)
+
+![Waleed Amer](img/guieb-shook/portraits/waleed-amer-square.jpg)
+
+- I bring deep technical experience.
+- Waleed brings deep litigation experience.
+- Clients get both at [guiebshook.com](https://guiebshook.com).
 
 ---
 
-[FILL IN — your reason in your own words.]
+My courtroom work has mostly been pro bono, including criminal and civil rights matters, but I have not tried a
+week-long case. Waleed has. Software can draft the paperwork; it cannot stand up in front of a jury. Guieb & Shook is
+where we send clients.
 
 ### Need a lawyer
 
@@ -345,7 +572,18 @@ Contact us to learn more. Attorney advertisement.
 Guieb & Shook and Lex Tecnica both run on Navigator. Say where each one takes clients; Bigfoot's Oregon matter is
 fictional and does not mean either firm handles Oregon probate.
 
-## Star our repo
+## Share it
+
+### Open source, for every jurisdiction
+
+- Navigator is MIT or Apache 2.0, your choice.
+- Share it with attorneys, legal aid organizations, and other jurisdictions.
+- A Template or Project Skill written in one state helps the next.
+
+---
+
+Access to justice does not scale one firm at a time. If you know a legal aid office, a clinic, or a solo practitioner in
+another state, send them the repository. Every notation someone else writes is one we did not have to.
 
 ### github.com/neon-law/navigator
 
@@ -358,3 +596,18 @@ If it helps you build something, we’d appreciate a GitHub star.
 ---
 
 I put this in the open so you can point your own agents at it. Browse the repo, borrow what fits, and leave a star.
+
+## Thanks
+
+### Thank you
+
+![The Brooklyn Bridge on an autumn street](img/guieb-shook/brooklyn-bridge-autumn-street.jpg)
+
+[![Guieb & Shook](/public/brand/guieb-shook/logo.svg)](https://guiebshook.com)
+
+[guiebshook.com](https://guiebshook.com) · Attorney advertisement.
+
+---
+
+Back to Littlefoot: the point was never the workflow engine. It was a grieving son getting a lawyer who had time for
+him. If you or someone you know needs that lawyer, Guieb & Shook is our new firm.
