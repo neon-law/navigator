@@ -88,7 +88,7 @@
             break;
         }
       });
-      this.load();
+      this.load(new URLSearchParams(location.search).get("proposal"));
     }
     async load(preferred) {
       this.busy = true;
@@ -159,7 +159,11 @@
         );
         this.queue.append(b);
       }
-      this.select(this.rows.find((p) => p.id === preferred) || this.rows[0]);
+      const selected = preferred ? this.rows.find((p) => p.id === preferred) : this.rows[0];
+      this.select(selected);
+      if (preferred && !selected) {
+        this.detail.replaceChildren(el("p", "This proposal is no longer in this queue."));
+      }
     }
     focusRow() {
       this.queue.querySelector('[aria-current="true"]')?.focus();

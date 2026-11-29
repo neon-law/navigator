@@ -77,7 +77,7 @@ pub struct Agenda {
     entries: Vec<Entry>,
     unread: usize,
     calendar_unavailable: bool,
-    review: Vec<(String, String, String)>,
+    review: Vec<(String, String, String, Uuid)>,
     filters: Filters,
     matters: Vec<(String, String)>,
 }
@@ -176,6 +176,7 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
                 project.code.clone(),
                 project.name.clone(),
                 proposal.draft.title,
+                proposal.id,
             ))
         })
         .collect();
@@ -571,8 +572,8 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
             if surface == Surface::Deadlines || (surface == Surface::Home && !view.review.is_empty()) {
                 section { id: "deadline-proposals", h2 { "Deadline Proposals awaiting review" }
                     if view.review.is_empty() { p { "No proposals awaiting review." } }
-                    ul { for (code, matter, title) in &view.review {
-                        li { a { href: "/app/projects/{code}/deadlines?review=court-dates", "{title} · {matter}" } }
+                    ul { for (code, matter, title, id) in &view.review {
+                        li { a { href: "/app/projects/{code}/deadlines?review=court-dates&proposal={id}", "{title} · {matter}" } }
                     } }
                 }
             }
