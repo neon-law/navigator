@@ -1185,7 +1185,9 @@ fn project_sync_plans_scoped(
             .filter(|prior| prior != &document_target && prior.exists());
         if let Some(prior) = &committed {
             if previous_document_target.is_none()
-                && prior.current_version.asset_id == current.id
+                && revisions
+                    .iter()
+                    .any(|revision| revision.id == prior.current_version.asset_id)
                 && prior.checkout_path.is_none()
                 && pointer.checkout_path.is_none()
                 && !crate::document_layout::is_sibling(&relative)
@@ -3783,6 +3785,20 @@ mod tests {
             .to_string()
             .contains("local bytes were edited"));
         std::fs::write(&old, bytes).unwrap();
+        let mut newer = live.clone();
+        newer.id = Uuid::now_v7();
+        newer.sha256_hex = model::documents::sha256_hex(b"updated body");
+        let advanced = project_sync_plans(
+            root.path(),
+            vec![newer, live.clone()],
+            &RemovedPointers::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            advanced[0].previous_document_target.as_deref(),
+            Some(old.as_path())
+        );
+        assert_eq!(advanced[0].decision, super::Decision::ReplaceLocal);
         let plans = plan().unwrap();
         assert_eq!(
             plans[0].previous_document_target.as_deref(),

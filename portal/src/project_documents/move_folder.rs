@@ -159,7 +159,7 @@ async fn propose_move(
         };
         match forge.propose_file_update(code, &update).await {
             Ok(UpdateProposal::Opened | UpdateProposal::Pending) => {
-                "Move proposed. Complete the repository review first."
+                "Move proposed. Wait for the Project repository to merge it."
             }
             Ok(UpdateProposal::Declined) => {
                 return Err((
