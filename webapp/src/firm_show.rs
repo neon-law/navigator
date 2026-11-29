@@ -32,7 +32,7 @@ pub struct FirmShowQuery {
     pub summary_saved: Option<String>,
     #[serde(default)]
     pub summary_revoked: Option<String>,
-    /// Why a Remove admin request was refused.
+    /// Why a Remove or Remove admin request was refused.
     #[serde(default)]
     pub member_error: Option<String>,
     #[serde(default)]
@@ -928,7 +928,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                                     th { "Email" }
                                     th { "Membership" }
                                     th { "Admin DRI" }
-                                    if fields.can_remove_admin {
+                                    if fields.can_edit || fields.can_remove_admin {
                                         th { "" }
                                     }
                                 }
@@ -940,9 +940,9 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                                         td { "{member.email}" }
                                         td { "{member.membership}" }
                                         td { if member.is_dri { "Yes" } else { "" } }
-                                        if fields.can_remove_admin {
+                                        if fields.can_edit || fields.can_remove_admin {
                                             td {
-                                                if member.membership == "admin" && !member.is_dri {
+                                                if member.membership == "admin" && !member.is_dri && fields.can_remove_admin {
                                                     form {
                                                         class: "nav-form",
                                                         method: "post",
@@ -951,6 +951,17 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                                                         input { r#type: "hidden", name: "_csrf", value: "{fields.csrf_token}" }
                                                         input { r#type: "hidden", name: "person_id", value: "{member.person_id}" }
                                                         button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Remove admin" }
+                                                    }
+                                                }
+                                                if can_remove_member(fields, &member) {
+                                                    form {
+                                                        class: "nav-form",
+                                                        method: "post",
+                                                        action: "/app/admin/firms/{view.id}/members/remove",
+                                                        "aria-label": "Remove {member.name} from this Firm",
+                                                        input { r#type: "hidden", name: "_csrf", value: "{fields.csrf_token}" }
+                                                        input { r#type: "hidden", name: "person_id", value: "{member.person_id}" }
+                                                        button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Remove" }
                                                     }
                                                 }
                                             }
@@ -965,6 +976,19 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
             p { a { href: "{back_href}", "← Back" } }
         }
     }
+}
+
+/// Whether the People table offers to remove `member` from the Firm, mirroring
+/// `store::firms::remove_membership`: never the Admin DRI (transfer it on the
+/// edit page first), an Admin only for a caller who may remove admins, and
+/// anyone else under `ManageMembership`.
+fn can_remove_member(fields: &FirmFields, member: &MemberRow) -> bool {
+    !member.is_dri
+        && if member.membership == "admin" {
+            fields.can_remove_admin
+        } else {
+            fields.can_edit
+        }
 }
 
 fn firm_finances_body(view: &FirmShowView, finances: &FirmFinances) -> Element {
@@ -1223,6 +1247,50 @@ mod tests {
         assert!(html.contains("Remove admin"), "{html}");
         fields.can_remove_admin = false;
         assert!(!render(Some(fields)).contains("/members/remove-admin"));
+    }
+
+    /// Every member but the Admin DRI gets Remove: a lawyer or clerk under
+    /// `ManageMembership`, an Admin only for a caller who may remove admins.
+    #[test]
+    fn offers_remove_for_every_member_but_the_admin_dri() {
+        let member = |id: &str, membership: &str, is_dri: bool| MemberRow {
+            person_id: id.to_string(),
+            name: id.to_string(),
+            email: format!("{id}@example.com"),
+            membership: membership.to_string(),
+            is_dri,
+        };
+        let mut fields = FirmFields {
+            members: vec![
+                member("dri", "admin", true),
+                member("admin", "admin", false),
+                member("lawyer", "lawyer", false),
+                member("clerk", "clerk", false),
+            ],
+            can_edit: true,
+            can_remove_admin: true,
+            ..Default::default()
+        };
+        let html = render(Some(fields.clone()));
+        for name in ["admin", "lawyer", "clerk"] {
+            assert!(
+                html.contains(&format!("Remove {name} from this Firm")),
+                "{html}"
+            );
+        }
+        assert!(!html.contains("Remove dri from this Firm"), "{html}");
+        assert!(
+            html.contains("/app/admin/firms/firm-1/members/remove\""),
+            "{html}"
+        );
+
+        fields.can_remove_admin = false;
+        let html = render(Some(fields.clone()));
+        assert!(!html.contains("Remove admin from this Firm"), "{html}");
+        assert!(html.contains("Remove lawyer from this Firm"), "{html}");
+
+        fields.can_edit = false;
+        assert!(!render(Some(fields)).contains("/members/remove"));
     }
 
     /// A caller without `ManageMembership` sees the Firm's facts but no Edit
