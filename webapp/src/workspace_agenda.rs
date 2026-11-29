@@ -113,46 +113,49 @@ impl Counts {
         }
         destinations
     }
+}
 
-    #[cfg(feature = "server")]
-    pub(crate) async fn for_projects(
-        projects: &[store::projects::Project],
-    ) -> Result<Self, ServerFnError> {
-        use crate::lawyer_project_detail::server_error;
-        let ids: Vec<_> = projects.iter().map(|project| project.id).collect();
-        let deadlines = store::project_deadlines::list_for_projects(&ids).await;
-        let today = chrono::Utc::now().date_naive();
-        let mut overdue = 0;
-        for deadline in deadlines.map_err(server_error)? {
-            if deadline.status == store::project_deadlines::STATUS_OPEN
-                && deadline_day(&deadline)? < today
-            {
-                overdue += 1;
-            }
+#[cfg(feature = "server")]
+pub(crate) async fn workspace_counts(
+    projects: &[store::projects::Project],
+) -> Result<Counts, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let ids: Vec<_> = projects.iter().map(|project| project.id).collect();
+    let deadlines = store::project_deadlines::list_for_projects(&ids).await;
+    let today = chrono::Utc::now().date_naive();
+    let mut overdue = 0;
+    for deadline in deadlines.map_err(server_error)? {
+        if deadline.status == store::project_deadlines::STATUS_OPEN
+            && deadline_day(&deadline)? < today
+        {
+            overdue += 1;
         }
-        Self::with_overdue(&ids, overdue).await
     }
+    workspace_counts_with_overdue(&ids, overdue).await
+}
 
-    #[cfg(feature = "server")]
-    pub(crate) async fn with_overdue(ids: &[Uuid], overdue: usize) -> Result<Self, ServerFnError> {
-        use crate::lawyer_project_detail::server_error;
-        let pg = store::postgres::PostgresDb::application()
-            .await
-            .map_err(server_error)?;
-        let (tasks, unread) = tokio::join!(
-            store::tasks::list_for_projects(&pg, ids),
-            store::inbox::unread_count_for_projects(ids)
-        );
-        Ok(Self {
-            overdue,
-            open_tasks: tasks
-                .map_err(server_error)?
-                .iter()
-                .filter(|task| task.state.as_str() != "done")
-                .count(),
-            unread: usize::try_from(unread.map_err(server_error)?).map_err(server_error)?,
-        })
-    }
+#[cfg(feature = "server")]
+pub(crate) async fn workspace_counts_with_overdue(
+    ids: &[Uuid],
+    overdue: usize,
+) -> Result<Counts, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(server_error)?;
+    let (tasks, unread) = tokio::join!(
+        store::tasks::list_for_projects(&pg, ids),
+        store::inbox::unread_count_for_projects(ids)
+    );
+    Ok(Counts {
+        overdue,
+        open_tasks: tasks
+            .map_err(server_error)?
+            .iter()
+            .filter(|task| task.state.as_str() != "done")
+            .count(),
+        unread: usize::try_from(unread.map_err(server_error)?).map_err(server_error)?,
+    })
 }
 
 #[cfg(feature = "server")]

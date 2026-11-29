@@ -135,7 +135,7 @@ async fn load_directory_data(documents: bool) -> Result<Directory, ServerFnError
     }
     let db = consume_context::<store::application_store::ApplicationStore>();
     let scope = crate::workspace_agenda::project_scope(&db).await?;
-    let counts = crate::workspace_agenda::Counts::for_projects(&scope.projects).await?;
+    let counts = crate::workspace_agenda::workspace_counts(&scope.projects).await?;
     let axum::extract::Query(filter) =
         FullstackContext::extract::<axum::extract::Query<Filter>, _>().await?;
     let term = filter.term.unwrap_or_default().trim().to_lowercase();

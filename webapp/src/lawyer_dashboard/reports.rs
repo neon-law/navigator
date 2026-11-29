@@ -153,7 +153,7 @@ async fn load(
     result.finances = profit_summaries(db, &pg, projects, role, actor).await?;
     Ok((
         result,
-        crate::workspace_agenda::Counts::with_overdue(&ids, overdue).await?,
+        crate::workspace_agenda::workspace_counts_with_overdue(&ids, overdue).await?,
     ))
 }
 
