@@ -178,6 +178,9 @@ pub fn AppNavbar(
                     summary { class:"nav-btn nav-btn--primary", "New" }
                     div { class:"workspace-create__menu",
                         a { class:"nav-link", href:"/app/projects/new", "New matter" }
+                        if let Some(tasks) = workspace.iter().find(|link| link.label == "Tasks") {
+                            a { class:"nav-link", href:"{tasks.href}#new-task", "Task" }
+                        }
                         a { class:"nav-link", href: "{crate::billing_dashboard::PATH}#billing-proposals", "Time entry" }
                     }
                 }
