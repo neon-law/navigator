@@ -231,11 +231,12 @@ pub async fn require_policy(
                     crate::client_portal::apply_staff_mark(&mut req, role);
                 }
                 req.extensions_mut().insert(session);
-                if scope_page && !crate::wants_json(&path) {
-                    if !crate::client_portal::admits_page(&mut req).await? {
-                        use axum::response::IntoResponse;
-                        return Ok(crate::fallback_not_found(req).await.into_response());
-                    }
+                if scope_page
+                    && !crate::wants_json(&path)
+                    && !crate::client_portal::admits_page(&mut req).await?
+                {
+                    use axum::response::IntoResponse;
+                    return Ok(crate::fallback_not_found(req).await.into_response());
                 }
             }
             Ok(next.run(req).await)

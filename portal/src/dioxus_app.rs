@@ -299,17 +299,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     // is here whether or not this specific route also applies its own
     // per-request layers.
     let path = req.uri().path().to_string();
-    let workspace = req
-        .extensions()
-        .get::<crate::session::SessionData>()
-        .filter(|_| path == "/app" || path.starts_with("/app/"))
-        .map(|session| {
-            if session.uses_staff_workspace() {
-                "staff"
-            } else {
-                "client"
-            }
-        });
+    let workspace = workspace_appearance(&req, &path);
     let footer_model = req
         .extensions()
         .get::<webapp::firm_footer::FirmFooterModel>()
@@ -352,24 +342,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     let rendered = String::from_utf8_lossy(&bytes);
     let same_day_app = path == views::brand::SAME_DAY_LEGAL_APP_PATH
         && views::brand::brand_key() == views::brand::BrandKey::SameDayLegal;
-    let navigator_favicon = if is_navigator_page(&path) && !same_day_app {
-        navigator_favicon_fragment(if workspace == Some("staff") {
-            views::brand::BrandKey::Neon
-        } else {
-            views::brand::brand_key()
-        })
-    } else {
-        ""
-    };
-    let brand_fonts = font_head(views::brand::brand_key());
-    let font_head = if workspace.is_some() || rendered.contains(r#"id="guieb-shook-website""#) {
-        String::new()
-    } else if brand_fonts.contains("EB Garamond") {
-        brand_fonts.to_string()
-    } else {
-        // The shared footer sets its wordmark in EB Garamond.
-        format!("{brand_fonts}{}", GUIEB_SHOOK_HEAD.as_str())
-    };
+    let brand_assets = document_brand_assets(&rendered, &path, workspace, same_day_app);
     let viewport = viewport_if_missing(&rendered);
     let html = stamp_html_lang(&rendered, lang);
     let html = if let Some(workspace) = workspace {
@@ -388,11 +361,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
     };
     let html = html
         .replace("<script>", &format!("<script nonce=\"{nonce}\">"))
-        .replacen(
-            "</head>",
-            &format!("{viewport}{navigator_favicon}{font_head}</head>"),
-            1,
-        );
+        .replacen("</head>", &format!("{viewport}{brand_assets}</head>"), 1);
     let html = if *SAMPLE_MATTERS {
         open_with_banner(&html, &SAMPLE_MATTERS_BANNER)
     } else {
@@ -575,6 +544,47 @@ fn is_navigator_page(path: &str) -> bool {
     ["/lawyers", "/navigator", "/app"]
         .iter()
         .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+}
+
+fn workspace_appearance(req: &Request, path: &str) -> Option<&'static str> {
+    req.extensions()
+        .get::<crate::session::SessionData>()
+        .filter(|_| path == "/app" || path.starts_with("/app/"))
+        .map(|session| {
+            if session.uses_staff_workspace() {
+                "staff"
+            } else {
+                "client"
+            }
+        })
+}
+
+/// Choose the favicon and any public-site font declarations for a rendered document.
+fn document_brand_assets(
+    rendered: &str,
+    path: &str,
+    workspace: Option<&str>,
+    same_day_app: bool,
+) -> String {
+    let navigator_favicon = if is_navigator_page(path) && !same_day_app {
+        navigator_favicon_fragment(if workspace == Some("staff") {
+            views::brand::BrandKey::Neon
+        } else {
+            views::brand::brand_key()
+        })
+    } else {
+        ""
+    };
+    let brand_fonts = font_head(views::brand::brand_key());
+    let font_head = if workspace.is_some() || rendered.contains(r#"id="guieb-shook-website""#) {
+        String::new()
+    } else if brand_fonts.contains("EB Garamond") {
+        brand_fonts.to_string()
+    } else {
+        // The shared footer sets its wordmark in EB Garamond.
+        format!("{brand_fonts}{}", GUIEB_SHOOK_HEAD.as_str())
+    };
+    format!("{navigator_favicon}{font_head}")
 }
 
 /// The favicon link for Navigator's platform and authenticated pages: the
