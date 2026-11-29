@@ -11,6 +11,9 @@
   <!-- Fonts are self-hosted (assets/fonts, @font-face in styles.css; 2026-11-25): no requests to Google -->
   <link rel="preload" href="assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <!-- Phone videos (2026-11-29): under 768 px wide each clip has a <name>-phone.mp4 and .jpg, cut to the phone's shape.
+       gsClip picks it; gsLazy gives a video its poster now and its file only when it comes within 150 px of the screen. -->
+  <script>window.gsClip=function(u){return window.innerWidth<768?u.replace(/\.(mp4|jpg)(\?|$)/,'-phone.$1$2'):u};window.gsLazy=function(v,now){v.poster=gsClip(v.getAttribute('data-poster'));function go(){if(!v.getAttribute('src'))v.src=gsClip(v.getAttribute('data-src'))}if(now||!('IntersectionObserver' in window))return go();var io=new IntersectionObserver(function(e){if(e[0].isIntersecting){io.disconnect();go()}},{rootMargin:'150px 0px'});io.observe(v)};</script>
   <link rel="canonical" href="https://www.guiebshook.com/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Guieb &amp; Shook P.C.">
@@ -80,7 +83,7 @@
            Williamsburg, Golden Gate, Brooklyn and Bay. The Brooklyn and Bay clips were filmed in daylight
            and graded to the golden-hour look of the first two (tools/grade-bridge.py). -->
       <div class="hero-media">
-        <video class="hero-video" data-src="assets/video/hero-1-williamsburg.mp4" poster="assets/video/hero-1-williamsburg.jpg" muted autoplay loop playsinline preload="auto" aria-hidden="true"></video>
+        <video class="hero-video" data-src="assets/video/hero-1-williamsburg.mp4" muted autoplay loop playsinline preload="auto" aria-hidden="true"></video><script>(function(v){v.poster=gsClip('assets/video/hero-1-williamsburg.jpg')})(document.currentScript.previousElementSibling)</script>
       </div>
       <div class="slide is-active" data-video="hero-1-williamsburg">
         <div class="wrap slide-copy">
@@ -129,15 +132,15 @@
           </defs></svg>
         <div class="as-seam" id="as-seam" aria-hidden="true"></div>
         <div class="as-comb" id="as-comb">
-          <figure class="as-half as-law" id="as-law"><video src="assets/video/about-constitution.mp4" poster="assets/video/about-constitution.jpg" muted loop autoplay playsinline preload="metadata" aria-hidden="true"></video></figure>
-          <figure class="as-half as-tech" id="as-tech"><video src="assets/video/about-code.mp4" poster="assets/video/about-code.jpg" muted loop autoplay playsinline preload="metadata" aria-hidden="true"></video></figure>
+          <figure class="as-half as-law" id="as-law"><video data-src="assets/video/about-constitution.mp4" data-poster="assets/video/about-constitution.jpg" muted loop autoplay playsinline preload="metadata" aria-hidden="true"></video><script>gsLazy(document.currentScript.previousElementSibling)</script></figure>
+          <figure class="as-half as-tech" id="as-tech"><video data-src="assets/video/about-code.mp4" data-poster="assets/video/about-code.jpg" muted loop autoplay playsinline preload="metadata" aria-hidden="true"></video><script>gsLazy(document.currentScript.previousElementSibling)</script></figure>
         </div>
         <div class="as-copy" id="as-copy" data-type="scroll" data-caret="on">
           <h2 class="split"><span>At the intersection</span> <span>of law and technology.</span></h2>
           <div class="as-rule" aria-hidden="true"></div>
           <p><span class="as-name">Guieb &amp; Shook</span> brings innovation to advocacy. We combine the rigor of New York litigation with the systems thinking of West Coast engineering in every matter.</p>
           <p><span class="as-name">Waleed Amer</span> brings a background in complex business and securities litigation, representing public companies and shareholders in multimillion-dollar disputes.</p>
-          <p><span class="as-name">Nicholas Shook</span> brings a practice in business litigation, privacy and estate planning, and five years as a software engineer at Apple that gave him a builder&rsquo;s discipline for clear systems.</p>
+          <p><span class="as-name">Nicholas Shook</span> brings a practice in business litigation, privacy and estate planning, and his years as a software engineer at Apple, which gave him a builder&rsquo;s discipline for clear systems.</p>
           <p>That discipline runs through <a class="as-name as-link" href="https://www.neonlaw.com/lawyers" target="_blank" rel="noopener">Navigator</a>, the practice-management system we built in-house. It takes on the routine work behind every matter, so clients get quicker turnaround and clearer updates, and our attorneys give their time to the judgment and strategy that clients hire us for.</p>
           <a class="btn btn-go" href="our-story">Our story and our name</a>
         </div>
@@ -299,11 +302,12 @@
       // One player per clip, created when first needed. Changing clips crossfades between players
       // in step with the text, and the new clip starts from its beginning, so the Williamsburg
       // Bridge (slide 1) always hands off to the Golden Gate (slide 2) at the matching moment.
-      // Each clip comes in three sizes (built by tools/build-v2-video.sh). Pick by how many device
-      // pixels the full-width hero covers: phones and small screens keep the light 1920 file, most
-      // laptops get 2560, and large high-resolution screens (about 3000+ pixels wide) get 4K.
+      // Each clip comes in four sizes (built by tools/build-v2-video.sh). Phones and narrow screens (under 768 px)
+      // get <name>-phone.mp4, cut to the tall phone shape with its own small poster (2026-11-29). Wider screens pick by
+      // how many device pixels the full-width hero covers: the 1920 file, 2560 for most laptops, 4K for large
+      // high-resolution screens (about 3000+ pixels wide).
       var px = Math.max(window.innerWidth, 1) * (window.devicePixelRatio || 1);
-      var size = px >= 3000 ? '-4k' : px > 2000 ? '-2560' : '';
+      var size = window.innerWidth < 768 ? '-phone' : px >= 3000 ? '-4k' : px > 2000 ? '-2560' : '';
       function clipSrc(name) { return 'assets/video/' + name + size + '.mp4'; }
       var players = {};
       // The first clip is named in data-src, not src, so the browser downloads only the size picked here
@@ -312,29 +316,41 @@
       video.src = clipSrc(firstClip);
       players[firstClip] = video;
       hero.setAttribute('data-clip', firstClip);
+      // One player per clip. Each is made a few seconds before its slide (see warmNext), so its first frame has
+      // loaded by the time the slide fades in, instead of starting to download at that moment (2026-11-29).
+      function player(name) {
+        if (players[name]) return players[name];
+        var p = document.createElement('video');
+        p.className = 'hero-video';
+        p.muted = true; p.loop = true; p.playsInline = true;
+        p.setAttribute('muted', ''); p.setAttribute('playsinline', ''); p.setAttribute('aria-hidden', 'true');
+        p.preload = 'auto';
+        p.poster = gsClip('assets/video/' + name + '.jpg');
+        p.src = clipSrc(name);
+        media.insertBefore(p, media.firstChild);
+        return (players[name] = p);
+      }
+      var warm = null;
+      function warmNext() {
+        clearTimeout(warm);
+        if (paused) return;
+        warm = setTimeout(function () { var next = slides[(i + 1) % slides.length].getAttribute('data-video'); if (next) player(next); }, 2500);
+      }
+      // Crossfade without a dip (2026-11-29): the incoming clip fades in on top while the outgoing one stays fully
+      // shown underneath until the fade is over (.is-leaving, styles.css), so the navy backdrop never shows through.
+      // It used to fade one out while the other faded in, which let about a quarter of the navy through mid-fade.
       function setVideo(name) {
         if (!video || !name) return;
-        var next = players[name];
+        var next = player(name);
         if (next === video) return;
-        if (!next) {
-          next = document.createElement('video');
-          next.className = 'hero-video';
-          next.muted = true; next.loop = true; next.playsInline = true;
-          next.setAttribute('muted', ''); next.setAttribute('playsinline', ''); next.setAttribute('aria-hidden', 'true');
-          next.preload = 'auto';
-          next.poster = 'assets/video/' + name + '.jpg';
-          next.src = clipSrc(name);
-          media.insertBefore(next, media.firstChild);
-          players[name] = next;
-        }
         var prev = video;
         video = next;
         try { next.currentTime = 0; } catch (e) {}
         if (!paused) next.play().catch(function () {});
-        next.classList.add('is-shown');
-        prev.classList.remove('is-shown');
+        prev.classList.remove('is-shown'); prev.classList.add('is-leaving');
+        next.classList.remove('is-leaving'); next.classList.add('is-shown');
         hero.setAttribute('data-clip', name);  /* lets a clip have its own shading (see styles.css) */
-        setTimeout(function () { if (prev !== video) prev.pause(); }, 1300);
+        setTimeout(function () { if (prev !== video) { prev.classList.remove('is-leaving'); prev.pause(); } }, 1300);
       }
       function show(n) {
         slides[i].classList.remove('is-active');
@@ -345,6 +361,7 @@
         slides[i].removeAttribute('aria-hidden');
         dots[i].classList.add('is-active');
         setVideo(slides[i].getAttribute('data-video'));
+        warmNext();
       }
       function start() { stop(); if (!paused) timer = setInterval(function () { show(i + 1); }, 7000); }
       function stop() { if (timer) clearInterval(timer); timer = null; }
@@ -354,10 +371,12 @@
         pause.setAttribute('aria-label', p ? 'Play slideshow' : 'Pause slideshow');
         if (video) { if (p) video.pause(); else video.play().catch(function () {}); }
         start();
+        warmNext();
       }
       dots.forEach(function (d, n) { d.addEventListener('click', function () { show(n); start(); }); });
       pause.addEventListener('click', function () { setPaused(!paused); });
       setPaused(paused);
+      warmNext();
     })();
 
     // About scroll story: as the pinned stage scrolls by, the two halves part to the sides (leveling as they go),
@@ -702,7 +721,7 @@
     (function () {
       var v = document.querySelector('.contact-video'); if (!v) return;
       var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      function start() { if (!v.poster) { v.poster = v.getAttribute('data-poster'); } if (!v.src) { v.src = v.getAttribute('data-src'); } if (!still) v.play().catch(function () {}); }
+      function start() { if (!v.poster) { v.poster = gsClip(v.getAttribute('data-poster')); } if (!v.src) { v.src = gsClip(v.getAttribute('data-src')); } if (!still) v.play().catch(function () {}); }  /* phone file under 768 px (2026-11-29) */
       if (!('IntersectionObserver' in window)) { start(); return; }
       new IntersectionObserver(function (es, o) { es.forEach(function (e) { if (e.isIntersecting) { start(); o.disconnect(); } }); }, { rootMargin: '600px 0px' }).observe(v);
     })();
