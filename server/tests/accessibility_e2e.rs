@@ -217,6 +217,7 @@ fn plan(path: &str) -> AuditPlan {
             | "/practice/{slug}"
             | "/attorneys/{slug}"
             | "/legal/{slug}"
+            | "/contact"
             | "/contact.html"
             | "/index.html"
     ) {
@@ -476,7 +477,11 @@ async fn assert_route_passes_axe_at(
     scope: &str,
     scheme: ColorScheme,
 ) {
-    c.goto(&format!("{origin}{route}")).await.unwrap();
+    c.goto(&format!("{origin}{route}"))
+        .await
+        .unwrap_or_else(|error| {
+            panic!("could not open {route} for the accessibility audit: {error}")
+        });
     c.wait()
         .at_most(Duration::from_secs(10))
         .for_element(Locator::Css(scope))
@@ -815,6 +820,14 @@ fn a_retired_external_redirect_is_not_treated_as_an_html_page() {
             "`{path}` is back in the audited set"
         );
     }
+}
+
+#[test]
+fn contact_is_audited_on_the_firm_that_renders_it() {
+    assert!(!audit_urls(neon::PUBLIC_PATHS)
+        .iter()
+        .any(|url| url == "/contact"));
+    assert!(neon::sitemap_for(&[], views::brand::BrandKey::GuiebShook).contains("/contact"));
 }
 
 #[test]
