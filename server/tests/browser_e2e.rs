@@ -1207,18 +1207,7 @@ async fn project_show_opens_and_exits_the_client_preview() {
     browser.close().await.unwrap();
 }
 
-#[tokio::test]
-async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
-    let Some(c) = new_client_or_skip().await else {
-        return;
-    };
-    login_as_lawyer(&c).await;
-    c.goto(&format!(
-        "{}/app/projects?view=board&status=open,pitch,active",
-        base_url()
-    ))
-    .await
-    .unwrap();
+async fn star_first_matter_and_filter(c: &Client) -> String {
     let star = c
         .wait()
         .for_element(Locator::Css("[data-star-matter]:not([hidden])"))
@@ -1236,6 +1225,22 @@ async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
         .click()
         .await
         .unwrap();
+    matter_id
+}
+
+#[tokio::test]
+async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&c).await;
+    c.goto(&format!(
+        "{}/app/projects?view=board&status=open,pitch,active",
+        base_url()
+    ))
+    .await
+    .unwrap();
+    let matter_id = star_first_matter_and_filter(&c).await;
     let disclosure = "#saved-matter-views:not([hidden]) > summary";
     c.wait()
         .for_element(Locator::Css(disclosure))
