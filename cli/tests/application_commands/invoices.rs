@@ -208,7 +208,6 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
         let application_store = store::application_store::ApplicationStore::uninitialized();
         let trust_firm = firm_with_stripe(&application_store).await;
         let bare_firm = firm_with_stripe(&application_store).await;
-        std::env::set_var("STRIPE_DEFAULT", "configured");
         std::env::set_var("NAVIGATOR_STRIPE_API_BASE", server.uri());
         std::env::set_var(
             "NAVIGATOR_STRIPE_TRUST_ROUTES",

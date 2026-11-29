@@ -819,7 +819,7 @@ fn public_ingress_routes() -> Router<AppState> {
             )),
         )
         .route(
-            "/webhook/stripe/{account}",
+            "/webhook/stripe/{firm}/{account}",
             axum::routing::post(stripe_invoice_webhook::webhook)
                 .layer(DefaultBodyLimit::max(256 * 1024)),
         )

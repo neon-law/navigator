@@ -48,9 +48,9 @@ an attorney-client relationship.
 
 ### Configure and verify hosted subscriptions
 
-New Checkout requires `STRIPE_SUBSCRIPTIONS=1` in addition to the existing `STRIPE_DEFAULT` deployment switch and the
-Firm's `STRIPE_OPERATING_APP_KEY`. The new switch does not disable reconciliation or cancellation of existing purchases.
-Apply the [PostgreSQL migrations](postgres-tooling.md) before enabling it.
+New Checkout requires `STRIPE_SUBSCRIPTIONS=1` in addition to the Firm's `STRIPE_OPERATING_APP_KEY`. The switch does not
+disable reconciliation or cancellation of existing purchases. Apply the [PostgreSQL migrations](postgres-tooling.md)
+before enabling it.
 
 The catalog includes legal services and an annual prepayment. This operating-account integration does not allocate
 unearned fees to trust or determine when fees are earned. Before live activation, the responsible lawyer approves the

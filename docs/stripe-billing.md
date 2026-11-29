@@ -20,16 +20,15 @@ Operating account for one invoice of earned work with a reason (`--account opera
 the approval is retained as an [Invoice Destination Approval](glossary/invoice-destination-approval.md). A configured
 trust destination with an unavailable credential blocks the draft.
 
-Connected accounts use the Firm's platform credential (`STRIPE_OPERATING_APP_KEY`) with `STRIPE_DEFAULT` enabled. Every
-customer, draft, and invoice item request targets the selected connected account. Trust drafts require an account
-distinct from the platform. A dedicated Nevada credential uses `dedicated_nevada: true` in its route, `STRIPE_NEVADA`,
-and the Firm's `STRIPE_NEVADA_APP_KEY`. Its authenticated account ID must match the registered destination. Staging
-accepts sandbox credentials. Production accepts live credentials.
+Connected accounts use the Firm's platform credential (`STRIPE_OPERATING_APP_KEY`). Every customer, draft, and invoice
+item request targets the selected connected account. Trust drafts require an account distinct from the platform. A
+dedicated Nevada credential uses `dedicated_nevada: true` in its route and the Firm's `STRIPE_NEVADA_APP_KEY`. Its
+authenticated account ID must match the registered destination. Staging accepts sandbox credentials. Production accepts
+live credentials.
 
-On GKE, the deployment-owned `navigator-stripe-routing` ConfigMap supplies these settings to the web issuer. Set
-`operating` and `nevada` to `1` to enable their respective routes. Omit a switch to disable it. The `trust-routes` entry
-contains the Firm and state destinations described above. Restart the web deployment after changing this ConfigMap.
-Store each account's provider key through Firm integration secrets.
+Store each account's provider key through Firm integration secrets: a stored key makes that account usable, with no
+deployment switch. On GKE, the deployment-owned `navigator-stripe-routing` ConfigMap supplies the `trust-routes` entry
+with the Firm and state destinations described above. Restart the web deployment after changing this ConfigMap.
 
 Navigator creates an unsent draft on the authenticated Stripe account and reserves the underlying work for review. The
 draft retains the account and invoice identity so a retry cannot silently move to a different account. The billed
@@ -63,8 +62,8 @@ See [`trust-accounting.md`](trust-accounting.md).
 
 A signed-in Client may buy an [Offering](glossary/offering.md) at its published price from `/purchases`: a consultation,
 or a Delete Your Data plan billed monthly or yearly. That [Purchase](glossary/purchase.md) belongs to the client. It
-lives in the PostgreSQL `purchase` table and collects into the Firm's Stripe Operating account (`STRIPE_DEFAULT` and the
-Firm's Operating key). Whether Purchases stay outside trust-first collection is open in LAW-362.
+lives in the PostgreSQL `purchase` table and collects into the Firm's Stripe Operating account. Whether Purchases stay
+outside trust-first collection is open in LAW-362.
 
 1. `portal::purchases::buy` reserves the Purchase on the Firm's Stripe account, then creates, finalizes, and sends a
    Stripe invoice due in 14 days. Every write carries the Purchase id as its `Idempotency-Key`; an interrupted attempt

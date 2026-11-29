@@ -53,7 +53,7 @@ impl IntegrationProvider {
 /// view builds its "create a secret" choices from this rather than a
 /// hand-kept second list, so a new kind cannot be added to the enum without
 /// also appearing there.
-pub const ALL_KINDS: [IntegrationSecretKind; 12] = [
+pub const ALL_KINDS: [IntegrationSecretKind; 14] = [
     IntegrationSecretKind::MercuryReadToken,
     IntegrationSecretKind::SlackBotToken,
     IntegrationSecretKind::NotionToken,
@@ -66,6 +66,8 @@ pub const ALL_KINDS: [IntegrationSecretKind; 12] = [
     IntegrationSecretKind::StripeOperatingAppKey,
     IntegrationSecretKind::StripeNevadaPublishableKey,
     IntegrationSecretKind::StripeOperatingPublishableKey,
+    IntegrationSecretKind::StripeNevadaWebhookSecret,
+    IntegrationSecretKind::StripeOperatingWebhookSecret,
 ];
 
 /// Typed Firm API credentials and provider webhook verification keys.
@@ -90,6 +92,8 @@ pub enum IntegrationSecretKind {
     StripeOperatingAppKey,
     StripeNevadaPublishableKey,
     StripeOperatingPublishableKey,
+    StripeNevadaWebhookSecret,
+    StripeOperatingWebhookSecret,
 }
 
 pub fn stripe_mode() -> Result<Mode, SecretStoreError> {
@@ -120,6 +124,8 @@ impl IntegrationSecretKind {
             (Account::Nevada, KeyKind::Secret) => Self::StripeNevadaAppKey,
             (Account::Operating, KeyKind::Publishable) => Self::StripeOperatingPublishableKey,
             (Account::Operating, KeyKind::Secret) => Self::StripeOperatingAppKey,
+            (Account::Nevada, KeyKind::Webhook) => Self::StripeNevadaWebhookSecret,
+            (Account::Operating, KeyKind::Webhook) => Self::StripeOperatingWebhookSecret,
         }
     }
 
@@ -127,7 +133,9 @@ impl IntegrationSecretKind {
     pub fn stripe_slot(self) -> Option<(Account, KeyKind)> {
         [Account::Nevada, Account::Operating]
             .into_iter()
-            .flat_map(|account| [KeyKind::Publishable, KeyKind::Secret].map(|kind| (account, kind)))
+            .flat_map(|account| {
+                [KeyKind::Publishable, KeyKind::Secret, KeyKind::Webhook].map(|kind| (account, kind))
+            })
             .find(|&(account, kind)| Self::stripe(account, kind) == self)
     }
 
@@ -158,6 +166,8 @@ impl IntegrationSecretKind {
             Self::StripeOperatingAppKey => "stripe_operating_app_key",
             Self::StripeNevadaPublishableKey => "stripe_nevada_publishable_key",
             Self::StripeOperatingPublishableKey => "stripe_operating_publishable_key",
+            Self::StripeNevadaWebhookSecret => "stripe_nevada_webhook_secret",
+            Self::StripeOperatingWebhookSecret => "stripe_operating_webhook_secret",
         }
     }
 
@@ -175,7 +185,9 @@ impl IntegrationSecretKind {
             Self::StripeNevadaAppKey
             | Self::StripeOperatingAppKey
             | Self::StripeNevadaPublishableKey
-            | Self::StripeOperatingPublishableKey => IntegrationProvider::Stripe,
+            | Self::StripeOperatingPublishableKey
+            | Self::StripeNevadaWebhookSecret
+            | Self::StripeOperatingWebhookSecret => IntegrationProvider::Stripe,
         }
     }
 }
@@ -763,25 +775,6 @@ mod trust_route_tests {
     }
 }
 
-/// Whether the deployment enables a Stripe billing route. The environment
-/// only gates access. Provider credentials are resolved from the Firm.
-#[must_use]
-pub fn stripe_billing_enabled(kind: IntegrationSecretKind) -> bool {
-    stripe_billing_enabled_from(kind, |key| std::env::var_os(key).is_some())
-}
-
-fn stripe_billing_enabled_from(
-    kind: IntegrationSecretKind,
-    is_set: impl FnOnce(&str) -> bool,
-) -> bool {
-    let variable = match kind {
-        IntegrationSecretKind::StripeOperatingAppKey => "STRIPE_DEFAULT",
-        IntegrationSecretKind::StripeNevadaAppKey => "STRIPE_NEVADA",
-        _ => return false,
-    };
-    is_set(variable)
-}
-
 /// Check Stripe availability after the caller has established Firm-side
 /// Project access. This reads only the presence of the typed credential.
 pub async fn stripe_credential_configured(
@@ -790,9 +783,6 @@ pub async fn stripe_credential_configured(
     kind: IntegrationSecretKind,
 ) -> Result<bool, SecretStoreError> {
     validate_kind(IntegrationProvider::Stripe, kind)?;
-    if !stripe_billing_enabled(kind) {
-        return Ok(false);
-    }
     let pg = crate::postgres::matter::authority_for(TABLE)
         .await
         .map_err(|_| SecretStoreError::Postgres)?;
@@ -1071,24 +1061,6 @@ mod tests {
                 expected
             );
         }
-    }
-
-    #[test]
-    fn stripe_billing_checks_only_the_gate_for_that_route() {
-        use super::stripe_billing_enabled_from;
-        let is_set = |key: &str| key == "STRIPE_NEVADA";
-        assert!(stripe_billing_enabled_from(
-            IntegrationSecretKind::StripeNevadaAppKey,
-            is_set
-        ));
-        assert!(!stripe_billing_enabled_from(
-            IntegrationSecretKind::StripeOperatingAppKey,
-            is_set
-        ));
-        assert!(stripe_billing_enabled_from(
-            IntegrationSecretKind::StripeOperatingAppKey,
-            |key| key == "STRIPE_DEFAULT"
-        ));
     }
 
     const SECRET: &[u8] = b"la-superior-password";
