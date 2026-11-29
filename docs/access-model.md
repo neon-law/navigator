@@ -45,8 +45,8 @@ row. `/app/owner` is Owner only. An Admin's people directory lists only rows in 
 ## Conflict screening
 
 Intake screens each known Firm independently. Its conflict report uses that Firm’s current matters, attributed
-relationships, and disclosures. If relevant historical evidence lacks reviewed ownership, intake places the matter
-on hold. The tenant sees the hold without party names, paths, or disclosure text. Once an authorized reviewer records
+relationships, and disclosures. If relevant historical evidence lacks reviewed ownership, intake places the matter on
+hold. The tenant sees the hold without party names, paths, or disclosure text. Once an authorized reviewer records
 ownership, intake evaluates the matter again under the owning Firm.
 
 ## Staff offboarding
