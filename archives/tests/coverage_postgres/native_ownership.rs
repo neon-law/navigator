@@ -125,6 +125,78 @@ async fn parents(pg: &PostgresDb) -> (Uuid, Uuid, String) {
     (person, entity, brand)
 }
 
+async fn assert_invoice_write_triggers(pg: &PostgresDb) {
+    let live_invoice_triggers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger WHERE tgenabled='O' AND tgname IN
+          ('matter_invoice_credit_reservation','matter_invoice_replacement_reservation',
+           'matter_invoice_replacement_payment')",
+    )
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(live_invoice_triggers, 3);
+}
+
+async fn seed_invoice_evidence(pg: &PostgresDb, project: Uuid, person: Uuid) {
+    let source = Uuid::now_v7();
+    let payment = Uuid::now_v7();
+    let original = Uuid::now_v7();
+    let review = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO matter_invoice (id,project_id,source,reference,status,amount_cents,currency)
+         VALUES ($1,$3,'check','Synthetic advance','paid',10000,'USD'),
+                ($2,$3,'check','Synthetic invoice','sent',10000,'USD')",
+    )
+    .bind(source)
+    .bind(original)
+    .bind(project)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO matter_invoice_payment (id,invoice_id,amount_cents,received_on,source)
+         VALUES ($1,$3,15000,current_date,'check'), ($2,$4,2500,current_date,'check')",
+    )
+    .bind(payment)
+    .bind(Uuid::now_v7())
+    .bind(source)
+    .bind(original)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO matter_invoice (id,project_id,source,reference,status,amount_cents,currency,composition)
+         VALUES ($1,$3,'stripe','Synthetic credited draft','pending',5000,'USD',
+                 jsonb_build_object('credit', jsonb_build_object('payment_id',$4::uuid,'amount_cents',5000))),
+                ($2,$3,'stripe','Synthetic replacement','pending',7500,'USD',
+                 jsonb_build_object('replaces_invoice_id',$5::uuid,'carried_cents',2500))",
+    )
+    .bind(Uuid::now_v7())
+    .bind(review)
+    .bind(project)
+    .bind(payment)
+    .bind(original)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE matter_invoice SET status='draft',external_id='in_SyntheticRecovery' WHERE id=$1",
+    )
+    .bind(review)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    let approved: bool =
+        sqlx::query_scalar("SELECT approve_matter_invoice_replacement($1,$2,$3,true)")
+            .bind(project)
+            .bind(review)
+            .bind(person)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    assert!(approved);
+}
+
 async fn seed(pg: &PostgresDb) -> Domain {
     let (person, entity, brand) = parents(pg).await;
     let firm: Uuid = sqlx::query_scalar("SELECT firm_id FROM brand WHERE brand_key=$1")
@@ -158,6 +230,7 @@ async fn seed(pg: &PostgresDb) -> Domain {
             .bind(project.id).execute(pg.pool()).await.unwrap();
         projects.push(project.id);
     }
+    seed_invoice_evidence(pg, projects[2], person).await;
     sqlx::query("INSERT INTO project_status_transition(project_id,to_status) VALUES($1,'open')")
         .bind(projects[1])
         .execute(pg.pool())
@@ -483,6 +556,7 @@ async fn roundtrip(
         .await;
     restore::assert_database_equal(&paired.databases[1], forge, forge_target).await;
     assert_native_projection(target_pg, domain).await;
+    assert_invoice_write_triggers(target_pg).await;
     reject_target_only_fixed_reference(&paired.databases[0], source_pg.pool(), target_pg.pool())
         .await;
     check_incoherent_epoch(target_pg, domain).await;

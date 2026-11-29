@@ -161,6 +161,10 @@ const fn one() -> u32 {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Credit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payment_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_entry_id: Option<Uuid>,
     amount_cents: i64,
     reason: String,
 }
@@ -203,6 +207,8 @@ pub(crate) struct DraftInput {
     coupon: Option<String>,
     #[serde(default)]
     credit: Option<Credit>,
+    #[serde(default)]
+    replaces_invoice_id: Option<Uuid>,
     /// A retainer or deposit: unearned money, which collects into trust.
     #[serde(default)]
     advance: bool,
@@ -302,13 +308,18 @@ fn compose(input: &DraftInput) -> Result<(Vec<InvoiceLine>, i64), InvoiceError> 
         total -= off;
     }
     if let Some(credit) = &input.credit {
+        if credit.payment_id.is_some() == credit.transfer_entry_id.is_some() {
+            return Err(InvoiceError::Invalid(
+                "Select one payment or cleared trust transfer",
+            ));
+        }
         if credit.amount_cents <= 0 || credit.amount_cents > total {
             return Err(InvoiceError::Invalid(
                 "a credit is above $0 and no more than the balance",
             ));
         }
         lines.push(line(
-            format!("Credit for prior payment — {}", reason(&credit.reason)?),
+            format!("Credit already received — {}", reason(&credit.reason)?),
             -credit.amount_cents,
         ));
         total -= credit.amount_cents;
@@ -338,6 +349,16 @@ pub(crate) struct Draft {
     invoice: MatterInvoice,
     line_items: Vec<InvoiceLine>,
     coupon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement: Option<ReplacementPreview>,
+}
+
+#[derive(Debug, Serialize)]
+struct ReplacementPreview {
+    original_invoice_id: Uuid,
+    original_total_cents: i64,
+    carried_cents: i64,
+    replacement_due_cents: i64,
 }
 
 /// `POST .../invoices/drafts` — compose one draft Stripe invoice.
@@ -441,6 +462,59 @@ async fn in_stripe(
     Ok(stripe.create_composed_draft(ledger.id, &draft).await?.0)
 }
 
+async fn replacement_preview(
+    project_id: Uuid,
+    input: &DraftInput,
+    line_items: &mut Vec<InvoiceLine>,
+    total: &mut i64,
+) -> Result<Option<ReplacementPreview>, InvoiceError> {
+    let Some(id) = input.replaces_invoice_id else {
+        return Ok(None);
+    };
+    if input.credit.is_some() || input.coupon.is_some() || input.advance {
+        return Err(InvoiceError::Invalid(
+            "A replacement carries the original payments and total",
+        ));
+    }
+    let original = matter_invoices::find(project_id, id)
+        .await?
+        .ok_or(MatterInvoiceError::NotFound)?;
+    if original.currency != "USD" || *total != original.amount_cents {
+        return Err(InvoiceError::Invalid(
+            "The replacement must match the original invoice total and currency",
+        ));
+    }
+    let credit = original.amount_paid_cents.min(original.amount_cents);
+    if credit > 0 {
+        line_items.push(line("Payments already applied".to_owned(), -credit));
+        *total -= credit;
+    }
+    Ok(Some(ReplacementPreview {
+        original_invoice_id: id,
+        original_total_cents: original.amount_cents,
+        carried_cents: credit,
+        replacement_due_cents: *total,
+    }))
+}
+
+fn draft_composition(
+    input: &DraftInput,
+    line_items: &[InvoiceLine],
+    replacement: Option<&ReplacementPreview>,
+) -> serde_json::Value {
+    let mut composition = serde_json::json!({
+        "line_items": line_items, "coupon": input.coupon, "advance": input.advance,
+    });
+    if let Some(credit) = &input.credit {
+        composition["credit"] = serde_json::json!(credit);
+    }
+    if let Some(preview) = replacement {
+        composition["replaces_invoice_id"] = serde_json::json!(preview.original_invoice_id);
+        composition["carried_cents"] = serde_json::json!(preview.carried_cents);
+    }
+    composition
+}
+
 async fn draft(
     state: &ApiState,
     kms: &dyn cloud::RuntimeKms,
@@ -449,7 +523,8 @@ async fn draft(
     responsible: bool,
     input: &DraftInput,
 ) -> Result<Draft, InvoiceError> {
-    let (line_items, total) = compose(input)?;
+    let (mut line_items, mut total) = compose(input)?;
+    let replacement = replacement_preview(project_id, input, &mut line_items, &mut total).await?;
     let today = Utc::now().date_naive();
     let due = due_on(input, today)?;
     let memo = memo(input)?;
@@ -483,9 +558,7 @@ async fn draft(
     let party = billing_api::billed_party(store, project_id)
         .await?
         .ok_or(InvoiceGenerationError::NoBilledParty)?;
-    let composition = serde_json::json!({
-        "line_items": line_items, "coupon": input.coupon, "advance": input.advance,
-    });
+    let composition = draft_composition(input, &line_items, replacement.as_ref());
     let plan = matter_invoices::DraftPlan {
         project_id,
         request_id: input.request_id,
@@ -518,6 +591,7 @@ async fn draft(
     if ledger.amount_cents != total {
         return Err(MatterInvoiceError::Conflict("request id").into());
     }
+    matter_invoices::check_draft_composition(project_id, ledger.id, &composition).await?;
     let stripe_id = if let Some(id) = ledger.external_id.clone() {
         id
     } else {
@@ -537,6 +611,7 @@ async fn draft(
         invoice,
         line_items,
         coupon: input.coupon.clone(),
+        replacement,
     })
 }
 
@@ -617,13 +692,44 @@ pub(crate) async fn send_invoice(
     id: Uuid,
 ) -> Result<MatterInvoice, InvoiceError> {
     let (invoice, stripe_id) = stripe_invoice(project, id).await?;
+    let replacement = matter_invoices::require_replacement_review(id).await?;
     if invoice.status != Status::Draft {
         return Ok(invoice);
     }
+    matter_invoices::require_current_credit(project, id).await?;
     let mut key = None;
     let stripe = client_for(store, kms, &mut key, project, &invoice).await?;
-    let sent = stripe.finalize_and_send(invoice.id, &stripe_id).await?;
+    let sent = stripe
+        .finalize_and_send(
+            invoice.id,
+            &stripe_id,
+            replacement.then_some(invoice.amount_cents),
+        )
+        .await?;
     Ok(matter_invoices::confirm_stripe_send(project, id, sent.total != 0).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReplacementApproval {
+    original_inactive: bool,
+}
+
+pub(crate) async fn approve_replacement(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project, invoice)): Path<(Uuid, Uuid)>,
+    Json(input): Json<ReplacementApproval>,
+) -> Result<Response, ApiError> {
+    let (actor, responsible) = authorize(&state, &session, project, true).await?;
+    let result = if responsible {
+        matter_invoices::approve_replacement(project, invoice, actor, input.original_inactive)
+            .await
+            .map_err(InvoiceError::from)
+    } else {
+        Err(DestinationError::NotResponsibleLawyer.into())
+    };
+    Ok(reply(result, false, "approve_invoice_replacement", project))
 }
 
 #[derive(Debug, Deserialize)]
@@ -694,6 +800,25 @@ pub(crate) struct PaymentInput {
     payer: Option<String>,
     /// Why the payment is recorded here: a partial payment, a check, cash.
     reason: String,
+}
+
+/// List existing receipts for a firm-side viewer of this matter.
+pub(crate) async fn payments(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &session, project, false).await?;
+    let result = async {
+        matter_invoices::find(project, id)
+            .await?
+            .ok_or(MatterInvoiceError::NotFound)?;
+        matter_invoices::payments(id)
+            .await
+            .map_err(InvoiceError::from)
+    }
+    .await;
+    Ok(reply(result, false, "invoice_payments", project))
 }
 
 /// `POST .../invoices/{invoice}/payments` — record a payment received
@@ -846,7 +971,7 @@ mod tests {
                  "discount": {"amount_cents": 1_000, "reason": "Returning client"}},
             ],
             "discount": {"percent_bps": 1_000, "reason": "Referral"},
-            "credit": {"amount_cents": 50_000, "reason": "Deposit received 2026-11-01"},
+            "credit": {"payment_id": Uuid::nil(), "amount_cents": 50_000, "reason": "Deposit received 2026-11-01"},
         })))
         .unwrap();
         let described: Vec<_> = lines
@@ -863,7 +988,7 @@ mod tests {
                 ("Discount: Filing prep — Returning client", -1_000),
                 ("Discount — Referral", -15_900),
                 (
-                    "Credit for prior payment — Deposit received 2026-11-01",
+                    "Credit already received — Deposit received 2026-11-01",
                     -50_000
                 ),
             ]
@@ -886,14 +1011,14 @@ mod tests {
         };
         assert_eq!(
             base(
-                serde_json::json!({"credit": {"amount_cents": 10_000, "reason": "Paid at consult"}})
+                serde_json::json!({"credit": {"payment_id": Uuid::nil(), "amount_cents": 10_000, "reason": "Paid at consult"}})
             )
             .unwrap()
             .1,
             0
         );
         assert!(base(
-            serde_json::json!({"credit": {"amount_cents": 10_001, "reason": "Too much"}})
+            serde_json::json!({"credit": {"payment_id": Uuid::nil(), "amount_cents": 10_001, "reason": "Too much"}})
         )
         .is_err());
         assert!(

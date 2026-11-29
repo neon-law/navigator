@@ -1277,6 +1277,7 @@ mod tests {
                             label: "Synthetic Brand".into(),
                             invoiced_cents: 10_000,
                             paid_cents: 5_000,
+                            due_cents: 5_000,
                         }],
                         by_lawyer_dri: vec![],
                     }],

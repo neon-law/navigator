@@ -1,5 +1,5 @@
 //! The Firm show page's trailing-30-day invoice graphs (ENG-591): two
-//! horizontal grouped bar charts — invoiced cents and paid cents, by brand
+//! horizontal grouped bar charts — invoiced, paid, and due cents, by brand
 //! and by lawyer DRI — drawn as inline server-rendered SVG. No charting
 //! library, following the precedent already set by the status pie in
 //! `webapp::lawyer_dashboard`.
@@ -14,12 +14,14 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// One label's invoiced and paid cents — one bar-pair.
+/// One label's invoiced, paid, and collectible cents.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct InvoiceBarView {
     pub label: String,
     pub invoiced_cents: i64,
     pub paid_cents: i64,
+    #[serde(default)]
+    pub due_cents: i64,
 }
 
 /// One currency's two grouped bar charts.
@@ -47,6 +49,7 @@ impl From<store::matter_invoices::FirmInvoiceRollup> for FirmInvoiceGraphsView {
                     label: group.label,
                     invoiced_cents: group.invoiced_cents,
                     paid_cents: group.paid_cents,
+                    due_cents: group.due_cents,
                 })
                 .collect()
         }
@@ -92,8 +95,7 @@ fn bar_width(cents: i64, max_cents: i64) -> i64 {
 }
 
 /// One grouped bar chart: every bar's label at the left, an invoiced bar
-/// over a paid bar, both scaled to the same `max_cents` so every group in
-/// the chart is comparable.
+/// above the paid and due bars, all scaled to the same chart maximum.
 #[component]
 fn BarChart(bars: Vec<InvoiceBarView>, heading: String) -> Element {
     if bars.is_empty() {
@@ -101,10 +103,10 @@ fn BarChart(bars: Vec<InvoiceBarView>, heading: String) -> Element {
     }
     let max_cents = bars
         .iter()
-        .map(|bar| bar.invoiced_cents.max(bar.paid_cents))
+        .map(|bar| bar.invoiced_cents.max(bar.paid_cents).max(bar.due_cents))
         .max()
         .unwrap_or(0);
-    let row_height = BAR_HEIGHT * 2 + BAR_GAP + GROUP_GAP;
+    let row_height = BAR_HEIGHT * 3 + BAR_GAP * 2 + GROUP_GAP;
     let chart_height = row_height * i64::try_from(bars.len()).unwrap_or(0);
     let chart_width = CHART_LEFT + BAR_MAX_WIDTH + 70;
     let view_box = format!("0 0 {chart_width} {chart_height}");
@@ -123,7 +125,9 @@ fn BarChart(bars: Vec<InvoiceBarView>, heading: String) -> Element {
                         let invoiced_width = bar_width(bar.invoiced_cents, max_cents);
                         let paid_width = bar_width(bar.paid_cents, max_cents);
                         let y_invoiced = y_group;
-                        let y_paid = y_group + BAR_HEIGHT + BAR_GAP;
+                        let y_paid = y_invoiced + BAR_HEIGHT + BAR_GAP;
+                        let y_due = y_paid + BAR_HEIGHT + BAR_GAP;
+                        let due_width = bar_width(bar.due_cents, max_cents);
                         let label_y = y_group + BAR_HEIGHT;
                         rsx! {
                             g { class: "firm-invoice-bar-group",
@@ -149,6 +153,14 @@ fn BarChart(bars: Vec<InvoiceBarView>, heading: String) -> Element {
                                     class: "firm-invoice-bar firm-invoice-bar--paid",
                                     title { "{bar.label} paid: {format_dollars(bar.paid_cents)}" }
                                 }
+                                rect {
+                                    x: "{CHART_LEFT}",
+                                    y: "{y_due}",
+                                    width: "{due_width}",
+                                    height: "{BAR_HEIGHT}",
+                                    class: "firm-invoice-bar firm-invoice-bar--due",
+                                    title { "{bar.label} due: {format_dollars(bar.due_cents)}" }
+                                }
                             }
                         }
                     }
@@ -173,7 +185,7 @@ fn CurrencySection(view: CurrencyInvoiceGraphsView, show_currency: bool) -> Elem
 }
 
 /// The Firm show page's invoice graphs section (ENG-591): trailing-30-day
-/// invoiced and paid cents, grouped by brand and by lawyer DRI. Renders its
+/// invoiced, paid, and due cents, grouped by brand and by lawyer DRI. Renders its
 /// own empty state when no invoice on any of the Firm's Projects fell in
 /// the window, rather than a chart with zero-height bars.
 #[component]
@@ -184,6 +196,7 @@ pub fn FirmInvoiceGraphs(view: FirmInvoiceGraphsView) -> Element {
             if view.currencies.is_empty() {
                 p { class: "nav-muted", "No invoices in the trailing 30 days." }
             } else {
+                p { class: "nav-muted", "Bars show invoiced, paid, and due amounts in that order." }
                 for currency in view.currencies.iter().cloned() {
                     CurrencySection { view: currency, show_currency: view.currencies.len() > 1 }
                 }
@@ -218,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_a_bar_pair_per_group_with_a_title_on_every_bar() {
+    fn renders_invoice_balances_with_a_title_on_every_bar() {
         let html = render(FirmInvoiceGraphsView {
             currencies: vec![CurrencyInvoiceGraphsView {
                 currency: "USD".to_string(),
@@ -227,17 +240,20 @@ mod tests {
                         label: "Neon Law".to_string(),
                         invoiced_cents: 10_000,
                         paid_cents: 5_000,
+                        due_cents: 3_000,
                     },
                     InvoiceBarView {
                         label: "DeleteYourData.com".to_string(),
                         invoiced_cents: 2_000,
                         paid_cents: 0,
+                        due_cents: 0,
                     },
                 ],
                 by_lawyer_dri: vec![InvoiceBarView {
                     label: "Unassigned".to_string(),
                     invoiced_cents: 12_000,
                     paid_cents: 5_000,
+                    due_cents: 5_000,
                 }],
             }],
         });
@@ -245,6 +261,7 @@ mod tests {
         assert!(html.contains("By lawyer DRI"), "{html}");
         assert!(html.contains("Neon Law invoiced: $100"), "{html}");
         assert!(html.contains("Neon Law paid: $50"), "{html}");
+        assert!(html.contains("Neon Law due: $30"), "{html}");
         assert!(html.contains("DeleteYourData.com invoiced: $20"), "{html}");
         assert!(html.contains("Unassigned invoiced: $120"), "{html}");
         // A single currency stays unlabelled — nothing to disambiguate.
@@ -261,6 +278,7 @@ mod tests {
                         label: "Neon Law".to_string(),
                         invoiced_cents: 1_000,
                         paid_cents: 0,
+                        due_cents: 0,
                     }],
                     by_lawyer_dri: vec![],
                 },
@@ -270,6 +288,7 @@ mod tests {
                         label: "Neon Law".to_string(),
                         invoiced_cents: 2_000,
                         paid_cents: 0,
+                        due_cents: 0,
                     }],
                     by_lawyer_dri: vec![],
                 },
@@ -292,11 +311,13 @@ mod tests {
                     label: "Neon Law".to_string(),
                     invoiced_cents: 1_000,
                     paid_cents: 0,
+                    due_cents: 0,
                 }],
                 by_lawyer_dri: vec![InvoiceBarView {
                     label: "Unassigned".to_string(),
                     invoiced_cents: 1_000,
                     paid_cents: 0,
+                    due_cents: 0,
                 }],
             }],
         });

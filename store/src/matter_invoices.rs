@@ -128,6 +128,11 @@ pub struct MatterInvoice {
     pub amount_cents: i64,
     /// The sum of the invoice's payments.
     pub amount_paid_cents: i64,
+    /// Payments moved into the collectible balance through an approved replacement.
+    #[serde(default)]
+    pub carried_payment_cents: i64,
+    #[serde(default)]
+    pub replacement_state: Option<InvoiceReplacement>,
     pub currency: String,
     pub issued_on: Option<NaiveDate>,
     pub due_on: Option<NaiveDate>,
@@ -141,16 +146,42 @@ pub struct MatterInvoice {
     pub updated_at: DateTime<Utc>,
 }
 
+/// The reviewed amounts and original invoice referenced by a replacement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceReplacement {
+    pub original_reference: String,
+    pub original_total_cents: i64,
+    pub carried_cents: i64,
+    pub approved: bool,
+}
+
 impl MatterInvoice {
+    /// Invoice value before applying payments from an approved replacement.
+    #[must_use]
+    pub fn reported_total_cents(&self) -> i64 {
+        self.amount_cents.saturating_add(self.carried_payment_cents)
+    }
+
+    /// Money applied here, including payments retained on the replaced invoice.
+    #[must_use]
+    pub fn reported_paid_cents(&self) -> i64 {
+        self.amount_paid_cents
+            .saturating_add(self.carried_payment_cents)
+    }
+
     /// What the invoice still asks to be paid; zero once it is settled,
     /// void, or uncollectible.
     #[must_use]
     pub fn balance_due_cents(&self) -> i64 {
-        if matches!(self.status, Status::Sent | Status::Draft) {
-            (self.amount_cents - self.amount_paid_cents).max(0)
-        } else {
-            0
-        }
+        collectible_balance(self.status, self.amount_cents, self.amount_paid_cents)
+    }
+}
+
+fn collectible_balance(status: Status, amount_cents: i64, paid_cents: i64) -> i64 {
+    if matches!(status, Status::Sent | Status::Draft) {
+        (amount_cents - paid_cents).max(0)
+    } else {
+        0
     }
 }
 
@@ -191,7 +222,18 @@ macro_rules! invoice_row {
         concat!(
             "to_jsonb(", $alias, ") || jsonb_build_object('amount_paid_cents', ",
             "coalesce((SELECT sum(p.amount_cents) FROM matter_invoice_payment p WHERE p.invoice_id = ",
-            $alias, ".id), 0)::bigint) AS row"
+            $alias, ".id), 0)::bigint, 'carried_payment_cents', ",
+            "coalesce((WITH RECURSIVE prior AS (",
+            "SELECT r.original_invoice_id,r.carried_cents FROM matter_invoice_replacement r ",
+            "WHERE r.replacement_invoice_id=", $alias, ".id AND r.approved_at IS NOT NULL ",
+            "UNION ALL SELECT r.original_invoice_id,r.carried_cents FROM matter_invoice_replacement r ",
+            "JOIN prior p ON p.original_invoice_id=r.replacement_invoice_id WHERE r.approved_at IS NOT NULL",
+            ") SELECT sum(carried_cents) FROM prior), 0)::bigint, 'replacement_state', ",
+            "(SELECT jsonb_build_object('original_reference', old.reference, ",
+            "'original_total_cents', old.amount_cents, 'carried_cents', r.carried_cents, ",
+            "'approved', r.approved_at IS NOT NULL) ",
+            "FROM matter_invoice_replacement r JOIN matter_invoice old ON old.id=r.original_invoice_id ",
+            "WHERE r.replacement_invoice_id=", $alias, ".id)) AS row"
         )
     };
 }
@@ -717,6 +759,118 @@ pub struct DraftPlan {
     pub created_by: Uuid,
 }
 
+/// Verify and apply the reviewed replacement on the ledger, including its linked work.
+pub async fn approve_replacement(
+    project: Uuid,
+    invoice: Uuid,
+    actor: Uuid,
+    confirmed_inactive: bool,
+) -> Result<MatterInvoice, MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    let approved: bool =
+        sqlx::query_scalar("SELECT approve_matter_invoice_replacement($1,$2,$3,$4)")
+            .bind(project)
+            .bind(invoice)
+            .bind(actor)
+            .bind(confirmed_inactive)
+            .fetch_one(pg.pool())
+            .await
+            .map_err(authority::AccountingAuthorityError::from)
+            .map_err(draft_insert_error)?;
+    if !approved {
+        return Err(MatterInvoiceError::NotFound);
+    }
+    find(project, invoice)
+        .await?
+        .ok_or(MatterInvoiceError::NotFound)
+}
+
+/// A reserved replacement must be approved before it is sent.
+pub async fn require_replacement_review(invoice: Uuid) -> Result<bool, MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    let approved: Option<bool> = sqlx::query_scalar(
+        "SELECT approved_at IS NOT NULL FROM matter_invoice_replacement WHERE replacement_invoice_id=$1",
+    )
+    .bind(invoice)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(authority::AccountingAuthorityError::from)?;
+    if approved == Some(false) {
+        return Err(MatterInvoiceError::Invalid(
+            "Review and approve the invoice replacement before sending",
+        ));
+    }
+    Ok(approved.is_some())
+}
+
+/// Require supported credit evidence before Stripe finalizes a draft.
+pub async fn require_current_credit(
+    project: Uuid,
+    invoice: Uuid,
+) -> Result<(), MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    let refusal: Option<String> =
+        sqlx::query_scalar("SELECT matter_invoice_credit_send_error($1, $2)")
+            .bind(invoice)
+            .bind(project)
+            .fetch_one(pg.pool())
+            .await
+            .map_err(authority::AccountingAuthorityError::from)?;
+    match refusal.as_deref() {
+        None => Ok(()),
+        Some("unsupported_legacy_credit") => Err(MatterInvoiceError::Invalid(
+            "Create a new draft with a recorded payment or cleared trust transfer for the credit",
+        )),
+        Some(_) => Err(MatterInvoiceError::Invalid(
+            "Review the cleared trust transfer before sending",
+        )),
+    }
+}
+
+fn draft_insert_error(error: authority::AccountingAuthorityError) -> MatterInvoiceError {
+    if matches!(&error, authority::AccountingAuthorityError::Query(sqlx::Error::Database(database))
+        if database.constraint() == Some("matter_invoice_credit_available"))
+    {
+        return MatterInvoiceError::Invalid(
+            "Credit requires an eligible payment or cleared trust transfer with enough unapplied funds",
+        );
+    }
+    if matches!(&error, authority::AccountingAuthorityError::Query(sqlx::Error::Database(database))
+        if database.constraint() == Some("matter_invoice_replacement_terms"))
+    {
+        return MatterInvoiceError::Invalid(
+            "Review the original invoice, payments, and collection status",
+        );
+    }
+    if error.violates("matter_invoice_replacement_pkey") {
+        return MatterInvoiceError::Conflict("invoice replacement");
+    }
+    error.into()
+}
+
+/// Verify that a retried draft uses the same terms and credit source.
+pub async fn check_draft_composition(
+    project: Uuid,
+    invoice: Uuid,
+    composition: &serde_json::Value,
+) -> Result<(), MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    let same: bool = sqlx::query_scalar(
+        "SELECT coalesce(composition = $3, false) FROM matter_invoice WHERE project_id=$1 AND id=$2",
+    )
+    .bind(project)
+    .bind(invoice)
+    .bind(composition)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(authority::AccountingAuthorityError::from)?
+    .ok_or(MatterInvoiceError::NotFound)?;
+    if !same {
+        return Err(MatterInvoiceError::Conflict("request id"));
+    }
+    Ok(())
+}
+
 /// Freeze a Stripe invoice as `pending`. Replaying the same request id on
 /// the Project returns the first row.
 ///
@@ -747,7 +901,9 @@ pub async fn insert_pending(plan: &DraftPlan) -> Result<MatterInvoice, MatterInv
     .bind(plan.destination_approval_id)
     .bind(plan.billed_person_id)
     .bind(plan.created_by);
-    authority::execute(&pg, query).await?;
+    authority::execute(&pg, query)
+        .await
+        .map_err(draft_insert_error)?;
     let existing = by_request(plan.project_id, plan.request_id)
         .await?
         .ok_or(MatterInvoiceError::NotFound)?;
@@ -808,7 +964,8 @@ pub async fn insert_pending_operating(
     .bind(plan.created_by)
     .execute(&mut *tx)
     .await
-    .map_err(authority::AccountingAuthorityError::from)?;
+    .map_err(authority::AccountingAuthorityError::from)
+    .map_err(draft_insert_error)?;
     tx.commit()
         .await
         .map_err(authority::AccountingAuthorityError::from)?;
@@ -957,8 +1114,8 @@ pub async fn for_firm_since(
                 project_id: invoice.project_id,
                 invoice_id: invoice.id,
                 status: invoice.status,
-                amount_cents: invoice.amount_cents,
-                amount_paid_cents: invoice.amount_paid_cents,
+                amount_cents: invoice.reported_total_cents(),
+                amount_paid_cents: invoice.reported_paid_cents(),
                 issued_on,
                 currency: invoice.currency,
             })
@@ -972,6 +1129,7 @@ pub struct InvoiceGroupTotal {
     pub label: String,
     pub invoiced_cents: i64,
     pub paid_cents: i64,
+    pub due_cents: i64,
 }
 
 /// The trailing-window rollup for one currency, never summed across
@@ -993,22 +1151,30 @@ pub struct FirmInvoiceRollup {
 
 const UNASSIGNED_DRI: &str = "Unassigned";
 
-type GroupTotals = std::collections::BTreeMap<String, (i64, i64)>;
+type GroupTotals = std::collections::BTreeMap<String, (i64, i64, i64)>;
 
-fn accumulate(totals: &mut GroupTotals, label: &str, invoiced_cents: i64, paid_cents: i64) {
-    let entry = totals.entry(label.to_string()).or_insert((0, 0));
-    entry.0 = entry.0.saturating_add(invoiced_cents);
-    entry.1 = entry.1.saturating_add(paid_cents);
+fn accumulate(totals: &mut GroupTotals, label: &str, invoice: &FirmInvoice) {
+    let entry = totals.entry(label.to_owned()).or_default();
+    entry.0 = entry.0.saturating_add(invoice.amount_cents);
+    entry.1 = entry.1.saturating_add(invoice.amount_paid_cents);
+    entry.2 = entry.2.saturating_add(collectible_balance(
+        invoice.status,
+        invoice.amount_cents,
+        invoice.amount_paid_cents,
+    ));
 }
 
 fn totals_into_groups(totals: GroupTotals) -> Vec<InvoiceGroupTotal> {
     totals
         .into_iter()
-        .map(|(label, (invoiced_cents, paid_cents))| InvoiceGroupTotal {
-            label,
-            invoiced_cents,
-            paid_cents,
-        })
+        .map(
+            |(label, (invoiced_cents, paid_cents, due_cents))| InvoiceGroupTotal {
+                label,
+                invoiced_cents,
+                paid_cents,
+                due_cents,
+            },
+        )
         .collect()
 }
 
@@ -1045,27 +1211,12 @@ pub async fn firm_thirty_day_rollup(
             .get(&invoice.brand)
             .cloned()
             .unwrap_or_else(|| invoice.brand.clone());
-        accumulate(
-            by_brand,
-            &brand_label,
-            invoice.amount_cents,
-            invoice.amount_paid_cents,
-        );
+        accumulate(by_brand, &brand_label, invoice);
         if invoice.lawyer_dris.is_empty() {
-            accumulate(
-                by_lawyer_dri,
-                UNASSIGNED_DRI,
-                invoice.amount_cents,
-                invoice.amount_paid_cents,
-            );
+            accumulate(by_lawyer_dri, UNASSIGNED_DRI, invoice);
         }
         for name in &invoice.lawyer_dris {
-            accumulate(
-                by_lawyer_dri,
-                name,
-                invoice.amount_cents,
-                invoice.amount_paid_cents,
-            );
+            accumulate(by_lawyer_dri, name, invoice);
         }
     }
     Ok(FirmInvoiceRollup {
@@ -1073,8 +1224,8 @@ pub async fn firm_thirty_day_rollup(
             .into_iter()
             .map(
                 |(currency, (by_brand, by_lawyer_dri))| CurrencyInvoiceRollup {
-                    total_invoiced_cents: by_brand.values().map(|(i, _)| *i).sum(),
-                    total_paid_cents: by_brand.values().map(|(_, p)| *p).sum(),
+                    total_invoiced_cents: by_brand.values().map(|(i, _, _)| *i).sum(),
+                    total_paid_cents: by_brand.values().map(|(_, p, _)| *p).sum(),
                     currency,
                     by_brand: totals_into_groups(by_brand),
                     by_lawyer_dri: totals_into_groups(by_lawyer_dri),

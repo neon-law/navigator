@@ -167,10 +167,24 @@ pub struct InvoiceRow {
     pub amount: String,
     /// Formatted paid-to-date, e.g. `$1,000.00`.
     pub paid: String,
+    /// Outstanding balance from the Matter Invoice ledger.
+    #[serde(default)]
+    pub balance: String,
+    #[serde(default)]
+    pub replacement: Option<InvoiceReplacementView>,
     /// The date the invoice was issued, `yyyy-mm-dd`.
     pub issued_on: String,
     /// `true` once its payments settle it.
     pub settled: bool,
+}
+
+/// Comparison the lawyer reviews before a replacement may be sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceReplacementView {
+    pub original_reference: String,
+    pub original_total: String,
+    pub carried: String,
+    pub approved: bool,
 }
 
 /// One expense on the matter — a receipt-backed third-party charge
@@ -868,6 +882,7 @@ pub fn BillingTab(
                                     th { scope: "col", "Status" }
                                     th { scope: "col", "Total" }
                                     th { scope: "col", "Paid" }
+                                    th { scope: "col", "Balance" }
                                 }
                             }
                             tbody {
@@ -894,8 +909,23 @@ pub fn BillingTab(
                                             }
                                         }
                                         td { "{row.amount}" }
-                                        td { "{row.paid}"
-                                            if row.stripe_account_bound && row.status == "draft" {
+                                        td { "{row.paid}" }
+                                        td { "{row.balance}"
+                                            if let Some(replacement) = &row.replacement {
+                                                details {
+                                                    summary { "Replacement details" }
+                                                    p { "Original {replacement.original_reference}: {replacement.original_total}" }
+                                                    p { "Payments carried: {replacement.carried}" }
+                                                    p { "Replacement balance: {row.balance}" }
+                                                    if !replacement.approved {
+                                                        p { "Waiting for the responsible lawyer to approve." }
+                                                    }
+                                                }
+                                            }
+                                            if row.stripe_account_bound
+                                                && row.status == "draft"
+                                                && row.replacement.as_ref().is_none_or(|replacement| replacement.approved)
+                                            {
                                                 form { method: "post", action: "/app/projects/{code}/invoices/send",
                                                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                                                     input { r#type: "hidden", name: "invoice", value: "{row.ledger_id}" }
@@ -997,7 +1027,17 @@ pub fn BillingTab(
                 }
             }
 
-            if trust.any {
+            if let Some(activity) = &trust.journal_activity {
+                section { class: "lawyer-detail__subsection matter-billing-trust",
+                    h3 { "Cleared trust activity" }
+                    p { class: "nav-muted", "Bank-reconciled funds in the Firm journal for this matter." }
+                    ul {
+                        li { "Received: {activity.received}" }
+                        li { "Withdrawn: {activity.withdrawn}" }
+                        li { "Net cleared activity: {activity.net}" }
+                    }
+                }
+            } else if trust.any {
                 section { class: "lawyer-detail__subsection matter-billing-trust",
                     h3 { "Client trust" }
                     p { class: "nav-muted",
@@ -1314,8 +1354,20 @@ pub(crate) async fn ledger_invoice_rows(
             source: row.source.as_str().to_owned(),
             reference: row.reference.clone(),
             status: row.status.as_str().to_owned(),
-            amount: crate::portal_project_detail::format_usd(row.amount_cents),
-            paid: crate::portal_project_detail::format_usd(row.amount_paid_cents),
+            amount: crate::portal_project_detail::format_usd(row.reported_total_cents()),
+            paid: crate::portal_project_detail::format_usd(row.reported_paid_cents()),
+            balance: crate::portal_project_detail::format_usd(row.balance_due_cents()),
+            replacement: row
+                .replacement_state
+                .as_ref()
+                .map(|replacement| InvoiceReplacementView {
+                    original_reference: replacement.original_reference.clone(),
+                    original_total: crate::portal_project_detail::format_usd(
+                        replacement.original_total_cents,
+                    ),
+                    carried: crate::portal_project_detail::format_usd(replacement.carried_cents),
+                    approved: replacement.approved,
+                }),
             issued_on: row
                 .issued_on
                 .map(|on| on.format("%Y-%m-%d").to_string())
@@ -1939,6 +1991,8 @@ mod tests {
                 stripe_url: Some("https://dashboard.stripe.com/invoices/in_test".into()),
                 source: "stripe".into(),
                 amount: "$400.00".into(),
+                paid: "$100.00".into(),
+                balance: "$300.00".into(),
                 status: "sent".into(),
                 ..Default::default()
             },
@@ -1952,6 +2006,8 @@ mod tests {
         ];
         let html = ssr_billing(Vec::new(), invoices);
         assert!(html.contains("$400.00"), "missing [$400.00]");
+        assert!(html.contains("$100.00"), "missing payment");
+        assert!(html.contains("$300.00"), "missing ledger balance");
         assert!(html.contains("https://dashboard.stripe.com/invoices/in_test"));
         assert!(html.contains("Check 1001"));
         assert_eq!(html.matches("INV-123").count(), 1);
@@ -1992,6 +2048,67 @@ mod tests {
             !html.contains("Client trust"),
             "unexpectedly present: [Client trust]"
         );
+    }
+
+    #[test]
+    fn a_pending_replacement_displays_its_review_and_hides_send() {
+        let html = ssr_billing(
+            Vec::new(),
+            vec![InvoiceRow {
+                reference: "Replacement".into(),
+                status: "draft".into(),
+                stripe_account_bound: true,
+                balance: "$75.00".into(),
+                replacement: Some(InvoiceReplacementView {
+                    original_reference: "Original invoice".into(),
+                    original_total: "$100.00".into(),
+                    carried: "$25.00".into(),
+                    approved: false,
+                }),
+                ..InvoiceRow::default()
+            }],
+        );
+        assert!(html.contains("Original invoice"));
+        assert!(html.contains("Payments carried: $25.00"));
+        assert!(html.contains("Replacement balance: $75.00"));
+        assert!(!html.contains("Send reviewed draft"));
+    }
+
+    #[test]
+    fn finances_shows_cleared_journal_activity_with_invoice_balances() {
+        use crate::portal_project_detail::ClearedTrustView;
+
+        let html = dioxus_ssr::render_element(rsx! {
+            BillingTab {
+                code: "acme".to_owned(),
+                csrf: "token".to_owned(),
+                timer: None,
+                entries: Vec::new(),
+                fees: FeeStructureView::default(),
+                invoices: vec![InvoiceRow {
+                    reference: "Synthetic invoice".to_owned(),
+                    balance: "$375.00".to_owned(),
+                    ..InvoiceRow::default()
+                }],
+                expenses: Vec::new(),
+                trust: TrustView {
+                    journal_activity: Some(ClearedTrustView {
+                        received: "$500.00".to_owned(),
+                        withdrawn: "$100.00".to_owned(),
+                        net: "$400.00".to_owned(),
+                    }),
+                    held: "$900.00".to_owned(),
+                    any: true,
+                    ..TrustView::default()
+                },
+                generate: GenerateInvoiceView::default(),
+                today: "2026-11-04".to_owned(),
+            }
+        });
+        assert!(html.contains("Cleared trust activity"));
+        assert!(html.contains("$375.00"));
+        assert!(html.contains("Net cleared activity: $400.00"));
+        assert!(!html.contains("$900.00"));
     }
 
     #[test]
