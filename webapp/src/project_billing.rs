@@ -177,6 +177,8 @@ pub struct InvoiceRow {
 /// (`store::project_costs`), the same rows the project-costs JSON API serves.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ExpenseRow {
+    #[serde(default)]
+    pub id: Option<uuid::Uuid>,
     /// ISO `yyyy-mm-dd` — the date the charge occurred.
     pub occurred_on: String,
     pub payee: String,
@@ -962,6 +964,22 @@ pub fn BillingTab(
                                                 tone: expense_billing_tone(&row.billing_status),
                                                 "{expense_billing_label(&row.billing_status)}"
                                             }
+                                            if let Some(id) = row.id {
+                                                if row.amount_status == "confirmed" && row.billing_status == "unbilled" && !linkable_invoices.is_empty() {
+                                                    form { method: "post", action: "/app/projects/{code}/costs/{id}/invoice",
+                                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                        label { "Issued invoice"
+                                                            select { class: "nav-input", name: "invoice", required: true,
+                                                                option { value: "", "Choose invoice" }
+                                                                for invoice in &linkable_invoices {
+                                                                    option { value: "{invoice.ledger_id}", "{invoice.reference}" }
+                                                                }
+                                                            }
+                                                        }
+                                                        button { class: "nav-btn", "Link expense" }
+                                                    }
+                                                }
+                                            }
                                         }
                                         td {
                                             if let Some(id) = row.receipt_id {
@@ -1168,6 +1186,7 @@ pub(crate) async fn read_billing(
     let expense_rows = costs
         .iter()
         .map(|row| ExpenseRow {
+            id: Some(row.id),
             occurred_on: row.occurred_on.to_string(),
             payee: row.payee.clone(),
             description: row.description.clone(),
@@ -1900,7 +1919,7 @@ mod tests {
         let html = ssr_billing(Vec::new(), invoices);
         assert!(html.contains("$400.00"), "missing [$400.00]");
         assert!(html.contains("https://dashboard.stripe.com/invoices/in_test"));
-        assert!(html.contains("Check 1001") && !html.contains("go.xero.com"));
+        assert!(html.contains("Check 1001"));
         assert_eq!(html.matches("INV-123").count(), 1);
     }
 

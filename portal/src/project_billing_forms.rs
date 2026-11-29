@@ -876,6 +876,30 @@ pub(crate) async fn link_time_invoice(
     Path((code, entry)): Path<(String, Uuid)>,
     Form(input): Form<InvoiceSelection>,
 ) -> Response {
+    link_billed_item(db, session, code, BilledItem::Time(entry), input.invoice).await
+}
+
+pub(crate) async fn link_cost_invoice(
+    State(db): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path((code, cost)): Path<(String, Uuid)>,
+    Form(input): Form<InvoiceSelection>,
+) -> Response {
+    link_billed_item(db, session, code, BilledItem::Cost(cost), input.invoice).await
+}
+
+enum BilledItem {
+    Time(Uuid),
+    Cost(Uuid),
+}
+
+async fn link_billed_item(
+    db: store::application_store::ApplicationStore,
+    session: Option<Extension<SessionData>>,
+    code: String,
+    item: BilledItem,
+    invoice_id: Uuid,
+) -> Response {
     let Some(session) = session.filter(|s| s.viewing_as_dri.is_none()) else {
         return not_found_response();
     };
@@ -892,7 +916,7 @@ pub(crate) async fn link_time_invoice(
     if !firm_side_viewer(&db, &session, project.id).await {
         return not_found_response();
     }
-    let Ok(Some(invoice)) = store::matter_invoices::find(project.id, input.invoice).await else {
+    let Ok(Some(invoice)) = store::matter_invoices::find(project.id, invoice_id).await else {
         return not_found_response();
     };
     if invoice.source != store::matter_invoices::Source::Stripe
@@ -911,13 +935,26 @@ pub(crate) async fn link_time_invoice(
             Some("Billing is unavailable. Try again shortly."),
         );
     };
-    match store::time_entries::mark_invoiced(&pg, &[entry], actor, invoice.id, false).await {
-        Ok(_) => back_to_billing(&code, Some("Time linked to the invoice."), None),
-        Err(_) => back_to_billing(
+    let linked = match item {
+        BilledItem::Time(entry) => {
+            store::time_entries::mark_invoiced(&pg, &[entry], actor, invoice.id, false)
+                .await
+                .is_ok()
+        }
+        BilledItem::Cost(cost) => {
+            store::project_costs::link_invoice(&db, &pg, cost, actor, invoice.id, false)
+                .await
+                .is_ok()
+        }
+    };
+    if linked {
+        back_to_billing(&code, Some("Linked to the invoice."), None)
+    } else {
+        back_to_billing(
             &code,
             None,
-            Some("That time entry cannot be linked to the invoice."),
-        ),
+            Some("This item cannot be linked to the invoice."),
+        )
     }
 }
 
