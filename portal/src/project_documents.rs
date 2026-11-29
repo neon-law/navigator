@@ -75,6 +75,8 @@
 //!   Navigator. Hence [`INLINE_CONTENT_TYPES`], `nosniff`, and a
 //!   `sandbox` CSP on every streamed response.
 
+pub(crate) mod move_folder;
+
 use axum::body::Body;
 use axum::extract::{Extension, Multipart, Path as AxumPath, State};
 use axum::http::{header, StatusCode};

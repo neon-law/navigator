@@ -282,6 +282,7 @@ async fn propose_update(
             &FileUpdate {
                 branch: &branch,
                 path: MANIFEST,
+                expected_content: None,
                 content: &content,
                 message: &title,
                 title: &title,

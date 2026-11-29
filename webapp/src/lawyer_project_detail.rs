@@ -872,6 +872,11 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             let path = group.current.documents_path();
             LawyerDocRow {
                 id: group.current.id.to_string(),
+                move_from: viewer
+                    .is_firm_side()
+                    .then(|| group.current.movable_folder())
+                    .flatten()
+                    .map(|f| f.as_str().to_owned()),
                 filename: group.current.filename.unwrap_or_default(),
                 path,
                 visibility: visibility_word(&group.current.visibility),

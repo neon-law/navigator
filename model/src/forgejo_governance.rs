@@ -18,7 +18,7 @@ use std::time::Duration;
 pub mod scheduler;
 mod update;
 
-pub use update::{FileUpdate, UpdateProposal};
+pub use update::{FileUpdate, SourceChanged, UpdateProposal};
 
 /// Every Project repository's one protected branch.
 const DEFAULT_BRANCH: &str = "main";

@@ -38,6 +38,8 @@ pub struct LawyerDocRow {
     /// project sync` writes.
     #[serde(default)]
     pub path: String,
+    #[serde(default)]
+    pub move_from: Option<String>,
     /// Newest-first revisions for a slugged document. Empty for one-off assets.
     pub revisions: Vec<LawyerDocRevision>,
     /// The Service recorded on any revision of this document, one
@@ -185,7 +187,7 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
                             th { scope: "col", "Filename" }
                             th { scope: "col", "Client access" }
                             th { scope: "col", "Revisions" }
-                            th { scope: "col", "Download" }
+                            th { scope: "col", "File actions" }
                         }
                     }
                     tbody {
@@ -243,11 +245,38 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
                                         "{doc.revisions.len()} revisions"
                                     }
                                 }
-                                td { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{doc.id}/download", "Download" } }
+                                td {
+                                    a { class: "nav-link", href: "/app/projects/{view.code}/documents/{doc.id}/download", "Download" }
+                                    {move_form(view, doc, name)}
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+fn move_form(view: &LawyerDetailView, doc: &LawyerDocRow, name: &str) -> Element {
+    let Some(current) = &doc.move_from else {
+        return rsx! {};
+    };
+    rsx! {
+        details {
+            summary { "Move {name}" }
+            p { "This proposes a folder change in the Project repository." }
+            form { method: "post", action: "/app/projects/{view.code}/documents/{doc.id}/move",
+                input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                input { r#type: "hidden", name: "from", value: "{current}" }
+                label { r#for: "folder-{doc.id}", "Destination folder for {name}" }
+                select { class: "nav-select", id: "folder-{doc.id}", name: "folder", required: true,
+                    option { value: "", "Choose a folder" }
+                    for destination in view.document_folders.iter().filter(|f| *f != current) {
+                        option { value: "{destination}", "{destination}" }
+                    }
+                }
+                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Propose move" }
             }
         }
     }
@@ -279,6 +308,36 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_document_posts_its_current_folder_and_an_accessibly_labeled_destination() {
+        let mut view = view_with_documents(vec![LawyerDocRow {
+            id: "doc".into(),
+            filename: "memo.pdf".into(),
+            path: "Work Product/memo.pdf".into(),
+            move_from: Some("Work Product".into()),
+            visibility: "internal".into(),
+            revisions: vec![],
+            service: vec![],
+        }]);
+        view.document_folder = "Work Product".into();
+        view.document_folders = vec!["Work Product".into(), "Engagement".into()];
+        let html = dioxus_ssr::render_element(documents_table(&view));
+        for expected in [
+            "Move memo.pdf",
+            "action=\"/app/projects/sample-litigation/documents/doc/move\"",
+            "name=\"from\" value=\"Work Product\"",
+            "for=\"folder-doc\"",
+            "Destination folder for memo.pdf",
+            "id=\"folder-doc\"",
+            "value=\"Engagement\"",
+            "Propose move",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+        view.documents[0].move_from = None;
+        assert!(!dioxus_ssr::render_element(documents_table(&view)).contains("Propose move"));
+    }
+
+    #[test]
     fn an_empty_document_table_shows_the_empty_state() {
         let html = dioxus_ssr::render_element(documents_table(&LawyerDetailView::default()));
         assert!(html.contains("No documents yet."), "{html}");
@@ -290,6 +349,7 @@ mod tests {
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
             filename: "memo.pdf".to_string(),
             visibility: "internal".to_string(),
+            move_from: None,
             path: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
@@ -303,6 +363,7 @@ mod tests {
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
             filename: "retainer.pdf".to_string(),
             visibility: "shared".to_string(),
+            move_from: None,
             path: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
@@ -318,6 +379,7 @@ mod tests {
             id: "a".into(),
             filename: "motion.pdf".into(),
             visibility: "internal".into(),
+            move_from: None,
             path: String::new(),
             revisions: Vec::new(),
             service: vec![
@@ -333,6 +395,7 @@ mod tests {
             id: "b".into(),
             filename: "letter.pdf".into(),
             visibility: "internal".into(),
+            move_from: None,
             path: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
@@ -348,6 +411,7 @@ mod tests {
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
             filename: "inbound-attachment.pdf".to_string(),
             visibility: "internal".to_string(),
+            move_from: None,
             path: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
@@ -363,6 +427,7 @@ mod tests {
             filename: "agreement.pdf".to_string(),
             // The operative (newest) revision is shared…
             visibility: "shared".to_string(),
+            move_from: None,
             path: String::new(),
             revisions: vec![
                 LawyerDocRevision {
@@ -397,6 +462,7 @@ mod tests {
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
             filename: "agreement.pdf".to_string(),
             visibility: "internal".to_string(),
+            move_from: None,
             path: String::new(),
             revisions: vec![LawyerDocRevision {
                 id: "00000000-0000-0000-0000-0000000000aa".to_string(),
@@ -416,6 +482,7 @@ mod tests {
             id: id.to_string(),
             filename: path.rsplit('/').next().unwrap().to_string(),
             visibility: "internal".to_string(),
+            move_from: None,
             path: path.to_string(),
             revisions: Vec::new(),
             service: Vec::new(),

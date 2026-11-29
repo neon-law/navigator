@@ -905,6 +905,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         // an `internal` asset — matter participation selects that now, not the
         // prefix.
         .route(
+            &format!("{prefix}/{{project_code}}/documents/{{doc_id}}/move"),
+            post(crate::project_documents::move_folder::submit),
+        )
+        .route(
             &format!("{prefix}/{{project_code}}/documents/{{doc_id}}/download"),
             get(crate::project_documents::download),
         )

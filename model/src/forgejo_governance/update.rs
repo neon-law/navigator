@@ -20,6 +20,8 @@ pub struct FileUpdate<'a> {
     pub branch: &'a str,
     pub path: &'a str,
     pub content: &'a str,
+    /// When supplied, refuse to overwrite edits made after the caller read the file.
+    pub expected_content: Option<&'a str>,
     pub message: &'a str,
     pub title: &'a str,
     pub body: &'a str,
@@ -37,6 +39,21 @@ pub enum UpdateProposal {
     /// A pull request for this branch was already closed or merged; none is
     /// reopened.
     Declined,
+}
+
+/// A proposed file was edited after the caller read it.
+#[derive(Debug, thiserror::Error)]
+#[error("the proposed file has changed")]
+pub struct SourceChanged;
+
+fn check_expected_content(update: &FileUpdate<'_>, actual: &str) -> Result<()> {
+    ensure!(
+        update
+            .expected_content
+            .is_none_or(|expected| expected == actual),
+        SourceChanged
+    );
+    Ok(())
 }
 
 fn safe_ref(value: &str, what: &str) -> Result<()> {
@@ -77,11 +94,24 @@ impl Forgejo {
             if pull["state"] != "open" || pull["merged"] == true {
                 return Ok(UpdateProposal::Declined);
             }
+            let expected_head = if update.expected_content.is_some() {
+                let head = pull["head"]["sha"]
+                    .as_str()
+                    .context("the proposal is missing its head revision")?;
+                let (_, text) = self
+                    .file(repository, update.path, head)
+                    .await?
+                    .context("the proposed file is missing")?;
+                ensure!(text == update.content, SourceChanged);
+                Some(head)
+            } else {
+                None
+            };
             let number = pull_number(&pull)?;
             // A merge already scheduled answers 409 too; the pull request
             // stays open either way and is counted as pending.
             match self
-                .schedule_expected(repository, context, number, None)
+                .schedule_expected(repository, context, number, expected_head)
                 .await?
             {
                 MergeRequestOutcome::Accepted | MergeRequestOutcome::ConflictNeedsInspection => {}
@@ -172,12 +202,16 @@ impl Forgejo {
     async fn write_branch(&self, repository: &str, update: &FileUpdate<'_>) -> Result<()> {
         let (sha, branch_fields) = match self.file(repository, update.path, update.branch).await? {
             Some((_, text)) if text == update.content => return Ok(()),
-            Some((sha, _)) => (sha, json!({"branch": update.branch})),
+            Some((sha, text)) => {
+                check_expected_content(update, &text)?;
+                (sha, json!({"branch": update.branch}))
+            }
             None => {
-                let (sha, _) = self
+                let (sha, text) = self
                     .file(repository, update.path, super::DEFAULT_BRANCH)
                     .await?
                     .context("the updated file is missing from main")?;
+                check_expected_content(update, &text)?;
                 (
                     sha,
                     json!({"branch": super::DEFAULT_BRANCH, "new_branch": update.branch}),
@@ -192,14 +226,19 @@ impl Forgejo {
         body.as_object_mut()
             .context("file update body")?
             .extend(branch_fields.as_object().cloned().unwrap_or_default());
-        self.request(
-            Method::PUT,
-            &format!("repos/{repository}/contents/{}", update.path),
-            Some(&body),
-        )
-        .await?
-        .error_for_status()
-        .context("write the update branch")?;
+        let response = self
+            .request(
+                Method::PUT,
+                &format!("repos/{repository}/contents/{}", update.path),
+                Some(&body),
+            )
+            .await?;
+        if update.expected_content.is_some() && response.status() == StatusCode::CONFLICT {
+            return Err(SourceChanged.into());
+        }
+        response
+            .error_for_status()
+            .context("write the update branch")?;
         Ok(())
     }
 
@@ -259,6 +298,7 @@ mod tests {
     fn update() -> FileUpdate<'static> {
         FileUpdate {
             branch: BRANCH,
+            expected_content: None,
             path: "navigator.yaml",
             content: "version: 26.10.5\nproject:\n  name: sample\n",
             message: "Update Navigator to 26.10.5",
@@ -386,6 +426,17 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
+
+        let stale = FileUpdate {
+            expected_content: Some("another version"),
+            ..update()
+        };
+        let error = client(&server)
+            .propose_file_update(REPO, REQUIRED_CHECK_CONTEXT, &stale)
+            .await
+            .unwrap_err();
+        assert!(error.is::<SourceChanged>());
+        assert!(writes(&server.received_requests().await.unwrap()).is_empty());
 
         let proposal = client(&server)
             .propose_file_update(REPO, REQUIRED_CHECK_CONTEXT, &update())

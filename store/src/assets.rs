@@ -167,6 +167,34 @@ impl Asset {
         self.metadata.as_ref()?.get("drive_checkout_path")?.as_str()
     }
 
+    /// The current folder when this revision can be moved by editing its Project Pointer.
+    #[must_use]
+    pub fn movable_folder(&self) -> Option<crate::document_pointers::MatterFolder> {
+        use crate::document_pointers::{MatterFolder, SIBLING_FOLDERS};
+        let slug = self.slug.as_deref()?;
+        if self.deleted_at.is_some()
+            || self.drive_checkout_path().is_some()
+            || SIBLING_FOLDERS.contains(&slug.split('/').next()?)
+            || slug.contains("..")
+            || slug.split('/').any(|part| part.is_empty() || part == ".")
+            || !slug
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        {
+            return None;
+        }
+        Some(
+            self.folder
+                .as_deref()
+                .map(MatterFolder::parse_checked)
+                .transpose()
+                .ok()?
+                .unwrap_or_else(|| {
+                    MatterFolder::for_kind(self.kind.as_deref().unwrap_or_default())
+                }),
+        )
+    }
+
     /// Where this document sits below a Project checkout's `documents/`, by
     /// the same rule `navigator project sync` lays it out with: the slug, or
     /// the filename of a one-off, in the matter folder the row's persisted

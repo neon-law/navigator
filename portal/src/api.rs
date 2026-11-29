@@ -2172,6 +2172,15 @@ fn mutation_error(error: PeopleCommandError) -> Response {
     ApiError::from(error).into_response()
 }
 
+/// A field that is present, even as `null`, is `Some`.
+#[expect(clippy::option_option, reason = "absent and null mean different edits")]
+pub(crate) fn present_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 /// Extractor that accepts a body as either JSON (`application/json`,
 /// machine clients) or url-encoded form. Lets one command endpoint serve
 /// both callers.
@@ -10277,7 +10286,7 @@ struct UpdateDocumentRequest {
     /// clear back to the kind's default placement, and the inner `Some`
     /// names the folder, spelled exactly. Sent alone; combined with
     /// `visibility`, `slug`, or `kind` is `400 invalid_request`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_string")]
     #[allow(clippy::option_option)]
     folder: Option<Option<String>>,
     /// Validate and report the write. The row is left unchanged.
@@ -10502,6 +10511,22 @@ async fn set_folder_door(
         }
         Err(store::assets::SetFolderError::Asset(error)) => Err(ApiError::Asset(error)),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn document_folder_patch_distinguishes_clear_set_and_omission() {
+    let parse = |body| {
+        serde_json::from_str::<UpdateDocumentRequest>(body)
+            .unwrap()
+            .folder
+    };
+    assert_eq!(parse("{}"), None);
+    assert_eq!(parse(r#"{"folder":null}"#), Some(None));
+    assert_eq!(
+        parse(r#"{"folder":"Engagement"}"#),
+        Some(Some("Engagement".into()))
+    );
 }
 
 /// Reconcile a committed pointer's visibility, set `slug` (and optionally
