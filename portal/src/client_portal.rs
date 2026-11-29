@@ -15,21 +15,30 @@ pub(crate) fn access() -> ClientPortal<'static> {
 
 pub(crate) use views::brand::project_origin;
 
-/// The Firm theme may already have been resolved by the outer request layer.
-pub(crate) async fn apply_host_mark(request: &mut Request) {
-    use webapp::app_chrome::{resolve_app_brand_mark, AppBrandMark};
-    let host = views::brand::brand_key();
-    let tokens = webapp::brand_style::brand_tokens_href(host.as_str());
-    if request
-        .extensions()
-        .get::<AppBrandMark>()
-        .is_some_and(|mark| mark.tokens_href != tokens)
-    {
-        if let Some(db) = request.extensions().get::<ApplicationStore>() {
-            let mark = resolve_app_brand_mark(db, host).await;
-            request.extensions_mut().insert(mark);
-        }
-    }
+#[derive(Clone)]
+pub(crate) struct WorkspaceFirm(pub String);
+
+/// Firm users carry the same palette on every host and see the owning Firm in the sidebar.
+pub(crate) fn apply_firm_mark(request: &mut Request, role: store::persons::Role) {
+    use webapp::{app_chrome::AppBrandMark, components::AppLogo};
+    let Some(WorkspaceFirm(name)) = request.extensions().get::<WorkspaceFirm>() else {
+        return;
+    };
+    let mark = AppBrandMark {
+        logo: Some(AppLogo {
+            src: String::new(),
+            href: if role == store::persons::Role::Clerk {
+                "/app/team"
+            } else {
+                "/app/home"
+            }
+            .into(),
+            brand_name: name.clone(),
+        }),
+        firm_name: name.clone(),
+        tokens_href: "/public/css/tokens.css".into(),
+    };
+    request.extensions_mut().insert(mark);
 }
 
 /// All reads and writes beneath a Project code share this boundary after route admission.

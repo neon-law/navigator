@@ -386,6 +386,19 @@ that the inventory lists but the download door refuses, or an upload the server 
 or `could not write`; that item is skipped and nothing is written over it, the remaining items finish, and the command
 exits non-zero. Pointer and byte downloads publish together, so a crash mid-publication rolls back on the next run.
 
+The Documents tab lets a firm-side lawyer propose moving a Pointer-backed Document to another Matter Folder. The
+proposal edits the Pointer in the owning Firm’s Forgejo repository. After it merges, update the Project checkout to the
+merged main. From its root, preview or apply the move for that Document by using its Pointer path:
+
+```bash
+navigator project sync --dry-run --only blobs/pleadings/motion.pdf.yaml
+navigator project sync --only blobs/pleadings/motion.pdf.yaml
+```
+
+Sync moves the existing ignored copy and updates the live folder. It stops if the old copy has local edits, several
+copies match the same identity, or the destination is occupied. Provider imports with explicit checkout paths and the
+fixed sibling folders keep their existing placement rules.
+
 **Deleting a pointer soft-deletes the live document for 180 days.** Remove `blobs/<slug>.yaml` from the repository, in a
 commit or just in the working tree, and `project sync` treats the live document as deleted by its source: the slug had a
 pointer in the repository's history, and now it does not. A live document that never had a pointer is not a deletion;

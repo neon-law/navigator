@@ -284,12 +284,20 @@ pub async fn list_for_project(
     pg: &PostgresDb,
     project_id: Uuid,
 ) -> Result<Vec<ProjectTask>, ProjectTaskError> {
+    list_for_projects(pg, &[project_id]).await
+}
+
+/// Tasks across the caller's authorized matter set.
+pub async fn list_for_projects(
+    pg: &PostgresDb,
+    project_ids: &[Uuid],
+) -> Result<Vec<ProjectTask>, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at \
-         FROM project_task WHERE project_id=$1 \
+         FROM project_task WHERE project_id=ANY($1) \
          ORDER BY (state='done'), due_on NULLS LAST, id",
     )
-    .bind(project_id)
+    .bind(project_ids)
     .fetch_all(&pg.0)
     .await?
     .iter()

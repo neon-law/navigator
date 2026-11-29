@@ -2301,11 +2301,13 @@ pub async fn unread_count_for_project(
     _db: &ApplicationStore,
     project_id: Uuid,
 ) -> Result<i64, InboxError> {
+    unread_count_for_projects(&[project_id]).await
+}
+
+/// Unread conversations assigned to the already scoped Projects in a workspace.
+pub async fn unread_count_for_projects(projects: &[Uuid]) -> Result<i64, InboxError> {
     let pg = inbox_authority().await?;
-    Box::pin(crate::postgres::inbox::unread_count_for_project_on(
-        &pg, project_id,
-    ))
-    .await
+    crate::postgres::inbox::unread_count_for_projects_on(&pg, projects).await
 }
 
 /// Whether a participating Lawyer or Clerk may relay this email thread now.

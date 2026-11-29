@@ -217,6 +217,7 @@ fn plan(path: &str) -> AuditPlan {
             | "/practice/{slug}"
             | "/attorneys/{slug}"
             | "/legal/{slug}"
+            | "/contact"
             | "/contact.html"
             | "/index.html"
     ) {
@@ -476,12 +477,41 @@ async fn assert_route_passes_axe_at(
     scope: &str,
     scheme: ColorScheme,
 ) {
-    c.goto(&format!("{origin}{route}")).await.unwrap();
+    c.goto(&format!("{origin}{route}"))
+        .await
+        .unwrap_or_else(|error| {
+            panic!("could not open {route} for the accessibility audit: {error}")
+        });
     c.wait()
         .at_most(Duration::from_secs(10))
         .for_element(Locator::Css(scope))
         .await
         .unwrap_or_else(|error| panic!("`{scope}` never rendered on {route}: {error}"));
+    assert_visible_scope_passes_axe(c, route, scope, scheme).await;
+}
+
+async fn assert_visible_scope_passes_axe(
+    c: &Client,
+    route: &str,
+    scope: &str,
+    scheme: ColorScheme,
+) {
+    // Chromium generates its own error page when the origin fails to respond.
+    // Its viewport disables zoom, so auditing that page misattributes a network
+    // or fixture failure to the application's accessibility.
+    let browser_error = c
+        .execute(
+            "return document.documentURI.startsWith('chrome-error:') ? \
+         {status: performance.getEntriesByType('navigation')[0]?.responseStatus, \
+          code: document.querySelector('.error-code')?.textContent} : null;",
+            vec![],
+        )
+        .await
+        .expect("identify the loaded document");
+    assert!(
+        browser_error.is_null(),
+        "Chrome rendered an error page on {route}: {browser_error}"
+    );
     let report = axe_report(c, scope).await;
 
     if !report.incomplete.is_empty() {
@@ -591,10 +621,8 @@ async fn the_public_shell_passes_a_full_document_audit() {
     }
 }
 
-/// The authenticated chrome is a second shell — a different navbar, the
-/// client-DRI-view banner slot, and the app footer — and no public route renders it. The
-/// team home at `/app/team` is where a firm person lands, so it is the natural
-/// place to audit that shell in full.
+/// Audit the authenticated desktop navigation, the mobile disclosure and the
+/// destination dialog, including the controls and content of each workspace.
 #[tokio::test]
 async fn the_authenticated_shell_passes_a_full_document_audit() {
     for scheme in ColorScheme::both() {
@@ -602,8 +630,117 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             return;
         };
         login_as_lawyer(&c).await;
-        assert_route_passes_axe(&c, "/app/team", DOCUMENT_AXE_SCOPE, scheme).await;
+        for path in [
+            "/app/team",
+            "/app/home",
+            "/app/portal",
+            "/app/calendar",
+            "/app/lawyer/reports",
+        ] {
+            assert_route_passes_axe(&c, path, DOCUMENT_AXE_SCOPE, scheme).await;
+            if path != "/app/team" {
+                c.find(Locator::Css("main#workspace-main"))
+                    .await
+                    .expect("the authenticated workspace rendered");
+            }
+        }
+        let viewport = c
+            .find(Locator::Css(r#"meta[name="viewport"]"#))
+            .await
+            .expect("phone layout needs the device viewport");
+        assert!(viewport
+            .attr("content")
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("width=device-width"));
+        c.set_window_size(390, 844).await.expect("mobile viewport");
+        let clear = c.execute(
+            "const trigger = document.querySelector('.workspace-mobile summary'); \
+             const rect = trigger.getBoundingClientRect(); \
+             trigger.addEventListener('click', event => { \
+               if (event.isTrusted) trigger.parentElement.dataset.nativeOpen = 'true'; \
+             }, {once: true}); \
+             return trigger.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));",
+            vec![],
+        ).await.unwrap();
+        assert_eq!(clear, true, "the More target is unobstructed");
+        c.find(Locator::Css(".workspace-mobile summary"))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
+        c.wait()
+            .at_most(Duration::from_secs(5))
+            .for_element(Locator::Css(
+                ".workspace-mobile details[open][data-native-open]",
+            ))
+            .await
+            .expect("a trusted pointer action opens More");
+        let current = c
+            .find_all(Locator::Css(r#".workspace-mobile a[aria-current="page"]"#))
+            .await
+            .unwrap();
+        assert_eq!(
+            current.len(),
+            1,
+            "one current destination in the open mobile navigation"
+        );
+        assert_visible_scope_passes_axe(&c, "mobile navigation", DOCUMENT_AXE_SCOPE, scheme).await;
+        let link = c
+            .find(Locator::Css(".workspace-mobile details[open] a"))
+            .await
+            .unwrap();
+        link.send_keys("\u{e00c}")
+            .await
+            .expect("send Escape to the open menu");
+        let dismissed = c
+            .execute(
+                "const menu = document.querySelector('.workspace-mobile details'); \
+             return !menu.open && document.activeElement === menu.querySelector('summary');",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(dismissed, true, "Escape returns focus to More");
+        c.find(Locator::Css("[data-nav-palette-open]"))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
+        assert_visible_scope_passes_axe(&c, "search", "dialog[open]", scheme).await;
+        assert_matter_tabs_fit_on_mobile(&c).await;
         c.close().await.unwrap();
+    }
+}
+
+async fn assert_matter_tabs_fit_on_mobile(c: &Client) {
+    for slug in ["matter-timeline", "documents"] {
+        c.goto(&format!(
+            "{}/app/projects/sample-litigation/{slug}",
+            base_url()
+        ))
+        .await
+        .unwrap();
+        let tab_selector = r#"nav[aria-label="Matter pages"] a:last-child"#;
+        c.wait()
+            .for_element(Locator::Css(tab_selector))
+            .await
+            .unwrap();
+        let fits = c
+            .execute(
+                "const tab = document.querySelector(arguments[0]); \
+             tab.focus(); const r = tab.getBoundingClientRect(); \
+             return document.querySelectorAll('main').length === 1 && \
+               document.documentElement.scrollWidth === innerWidth && \
+               document.activeElement === tab && r.left >= 0 && r.right <= innerWidth;",
+                vec![serde_json::json!(tab_selector)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(fits, true, "{slug} keeps the last focused tab on screen");
     }
 }
 
@@ -683,6 +820,14 @@ fn a_retired_external_redirect_is_not_treated_as_an_html_page() {
             "`{path}` is back in the audited set"
         );
     }
+}
+
+#[test]
+fn contact_is_audited_on_the_firm_that_renders_it() {
+    assert!(!audit_urls(neon::PUBLIC_PATHS)
+        .iter()
+        .any(|url| url == "/contact"));
+    assert!(neon::sitemap_for(&[], views::brand::BrandKey::GuiebShook).contains("/contact"));
 }
 
 #[test]

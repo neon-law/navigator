@@ -303,13 +303,19 @@ pub async fn request_tab() -> Option<MatterTab> {
 pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<PageTab> {
     use store::access::MatterViewer;
     match viewer {
-        MatterViewer::Lawyer | MatterViewer::LawyerDri => {
-            vec![
-                MatterTab::Onboarding.page_tab(code),
-                MatterTab::Deadlines.page_tab(code),
-                MatterTab::Billing.page_tab(code),
-            ]
-        }
+        MatterViewer::Lawyer | MatterViewer::LawyerDri => MatterTab::WORKBENCH
+            .iter()
+            .flat_map(|tab| {
+                let mut tabs = vec![tab.page_tab(code)];
+                if *tab == MatterTab::Documents {
+                    tabs.push(PageTab {
+                        label: "Contacts".into(),
+                        href: format!("/app/contacts?project={code}"),
+                    });
+                }
+                tabs
+            })
+            .collect(),
         MatterViewer::Clerk => vec![project_communications_tab(code)],
         MatterViewer::ClientDri => vec![
             MatterTab::Documents.page_tab(code),
@@ -337,8 +343,8 @@ pub fn matter_tabs(
     viewer: store::access::MatterViewer,
 ) -> Vec<PageTab> {
     let mut tabs = vec![MatterTab::Overview.page_tab(code)];
-    tabs.extend(builtin_tabs(code, viewer));
     tabs.extend(page_links(code, pages, lens_for_viewer(viewer)));
+    tabs.extend(builtin_tabs(code, viewer));
     tabs
 }
 
@@ -1164,11 +1170,11 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
         crate::components::AppNavbar {
+            main_id: "matter-page",
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
-        main {
-            id: "matter-page",
+        main { id: "matter-page", tabindex: "-1",
             "data-matter-page-root": "true",
             "data-hydrated": "{hydrated}",
             onmounted: move |_| hydrated.set(true),
@@ -1467,7 +1473,7 @@ mod tests {
         }
 
         #[test]
-        fn one_strip_leads_with_core_tabs_then_custom_pages() {
+        fn declared_pages_follow_overview_and_each_viewer_gets_their_own_tools() {
             use super::super::matter_tabs;
             use store::access::MatterViewer;
             let hrefs = |viewer| -> Vec<String> {
@@ -1478,11 +1484,23 @@ mod tests {
             };
             let workbench = [
                 "/app/projects/m",
+                "/app/projects/m/timeline",
+                "/app/projects/m/engagement",
                 "/app/projects/m/onboarding",
                 "/app/projects/m/deadlines",
                 "/app/projects/m/finances",
-                "/app/projects/m/timeline",
-                "/app/projects/m/engagement",
+                "/app/projects/m/tasks",
+                "/app/projects/m/communications",
+                "/app/projects/m/documents",
+                "/app/contacts?project=m",
+                "/app/projects/m/participants",
+                "/app/projects/m/matter-timeline",
+                "/app/projects/m/court-docket",
+                "/app/projects/m/matter-notes",
+                "/app/projects/m/matter-calendar",
+                "/app/projects/m/matter-fields",
+                "/app/projects/m/time-expenses",
+                "/app/projects/m/invoice-transactions",
             ];
             assert_eq!(hrefs(MatterViewer::Lawyer), workbench);
             assert_eq!(hrefs(MatterViewer::LawyerDri), workbench);
@@ -1495,17 +1513,17 @@ mod tests {
                 hrefs(MatterViewer::ClientDri),
                 [
                     "/app/projects/m",
+                    "/app/projects/m/timeline",
                     "/app/projects/m/documents",
-                    "/app/projects/m/testimonial",
-                    "/app/projects/m/timeline"
+                    "/app/projects/m/testimonial"
                 ]
             );
             assert_eq!(
                 hrefs(MatterViewer::Client),
                 [
                     "/app/projects/m",
-                    "/app/projects/m/documents",
-                    "/app/projects/m/timeline"
+                    "/app/projects/m/timeline",
+                    "/app/projects/m/documents"
                 ]
             );
         }

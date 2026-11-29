@@ -299,12 +299,21 @@
       heading.textContent = group.heading;
       var dl = document.createElement("dl");
       dl.className = "nav-shortcuts__list";
+      var bindings = new Map();
       rows.forEach(function (shortcut) {
-        var row = document.createElement("div");
-        row.className = "nav-shortcuts__row";
-        var dt = document.createElement("dt");
-        dt.textContent = shortcut.description;
-        var dd = document.createElement("dd");
+        var dd = bindings.get(shortcut.description);
+        if (dd) {
+          dd.appendChild(document.createTextNode(" or "));
+        } else {
+          var row = document.createElement("div");
+          row.className = "nav-shortcuts__row";
+          var dt = document.createElement("dt");
+          dt.textContent = shortcut.description;
+          dd = document.createElement("dd");
+          row.append(dt, dd);
+          dl.appendChild(row);
+          bindings.set(shortcut.description, dd);
+        }
         steps(shortcut.keys).forEach(function (step, index) {
           if (index > 0) {
             var then = document.createElement("span");
@@ -319,9 +328,6 @@
             dd.appendChild(kbd);
           });
         });
-        row.appendChild(dt);
-        row.appendChild(dd);
-        dl.appendChild(row);
       });
       section.appendChild(heading);
       section.appendChild(dl);
@@ -418,11 +424,15 @@
       selectedRow.setAttribute("aria-selected", "false");
     }
     selectedRow = row && row.hasAttribute("data-href") ? row : null;
+    var field = palette().querySelector("[" + PALETTE_FILTER + "]");
     if (selectedRow) {
+      field.setAttribute("aria-activedescendant", selectedRow.id);
       selectedRow.setAttribute("aria-selected", "true");
       if (typeof selectedRow.scrollIntoView === "function") {
         selectedRow.scrollIntoView({ block: "nearest" });
       }
+    } else {
+      field.removeAttribute("aria-activedescendant");
     }
   }
 
@@ -457,9 +467,54 @@
     }
   }
 
-  // Narrow the rows to the ones matching the filter. The set the server
-  // scoped never changes — rows only hide; a filter that matches nothing
-  // says so instead of leaving a silently empty list.
+  var searchTimer;
+  var searchRequest;
+
+  function searchRecords(dialog, query) {
+    clearTimeout(searchTimer);
+    if (searchRequest) searchRequest.abort();
+    var list = paletteList(dialog);
+    list.querySelectorAll("[data-search-record]").forEach(function (row) { row.remove(); });
+    var endpoint = dialog.dataset.recordSearch;
+    if (!endpoint || query.length < 2 || query.length > 128) return false;
+    var status = dialog.querySelector("[data-nav-palette-empty]");
+    searchTimer = setTimeout(async function () {
+      var controller = new AbortController();
+      searchRequest = controller;
+      var url = new URL(endpoint, location.origin);
+      var firm = new URL(location.href).searchParams.get("firm");
+      if (firm) url.searchParams.set("firm", firm);
+      url.searchParams.set("term", query);
+      try {
+        var response = await fetch(url, { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error("Matter search failed");
+        var rows = await response.json();
+        if (controller.signal.aborted || !paletteIsOpen()) return;
+        rows.forEach(function (record, index) {
+          var row = document.createElement("li");
+          row.id = "nav-record-result-" + index;
+          row.className = "nav-palette-dialog__option";
+          row.setAttribute("role", "option");
+          row.setAttribute("aria-selected", "false");
+          row.dataset.href = record.href;
+          row.dataset.searchRecord = "";
+          row.textContent = record.label;
+          list.appendChild(row);
+        });
+        var matches = paletteRows(dialog);
+        status.textContent = matches.length
+          ? matches.length + (matches.length === 1 ? " result" : " results")
+          : "No matching destinations";
+        if (!selectedRow && matches.length) selectPaletteRow(matches[0]);
+      } catch (error) {
+        if (!controller.signal.aborted && paletteIsOpen()) {
+          status.textContent = "Matter search is unavailable.";
+        }
+      }
+    }, 180);
+    return true;
+  }
+
   function filterPalette(query) {
     var el = palette();
     if (!el) {
@@ -469,7 +524,8 @@
     if (!list) {
       return;
     }
-    var needle = (query || "").toLowerCase();
+    var needle = (query || "").trim().toLowerCase();
+    var pendingRecords = searchRecords(el, needle);
     var options = list.querySelectorAll("[role=option]");
     var first = null;
     var visible = 0;
@@ -485,19 +541,10 @@
         row.setAttribute("hidden", "hidden");
       }
     }
-    var empty = list.querySelector("[data-nav-palette-empty]");
-    if (!empty) {
-      empty = document.createElement("li");
-      empty.className = "nav-palette-dialog__empty";
-      empty.setAttribute("data-nav-palette-empty", "true");
-      empty.setAttribute("aria-live", "polite");
-      empty.textContent = "No matching destinations";
-      list.appendChild(empty);
-    }
+    var status = el.querySelector("[data-nav-palette-empty]");
+    status.textContent = "";
     if (visible === 0) {
-      empty.removeAttribute("hidden");
-    } else {
-      empty.setAttribute("hidden", "hidden");
+      status.textContent = pendingRecords ? "Searching matters…" : "No matching destinations";
     }
     selectPaletteRow(visible > 0 ? first : null);
   }
@@ -509,19 +556,7 @@
     if (field) {
       field.value = "";
     }
-    var list = paletteList(el);
-    if (!list) {
-      return;
-    }
-    var options = list.querySelectorAll("[role=option]");
-    for (var i = 0; i < options.length; i += 1) {
-      options[i].removeAttribute("hidden");
-    }
-    var empty = list.querySelector("[data-nav-palette-empty]");
-    if (empty) {
-      empty.setAttribute("hidden", "hidden");
-    }
-    selectPaletteRow(options.length > 0 ? options[0] : null);
+    filterPalette("");
   }
 
   function openPalette() {
@@ -566,13 +601,18 @@
 
   /* ----------------------------------------------------------- dispatch -- */
 
+  document.querySelectorAll(".workspace-links a, .workspace-mobile a").forEach(function (link) {
+    if (link.pathname === window.location.pathname) link.setAttribute("aria-current", "page");
+  });
+
   document.addEventListener("keydown", function (event) {
     if (paletteIsOpen()) {
-      // The palette owns the keyboard while it is up: Escape closes it,
-      // the arrows move the selection, Enter jumps, and every other key
-      // reaches only the filter field. The help overlay stays shut.
+      if (event.isComposing || event.defaultPrevented) return;
       if (event.key === "Escape") {
+        event.preventDefault();
         closePalette();
+      } else if (!event.target.matches?.("[" + PALETTE_FILTER + "]")) {
+        return;
       } else if (event.key === "ArrowDown") {
         event.preventDefault();
         movePaletteSelection(1);
@@ -597,6 +637,15 @@
     if (document.querySelector("court-date-review dialog[open], nav-citation-highlight dialog[open]") || event.isComposing ||
         event.defaultPrevented || MODIFIER_KEYS[event.key]) {
       return;
+    }
+    if (event.key === "Escape") {
+      var disclosure = event.target.closest?.(".workspace-mobile details[open], details.lawyer-nav__profile[open]");
+      if (disclosure) {
+        event.preventDefault();
+        disclosure.open = false;
+        disclosure.querySelector("summary").focus();
+        return;
+      }
     }
     var editable = isEditable(event.target);
     var all = declarations().reverse();
@@ -635,6 +684,12 @@
   document.addEventListener("click", function (event) {
     var target = event.target;
     if (target && typeof target.closest === "function") {
+      var row = target.closest("#" + PALETTE_ID + " [role=option]");
+      if (row) {
+        selectPaletteRow(row);
+        choosePaletteSelection();
+      }
+      if (target.closest("[data-nav-palette-open]")) openPalette();
       if (target.closest("[data-nav-shortcuts-close]")) {
         closeHelp();
       }

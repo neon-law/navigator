@@ -86,6 +86,13 @@ pub fn StageSection(
             if let Some(error) = error {
                 p { class: "nav-form-error", role: "alert", "{error}" }
             }
+            if !stage.definitions.is_empty() {
+                ol { class: "matter-stage-bar", aria_label: "Case stages",
+                    for definition in &stage.definitions {
+                        li { aria_current: (stage.current.as_ref().is_some_and(|s| s.id == definition.id)).then_some("step"), "{definition.label}" }
+                    }
+                }
+            }
             match &stage.current {
                 Some(current) => rsx! {
                     p { class: "lawyer-detail__stage-current",
@@ -526,6 +533,8 @@ mod tests {
         // the transition is a display word trail, not an id log.
         assert!(html.contains("stage of the Firm&#39;s workflow"), "{html}");
         assert!(html.contains("Intake"), "{html}");
+        assert_eq!(html.matches(r#"aria-current="step""#).count(), 1, "{html}");
+        assert!(html.contains(r#"aria-current="step">Discovery"#), "{html}");
         assert!(html.contains("A. Rivera"), "{html}");
         assert!(html.contains("Answers served"), "{html}");
         assert!(html.contains("1970-01-01"), "{html}");

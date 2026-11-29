@@ -53,7 +53,24 @@ fn main() {
             .and_then(|window| inbox_root(&window.location().pathname().unwrap_or_default()));
         // Every SSR route already supplies its head. Preserve it during
         // hydration: dynamic document scripts are rejected by the nonce CSP.
-        let root = if is_design {
+        let workspace = web_sys::window().and_then(|window| {
+            let path = window.location().pathname().ok()?;
+            let document = window.document()?;
+            if path.starts_with("/app/projects/")
+                && document
+                    .query_selector("main:is(#lawyer-project, #portal-project, #clerk-project-detail, #admin-unassigned-project, #matter-not-found)")
+                    .ok()
+                    .flatten()
+                    .is_some()
+            {
+                return Some(webapp::matter_surface::ProjectDetail as fn() -> dioxus::prelude::Element);
+            }
+            let rendered = path == "/app/projects" || document.get_element_by_id("workspace-main").is_some();
+            workspace_root(&path, rendered)
+        });
+        let root = if let Some(root) = workspace {
+            root
+        } else if is_design {
             webapp::design::DesignGallery
         } else if is_cyber_home {
             webapp::home::HomePageEntry
@@ -72,7 +89,11 @@ fn main() {
         } else if inbox == Some(InboxRoot::ProjectThread) {
             webapp::inbox::ProjectInboxThread
         } else {
-            webapp::App
+            let path = web_sys::window().and_then(|window| window.location().pathname().ok());
+            let Some(root) = path.as_deref().and_then(fallback_root) else {
+                return;
+            };
+            root
         };
         dioxus::LaunchBuilder::web()
             .with_context_provider(|| {
@@ -85,6 +106,33 @@ fn main() {
             })
             .launch(root);
     }
+}
+
+/// Authenticated routes without a client entry keep their server-rendered document.
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+fn fallback_root(path: &str) -> Option<fn() -> dioxus::prelude::Element> {
+    (path != "/app" && !path.starts_with("/app/")).then_some(webapp::App)
+}
+
+/// Resume the same Dioxus component that rendered the authenticated workspace.
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude::Element> {
+    use webapp::{billing_dashboard, workspace_agenda, workspace_directory};
+    if !rendered {
+        return None;
+    }
+    Some(match path {
+        "/app/projects" => webapp::matter_surface::Projects,
+        "/app/home" => workspace_agenda::WorkspaceHome,
+        "/app/calendar" => workspace_agenda::WorkspaceCalendar,
+        "/app/deadlines" => workspace_agenda::WorkspaceDeadlines,
+        "/app/tasks" => workspace_agenda::WorkspaceTasks,
+        workspace_directory::DOCUMENTS => workspace_directory::Documents,
+        workspace_directory::CONTACTS => workspace_directory::Contacts,
+        webapp::lawyer_dashboard::reports::PATH => webapp::lawyer_dashboard::reports::Reports,
+        billing_dashboard::PATH => billing_dashboard::BillingDashboard,
+        _ => return None,
+    })
 }
 
 /// Hydrate a notation review only where its server-rendered root is present.
@@ -148,6 +196,43 @@ fn private_matter_page_root(path: &str, has_root: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{inbox_root, intake_review_root, private_matter_page_root, InboxRoot};
+
+    #[test]
+    fn authenticated_server_rendered_pages_do_not_mount_the_demo() {
+        for path in ["/app", "/app/team", "/app/projects/synthetic/unknown"] {
+            assert!(super::fallback_root(path).is_none());
+        }
+        for path in ["/dioxus-demo", "/world", "/notations/sample"] {
+            assert!(super::fallback_root(path).is_some());
+        }
+    }
+
+    #[test]
+    fn projects_hydrate_the_role_dispatcher_that_rendered_the_list() {
+        let root = super::workspace_root("/app/projects", true).unwrap();
+        assert!(std::ptr::fn_addr_eq(
+            root,
+            webapp::matter_surface::Projects as fn() -> dioxus::prelude::Element,
+        ));
+    }
+
+    #[test]
+    fn workspace_hydration_requires_the_authenticated_page_root() {
+        for page in [
+            "home",
+            "calendar",
+            "deadlines",
+            "tasks",
+            "contacts",
+            "documents",
+            "portal",
+        ] {
+            let path = format!("/app/{page}");
+            assert!(super::workspace_root(&path, true).is_some());
+            assert!(super::workspace_root(&path, false).is_none());
+        }
+        assert!(super::workspace_root("/app/projects/sample-estate", true).is_none());
+    }
 
     #[test]
     fn inbox_lists_and_conversations_hydrate_as_their_server_roots() {

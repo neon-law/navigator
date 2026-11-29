@@ -1192,6 +1192,19 @@ pub fn FormCard(
     }
 }
 
+/// Return the rendered form whose opening tag carries the given attribute.
+#[cfg(test)]
+pub(crate) fn rendered_form<'a>(html: &'a str, attribute: &str) -> &'a str {
+    html.split("<form ")
+        .skip(1)
+        .filter_map(|part| part.split_once("</form>").map(|(form, _)| form))
+        .find(|form| {
+            form.split_once('>')
+                .is_some_and(|(tag, _)| tag.contains(attribute))
+        })
+        .expect("expected form in rendered page")
+}
+
 /// Layer-1 accessibility invariants for a rendered form page — the Dioxus
 /// successor to the `views/tests/accessibility.rs` gate the migrated pages
 /// were held to. Test-only, and shared across the page modules so each migrated

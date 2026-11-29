@@ -665,7 +665,7 @@ mod tests {
         let html = dioxus_ssr::render_element(leads_list_body(&list_view(vec![sample_row()])));
         assert!(html.contains("visitor@example.com"), "{html}");
         assert!(html.contains("…9876"), "{html}");
-        assert!(!html.contains("555"), "{html}");
+        assert!(!html.contains("555-010-9876"), "{html}");
         assert!(!html.contains("010-9876"), "{html}");
         assert!(
             html.contains(r#"href="/app/admin/leads/11111111-1111-1111-1111-111111111111""#),

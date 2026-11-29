@@ -208,23 +208,8 @@ fn step_body(view: &WalkerStepView) -> Element {
         document::Title { "{page_title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Portal" }
-            if role.is_lawyer_tier() {
-                a { class: "nav-link", href: "/app/lawyer", "Lawyer" }
-            }
-            if role.is_admin_tier() {
-                a { class: "nav-link", href: "/app/admin", "Admin" }
-            }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-            crate::components::AppProfileMenu {
-                destinations: vec![
-                    crate::components::AppNavLink::new("Projects", "/app/projects"),
-                    crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                ],
-            }
-        }
-        main { id: "walker-step", class: "nav-theme",
+        crate::components::AppNavbar { main_id: "walker-step", destinations: crate::app_chrome::app_destinations(role) }
+        main { id: "walker-step", tabindex: "-1", class: "nav-theme",
             QuestionStage {
                 eyebrow: step.flow_label.clone(),
                 prompt: prompt.to_string(),
@@ -249,7 +234,7 @@ fn step_body(view: &WalkerStepView) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::form::assert_forms_accessible;
+    use crate::components::form::{assert_forms_accessible, rendered_form};
 
     const NOTATION: &str = "00000000-0000-0000-0000-00000000002a";
 
@@ -457,6 +442,7 @@ mod tests {
             ),
         ];
         let html = render(&view_with_person_candidates("", people));
+        let html = rendered_form(&html, "data-nav-questionnaire");
         assert!(html.contains("Aquarius Lumen"), "{html}");
         assert!(html.contains("Gemini Hollow"), "{html}");
         assert!(html.contains(r#"name="id""#), "{html}");
@@ -469,6 +455,7 @@ mod tests {
         // A matter with no participants yet: `resolve_reference_answer`
         // still accepts a free-typed name to create a new row.
         let html = render(&view_with_person_candidates("", Vec::new()));
+        let html = rendered_form(&html, "data-nav-questionnaire");
         assert!(html.contains(r#"type="text""#), "{html}");
     }
 

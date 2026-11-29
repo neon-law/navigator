@@ -112,32 +112,35 @@ pub fn compiled_firm_footer_model(
 /// Never returns an error: any store failure degrades to the compiled
 /// fallback rather than breaking every page's footer.
 #[cfg(feature = "server")]
-pub async fn resolve_firm_footer_model(
+pub async fn resolve_firm_identity(
     application_store: &store::application_store::ApplicationStore,
     current: views::brand::BrandKey,
     copyright_year: i32,
-) -> FirmFooterModel {
-    let fallback = || compiled_firm_footer_model(current, copyright_year);
+) -> (String, FirmFooterModel) {
+    let fallback = |name: Option<String>| {
+        let model = compiled_firm_footer_model(current, copyright_year);
+        (name.unwrap_or_else(|| model.legal_entity.clone()), model)
+    };
 
     let Ok(Some(firm_id)) =
         store::firms::firm_id_for_brand_key(application_store, current.as_str()).await
     else {
-        return fallback();
+        return fallback(None);
     };
     let Ok(Some(firm)) = store::firms::find_by_id(application_store, firm_id).await else {
-        return fallback();
+        return fallback(None);
     };
     let Some(entity_id) = firm.entity_id else {
-        return fallback();
+        return fallback(Some(firm.name));
     };
     let Ok(Some(entity)) = store::entities::find_by_id(application_store, entity_id).await else {
-        return fallback();
+        return fallback(Some(firm.name));
     };
     let Ok(keys) = store::firms::brand_keys_for_firm(application_store, firm_id).await else {
-        return fallback();
+        return fallback(Some(firm.name));
     };
     if keys.is_empty() {
-        return fallback();
+        return fallback(Some(firm.name));
     }
 
     let compiled_identity_allowed = entity.firm_anchor_key.as_deref()
@@ -163,12 +166,15 @@ pub async fn resolve_firm_footer_model(
         String::new()
     };
 
-    FirmFooterModel {
-        compiled_identity_allowed,
-        legal_entity: entity.name,
-        copyright_year,
-        firm_home_href,
-    }
+    (
+        firm.name,
+        FirmFooterModel {
+            compiled_identity_allowed,
+            legal_entity: entity.name,
+            copyright_year,
+            firm_home_href,
+        },
+    )
 }
 
 #[cfg(test)]

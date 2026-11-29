@@ -308,7 +308,10 @@ async fn lawyer_checks_highlighted_record_and_authority_before_confirming_one_re
     .await;
     capture(&client, "lawyer-signed-order.png").await;
     assert_confirm_explains_calendar_sync(&client).await;
-    click(&client, ".court-review__row:nth-child(2)").await;
+    client
+        .goto(&format!("{}/?proposal=response", server.uri()))
+        .await
+        .unwrap();
     client
         .wait()
         .for_element(Locator::Css("[data-detail] section:nth-of-type(2) canvas"))

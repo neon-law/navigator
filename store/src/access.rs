@@ -333,6 +333,13 @@ pub async fn visible_projects_as_lawyer(
     visible_projects_matching(application_store, pid, role, ProjectLens::Lawyer, None).await
 }
 
+/// Narrow already authorized Projects to the Firm selected in the workspace.
+pub fn filter_workspace_projects(projects: &mut Vec<Project>, firm: Option<Uuid>) {
+    if let Some(firm) = firm {
+        projects.retain(|p| p.firm_id == Some(firm));
+    }
+}
+
 /// Participating Projects billed on the current host's Brand and Firm.
 pub async fn visible_lawyer_projects_for_brand(
     db: &ApplicationStore,

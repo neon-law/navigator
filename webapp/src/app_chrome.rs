@@ -64,36 +64,84 @@ pub const APP_SIGN_OUT_HREF: &str = "/auth/logout";
 /// stay authoritative. This decides only what the navbar advertises, so a client
 /// is not shown a door that answers 403.
 ///
-/// The row is deliberately short: Projects, the firm's Team home, Profile,
-/// and Sign out. Owner also sees the single Firm destination — "Firms" and
-/// "Brands" collapsed into it, since a Firm's own detail page already lists
-/// the brands it wears. The Workbench and Admin doors are not here — they
-/// are cards on the Team home, which every firm tier lands on at sign-in, so
-/// the tier-gated surfaces are one click from the row rather than two more
-/// items in it. Profile carries no tier gate at all: every role, including a
-/// client, updates their own avatar there.
-///
-/// Pure, so the role→destinations mapping is unit-tested directly rather than
-/// through nine rendered pages.
+/// The sidebar and keyboard palette share the same role-scoped destinations.
 #[must_use]
 pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
-    let mut destinations = vec![AppNavLink::new("Projects", APP_PROJECTS_HREF)];
+    use crate::workspace_agenda::Surface;
+    let mut destinations = Vec::new();
+    if role.is_lawyer_tier() {
+        destinations.extend(
+            [
+                Surface::Home,
+                Surface::Calendar,
+                Surface::Deadlines,
+                Surface::Tasks,
+            ]
+            .map(|page| AppNavLink::new(page.label(), page.path())),
+        );
+    } else if role.is_firm_tier() {
+        destinations.push(AppNavLink::new("Home", APP_TEAM_HREF));
+    }
+    destinations.push(AppNavLink::new("Matters", APP_PROJECTS_HREF));
     if role.is_firm_tier() {
-        destinations.push(AppNavLink::new("Team", APP_TEAM_HREF));
         destinations.push(AppNavLink::new("Inbox", crate::inbox::INBOX_PATH));
     }
-    if role.is_owner() {
-        destinations.push(AppNavLink::new("Firm", APP_OWNER_HREF));
+    if role.is_lawyer_tier() {
+        destinations.push(AppNavLink::new(
+            "Contacts",
+            crate::workspace_directory::CONTACTS,
+        ));
+        destinations.push(AppNavLink::new(
+            "Documents",
+            crate::workspace_directory::DOCUMENTS,
+        ));
+        destinations.push(AppNavLink::new("Billing", crate::billing_dashboard::PATH));
+        destinations.push(AppNavLink::new(
+            "Reports",
+            crate::lawyer_dashboard::reports::PATH,
+        ));
     }
+    destinations.push(AppNavLink::new("Notations", "/notations"));
     if role.is_admin_tier() {
         destinations.push(AppNavLink::new(
             "Content",
             crate::brand_blog_posts::APP_PATH,
         ));
     }
+    if role.is_owner() {
+        destinations.push(AppNavLink::new("Firm", APP_OWNER_HREF));
+    }
+    if role.is_admin_tier() {
+        destinations.push(AppNavLink::new("Admin", APP_ADMIN_HREF));
+    }
     destinations.push(AppNavLink::new("Profile", APP_PROFILE_HREF));
     destinations.push(AppNavLink::new("Sign out", APP_SIGN_OUT_HREF));
     destinations
+}
+
+/// Keep the selected Firm while moving between workspace views supporting the filter.
+#[must_use]
+pub fn workspace_destinations(role: ViewerRole, firm: Option<uuid::Uuid>) -> Vec<AppNavLink> {
+    let mut links = app_destinations(role);
+    if let Some(firm) = firm {
+        let query = format!("?firm={firm}");
+        for link in &mut links {
+            if matches!(
+                link.href.as_str(),
+                "/app/home"
+                    | APP_PROJECTS_HREF
+                    | "/app/calendar"
+                    | "/app/deadlines"
+                    | crate::lawyer_dashboard::reports::PATH
+                    | "/app/tasks"
+                    | "/app/contacts"
+                    | "/app/documents"
+            ) {
+                link.href.push_str(&query);
+            }
+        }
+    }
+    links
 }
 
 /// The `/` palette's destinations for a viewer of `role`, in render order.
@@ -244,72 +292,6 @@ pub async fn resolve_app_brand_mark(
     }
 }
 
-/// The [Portal Theme Brand](../../docs/glossary/portal-theme-brand.md) of the
-/// Firm wearing `host`: the compiled Brand that Firm picked for its `/app`
-/// pages, re-checked as one the Firm still owns (`brand.firm_id`). `None` when
-/// no Firm wears `host`, the Firm names no theme, the named Brand has moved to
-/// another Firm, it is a runtime-only Brand, or a store read fails — and the
-/// caller then keeps the host's own Brand.
-#[cfg(feature = "server")]
-pub async fn firm_portal_theme_brand(
-    application_store: &store::application_store::ApplicationStore,
-    host: views::brand::BrandKey,
-) -> Option<views::brand::BrandKey> {
-    if host.keeps_own_portal_look() {
-        return None;
-    }
-    let firm_id = store::firms::firm_id_for_brand_key(application_store, host.as_str())
-        .await
-        .ok()??;
-    let theme = store::firms::find_by_id(application_store, firm_id)
-        .await
-        .ok()??
-        .portal_theme_brand_key?;
-    let owner = store::brands::find_by_key(application_store, &theme)
-        .await
-        .ok()??
-        .firm_id;
-    if owner != Some(firm_id) {
-        return None;
-    }
-    views::brand::BrandKey::parse(&theme)
-}
-
-/// The navbar's mark in `theme`'s look — its logo, name, and tokens — on a
-/// request the `host` brand answers: what firm-side pages wear when the
-/// host's Firm names `theme` as its Portal Theme Brand. The logo links to
-/// `theme`'s own home, an absolute URL because the portal's host is not that
-/// brand's. When the two brands are the same this is
-/// [`resolve_app_brand_mark`] unchanged.
-#[cfg(feature = "server")]
-pub async fn resolve_theme_brand_mark(
-    application_store: &store::application_store::ApplicationStore,
-    host: views::brand::BrandKey,
-    key: views::brand::BrandKey,
-    deployment_host: Option<&str>,
-) -> AppBrandMark {
-    if key == host {
-        return resolve_app_brand_mark(application_store, host).await;
-    }
-    let firm = &key.resolve_branding(&views::brand::DEFAULT_BRANDING).firm;
-    let uploaded = store::brands::find_by_key(application_store, key.as_str())
-        .await
-        .ok()
-        .flatten()
-        .and_then(|brand| brand.logo_object_key)
-        .map(|object_key| format!("/assets/{object_key}"));
-    let src = uploaded.unwrap_or_else(|| compiled_app_mark_src(key, firm.logo_href).to_string());
-    AppBrandMark {
-        logo: (!src.is_empty()).then(|| AppLogo {
-            src,
-            href: key.public_home_href_for(deployment_host),
-            brand_name: firm.site_name.to_string(),
-        }),
-        firm_name: firm.site_name.to_string(),
-        tokens_href: crate::brand_style::brand_tokens_href(key.as_str()),
-    }
-}
-
 /// The public website of a Firm-owned Brand, preferring the configured URL.
 #[cfg(feature = "server")]
 pub(crate) fn brand_website_url(brand: &store::brands::Brand) -> Option<String> {
@@ -319,12 +301,12 @@ pub(crate) fn brand_website_url(brand: &store::brands::Brand) -> Option<String> 
     })
 }
 
-/// Use one owned Brand for the Firm website link and the settings presentation.
+/// Resolve the configured website of a Firm from its owned Brands.
 #[cfg(feature = "server")]
-pub(crate) async fn firm_settings_brand(
+pub(crate) async fn firm_website_url(
     application_store: &store::application_store::ApplicationStore,
     firm: &store::firms::Firm,
-) -> Option<(String, AppBrandMark)> {
+) -> Option<String> {
     let brands = store::brands::for_firm(application_store, firm.id)
         .await
         .ok()?;
@@ -338,27 +320,7 @@ pub(crate) async fn firm_settings_brand(
                 .iter()
                 .find(|brand| brand_website_url(brand).is_some())
         })?;
-    let href = brand_website_url(brand)?;
-    let key = views::brand::BrandKey::parse(&brand.key);
-    let compiled = key.map(|key| &key.resolve_branding(&views::brand::DEFAULT_BRANDING).firm);
-    let src = brand
-        .logo_object_key
-        .as_ref()
-        .map(|object_key| format!("/assets/{object_key}"))
-        .or_else(|| {
-            key.zip(compiled)
-                .map(|(key, firm)| compiled_app_mark_src(key, firm.logo_href).to_string())
-        });
-    let mark = AppBrandMark {
-        logo: src.filter(|src| !src.is_empty()).map(|src| AppLogo {
-            src,
-            href: href.clone(),
-            brand_name: brand.name.clone(),
-        }),
-        firm_name: firm.name.clone(),
-        tokens_href: crate::brand_style::brand_tokens_href(&brand.key),
-    };
-    Some((href, mark))
+    brand_website_url(brand)
 }
 
 /// Resolve the navbar's brand mark for the current request.
@@ -459,66 +421,54 @@ mod tests {
             .collect()
     }
 
-    /// A client sees the one destination every tier has, Profile, and the way
-    /// out — never the firm-only Team home. A clerk is a firm tier, so it does
-    /// get Team. This is the boundary the row still draws; the tier splits
-    /// above it moved to the Team home's cards.
     #[test]
-    fn a_client_is_offered_no_firm_workspace() {
-        assert_eq!(
-            labels(ViewerRole::Client),
-            ["Projects", "Profile", "Sign out"]
-        );
-        assert_eq!(
-            labels(ViewerRole::Clerk),
-            ["Projects", "Team", "Inbox", "Profile", "Sign out"]
-        );
-    }
-
-    /// Firm tiers share Projects, Team, and Profile. Neither Clerk, Lawyer,
-    /// nor Admin gets Firm — Owner alone does, and Firm is what "Firms" and
-    /// "Brands" collapsed into.
-    #[test]
-    fn firm_roles_get_inbox_and_content_is_limited_to_admin_tiers() {
-        for role in [ViewerRole::Clerk, ViewerRole::Lawyer] {
+    fn matters_and_notations_are_available_to_clients_and_firm_work_requires_the_right_tier() {
+        for role in [
+            ViewerRole::Client,
+            ViewerRole::Clerk,
+            ViewerRole::Lawyer,
+            ViewerRole::Admin,
+            ViewerRole::Owner,
+        ] {
+            let catalog = app_destinations(role)
+                .into_iter()
+                .find(|link| link.label == "Notations");
             assert_eq!(
-                labels(role),
-                ["Projects", "Team", "Inbox", "Profile", "Sign out"],
-                "rank {}",
-                role.authority_rank()
+                catalog.as_ref().map(|link| link.href.as_str()),
+                Some("/notations")
             );
         }
         assert_eq!(
-            labels(ViewerRole::Admin),
-            ["Projects", "Team", "Inbox", "Content", "Profile", "Sign out"]
+            labels(ViewerRole::Client),
+            ["Matters", "Notations", "Profile", "Sign out"]
         );
         assert_eq!(
-            labels(ViewerRole::Owner),
-            ["Projects", "Team", "Inbox", "Firm", "Content", "Profile", "Sign out"]
-        );
-    }
-
-    /// The workbench and admin doors are not navbar items at any tier. They are
-    /// cards on `/app/team`, which every firm tier lands on at sign-in — so the
-    /// row must not carry them even for an Owner. Owner does carry `/app/owner`
-    /// (labeled "Firm", collapsing the old "Firms" and "Brands" links), and
-    /// every role, Owner included, carries Profile.
-    #[test]
-    fn the_row_carries_neither_workbench_nor_admin() {
-        let hrefs: Vec<String> = app_destinations(ViewerRole::Owner)
-            .into_iter()
-            .map(|link| link.href)
-            .collect();
-        assert_eq!(
-            hrefs,
+            labels(ViewerRole::Clerk),
             [
-                "/app/projects",
-                "/app/team",
-                "/app/inbox",
-                "/app/owner",
-                "/app/admin/blog",
-                "/app/profile",
-                "/auth/logout"
+                "Home",
+                "Matters",
+                "Inbox",
+                "Notations",
+                "Profile",
+                "Sign out"
+            ]
+        );
+        assert_eq!(
+            labels(ViewerRole::Lawyer),
+            [
+                "Home",
+                "Calendar",
+                "Deadlines",
+                "Tasks",
+                "Matters",
+                "Inbox",
+                "Contacts",
+                "Documents",
+                "Billing",
+                "Reports",
+                "Notations",
+                "Profile",
+                "Sign out"
             ]
         );
     }
@@ -568,6 +518,7 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 AppNavbar,
                 AppNavbarProps {
+                    main_id: None,
                     destinations: app_destinations(role),
                     logo: None,
                 },
@@ -578,9 +529,9 @@ mod tests {
 
         for role in [ViewerRole::Lawyer, ViewerRole::Admin, ViewerRole::Owner] {
             let out = render(role);
-            assert!(out.contains(r#"href="/app/team""#), "{out}");
-            assert!(!out.contains(r#"href="/app/lawyer""#), "{out}");
-            assert!(!out.contains(r#"href="/app/admin""#), "{out}");
+            assert!(out.contains(r#"href="/app/home""#), "{out}");
+            assert!(out.contains(r#"href="/app/calendar""#), "{out}");
+            assert_eq!(out.contains(r#"href="/app/admin""#), role.is_admin_tier());
         }
 
         for role in [ViewerRole::Lawyer, ViewerRole::Admin] {
@@ -611,6 +562,7 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 AppNavbar,
                 AppNavbarProps {
+                    main_id: None,
                     destinations: app_destinations(role),
                     logo: None,
                 },
@@ -635,31 +587,13 @@ mod tests {
                 .map(|link| link.href)
                 .collect()
         };
-        assert_eq!(
-            hrefs(ViewerRole::Owner),
-            [
-                APP_PROJECTS_HREF,
-                APP_TEAM_HREF,
-                crate::inbox::INBOX_PATH,
-                APP_OWNER_HREF,
-                crate::brand_blog_posts::APP_PATH,
-                "/purchases",
-                crate::clause_library::CLAUSES_PATH,
-                APP_PROFILE_HREF,
-            ]
-        );
-        assert_eq!(
-            hrefs(ViewerRole::Admin),
-            [
-                APP_PROJECTS_HREF,
-                APP_TEAM_HREF,
-                crate::inbox::INBOX_PATH,
-                crate::brand_blog_posts::APP_PATH,
-                "/purchases",
-                crate::clause_library::CLAUSES_PATH,
-                APP_PROFILE_HREF,
-            ]
-        );
+        for role in [ViewerRole::Owner, ViewerRole::Admin] {
+            let links = hrefs(role);
+            assert!(links.iter().any(|path| path == "/purchases"));
+            assert!(links
+                .iter()
+                .any(|path| path == crate::clause_library::CLAUSES_PATH));
+        }
     }
 
     /// A client's palette adds Purchases to their navbar, minus Sign out.
@@ -671,7 +605,15 @@ mod tests {
             .into_iter()
             .map(|link| link.href)
             .collect();
-        assert_eq!(hrefs, [APP_PROJECTS_HREF, "/purchases", APP_PROFILE_HREF]);
+        assert_eq!(
+            hrefs,
+            [
+                APP_PROJECTS_HREF,
+                "/notations",
+                "/purchases",
+                APP_PROFILE_HREF
+            ]
+        );
     }
 
     /// The clause library is an admin destination: no tier below admin is

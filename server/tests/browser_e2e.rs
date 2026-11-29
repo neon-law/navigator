@@ -1207,6 +1207,119 @@ async fn project_show_opens_and_exits_the_client_preview() {
     browser.close().await.unwrap();
 }
 
+async fn star_first_matter_and_filter(c: &Client) -> String {
+    let star = c
+        .wait()
+        .for_element(Locator::Css("[data-star-project]:not([hidden])"))
+        .await
+        .unwrap();
+    let matter_id = star.attr("data-star-project").await.unwrap().unwrap();
+    star.click().await.unwrap();
+    assert_eq!(
+        star.attr("aria-pressed").await.unwrap().as_deref(),
+        Some("true")
+    );
+    c.find(Locator::Css("#starred-filter input"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    matter_id
+}
+
+#[tokio::test]
+async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&c).await;
+    c.goto(&format!(
+        "{}/app/projects?view=board&status=open,pitch,active",
+        base_url()
+    ))
+    .await
+    .unwrap();
+    let matter_id = star_first_matter_and_filter(&c).await;
+    let disclosure = "#saved-project-views:not([hidden]) > summary";
+    c.wait()
+        .for_element(Locator::Css(disclosure))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    fill_text_field(&c, "#save-project-view input", "Open matters").await;
+    c.find(Locator::Css("#save-project-view button"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    c.goto(&format!("{}/app/projects", base_url()))
+        .await
+        .unwrap();
+    c.wait()
+        .for_element(Locator::Css(disclosure))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    let saved = c
+        .find(Locator::Css("#saved-project-views li a"))
+        .await
+        .unwrap();
+    assert_eq!(saved.text().await.unwrap(), "Open matters");
+    saved.click().await.unwrap();
+    c.wait()
+        .for_element(Locator::Css(
+            r#"nav[aria-label="Project views"] [aria-current="page"][href*="view=board"]"#,
+        ))
+        .await
+        .unwrap();
+    let matching =
+        format!(r#"[data-project-row="{matter_id}"]:not([hidden]) [aria-pressed="true"]"#);
+    c.wait()
+        .for_element(Locator::Css(&matching))
+        .await
+        .expect("the saved view restores the starred matter");
+    assert!(c
+        .find(Locator::Css("#starred-filter input"))
+        .await
+        .unwrap()
+        .is_selected()
+        .await
+        .unwrap());
+    c.find(Locator::Css(r#"a[aria-label="open, remove filter"]"#))
+        .await
+        .expect("the saved status filter is active");
+    assert!(c
+        .current_url()
+        .await
+        .unwrap()
+        .query_pairs()
+        .any(|(key, value)| key == "status" && value == "open,pitch,active"));
+    c.wait()
+        .for_element(Locator::Css(disclosure))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    c.find(Locator::Css("#saved-project-views li button"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    assert!(c
+        .find(Locator::Css("#saved-project-views li"))
+        .await
+        .is_err());
+    c.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
     let Some(c) = new_client_or_skip().await else {
@@ -1217,10 +1330,13 @@ async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
     wait_for_text(&c, "Billing dashboard", Duration::from_secs(20)).await;
     assert!(c
         .find(Locator::Css(
-            "form[method='post'] input[name='billing_dashboard']"
+            "#billing-proposals button[type='submit'], #billing-proposals button.nav-btn--primary"
         ))
         .await
         .is_ok());
+    fill_text_field(&c, "#billing-proposals [name='hours']", "1h 15m").await;
+    let total = c.find(Locator::Css("#billing-total")).await.unwrap();
+    assert_eq!(total.text().await.unwrap(), "1.3 hours");
     scroll_and_js_click(
         &c,
         ".billing-dashboard-matters a[href='/app/projects/sample-litigation/finances']",
@@ -1270,19 +1386,12 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
             Some(day.to_string())
         );
     }
-    submit_daily_time(&c, &second.code, "Checked the draft", "4", true).await;
-    wait_for_text(&c, "set your hourly rate", Duration::from_secs(10)).await;
-    assert!(store::time_entries::list_for_project(&pg, second.id)
-        .await
-        .unwrap()
-        .is_empty());
     for (project, description, minutes, billable) in [
         (&first, "Reviewed the correspondence", "30", true),
         (&second, "Checked the draft", "4", false),
         (&first, "Revised the response", "6", true),
     ] {
-        submit_daily_time(&c, &project.code, description, minutes, billable).await;
-        wait_for_text(&c, description, Duration::from_secs(10)).await;
+        save_and_review_daily_time(&c, &pg, project, day, description, minutes, billable).await;
     }
     let free = store::time_entries::list_for_project(&pg, second.id)
         .await
@@ -1315,7 +1424,7 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
     .unwrap();
     scroll_and_js_click(&c, ".daily-billing__filters button").await;
     wait_for_text(&c, "$420.00/hr", Duration::from_secs(10)).await;
-    submit_daily_time(&c, &first.code, "Reviewed the draft", "5", true).await;
+    save_and_review_daily_time(&c, &pg, &first, next_day, "Reviewed the draft", "5", true).await;
     wait_for_text(&c, "$35.00", Duration::from_secs(10)).await;
     let entries = store::time_entries::list_for_project(&pg, first.id)
         .await
@@ -1334,6 +1443,33 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
         ]
     );
     c.close().await.unwrap();
+}
+
+async fn save_and_review_daily_time(
+    c: &Client,
+    pg: &store::postgres::PostgresDb,
+    project: &store::projects::Project,
+    day: chrono::NaiveDate,
+    description: &str,
+    minutes: &str,
+    billable: bool,
+) {
+    submit_daily_time(c, &project.code, description, minutes).await;
+    wait_for_text(c, "Saved for review.", Duration::from_secs(10)).await;
+    let pending = store::time_proposals::list(
+        pg,
+        project.id,
+        Some(store::time_proposals::StatusFilter::PendingReview),
+    )
+    .await
+    .unwrap();
+    let proposal = pending.iter().find(|p| p.narrative == description).unwrap();
+    assert!(proposal.entry_id.is_none());
+    approve_daily_proposal(c, project.id, proposal.id, billable).await;
+    c.goto(&format!("{}/app/lawyer/billing?day={day}", base_url()))
+        .await
+        .unwrap();
+    wait_for_text(c, description, Duration::from_secs(10)).await;
 }
 
 async fn daily_billing_projects(
@@ -1406,13 +1542,7 @@ async fn billing_clock_on_central_evening(c: &Client) {
     .unwrap();
 }
 
-async fn submit_daily_time(
-    c: &Client,
-    project: &str,
-    description: &str,
-    minutes: &str,
-    billable: bool,
-) {
+async fn submit_daily_time(c: &Client, project: &str, description: &str, minutes: &str) {
     c.find(Locator::Css("select[name=project]"))
         .await
         .unwrap()
@@ -1421,10 +1551,20 @@ async fn submit_daily_time(
         .unwrap();
     fill_text_field(c, "textarea[name=description]", description).await;
     fill_text_field(c, "input[name=minutes]", minutes).await;
-    if !billable {
-        scroll_and_js_click(c, "input[name=billable]").await;
-    }
     scroll_and_js_click(c, ".daily-billing__entry button").await;
+}
+
+async fn approve_daily_proposal(c: &Client, project: Uuid, id: Uuid, billable: bool) {
+    c.goto(&format!("{}/app/portal", base_url())).await.unwrap();
+    scroll_and_js_click(c, &format!("input[name=selection][value='{project}/{id}']")).await;
+    c.find(Locator::Css("select[name=decision]"))
+        .await
+        .unwrap()
+        .select_by_value(if billable { "bill" } else { "no_charge" })
+        .await
+        .unwrap();
+    scroll_and_js_click(c, "form:has(select[name=decision]) button").await;
+    wait_for_text(c, "Selected time approved", Duration::from_secs(10)).await;
 }
 
 /// The Billing tab on the stock KIND deployment (which carries no app-side
@@ -2453,6 +2593,15 @@ async fn focus_nav_link(c: &fantoccini::Client) -> bool {
     .unwrap_or(false)
 }
 
+async fn capture_keyboard_screenshot(c: &Client, filename: &str) {
+    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
+        let dir = std::path::Path::new("/tmp/navigator-screenshots");
+        std::fs::create_dir_all(dir).expect("create screenshot directory");
+        std::fs::write(dir.join(filename), c.screenshot().await.unwrap())
+            .expect("write the keyboard screenshot");
+    }
+}
+
 /// The palette's live state in one read: open, whether the filter is focused,
 /// the visible rows' hrefs, and the selected row's href.
 async fn palette_state(c: &fantoccini::Client) -> serde_json::Value {
@@ -2460,7 +2609,10 @@ async fn palette_state(c: &fantoccini::Client) -> serde_json::Value {
         "const d = document.querySelector('#nav-palette-dialog'); \
          const rows = Array.from(d.querySelectorAll('[role=option]:not([hidden])')); \
          const sel = d.querySelector('[aria-selected=true]'); \
+         const field = d.querySelector('[role=combobox]'); \
+         const active = field && document.getElementById(field.getAttribute('aria-activedescendant')); \
          return {open: d.open, modal: d.matches(':modal'), \
+                 announced: active && active.getAttribute('data-href'), \
                  filterFocused: \
                    document.activeElement === d.querySelector('[data-nav-palette-filter]'), \
                  rows: rows.map(r => r.getAttribute('data-href')), \
@@ -2696,15 +2848,7 @@ async fn assert_overlay_lists(c: &fantoccini::Client, rows: &[&str]) {
         serde_json::json!(rows),
         "the overlay lists something other than the registry: {overlay}"
     );
-    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
-        let dir = std::path::Path::new("/tmp/navigator-screenshots");
-        std::fs::create_dir_all(dir).expect("create screenshot directory");
-        std::fs::write(
-            dir.join(format!("keyboard-overlay-{}-rows.png", rows.len())),
-            c.screenshot().await.expect("capture the overlay"),
-        )
-        .expect("write the overlay screenshot");
-    }
+    capture_keyboard_screenshot(c, &format!("keyboard-overlay-{}-rows.png", rows.len())).await;
 
     press_escape(c).await;
     let open = c
@@ -2854,7 +2998,7 @@ async fn project_status_filter_fits_and_toggles_closed() {
         .await
         .unwrap();
 
-    let filter = r#"nav[aria-label="Project status"]"#;
+    let filter = r#"[role="group"][aria-label="Project status"]"#;
     for width in [390, 1200] {
         set_practice_viewport(&c, width, 844).await;
         let fits = c
@@ -2871,13 +3015,16 @@ async fn project_status_filter_fits_and_toggles_closed() {
             "Status filter overflows at {width}px"
         );
     }
-    let closed = "//nav[@aria-label='Project status']//a[normalize-space()='closed']";
+    let closed =
+        "//*[@role='group' and @aria-label='Project status']//a[normalize-space()='closed']";
     let link = c.find(Locator::XPath(closed)).await.unwrap();
     let href = link.attr("href").await.unwrap().unwrap();
     scroll_and_js_click(&c, &format!("{filter} a[href='{href}']")).await;
     c.wait()
         .at_most(Duration::from_secs(10))
-        .for_element(Locator::XPath(&format!("{closed}[@aria-current='true']")))
+        .for_element(Locator::XPath(&format!(
+            "{closed}[@aria-label='closed, remove filter']"
+        )))
         .await
         .expect("the closed status becomes selected");
     let url = c.current_url().await.unwrap();
@@ -3037,9 +3184,17 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     assert_eq!(
         state["rows"],
         serde_json::json!([
+            "/app/home",
+            "/app/calendar",
+            "/app/deadlines",
+            "/app/tasks",
             "/app/projects",
-            "/app/team",
             "/app/inbox",
+            "/app/contacts",
+            "/app/documents",
+            "/app/portal",
+            webapp::lawyer_dashboard::reports::PATH,
+            "/notations",
             "/purchases",
             "/app/profile"
         ]),
@@ -3047,33 +3202,29 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     );
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/projects"),
+        serde_json::json!("/app/home"),
         "the first destination is pre-selected: {state}"
     );
 
-    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
-        let dir = std::path::Path::new("/tmp/navigator-screenshots");
-        std::fs::create_dir_all(dir).expect("create screenshot directory");
-        std::fs::write(
-            dir.join("palette-open-unfiltered.png"),
-            c.screenshot().await.expect("capture the open palette"),
-        )
-        .expect("write the palette screenshot");
-    }
+    capture_keyboard_screenshot(&c, "palette-open-unfiltered.png").await;
 
     press_arrow(&c, "ArrowDown").await;
     let state = palette_state(&c).await;
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/team"),
+        serde_json::json!("/app/calendar"),
         "ArrowDown did not move the selection: {state}"
+    );
+    assert_eq!(
+        state["announced"], state["selected"],
+        "the focused combobox must expose its active destination: {state}"
     );
     press_arrow(&c, "ArrowUp").await;
     press_arrow(&c, "ArrowUp").await;
     let state = palette_state(&c).await;
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/projects"),
+        serde_json::json!("/app/home"),
         "ArrowUp did not stop at the first row: {state}"
     );
 
@@ -3114,28 +3265,20 @@ async fn the_palette_filter_narrows_and_enter_navigates() {
         .unwrap();
     press_char(&c, '/').await;
 
-    type_text(&c, "tea").await;
+    type_text(&c, "cal").await;
     let state = palette_state(&c).await;
     assert_eq!(
         state["rows"],
-        serde_json::json!(["/app/team"]),
+        serde_json::json!(["/app/calendar"]),
         "the filter did not narrow to the matching row: {state}"
     );
     assert_eq!(
         state["selected"],
-        serde_json::json!("/app/team"),
+        serde_json::json!("/app/calendar"),
         "the selection did not reset to the first match: {state}"
     );
 
-    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
-        let dir = std::path::Path::new("/tmp/navigator-screenshots");
-        std::fs::create_dir_all(dir).expect("create screenshot directory");
-        std::fs::write(
-            dir.join("palette-open-filtered.png"),
-            c.screenshot().await.expect("capture the filtered palette"),
-        )
-        .expect("write the palette screenshot");
-    }
+    capture_keyboard_screenshot(&c, "palette-open-filtered.png").await;
 
     type_text(&c, "zzz").await;
     let state = palette_state(&c).await;
@@ -3145,24 +3288,28 @@ async fn the_palette_filter_narrows_and_enter_navigates() {
         serde_json::Value::Null,
         "nothing is selected when nothing matches: {state}"
     );
-    let empty = c
-        .execute(
-            "const e = document.querySelector('#nav-palette-dialog \
-               [data-nav-palette-empty]'); \
-             return e && !e.hasAttribute('hidden') ? e.textContent : null;",
-            vec![],
-        )
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::XPath(
+            "//*[@role='status' and normalize-space()='No matching destinations']",
+        ))
         .await
-        .unwrap();
-    assert_eq!(
-        empty,
-        serde_json::json!("No matching destinations"),
-        "an empty filter result did not say so: {empty}"
-    );
+        .expect("the live region announces the completed empty search");
 
-    type_text(&c, "tea").await;
+    type_text(&c, "sample-litigation").await;
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(
+            r#"[data-search-record][aria-selected="true"][data-href="/app/projects/sample-litigation"]"#,
+        ))
+        .await
+        .expect("the participating synthetic matter becomes the active search result");
+    let state = palette_state(&c).await;
+    assert_eq!(state["announced"], "/app/projects/sample-litigation");
+
+    type_text(&c, "cal").await;
     press_enter(&c).await;
-    wait_url_ends(&c, "/app/team").await;
+    wait_url_ends(&c, "/app/calendar").await;
     c.close().await.unwrap();
 }
 
@@ -3312,29 +3459,25 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     assert_eq!(state["filterFocused"], true, "{state}");
     assert_eq!(
         state["rows"],
-        serde_json::json!(["/app/projects", "/purchases", "/app/profile"]),
+        serde_json::json!(["/app/projects", "/notations", "/purchases", "/app/profile"]),
         "the client's palette is not the client's destination set: {state}"
     );
 
-    if std::env::var("NAV_KEYBOARD_SHOTS").as_deref() == Ok("1") {
-        let dir = std::path::Path::new("/tmp/navigator-screenshots");
-        std::fs::create_dir_all(dir).expect("create screenshot directory");
-        std::fs::write(
-            dir.join("palette-portal-open.png"),
-            c.screenshot().await.expect("capture the portal palette"),
-        )
-        .expect("write the palette screenshot");
-    }
+    capture_keyboard_screenshot(&c, "palette-portal-open.png").await;
 
-    type_text(&c, "profile").await;
+    type_text(&c, "Notations").await;
     let state = palette_state(&c).await;
     assert_eq!(
-        state["rows"],
-        serde_json::json!(["/app/profile"]),
+        state["selected"],
+        serde_json::json!("/notations"),
         "the filter did not narrow on the portal page: {state}"
     );
     press_enter(&c).await;
-    wait_url_ends(&c, "/app/profile").await;
+    wait_url_ends(&c, "/notations").await;
+    c.wait()
+        .for_element(Locator::Css("#template-results"))
+        .await
+        .expect("Notations opens the browsable catalog");
 
     c.goto(&format!("{}/app/projects", base_url()))
         .await
@@ -4187,7 +4330,7 @@ async fn lawyer_workbench_card_opens_the_unified_inbox() {
     let db = postgres_browser_store().await.unwrap();
     let saved = seed_inbox_walkthrough(
         &db,
-        "synthetic-receiving-account",
+        &format!("synthetic-receiving-account-{}", Uuid::now_v7()),
         store::inbox::channel::SMS,
         None,
         "synthetic-sender",
@@ -4705,11 +4848,10 @@ async fn admin_uploads_an_avatar_and_sees_the_profile_menu() {
     );
     let open_menu = open_profile_menu(&c).await;
     assert!(
-        open_menu
-            .find(Locator::Css("a[href='/app/projects']"))
+        c.find(Locator::Css(".workspace-links a[href='/app/projects']"))
             .await
             .is_ok(),
-        "Projects should be inside the opened profile menu"
+        "Matters should be available in the workspace navigation"
     );
     assert!(
         open_menu
@@ -5876,15 +6018,14 @@ async fn owner_nav_collapses_firm_and_brands_into_one_link() {
     login_as_owner(&c).await;
     let open_menu = open_profile_menu(&c).await;
 
-    let firm_link = open_menu
-        .find(Locator::Css("a[href='/app/owner']"))
+    let firm_link = c
+        .find(Locator::Css(".workspace-links a[href='/app/owner']"))
         .await
-        .expect("the collapsed Firm link is inside the opened menu");
+        .expect("the owner can reach Firm in the workspace navigation");
     assert_eq!(firm_link.text().await.unwrap(), "Firm");
 
     assert!(
-        open_menu
-            .find(Locator::Css("a[href='/app/admin/brands']"))
+        c.find(Locator::Css(".lawyer-nav a[href='/app/admin/brands']"))
             .await
             .is_err(),
         "a separate Brands link must not render in the row"
@@ -5941,8 +6082,7 @@ async fn a_client_sees_profile_but_never_the_owner_only_firm_link() {
         .expect("a client also sees Profile in the menu");
     assert_eq!(profile_link.text().await.unwrap(), "Profile");
     assert!(
-        open_menu
-            .find(Locator::Css("a[href='/app/owner']"))
+        c.find(Locator::Css(".lawyer-nav a[href='/app/owner']"))
             .await
             .is_err(),
         "a client must never see the Owner-only Firm link"

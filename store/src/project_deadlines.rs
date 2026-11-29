@@ -1302,6 +1302,22 @@ async fn transition(
     .await
 }
 
+/// Completed Deadlines in the caller's admitted Projects, grouped by UTC ISO week.
+/// Older completions with no verified timestamp form a separate group.
+pub async fn completion_weeks(
+    pg: &crate::postgres::PostgresDb,
+    projects: &[Uuid],
+) -> Result<Vec<(Option<String>, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT to_char(completed_at AT TIME ZONE 'UTC', 'IYYY \"W\"IW') AS week, COUNT(*)
+         FROM project_deadlines WHERE status='complete' AND project_id=ANY($1)
+         GROUP BY week ORDER BY week NULLS LAST",
+    )
+    .bind(projects)
+    .fetch_all(pg.pool())
+    .await
+}
+
 pub async fn complete(
     application_store: &ApplicationStore,
     project_id: Uuid,
@@ -1481,6 +1497,51 @@ mod tests {
             assert_eq!(
                 pg_list(&application_store, project_id).await.unwrap()[0].status,
                 STATUS_COMPLETE
+            );
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let known = completion_weeks(&pg, &[project_id]).await.unwrap();
+            assert_eq!(known.len(), 1);
+            assert!(known[0].0.is_some());
+            assert_eq!(known[0].1, 1);
+            let first: chrono::DateTime<chrono::Utc> =
+                sqlx::query_scalar("SELECT completed_at FROM project_deadlines WHERE id=$1")
+                    .bind(created.id)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            update(
+                &application_store,
+                project_id,
+                created.id,
+                &DeadlinePatch {
+                    title: Some(Some("Edited after completion".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let after_edit: chrono::DateTime<chrono::Utc> =
+                sqlx::query_scalar("SELECT completed_at FROM project_deadlines WHERE id=$1")
+                    .bind(created.id)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(first, after_edit);
+            assert!(completion_weeks(&pg, &[Uuid::new_v4()])
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(reopen(&application_store, project_id, created.id)
+                .await
+                .is_err());
+            sqlx::query("UPDATE project_deadlines SET completed_at=NULL WHERE id=$1")
+                .bind(created.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(
+                completion_weeks(&pg, &[project_id]).await.unwrap(),
+                vec![(None, 1)]
             );
         })
         .await;

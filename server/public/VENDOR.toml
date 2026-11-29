@@ -184,3 +184,10 @@ version = "2.1"
 upstream_url = "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt"
 served_path = "vendor/clax/LICENSE"
 sha256 = "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
+
+[[asset]]
+name = "Plus Jakarta Sans variable"
+version = "18d1cd2f7ea10481919d2f05c1f7064b7307fc26"
+upstream_url = "https://raw.githubusercontent.com/tokotype/PlusJakartaSans/18d1cd2f7ea10481919d2f05c1f7064b7307fc26/fonts/webfonts/PlusJakartaSans%5Bwght%5D.woff2"
+served_path = "fonts/plus-jakarta-sans/PlusJakartaSans-Variable.woff2"
+sha256 = "49c62cf1fb70f225ea113361f0134a48858c3a7d0175173aa3e38a0c6c8539d2"

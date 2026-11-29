@@ -1029,6 +1029,7 @@ async fn check_two_brand_portal() {
             );
             if path.starts_with("/app/projects") {
                 assert!(body.contains(&format!("brand-{}-tokens.css", visible.brand)));
+                assert!(body.contains(r#"data-navigator-workspace="client""#));
             }
         }
         for path in [
@@ -1050,14 +1051,71 @@ async fn check_two_brand_portal() {
             StatusCode::OK
         );
     }
-    for team_member in [&clerk, &lawyer] {
-        let response = request(invited_host, "/app/projects", team_member)
-            .await
-            .unwrap();
+    let reports_path = webapp::lawyer_dashboard::reports::PATH;
+    for (firm, has_open_matters) in [(sibling.firm_id.unwrap(), true), (Uuid::new_v4(), false)] {
+        let response = request(
+            invited_host,
+            &format!("{reports_path}?firm={firm}"),
+            &lawyer,
+        )
+        .await
+        .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let body = response_text(response).await;
-        assert!(body.contains("brand-neon-tokens.css"));
-        assert!(body.contains(&project.code) && body.contains(&sibling.code));
+        let page = scraper::Html::parse_document(&response_text(response).await);
+        let section = page
+            .select(&scraper::Selector::parse("main section").unwrap())
+            .find(|section| {
+                section
+                    .text()
+                    .any(|text| text == "Open matters by Case Stage")
+            })
+            .expect("the reports use the participating lawyer's scoped projects");
+        assert_eq!(
+            section
+                .select(&scraper::Selector::parse("dd").unwrap())
+                .count()
+                > 0,
+            has_open_matters
+        );
+        assert!(!section.html().contains("unavailable"));
+    }
+    for lower_tier in [&client, &clerk] {
+        assert_ne!(
+            request(invited_host, reports_path, lower_tier)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+    for role in [
+        &clerk,
+        &lawyer,
+        &login(&fx.participating_admin),
+        &login(&fx.unassigned_owner),
+    ] {
+        for host in ["www.neonlaw.com", invited_host] {
+            let response = request(host, "/app/projects", role).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response_text(response).await;
+            assert!(body.contains(r#"data-navigator-workspace="firm""#));
+            let document = scraper::Html::parse_document(&body);
+            let sidebar = scraper::Selector::parse(".lawyer-nav__brand").unwrap();
+            assert_eq!(
+                document
+                    .select(&sidebar)
+                    .next()
+                    .and_then(|a| a.attr("aria-label")),
+                Some("Example Firm home"),
+                "workspace for {:?} at {host}",
+                role.role
+            );
+            assert!(!body.contains("brand-neon-tokens.css"));
+            assert!(!body.contains("brand-delete-your-data-tokens.css"));
+            if matches!(role.role, Role::Clerk | Role::Lawyer) {
+                assert!(body.contains(&project.code) && body.contains(&sibling.code));
+            }
+        }
     }
 }
 

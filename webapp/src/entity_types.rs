@@ -136,17 +136,8 @@ pub fn LawyerEntityTypes() -> Element {
         document::Title { "{view.firm_name} | Lawyer | Entity types" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Projects" }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-            crate::components::AppProfileMenu {
-                destinations: vec![
-                    crate::components::AppNavLink::new("Projects", "/app/projects"),
-                    crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                ],
-            }
-        }
-        main { id: "lawyer-entity-types", class: "nav-theme",
+        crate::components::AppNavbar { main_id: "lawyer-entity-types", destinations: crate::app_chrome::app_destinations(view.role) }
+        main { id: "lawyer-entity-types", tabindex: "-1", class: "nav-theme",
             h1 { "Entity types" }
             DataTable {
                 columns,

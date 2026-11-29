@@ -1,0 +1,304 @@
+//! Move a Document by proposing its Pointer's folder to the owning Project repository.
+use super::{
+    load_doc_for_project, project_document_lens, project_documents_path, AdminState, SessionData,
+};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
+    Extension, Form,
+};
+use cloud::forgejo_governance::{FileUpdate, GovernedForge, UpdateProposal};
+use model::document_pointers::{DocumentPointer, MatterFolder};
+use store::access::ProjectLens;
+use uuid::Uuid;
+
+#[derive(serde::Deserialize)]
+pub(crate) struct MoveForm {
+    from: String,
+    folder: String,
+}
+
+type Failure = (StatusCode, &'static str);
+const CHANGED: Failure = (
+    StatusCode::CONFLICT,
+    "The Document has changed. Refresh Documents before proposing a move.",
+);
+const ABSENT: Failure = (StatusCode::NOT_FOUND, "Document unavailable.");
+const UNAVAILABLE: Failure = (
+    StatusCode::SERVICE_UNAVAILABLE,
+    "The Project repository could not complete the proposal. Refresh and try again.",
+);
+
+fn replacement(
+    raw: &str,
+    id: Uuid,
+    sha: &str,
+    from: MatterFolder,
+    to: MatterFolder,
+) -> Result<Option<String>, Failure> {
+    let mut pointer = DocumentPointer::from_yaml(raw).map_err(|_| CHANGED)?;
+    if pointer.current_version.asset_id != id
+        || pointer.current_version.sha256 != sha
+        || pointer.checkout_path.is_some()
+    {
+        return Err(CHANGED);
+    }
+    if pointer.matter_folder() == to {
+        return Ok(None);
+    }
+    if pointer.matter_folder() != from {
+        return Err(CHANGED);
+    }
+    pointer.folder = (to != MatterFolder::for_kind(&pointer.kind)).then_some(to);
+    pointer.to_yaml().map(Some).map_err(|_| CHANGED)
+}
+
+pub(crate) async fn submit(
+    State(state): State<AdminState>,
+    Path((code, id)): Path<(String, Uuid)>,
+    session: Option<Extension<SessionData>>,
+    Form(form): Form<MoveForm>,
+) -> Result<Response, Failure> {
+    if !session.as_deref().is_some_and(|s| s.role.is_lawyer_tier()) {
+        return Err(ABSENT);
+    }
+    let db = &state.application_store;
+    let project = store::projects::find_by_code(db, &code)
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(ABSENT)?;
+    if project_document_lens(&state, session.as_deref(), project.id)
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        != Some(ProjectLens::Lawyer)
+    {
+        return Err(ABSENT);
+    }
+    let asset = load_doc_for_project(&state, project.id, id, ProjectLens::Lawyer)
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(ABSENT)?;
+    let current = asset.movable_folder().ok_or(CHANGED)?;
+    let slug = asset.slug.as_deref().ok_or(CHANGED)?;
+    let operative = store::assets::current(db, project.id, slug, store::assets::Lens::Lawyer)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if operative.is_none_or(|row| row.id != id) {
+        return Err(CHANGED);
+    }
+    let from = MatterFolder::parse(&form.from).ok_or(CHANGED)?;
+    let to = MatterFolder::parse(&form.folder)
+        .ok_or((StatusCode::UNPROCESSABLE_ENTITY, "Choose a Matter Folder."))?;
+    if current != from && current != to {
+        return Err(CHANGED);
+    }
+    let forge = store::project_surfaces::forgejo_for_firm(
+        db,
+        project.firm_id,
+        state.runtime_kms.as_ref(),
+        |key| std::env::var(key).ok(),
+    )
+    .await
+    .map_err(|_| UNAVAILABLE)?;
+    if !project
+        .repository_url
+        .as_deref()
+        .is_some_and(|url| forge.verify_repository_url(&code, url))
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "This Project needs its owning Firm’s Forgejo repository to propose a move.",
+        ));
+    }
+    let message = propose_move(&forge, &code, slug, &asset, from, to).await?;
+    let page = project_documents_path(db, project.id).await;
+    let document_path = asset.documents_path();
+    let directory = document_path
+        .rsplit_once('/')
+        .map_or("", |(directory, _)| directory);
+    Ok(Redirect::to(&format!(
+        "{page}?folder={}&flash={}",
+        crate::admin::encode_query_value(directory),
+        crate::admin::encode_query_value(&message)
+    ))
+    .into_response())
+}
+
+async fn propose_move(
+    forge: &dyn GovernedForge,
+    code: &str,
+    slug: &str,
+    asset: &store::assets::Asset,
+    from: MatterFolder,
+    to: MatterFolder,
+) -> Result<String, Failure> {
+    let path = format!("blobs/{slug}.yaml");
+    let checkout = format!("Update this Project checkout to the merged main. From its root, run navigator project sync --only {path}");
+    let raw = forge
+        .read_file(code, &path)
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(CHANGED)?;
+    let message = if let Some(content) = replacement(&raw, asset.id, &asset.sha256_hex, from, to)? {
+        // An unrelated main commit must not duplicate a pending request. Reconciliation
+        // updates the asset timestamp, so a later move can revisit a former folder.
+        let key = model::documents::sha256_hex(
+            format!("{}\n{path}\n{raw}\n{content}", asset.updated_at).as_bytes(),
+        );
+        let branch = format!("navigator/move-document/{key}");
+        let title = format!("Move {slug} to {}", to.as_str());
+        let update = FileUpdate {
+            branch: &branch,
+            path: &path,
+            content: &content,
+            expected_content: Some(&raw),
+            message: &title,
+            title: &title,
+            body: &checkout,
+        };
+        match forge.propose_file_update(code, &update).await {
+            Ok(UpdateProposal::Opened | UpdateProposal::Pending) => {
+                "Move proposed. Wait for the Project repository to merge it."
+            }
+            Ok(UpdateProposal::Declined) => {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "The earlier move proposal is closed. Review it in the Project repository.",
+                ));
+            }
+            Err(error) if error.is::<model::forgejo_governance::SourceChanged>() => {
+                return Err(CHANGED)
+            }
+            Err(error) => {
+                tracing::warn!(id = %asset.id, %error, "Project Document move proposal failed");
+                return Err(UNAVAILABLE);
+            }
+        }
+    } else {
+        "The Pointer already names this folder."
+    };
+    Ok(format!("{message} {checkout}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn move_form_requires_csrf_and_the_lawyer_side_of_the_documents_project() {
+        use axum::{body::Body, http::Request, Router};
+        use store::persons::{NewPerson, Role};
+        use tower::ServiceExt as _;
+
+        async fn post(app: &Router, code: &str, id: Uuid, token: &str, csrf: &str) -> StatusCode {
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/app/projects/{code}/documents/{id}/move"))
+                .header(
+                    "cookie",
+                    format!("{}={token}", crate::session::SESSION_COOKIE_NAME),
+                )
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "_csrf={csrf}&from=Work+Product&folder=Unknown"
+                )))
+                .unwrap();
+            app.clone().oneshot(request).await.unwrap().status()
+        }
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let project = store::test_support::seed_project(&db, "Synthetic Move").await;
+            let other = store::test_support::seed_project(&db, "Other Synthetic Project").await;
+            let asset = store::test_support::seed_body_asset(&db, b"synthetic memo").await;
+            sqlx::query("UPDATE asset SET project_id=$1, slug='memo.pdf', filename='memo.pdf', kind='memo' WHERE id=$2")
+                .bind(project.id).bind(asset).execute(pg.pool()).await.unwrap();
+            let document = store::assets::find_by_id(&db, asset).await.unwrap().unwrap();
+            let forge = cloud::FakeForge::new();
+            cloud::ForgeService::ensure_repository(&forge, &project.code).await.unwrap();
+            let pointer = format!("kind: memo\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 14\n", document.sha256_hex);
+            forge.set_file(&project.code, "blobs/memo.pdf.yaml", &pointer);
+            let propose = || propose_move(&forge, &project.code, "memo.pdf", &document, MatterFolder::for_kind("memo"), MatterFolder::Engagement);
+            for _ in 0..2 {
+                assert!(propose().await.unwrap().contains("Move proposed"));
+            }
+            let pulls = forge.update_pulls(&project.code);
+            assert_eq!(pulls.len(), 1);
+            let proposed = pulls.values().next().unwrap();
+            assert_eq!(proposed.path, "blobs/memo.pdf.yaml");
+            let parsed = DocumentPointer::from_yaml(&proposed.content).unwrap();
+            assert_eq!(parsed.folder, Some(MatterFolder::Engagement));
+            assert_eq!(parsed.current_version.asset_id, asset);
+            forge.set_file(&project.code, &proposed.path, &proposed.content);
+            assert!(propose().await.unwrap().contains("already names this folder"));
+            assert_eq!(forge.update_pulls(&project.code).len(), 1);
+            let app = crate::router(crate::test_support::app_state(db.clone()).await);
+            let sessions = crate::SessionStore::new(crate::test_support::TEST_SESSION_KEY);
+            for (role, email, participation, expected) in [
+                (Role::Client, "client@example.test", "client", StatusCode::NOT_FOUND),
+                (Role::Lawyer, "lawyer-client@example.test", "client", StatusCode::NOT_FOUND),
+                (Role::Lawyer, "lawyer@example.test", "lawyer", StatusCode::UNPROCESSABLE_ENTITY),
+            ] {
+                let person = store::test_support::ensure_person(&db, &NewPerson::with_role("Example", email, role)).await;
+                let mut session = SessionData::fresh("document-move-test", role);
+                session.person_id = Some(person.id);
+                let token = sessions.encode(&session);
+                assert_eq!(post(&app, &project.code, asset, &token, &session.csrf_token).await, StatusCode::NOT_FOUND);
+                for id in [project.id, other.id] {
+                    sqlx::query("INSERT INTO person_project_role(person_id,project_id,participation) VALUES ($1,$2,$3)")
+                        .bind(person.id).bind(id).bind(participation).execute(pg.pool()).await.unwrap();
+                }
+                assert_eq!(post(&app, &project.code, asset, &token, &session.csrf_token).await, expected);
+                assert_eq!(post(&app, &other.code, asset, &token, &session.csrf_token).await, StatusCode::NOT_FOUND);
+                assert_eq!(post(&app, &project.code, asset, &token, "invalid").await, StatusCode::FORBIDDEN);
+            }
+        }).await;
+    }
+
+    #[test]
+    fn a_move_preserves_the_revision_and_retries_without_rewriting_it() {
+        let id = Uuid::from_u128(1);
+        let sha = "a".repeat(64);
+        let raw = format!("kind: memo\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {id}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {sha}\n  size_bytes: 5\n");
+        let default_folder = MatterFolder::for_kind("memo");
+        let destination = MatterFolder::Engagement;
+        let moved = replacement(&raw, id, &sha, default_folder, destination)
+            .unwrap()
+            .unwrap();
+        let mut expected = DocumentPointer::from_yaml(&raw).unwrap();
+        expected.folder = Some(destination);
+        assert_eq!(DocumentPointer::from_yaml(&moved).unwrap(), expected);
+        assert_eq!(
+            replacement(&moved, id, &sha, default_folder, destination),
+            Ok(None)
+        );
+        assert_eq!(
+            replacement(&moved, id, &sha, default_folder, MatterFolder::Costs),
+            Err(CHANGED)
+        );
+        assert_eq!(
+            replacement(&raw, Uuid::from_u128(2), &sha, default_folder, destination),
+            Err(CHANGED)
+        );
+        assert_eq!(
+            replacement(&raw, id, "obsolete", default_folder, destination),
+            Err(CHANGED)
+        );
+        assert_eq!(
+            replacement(
+                &format!("{raw}checkout_path: provider/file.pdf\n"),
+                id,
+                &sha,
+                default_folder,
+                destination
+            ),
+            Err(CHANGED)
+        );
+        let restored = replacement(&moved, id, &sha, destination, default_folder)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            DocumentPointer::from_yaml(&restored).unwrap(),
+            DocumentPointer::from_yaml(&raw).unwrap()
+        );
+    }
+}

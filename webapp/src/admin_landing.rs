@@ -267,19 +267,12 @@ mod tests {
         assert!(!out.contains("col-md-6"), "no Bootstrap grid classes");
     }
 
-    /// The row is the shared three. The workbench and admin doors are cards on
-    /// `/app/team`, not navbar items, so this page's nav must not grow them
-    /// back — reaching them from here is one hop through Team.
     #[test]
-    fn the_nav_offers_the_shared_firm_row_to_an_admin() {
+    fn administrator_can_reach_workspace_and_account() {
         let out = html(ViewerRole::Admin);
-        assert!(out.contains(r#"href="/app/projects""#), "project surface");
-        assert!(out.contains(r#"href="/app/team""#), "team home: {out}");
-        assert!(out.contains(r#"href="/auth/logout""#), "sign out");
-        assert!(
-            !out.contains(r#"href="/app/lawyer""#),
-            "the workbench is a Team-home card, not a navbar door: {out}"
-        );
+        for href in ["/app/home", "/app/projects", "/app/admin", "/auth/logout"] {
+            assert!(out.contains(&format!(r#"href="{href}""#)));
+        }
     }
 
     /// The mark is configured per deploy: rendered when the brand supplies one,

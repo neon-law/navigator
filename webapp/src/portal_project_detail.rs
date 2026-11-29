@@ -1078,10 +1078,11 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
         crate::components::AppNavbar {
+            main_id: "portal-project",
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
-        main { id: "portal-project", class: "nav-theme portal-detail",
+        main { id: "portal-project", class: "nav-theme portal-detail", tabindex: "-1",
             nav { class: "portal-detail__back",
                 a { class: "nav-link", href: "/app/projects", "← Your Projects" }
             }

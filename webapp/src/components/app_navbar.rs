@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 pub struct AppNavLink {
     pub label: String,
     pub href: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
 }
 
 impl AppNavLink {
@@ -35,8 +37,29 @@ impl AppNavLink {
         Self {
             label: label.into(),
             href: href.into(),
+            count: None,
         }
     }
+}
+
+fn destination_icon(label: &str) -> Element {
+    use crate::components::icon::{Icon, IconName};
+    let name = match label {
+        "Home" => IconName::HouseDoorFill,
+        "Deadlines" => IconName::Circle,
+        "Tasks" => IconName::CheckLg,
+        "Matters" => IconName::LibraScales,
+        "Inbox" => IconName::EnvelopeFill,
+        "Contacts" => IconName::ChatDotsFill,
+        "Calendar" | "Documents" | "Notations" => IconName::PencilSquare,
+        "Billing" => IconName::Bank2,
+        "Reports" => IconName::Diagram3Fill,
+        "Content" => IconName::TreeFill,
+        "Firm" => IconName::BuildingFill,
+        "Admin" => IconName::ShieldLock,
+        _ => return rsx! {},
+    };
+    rsx! { Icon { name } }
 }
 
 /// The brand mark the navbar renders at its trailing edge.
@@ -52,8 +75,8 @@ pub struct AppLogo {
     pub brand_name: String,
 }
 
-/// The `/app` navbar: a profile menu containing the viewer's destinations,
-/// then the deploy's brand mark.
+/// The authenticated navigation rail, mobile destinations, and workspace actions.
+/// Pages supplying `main_id` expose a keyboard shortcut past the navigation.
 ///
 /// `logo` is `None` for a deploy that configures no mark, which renders the row
 /// of links alone rather than a broken image.
@@ -61,21 +84,126 @@ pub struct AppLogo {
 pub fn AppNavbar(
     destinations: Vec<AppNavLink>,
     #[props(default)] logo: Option<AppLogo>,
+    #[props(default)] main_id: Option<String>,
 ) -> Element {
+    // Pages with matter-specific client branding supply their own mark. Other
+    // pages inherit the authenticated request's mark across SSR and hydration.
+    let inherited = use_server_cached(|| {
+        #[cfg(feature = "server")]
+        if let Some(context) = dioxus_fullstack_core::FullstackContext::current() {
+            return context
+                .parts_mut()
+                .extensions
+                .get::<crate::app_chrome::AppBrandMark>()
+                .and_then(|mark| mark.logo.clone());
+        }
+        None::<AppLogo>
+    });
+    let logo = logo.or(inherited);
+    let (account, workspace): (Vec<_>, Vec<_>) = destinations.into_iter().partition(|link| {
+        matches!(
+            link.href.as_str(),
+            crate::app_chrome::APP_PROFILE_HREF | crate::app_chrome::APP_SIGN_OUT_HREF
+        )
+    });
+    let (mobile, more): (Vec<_>, Vec<_>) = workspace.iter().partition(|link| {
+        matches!(
+            link.href.split('?').next().unwrap_or_default(),
+            "/app/home"
+                | "/app/team"
+                | "/app/calendar"
+                | "/app/deadlines"
+                | crate::app_chrome::APP_PROJECTS_HREF
+        )
+    });
+    let lawyer = workspace
+        .iter()
+        .any(|link| link.label == "Home" && link.href != crate::app_chrome::APP_TEAM_HREF);
+    let deadline_url = workspace
+        .iter()
+        .find(|link| link.label == "Deadlines")
+        .map(|link| link.href.as_str());
     rsx! {
+        if let Some(main_id) = main_id {
+            a { class: "workspace-skip", href: "#{main_id}", "Skip to main content" }
+        }
         nav { class: "lawyer-nav", "aria-label": "Application",
-            AppProfileMenu { destinations }
+            div { class: "workspace-links",
+                for (index, link) in workspace.iter().enumerate() {
+                    if matches!(link.label.as_str(), "Billing" | "Notations") && !workspace[..index].iter().any(|previous| previous.label == "Billing") {
+                        span { class: "workspace-group", "Practice" }
+                    }
+                    if matches!(link.label.as_str(), "Firm" | "Admin") && !workspace[..index].iter().any(|previous| previous.label == "Firm") {
+                        span { class: "workspace-group", "Firm" }
+                    }
+                    a { class: "nav-link", href: "{link.href}", {destination_icon(&link.label)} "{link.label}"
+                        if let Some(count) = link.count { span {class:"workspace-count","{count}"} }
+                    }
+                }
+            }
+            div { class: "workspace-mobile",
+                for link in mobile { a { class: "nav-link", href: "{link.href}", "{link.label}" } }
+                details {
+                    summary { "More" }
+                    div { class: "workspace-mobile-menu",
+                        for link in more.into_iter().chain(&account) {
+                            a { class: "nav-link", href: "{link.href}", "{link.label}" }
+                        }
+                    }
+                }
+            }
+            AppProfileMenu { destinations: account }
             if let Some(logo) = logo.as_ref() {
                 a {
                     class: "lawyer-nav__brand",
                     href: "{logo.href}",
                     "aria-label": "{logo.brand_name} home",
-                    img {
+                    if logo.src.is_empty() {
+                        span { class: "workspace-firm-name", "{logo.brand_name}" }
+                    } else { img {
                         class: "lawyer-nav__logo",
                         src: "{logo.src}",
                         alt: "",
                         width: "28",
                         height: "28",
+                    } }
+                }
+            }
+        }
+        nav { class: "workspace-tools", "aria-label": "Workspace actions",
+            button { r#type:"button", class:"workspace-search", "data-nav-palette-open":"true",
+                "aria-haspopup": "dialog",
+                "aria-keyshortcuts": "Meta+K Control+K",
+                "Search" kbd { "aria-hidden": "true", "⌘ K" }
+            }
+            if lawyer {
+                a { class:"workspace-tool-link", href:crate::billing_dashboard::PATH, "Time entries" }
+                if let Some(deadlines) = deadline_url {
+                    details { class: "workspace-create",
+                        summary { class: "nav-link", "Reminders" }
+                        div { class: "workspace-create__menu",
+                            for (status, label) in [("overdue", "Overdue deadlines"), ("week", "Due this week")] {
+                                a { class: "nav-link", href: deadline_filter_href(deadlines,status), "{label}" }
+                            }
+                            a { class: "nav-link", href: "{deadlines}#deadline-proposals", "Deadline Proposals" }
+                        }
+                    }
+                }
+                crate::project_billing::RunningTimer {}
+                details { class: "workspace-create",
+                    summary { class:"nav-btn nav-btn--primary", "New" }
+                    div { class:"workspace-create__menu",
+                        a { class:"nav-link", href:"/app/projects/new", "New matter" }
+                        if let Some(deadlines) = workspace.iter().find(|link| link.label == "Deadlines") {
+                            a { class:"nav-link", href:"{deadlines.href}#deadline-proposals", "Review a proposed deadline or court date" }
+                        }
+                        if let Some(calendar) = workspace.iter().find(|link| link.label == "Calendar") {
+                            a { class:"nav-link", href:"{calendar.href}#book-meeting", "Book a meeting" }
+                        }
+                        if let Some(tasks) = workspace.iter().find(|link| link.label == "Tasks") {
+                            a { class:"nav-link", href:"{tasks.href}#new-task", "Task" }
+                        }
+                        a { class:"nav-link", href: "{crate::billing_dashboard::PATH}#billing-proposals", "Time entry" }
                     }
                 }
             }
@@ -83,15 +211,23 @@ pub fn AppNavbar(
     }
 }
 
+fn deadline_filter_href(deadlines: &str, status: &str) -> String {
+    let separator = if deadlines.contains('?') { '&' } else { '?' };
+    format!("{deadlines}{separator}status={status}")
+}
+
 /// The avatar trigger and disclosure shared by migrated and legacy `/app`
 /// routes. Keeping this leaf separate lets a native-form page retain its
 /// existing links while gaining the same authenticated profile affordance.
 #[component]
-pub fn AppProfileMenu(destinations: Vec<AppNavLink>) -> Element {
+pub fn AppProfileMenu(
+    destinations: Vec<AppNavLink>,
+    #[props(default = true)] shortcuts: bool,
+) -> Element {
     rsx! {
         // Every authenticated page renders this menu, so it is the one place the
         // keyboard-shortcut host mounts with no per-page wiring.
-        crate::keyboard::ShortcutHost {}
+        if shortcuts { crate::keyboard::ShortcutHost {} }
         details { class: "lawyer-nav__profile",
             summary {
                 class: "lawyer-nav__profile-trigger",
@@ -150,6 +286,8 @@ mod tests {
         let projects = html.find("Projects").expect("Projects present");
         let lawyer = html.find("Lawyer").expect("Lawyer present");
         let sign_out = html.find("Sign out").expect("Sign out present");
+        let account = html.find("<details").expect("account disclosure present");
+        assert!(lawyer < account && account < sign_out, "{html}");
         assert!(projects < lawyer && lawyer < sign_out, "{html}");
         assert!(html.contains(r#"class="lawyer-nav""#), "{html}");
         assert!(html.contains(r#"aria-label="Application""#), "{html}");

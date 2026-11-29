@@ -323,7 +323,7 @@ fn complete_body(project_code: &str, flow_label: &str, total: usize, tokens_href
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::form::assert_forms_accessible;
+    use crate::components::form::{assert_forms_accessible, rendered_form};
 
     fn step(answer_type: &str, prior: &str, country_options: &[&str]) -> ClientIntakeView {
         step_with_choices(answer_type, prior, country_options, &[])
@@ -533,6 +533,7 @@ mod tests {
             "aquarius@example.com",
         )];
         let html = render(&step_with_person_candidates("", people));
+        let html = rendered_form(&html, "data-nav-questionnaire");
         assert!(html.contains("Aquarius Lumen"), "{html}");
         assert!(!html.contains(r#"type="text""#), "{html}");
     }
@@ -540,6 +541,7 @@ mod tests {
     #[test]
     fn eng_454_a_person_question_with_no_candidates_keeps_the_free_text_path() {
         let html = render(&step_with_person_candidates("", Vec::new()));
+        let html = rendered_form(&html, "data-nav-questionnaire");
         assert!(html.contains(r#"type="text""#), "{html}");
     }
 

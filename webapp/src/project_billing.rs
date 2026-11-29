@@ -381,6 +381,68 @@ fn expense_amount_tone(amount_status: &str) -> BadgeTone {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct WorkspaceTimer {
+    code: String,
+    started_at: i64,
+    elapsed: String,
+}
+
+#[server]
+async fn get_workspace_timer() -> Result<Option<WorkspaceTimer>, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(workspace_timer_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn workspace_timer_data() -> Result<Option<WorkspaceTimer>, ServerFnError> {
+    let role = crate::admin_listing::require_lawyer().await?;
+    let Some(actor) = crate::admin_listing::injected_person_id().await else {
+        return Ok(None);
+    };
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(crate::lawyer_project_detail::server_error)?;
+    let Some(timer) = store::timers::running_for_person(&pg, actor)
+        .await
+        .map_err(crate::lawyer_project_detail::server_error)?
+    else {
+        return Ok(None);
+    };
+    let db = consume_context::<store::application_store::ApplicationStore>();
+    let projects = store::access::visible_projects_as_lawyer(
+        &db,
+        Some(actor),
+        crate::lawyer_dashboard::store_role(role),
+    )
+    .await
+    .map_err(crate::lawyer_project_detail::server_error)?;
+    Ok(projects
+        .into_iter()
+        .find(|p| p.id == timer.project_id)
+        .map(|p| WorkspaceTimer {
+            code: p.code,
+            started_at: timer.started_at.timestamp_millis(),
+            elapsed: crate::project_billing::format_elapsed(
+                (chrono::Utc::now() - timer.started_at).num_seconds(),
+            ),
+        }))
+}
+
+#[component]
+pub(crate) fn RunningTimer() -> Element {
+    let resource = use_server_future(get_workspace_timer)?;
+    let value = resource.read();
+    let Some(Ok(Some(timer))) = value.as_ref() else {
+        return rsx! {};
+    };
+    rsx! {
+        document::Script { src: "/public/js/timer-widget.js", defer: true }
+        a { class: "nav-link", href: "/app/projects/{timer.code}/finances",
+            "Running timer " span { role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
+        }
+    }
+}
+
 /// The matter header's running-timer widget, rendered on every tab. The
 /// ticking display is the only JS: `timer-widget.js` animates the elapsed
 /// label from `started_at`; the Postgres row is the source of truth and the
@@ -690,7 +752,8 @@ pub fn BillingTab(
                 FormCard {
                     title: "Log time by hand".to_string(),
                     action: "/app/projects/{code}/time-entries",
-                    submit_label: "Log time".to_string(),
+                    submit_label: "Save for review".to_string(),
+                    extra_fields: Some(rsx! { input { r#type: "hidden", name: "request_id", value: "{uuid::Uuid::new_v4()}" } }),
                     disclosure: Some(error_shown),
                     csrf_token: Some(csrf.clone()),
                     fields: vec![
@@ -701,8 +764,6 @@ pub fn BillingTab(
                         Field::text("Description", "description", "")
                             .required()
                             .help("The work in one line — what the client's invoice will say."),
-                        Field::checkbox("Billable", "billable", "on", false)
-                            .help("Checked bills the time at your rate on this matter; unchecked records it as no-charge work."),
                     ],
                 }
                 if entries.is_empty() {
@@ -1986,7 +2047,7 @@ mod tests {
         assert!(html.contains("—"), "missing [—]");
         assert!(html.contains("Timer"), "missing [Timer]");
         assert!(html.contains("Manual"), "missing [Manual]");
-        // The log-time form posts to the matter's native door.
+        assert!(html.contains("Save for review") && html.contains("name=\"request_id\""));
         assert!(
             html.contains("/app/projects/acme/time-entries"),
             "missing [/app/projects/acme/time-entries]"

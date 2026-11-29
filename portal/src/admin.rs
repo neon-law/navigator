@@ -335,6 +335,8 @@ pub fn routes(
             "/app/projects/{project_code}/inbox/{conversation_id}/replies",
             post(crate::inbox::reply_post),
         )
+        .route("/app/search", get(crate::workspace_search::search))
+        .route(webapp::billing_dashboard::PATH, post(crate::project_billing_forms::save_for_review))
         .route(webapp::lawyer_dashboard::billing::PATH, post(crate::project_billing_forms::daily_billing))
         .route("/app/owner/firms", post(firms_create))
         .route("/app/owner/firms/new/entity", post(firms_new_entity_inline))
@@ -902,6 +904,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         // signed-URL download stays here. The client lens still never resolves
         // an `internal` asset — matter participation selects that now, not the
         // prefix.
+        .route(
+            &format!("{prefix}/{{project_code}}/documents/{{doc_id}}/move"),
+            post(crate::project_documents::move_folder::submit),
+        )
         .route(
             &format!("{prefix}/{{project_code}}/documents/{{doc_id}}/download"),
             get(crate::project_documents::download),

@@ -652,6 +652,17 @@ fn harness_required_from(value: &str) -> bool {
 fn chrome_options(args: &[&str], binary: Option<&str>) -> serde_json::Map<String, Value> {
     let mut options = serde_json::Map::new();
     options.insert("args".to_string(), json!(args));
+    // The bundled synthetic password can trigger browser-owned save and leak
+    // prompts. Those prompts consume trusted pointer and keyboard events
+    // before the document sees them, even in headless Chrome.
+    options.insert(
+        "prefs".to_owned(),
+        json!({
+            "credentials_enable_service": false,
+            "profile.password_manager_enabled": false,
+            "profile.password_manager_leak_detection": false,
+        }),
+    );
     if let Some(binary) = binary.and_then(non_empty_env_value) {
         options.insert("binary".to_string(), Value::String(binary.to_string()));
     }

@@ -165,7 +165,9 @@ fn only_approved_browser_distributions_are_vendored() {
                         "vendor/clax/LICENSE"
                     )
             );
-            !(swagger || mermaid || pdfjs || graph || maplibre || clax)
+            let workspace_font = asset.name == "Plus Jakarta Sans variable"
+                && asset.served_path == "fonts/plus-jakarta-sans/PlusJakartaSans-Variable.woff2";
+            !(workspace_font || swagger || mermaid || pdfjs || graph || maplibre || clax)
         })
         .map(|asset| format!("{} ({})", asset.name, asset.served_path))
         .collect::<Vec<_>>();

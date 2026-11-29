@@ -37,6 +37,8 @@ const DEFAULT_DEPTH: u8 = 2;
 /// in a wasm-safe shape.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct GraphPageView {
+    #[serde(default)]
+    pub role: ViewerRole,
     /// The resolved brand's tokens stylesheet href, so the page wears
     /// its own palette rather than the firm's on a non-default host.
     #[serde(default)]
@@ -144,6 +146,7 @@ async fn page_frame() -> Result<PageFrame, ServerFnError> {
 #[cfg(feature = "server")]
 fn not_found_view() -> GraphPageView {
     GraphPageView {
+        role: ViewerRole::Client,
         tokens_href: String::new(),
         firm_name: String::new(),
         heading: String::new(),
@@ -229,6 +232,7 @@ pub async fn get_project_graph_page() -> Result<GraphPageView, ServerFnError> {
 
     let (href_person, href_firm, href_entity) = href_templates(frame.role);
     Ok(GraphPageView {
+        role: frame.role,
         heading: project.name,
         back_text: "← Back to the matter".to_string(),
         back_href: format!("/app/projects/{code}"),
@@ -267,6 +271,7 @@ pub async fn get_lawyer_graph_page() -> Result<GraphPageView, ServerFnError> {
 
     let (href_person, href_firm, href_entity) = href_templates(frame.role);
     Ok(GraphPageView {
+        role: frame.role,
         heading: "Working neighborhood".to_string(),
         back_text: "← Back to the directory".to_string(),
         back_href: "/app/admin/people".to_string(),
@@ -295,6 +300,7 @@ pub async fn get_firm_graph_page() -> Result<GraphPageView, ServerFnError> {
     };
     let (href_person, href_firm, href_entity) = href_templates(frame.role);
     Ok(GraphPageView {
+        role: frame.role,
         heading: "Firm graph".to_string(),
         back_text: "← Back to the workbench".to_string(),
         back_href: "/app/lawyer".to_string(),
@@ -339,12 +345,12 @@ fn graph_page_body(resource: Resource<Result<GraphPageView, ServerFnError>>) -> 
         }
         Some(Err(_)) => {
             return rsx! {
-                main { id: "graph-view", class: "nav-theme", p { "Failed to load the graph page." } }
+                main { id: "graph-view", tabindex: "-1", class: "nav-theme", p { "Failed to load the graph page." } }
             }
         }
         None => {
             return rsx! {
-                main { id: "graph-view", class: "nav-theme", p { "Loading…" } }
+                main { id: "graph-view", tabindex: "-1", class: "nav-theme", p { "Loading…" } }
             }
         }
     };
@@ -357,7 +363,7 @@ fn graph_page_body(resource: Resource<Result<GraphPageView, ServerFnError>>) -> 
 /// for a seed the caller may not see.
 fn not_found_body() -> Element {
     rsx! {
-        main { id: "graph-view", class: "nav-theme", p { "That record was not found." } }
+        main { id: "graph-view", tabindex: "-1", class: "nav-theme", p { "That record was not found." } }
     }
 }
 
@@ -367,6 +373,7 @@ fn not_found_body() -> Element {
 #[component]
 pub fn GraphPageShell(view: GraphPageView) -> Element {
     let GraphPageView {
+        role,
         tokens_href,
         firm_name,
         heading,
@@ -383,17 +390,8 @@ pub fn GraphPageShell(view: GraphPageView) -> Element {
         document::Title { "{firm_name} | Graph | {heading}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{tokens_href}" }
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Projects" }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-            crate::components::AppProfileMenu {
-                destinations: vec![
-                    crate::components::AppNavLink::new("Projects", "/app/projects"),
-                    crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                ],
-            }
-        }
-        main { id: "graph-view", class: "nav-theme",
+        crate::components::AppNavbar { main_id: "graph-view", destinations: crate::app_chrome::app_destinations(role) }
+        main { id: "graph-view", tabindex: "-1", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Graph: {heading}" }
                 p { a { class: "nav-link", href: "{back_href}", "{back_text}" } }
@@ -512,6 +510,7 @@ mod tests {
     fn lawyer_view(depth: u8) -> GraphPageView {
         let (href_person, href_firm, href_entity) = href_templates(ViewerRole::Lawyer);
         GraphPageView {
+            role: ViewerRole::Lawyer,
             tokens_href: "/public/css/tokens/neon-law.css".to_string(),
             firm_name: "Neon Law".to_string(),
             heading: "Cruller v. Prine".to_string(),
@@ -610,6 +609,7 @@ mod tests {
 
     fn sample_view() -> GraphPageView {
         GraphPageView {
+            role: ViewerRole::Lawyer,
             tokens_href: "/public/css/tokens.css".to_string(),
             firm_name: "Neon Law".to_string(),
             heading: "Cruller v. Prine".to_string(),

@@ -42,6 +42,10 @@ step updates its row instead of duplicating it. A hand-entered deadline leaves t
 pleadings sharing a kind and a trigger date stay two rows — an idempotency key, not a natural key that silently merges
 malpractice-relevant records.
 
+**Completion.** A completed Deadline records when it entered that state. Editing its title or due date preserves the
+completion time. Reports group completions by UTC week and show an unknown date for older records whose completion time
+was never recorded.
+
 **Due date and cutoff.** Use an RFC 3339 `--due-at` with an explicit offset for a timed obligation. For a civil due
 date, use `--due-on YYYY-MM-DD` to inherit the matter’s time zone, or override it with `--due-timezone Area/City`. Add
 `--cutoff HH:MM:SS` only when the source supplies a local cutoff. The API accepts the same facts in a `due_on` object

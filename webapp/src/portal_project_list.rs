@@ -165,10 +165,11 @@ pub fn ClientProjects() -> Element {
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
         crate::components::AppNavbar {
+            main_id: "portal-projects",
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
-        main { id: "portal-projects", class: "nav-theme",
+        main { id: "portal-projects", class: "nav-theme", tabindex: "-1",
             h1 { "Your Projects" }
             div { class: "portal-kpis",
                 {kpi_card("Open", view.summary.open_projects, "Currently active")}

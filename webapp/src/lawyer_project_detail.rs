@@ -872,6 +872,11 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             let path = group.current.documents_path();
             LawyerDocRow {
                 id: group.current.id.to_string(),
+                move_from: viewer
+                    .is_firm_side()
+                    .then(|| group.current.movable_folder())
+                    .flatten()
+                    .map(|f| f.as_str().to_owned()),
                 filename: group.current.filename.unwrap_or_default(),
                 path,
                 visibility: visibility_word(&group.current.visibility),
@@ -1225,6 +1230,7 @@ pub fn LawyerProjectDetail() -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "lawyer-project",
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
@@ -1232,12 +1238,13 @@ pub fn LawyerProjectDetail() -> Element {
             if view.active_tab.is_financial() {
                 crate::billing_dashboard::BillingNavigation { matter: Some(view.name.clone()) }
             }
-        main { id: "lawyer-project", class: "nav-theme lawyer-detail",
+        main { id: "lawyer-project", class: "nav-theme lawyer-detail", tabindex: "-1",
             header { class: "page-header",
                 h1 { class: "project-heading",
                     span { "{view.name}" }
                     span { class: "project-heading__code", "{view.code}" }
                 }
+                crate::sections::page::CaseNav { tabs:view.page_tabs.clone(),current:current_page.clone() }
                 nav { class: "lawyer-detail__actions project-toolbar", "aria-label": "Project actions",
                     for tab in &view.page_tabs {
                         {project_page_link(tab, &current_page)}
@@ -1298,12 +1305,6 @@ pub fn LawyerProjectDetail() -> Element {
                 }
             }
 
-            nav { class: "lawyer-detail__actions", aria_label: "Project records",
-                for tab in [MatterTab::Timeline, MatterTab::Docket, MatterTab::Communications, MatterTab::Notes,
-                    MatterTab::Documents, MatterTab::Calendar, MatterTab::Tasks, MatterTab::TimeExpenses, MatterTab::Transactions, MatterTab::Fields, MatterTab::Participants] {
-                    a { href: tab.href(&view.code), aria_current: (view.active_tab == tab).then_some("page"), "{tab.label()}" }
-                }
-            }
             {
                 match view.active_tab {
                     MatterTab::Overview => rsx! {

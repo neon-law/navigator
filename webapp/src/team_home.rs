@@ -179,10 +179,11 @@ pub fn team_home_body(view: &TeamHomeView) -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "team-home",
             destinations: crate::app_chrome::app_destinations(role),
             logo: view.logo.clone(),
         }
-        main { id: "team-home", class: "nav-theme",
+        main { id: "team-home", class: "nav-theme", tabindex: "-1",
             header { class: "page-header",
                 h1 { "Team home" }
                 p { class: "page-subtitle",
@@ -341,29 +342,6 @@ mod tests {
             html.matches("download=").count(),
             1,
             "no destination card may be a download: {html}"
-        );
-    }
-
-    /// The navbar advertises the Team home. The workbench and admin doors are
-    /// this page's cards, not navbar items, so `/app/lawyer` appears on a
-    /// lawyer's page exactly once — as the Lawyer card.
-    #[test]
-    fn the_page_navbar_carries_the_team_home_and_the_cards_carry_the_rest() {
-        let lawyer = render(ViewerRole::Lawyer);
-        assert!(
-            lawyer.contains(r#"href="/app/team""#),
-            "the navbar advertises the Team home: {lawyer}"
-        );
-        assert_eq!(
-            lawyer.matches(r#"href="/app/lawyer""#).count(),
-            1,
-            "the workbench is the card only, never also a navbar door: {lawyer}"
-        );
-        let owner = render(ViewerRole::Owner);
-        assert_eq!(
-            owner.matches(r#"href="/app/admin""#).count(),
-            1,
-            "admin is the card only, never also a navbar door: {owner}"
         );
     }
 

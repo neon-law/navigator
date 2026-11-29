@@ -606,17 +606,8 @@ pub fn AdminListingScaffold(view: AdminListingView) -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         // The role-appropriate lawyer nav chrome, mirroring the other directories.
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Projects" }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-            crate::components::AppProfileMenu {
-                destinations: vec![
-                    crate::components::AppNavLink::new("Projects", "/app/projects"),
-                    crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                ],
-            }
-        }
-        main { id: "admin-listing", class: "nav-theme",
+        crate::components::AppNavbar { main_id: "admin-listing", destinations: crate::app_chrome::app_destinations(view.role) }
+        main { id: "admin-listing", tabindex: "-1", class: "nav-theme",
             h1 { "{view.heading}" }
             if let Some(subtitle) = view.subtitle.as_ref() {
                 p { class: "admin-listing-subtitle", "{subtitle}" }

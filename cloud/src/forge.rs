@@ -388,10 +388,23 @@ impl crate::forgejo_governance::RepositoryGovernance for FakeForge {
         let key = (project_code.to_string(), update.branch.to_string());
         if let Some(existing) = state.update_pulls.get(&key) {
             return Ok(if existing.open {
+                anyhow::ensure!(
+                    update.expected_content.is_none() || existing.content == update.content,
+                    crate::forgejo_governance::SourceChanged
+                );
                 UpdateProposal::Pending
             } else {
                 UpdateProposal::Declined
             });
+        }
+        if let Some(expected) = update.expected_content {
+            let source = state
+                .files
+                .get(&(project_code.to_owned(), update.path.to_owned()));
+            anyhow::ensure!(
+                source.map(String::as_str) == Some(expected),
+                crate::forgejo_governance::SourceChanged
+            );
         }
         state.update_pulls.insert(
             key,

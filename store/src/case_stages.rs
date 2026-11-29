@@ -307,6 +307,24 @@ pub async fn set_stage(
     event(pg, id).await
 }
 
+/// Current stage labels for the participating Projects displayed on a board.
+pub async fn board_stages(
+    pg: &PostgresDb,
+    projects: &[Uuid],
+) -> Result<std::collections::BTreeMap<String, String>, CaseStageError> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT DISTINCT ON (e.project_id) p.code, d.label
+         FROM stage_event e JOIN project p ON p.id=e.project_id
+         JOIN stage_definition d ON d.id=e.to_stage_id
+         WHERE e.project_id=ANY($1)
+         ORDER BY e.project_id, e.occurred_at DESC, e.id DESC",
+    )
+    .bind(projects)
+    .fetch_all(pg.pool())
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// A matter's stage history, oldest first.
 pub async fn history(pg: &PostgresDb, project_id: Uuid) -> Result<Vec<StageEvent>, CaseStageError> {
     sqlx::query(
@@ -664,6 +682,14 @@ mod tests {
 
             let current = current_stage(&pg, project_id).await.unwrap().unwrap();
             assert_eq!(current.id, vocabulary.intake);
+            let board = super::super::board_stages(&pg, &[project_id])
+                .await
+                .unwrap();
+            assert_eq!(board.values().collect::<Vec<_>>(), [&current.label]);
+            assert!(super::super::board_stages(&pg, &[])
+                .await
+                .unwrap()
+                .is_empty());
 
             // Re-setting the stage the matter already holds is a no-op.
             let unchanged = set_stage(&pg, project_id, actor, vocabulary.intake, None)

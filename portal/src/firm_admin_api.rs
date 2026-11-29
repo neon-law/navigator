@@ -65,17 +65,8 @@ pub(crate) struct EditFirm {
     name: Option<String>,
     /// Absent leaves the Portal Theme Brand alone; `null` clears it.
     #[expect(clippy::option_option, reason = "absent and null mean different edits")]
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default, deserialize_with = "crate::api::present_string")]
     portal_theme_brand_key: Option<Option<String>>,
-}
-
-/// A field that is present, even as `null`, is `Some`.
-#[expect(clippy::option_option, reason = "absent and null mean different edits")]
-fn present<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 /// `PATCH /app/api/firms/{id}` — rename a Firm, or set or clear its Portal

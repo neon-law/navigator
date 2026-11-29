@@ -35,6 +35,7 @@
 
 pub mod billing;
 mod deadlines;
+pub mod reports;
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -740,10 +741,11 @@ fn lawyer_dashboard_body(view: &DashboardView) -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "lawyer-dashboard",
             destinations: crate::app_chrome::app_destinations(role),
             logo: view.logo.clone(),
         }
-        main { id: "lawyer-dashboard", class: "nav-theme",
+        main { id: "lawyer-dashboard", class: "nav-theme", tabindex: "-1",
             header { class: "page-header", h1 { "Lawyer workbench" } a { class: "nav-link", href: billing::PATH, "Billing" } }
             section { id: "lawyer-inbox-card", class: "team-home__cards", aria_label: "Messages",
                 article { class: "team-home__card",
@@ -1439,7 +1441,7 @@ mod tests {
     fn the_navbar_offers_the_role_appropriate_app_destinations() {
         let lawyer = dioxus_ssr::render_element(lawyer_dashboard_body(&view()));
         assert!(lawyer.contains(r#"href="/app/projects""#), "{lawyer}");
-        assert!(lawyer.contains(r#"href="/app/team""#), "{lawyer}");
+        assert!(lawyer.contains(r#"href="/app/home""#), "{lawyer}");
         assert!(lawyer.contains(r#"href="/auth/logout""#), "{lawyer}");
         assert!(!lawyer.contains(r#"href="/app/admin""#), "{lawyer}");
         assert!(!lawyer.contains("lawyer-nav__brand"), "no mark configured");
@@ -1455,8 +1457,8 @@ mod tests {
             }),
             ..view()
         }));
-        assert!(!admin.contains(r#"href="/app/admin""#), "{admin}");
-        assert!(admin.contains(r#"href="/app/team""#), "{admin}");
+        assert!(admin.contains(r#"href="/app/admin""#), "{admin}");
+        assert!(admin.contains(r#"href="/app/home""#), "{admin}");
         assert!(
             admin.contains(r#"src="/public/brand/firm-logo.svg""#),
             "{admin}"

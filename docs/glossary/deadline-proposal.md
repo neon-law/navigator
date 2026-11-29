@@ -14,4 +14,7 @@ A lawyer or supervised clerk can prepare a proposal. The reviewing lawyer confir
 for correction. DBOS publishes the approved revision as a [Deadline](deadline.md). Until approval, a proposal stays in
 the review queue. A later amendment keeps the existing effective date until the lawyer confirms the change.
 
+Home and Deadlines link pending proposals to their Project’s court date review. Selecting a Firm narrows the queue to
+that Firm’s participating Projects.
+
 [Queue and review court dates](../deadline-proposals.md) describes the CLI, evidence and keyboard controls.

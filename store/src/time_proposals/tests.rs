@@ -546,3 +546,43 @@ async fn grouped_jujutsu_review_is_atomic_and_replay_creates_no_extra_time() {
         && entry.minutes == 12
         && entry.description == "Synthetic review"));
 }
+
+#[tokio::test]
+async fn saving_multiple_rows_for_review_is_atomic_and_replayable() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let matter = priced_matter(&pg).await;
+    let request = NewProposal {
+        request_id: Uuid::now_v7(),
+        timekeeper_id: matter.lawyer,
+        performed_on: Utc::now().date_naive(),
+        minutes: 18,
+        narrative: "Synthetic review".into(),
+    };
+    let mut rows = vec![
+        (matter.project_id, request.clone()),
+        (
+            matter.project_id,
+            NewProposal {
+                request_id: Uuid::now_v7(),
+                minutes: 0,
+                ..request
+            },
+        ),
+    ];
+    assert!(add_batch(&pg, matter.lawyer, &rows).await.is_err());
+    assert!(
+        list(&pg, matter.project_id, Some(StatusFilter::PendingReview))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    rows[1].1.minutes = 18;
+    let saved = add_batch(&pg, matter.lawyer, &rows).await.unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_ne!(saved[0].id, saved[1].id);
+    assert!(saved.iter().all(|row| row.status == "pending_review"));
+    assert_eq!(add_batch(&pg, matter.lawyer, &rows).await.unwrap(), saved);
+}

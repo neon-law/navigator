@@ -1241,8 +1241,10 @@ pub fn post_login_landing(role: Role, return_to: &str) -> String {
     }
     if role == Role::Client {
         crate::dioxus_app::PROJECTS_PATH.to_string()
+    } else if role == Role::Clerk {
+        webapp::app_chrome::APP_TEAM_HREF.to_string()
     } else {
-        webapp::billing_dashboard::PATH.to_string()
+        webapp::workspace_agenda::Surface::Home.path().to_string()
     }
 }
 
@@ -5616,9 +5618,10 @@ mod tests {
     }
 
     #[test]
-    fn post_login_landing_sends_firm_tiers_to_billing() {
-        for role in [Role::Owner, Role::Admin, Role::Lawyer, Role::Clerk] {
-            assert_eq!(post_login_landing(role, ""), "/app/portal", "{role:?}");
+    fn post_login_landing_opens_the_participating_lawyers_home() {
+        assert_eq!(post_login_landing(Role::Clerk, ""), "/app/team");
+        for role in [Role::Owner, Role::Admin, Role::Lawyer] {
+            assert_eq!(post_login_landing(role, ""), "/app/home", "{role:?}");
         }
     }
 
@@ -5643,7 +5646,7 @@ mod tests {
         for role in [Role::Owner, Role::Admin, Role::Lawyer, Role::Clerk] {
             assert_eq!(
                 post_login_landing(role, "/portal"),
-                "/app/portal",
+                post_login_landing(role, ""),
                 "{role:?}"
             );
         }

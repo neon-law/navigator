@@ -411,21 +411,8 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
                 document::Title { "{title}" }
                 document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
                 document::Stylesheet { href: "{view.tokens_href}" }
-                // The role-appropriate lawyer nav chrome the page carried:
-                // portal + sign-out for every signed-in viewer, the lawyer
-                // One destination for every tier; the firm dashboard's
-                // directory is how an admin reaches the admin surface.
-                nav { class: "lawyer-nav",
-                    a { class: "nav-link", href: "/app/projects", "Projects" }
-                    a { class: "nav-link", href: "/auth/logout", "Sign out" }
-                    crate::components::AppProfileMenu {
-                        destinations: vec![
-                            crate::components::AppNavLink::new("Projects", "/app/projects"),
-                            crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                        ],
-                    }
-                }
-                main { id: "admin-people",
+                crate::components::AppNavbar { main_id: "admin-people", destinations: crate::app_chrome::app_destinations(view.role) }
+                main { id: "admin-people", tabindex: "-1",
                     h1 { "People" }
                     p {
                         a { class: "nav-btn nav-btn--primary people-new", href: "{NEW_HREF}", "Add person" }

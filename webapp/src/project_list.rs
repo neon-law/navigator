@@ -57,6 +57,7 @@ pub struct LabelFacet {
 /// to the client build).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct ProjectRow {
+    pub id: uuid::Uuid,
     pub code: String,
     pub name: String,
     /// The Brand's display name, or the raw key when no `brand` row matches.
@@ -76,6 +77,12 @@ pub struct ProjectRow {
 /// The rendered projects list.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct ProjectListView {
+    #[serde(default)]
+    pub firm: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub person_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub board: Option<std::collections::BTreeMap<String, String>>,
     pub rows: Vec<ProjectRow>,
     pub sort: String,
     pub role: ViewerRole,
@@ -110,6 +117,8 @@ pub struct ProjectListView {
 /// The projects list query.
 #[derive(Deserialize, Default)]
 pub struct ProjectListQuery {
+    pub firm: Option<uuid::Uuid>,
+    pub view: Option<String>,
     #[serde(default)]
     pub sort: Option<String>,
     #[serde(default)]
@@ -293,6 +302,7 @@ fn project_row(
         missing_offboarding_letter,
     );
     ProjectRow {
+        id: m.id,
         brand_name,
         labels,
         code: m.code,
@@ -379,24 +389,16 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
     let statuses = selected_statuses(query.status.as_deref());
     let brand_keys = selected_filter_keys(query.brand.as_deref());
     let label_ids = selected_filter_keys(query.label.as_deref());
-    let store_role = match role {
-        ViewerRole::Owner => store::persons::Role::Owner,
-        ViewerRole::Admin => store::persons::Role::Admin,
-        ViewerRole::Lawyer => store::persons::Role::Lawyer,
-        ViewerRole::Clerk => store::persons::Role::Clerk,
-        ViewerRole::Client => store::persons::Role::Client,
-    };
-
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let matters = accessible_projects(&application_store, person_id, store_role).await?;
-    let mut brands = store::brands::system_wide(&application_store)
-        .await
-        .map_err(loader_error)?;
-    brands.extend(
-        store::brands::all_firm_scoped(&application_store)
-            .await
-            .map_err(loader_error)?,
-    );
+    let (matters, board) = list_matters(
+        &application_store,
+        person_id,
+        crate::lawyer_dashboard::store_role(role),
+        query.view.as_deref() == Some("board"),
+        query.firm,
+    )
+    .await?;
+    let brands = directory_brands(&application_store).await?;
     // A failed lifecycle lookup propagates rather than badging every matter
     // as a pitch.
     let (_, has_closing) = store::projects::matter_lifecycle_sets(&application_store, &matters)
@@ -448,6 +450,9 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
         .collect();
 
     Ok(ProjectListView {
+        firm: query.firm,
+        person_id,
+        board,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         rows,
         sort,
@@ -461,6 +466,57 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         error: query.error.filter(|message| !message.is_empty()),
     })
+}
+
+#[cfg(feature = "server")]
+async fn directory_brands(
+    db: &store::application_store::ApplicationStore,
+) -> Result<Vec<store::brands::Brand>, ServerFnError> {
+    let mut brands = store::brands::system_wide(db).await.map_err(loader_error)?;
+    brands.extend(
+        store::brands::all_firm_scoped(db)
+            .await
+            .map_err(loader_error)?,
+    );
+    Ok(brands)
+}
+
+#[cfg(feature = "server")]
+async fn list_matters(
+    db: &store::application_store::ApplicationStore,
+    person_id: Option<uuid::Uuid>,
+    store_role: store::persons::Role,
+    board: bool,
+    firm: Option<uuid::Uuid>,
+) -> Result<
+    (
+        Vec<store::projects::Project>,
+        Option<std::collections::BTreeMap<String, String>>,
+    ),
+    ServerFnError,
+> {
+    let mut matters = if board {
+        store::access::visible_projects_as_lawyer(db, person_id, store_role)
+            .await
+            .map_err(loader_error)?
+    } else {
+        accessible_projects(db, person_id, store_role).await?
+    };
+    store::access::filter_workspace_projects(&mut matters, firm);
+    let stages = if board {
+        let ids = matters.iter().map(|p| p.id).collect::<Vec<_>>();
+        let pg = store::postgres::PostgresDb::from_env()
+            .await
+            .map_err(loader_error)?;
+        Some(
+            store::case_stages::board_stages(&pg, &ids)
+                .await
+                .map_err(loader_error)?,
+        )
+    } else {
+        None
+    };
+    Ok((matters, stages))
 }
 
 #[cfg(feature = "server")]
@@ -521,6 +577,50 @@ struct FilterChip {
     href: String,
 }
 
+fn view_href(view: &ProjectListView, sort: &str, filters: &[(String, String)]) -> String {
+    let mut pairs = filters.to_vec();
+    if let Some(id) = view.firm {
+        pairs.push(("firm".into(), id.to_string()));
+    }
+    if view.board.is_some() {
+        pairs.push(("view".into(), "board".into()));
+    }
+    list_href(sort, &pairs)
+}
+
+fn star_button(row: &ProjectRow) -> Element {
+    rsx! { button { class: "nav-btn nav-btn--secondary", r#type:"button", hidden:true,
+        "data-star-project":"{row.id}", aria_label:"Star {row.name}", aria_pressed:"false", "Star"
+    } }
+}
+
+fn stage_board(
+    rows: &[ProjectRow],
+    stages: &std::collections::BTreeMap<String, String>,
+) -> Element {
+    let mut columns = std::collections::BTreeMap::<&str, Vec<&ProjectRow>>::new();
+    for row in rows {
+        let stage = stages
+            .get(&row.code)
+            .map_or("No Case Stage", String::as_str);
+        columns.entry(stage).or_default().push(row);
+    }
+    rsx! {
+        div { class: "workspace-stage-board",
+            for (stage, matters) in columns {
+                section {
+                    h2 { "{stage}" }
+                    ul { for project in matters { li { "data-project-row":"{project.id}",
+                        {star_button(project)}
+                        a { href: "/app/projects/{project.code}", "{project.name}" }
+                        p { "{project.code} · {project.lifecycle_label}" }
+                    } } }
+                }
+            }
+        }
+    }
+}
+
 /// The Status filter row: one chip per lifecycle status, the list's standing
 /// facets.
 fn status_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
@@ -532,7 +632,8 @@ fn status_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
                 key: (*status).to_string(),
                 label: (*status).to_string(),
                 selected,
-                href: list_href(
+                href: view_href(
+                    view,
                     &view.sort,
                     &filters_query(
                         &toggle_status(&view.statuses, status),
@@ -559,7 +660,8 @@ fn brand_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
                 key: facet.key.clone(),
                 label: facet.name.clone(),
                 selected,
-                href: list_href(
+                href: view_href(
+                    view,
                     &view.sort,
                     &filters_query(
                         &view.statuses,
@@ -582,7 +684,8 @@ fn label_groups(view: &ProjectListView) -> Vec<(&str, Vec<FilterChip>)> {
                     key: label.id.clone(),
                     label: label.name.clone(),
                     selected: view.labels.contains(&label.id),
-                    href: list_href(
+                    href: view_href(
+                        view,
                         &view.sort,
                         &filters_query(
                             &view.statuses,
@@ -601,12 +704,12 @@ fn label_groups(view: &ProjectListView) -> Vec<(&str, Vec<FilterChip>)> {
 /// value in or out of the query string, so selection needs no client JS.
 fn filter_row(label: &str, chips: &[FilterChip]) -> Element {
     rsx! {
-        nav { class: "nav-tabs", role: "group", "aria-label": "{label}",
+        div { class: "nav-tabs", role: "group", "aria-label": "{label}",
             for chip in chips.iter() {
                 a { key: "{chip.key}",
                     class: if chip.selected { "nav-tab is-active" } else { "nav-tab" },
                     href: "{chip.href}",
-                    "aria-current": if chip.selected { "true" } else { "false" },
+                    "aria-label": if chip.selected { format!("{}, remove filter", chip.label) } else { format!("{}, apply filter", chip.label) },
                     "{chip.label}"
                 }
             }
@@ -655,10 +758,17 @@ pub fn LawyerProjects() -> Element {
     };
 
     let sort = SortState::parse(Some(&view.sort));
-    let extra_query = filters_query(&view.statuses, &view.brands, &view.labels);
+    let mut extra_query = filters_query(&view.statuses, &view.brands, &view.labels);
+    if let Some(id) = view.firm {
+        extra_query.push(("firm".into(), id.to_string()));
+    }
     let status_chips = status_chip_row(&view);
     let brand_chips = brand_chip_row(&view);
     let filters_active = !extra_query.is_empty();
+    let list_url = list_href(&view.sort, &extra_query);
+    let mut board_query = extra_query.clone();
+    board_query.push(("view".into(), "board".into()));
+    let board_url = list_href(&view.sort, &board_query);
     let mut columns = vec![
         Column::sortable("code", "Code"),
         Column::sortable("name", "Name"),
@@ -678,13 +788,35 @@ pub fn LawyerProjects() -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
+            main_id: "projects",
+            destinations: crate::app_chrome::workspace_destinations(view.role,view.firm),
             logo: view.logo.clone(),
         }
-        main { id: "projects", class: "nav-theme",
+        main { id: "projects", "data-workspace-projects": "true", tabindex: "-1", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Projects" }
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/projects/new", "Add project" } }
+            }
+            crate::components::Tabs {
+                aria_label: "Project views".to_string(),
+                tabs: vec![
+                    crate::components::Tab::new("List", list_url, view.board.is_none()),
+                    crate::components::Tab::new("Case Stage board", board_url, view.board.is_some()),
+                ],
+            }
+            if let Some(person) = view.person_id {
+                document::Script { src: "/public/js/project-views.js", defer: true }
+                label { id:"starred-filter",hidden:true,input { class: "nav-checkbox", r#type:"checkbox" } "Starred projects only" }
+                p {id:"starred-empty",hidden:true,role:"status","No starred projects match these filters."}
+                details { id: "saved-project-views", hidden:true, "data-person": "{person}",
+                    summary { "Saved views" }
+                    form { id: "save-project-view",
+                        label { "View name" input { class: "nav-input", name:"name", maxlength: 80, required:true } }
+                        button { class: "nav-btn nav-btn--secondary", "Save current view" }
+                    }
+                    ul { class:"saved-project-views__list" }
+                    p { role:"status" }
+                }
             }
             { filter_row("Project status", &status_chips) }
             if !brand_chips.is_empty() {
@@ -701,6 +833,8 @@ pub fn LawyerProjects() -> Element {
             }
             if is_empty {
                 { empty_message(&view.sort, filters_active) }
+            } else if let Some(stages) = &view.board {
+                {stage_board(&view.rows, stages)}
             } else {
                 DataTable {
                     columns,
@@ -708,17 +842,17 @@ pub fn LawyerProjects() -> Element {
                     base_path: "/app/projects".to_string(),
                     extra_query,
                     for row in view.rows.iter() {
-                        tr { class: "project-row",
+                        tr { class: "project-row", "data-project-row":"{row.id}",
                             td { class: "project-code",
                                 a {
                                     class: "nav-link",
                                     href: "/app/projects/{row.code}",
                                     "data-action": "view",
-                                    "aria-label": "View details for {row.name}",
+                                    "aria-label": "{row.code}, view details for {row.name}",
                                     "{row.code}"
                                 }
                             }
-                            td { class: "project-name", "{row.name}" }
+                            td { class: "project-name", "{row.name}" {star_button(row)} }
                             td { class: "project-brand", "{row.brand_name}" }
                             td { class: "project-status",
                                 span {
@@ -840,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_rows_are_labelled_groups_with_aria_current_chips() {
+    fn filter_rows_name_each_available_action_and_its_group() {
         let chips = vec![
             // The selected chip's href drops its own value; the other chip's
             // adds it — both keep the sort.
@@ -860,7 +994,14 @@ mod tests {
         let html = dioxus_ssr::render_element(filter_row("Project brand", &chips));
         assert!(html.contains(r#"role="group""#), "{html}");
         assert!(html.contains(r#"aria-label="Project brand""#), "{html}");
-        assert!(html.contains(r#"aria-current="true""#), "{html}");
+        assert!(
+            html.contains(r#"aria-label="Neon, remove filter""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"aria-label="Vesta, apply filter""#),
+            "{html}"
+        );
         assert!(html.contains(r#"href="/app/projects?sort=name""#), "{html}");
         assert!(
             html.contains(r#"href="/app/projects?brand=vesta&#38;sort=name""#),

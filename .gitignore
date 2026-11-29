@@ -70,6 +70,7 @@
 # lane as GORP's, uploaded by `navigator ops assets fonts upload --family
 # plus-jakarta-sans` — see `docs/assets.md`.
 /server/public/fonts/plus-jakarta-sans/*.woff2
+!/server/public/fonts/plus-jakarta-sans/PlusJakartaSans-Variable.woff2
 
 # The five practice brands' six OFL families ride the same lane, one
 # `--family` value per directory. Only the OFL.txt notices are tracked; the

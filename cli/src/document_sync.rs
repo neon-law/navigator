@@ -1088,6 +1088,12 @@ fn project_sync_plans_scoped(
             (Some(committed), None) => recorded_external_keys(committed),
             _ => Vec::new(),
         };
+        let folder = match &committed {
+            Some(pointer) => pointer.folder,
+            None => model::document_pointers::MatterFolder::parse_checked_folder(
+                current.folder.as_deref(),
+            )?,
+        };
         let pointer = model::document_pointers::DocumentPointer {
             receipt: model::documents::ReceiptMetadata::from_asset_metadata(
                 &kind,
@@ -1101,8 +1107,7 @@ fn project_sync_plans_scoped(
                 .map(str::to_owned),
             kind,
             visibility: current.visibility.clone(),
-            // The live inventory has no folder; the committed pointer names it.
-            folder: committed.as_ref().and_then(|committed| committed.folder),
+            folder,
             current_version: model::document_pointers::PointerVersion {
                 version: revisions.len(),
                 asset_id: current.id,
@@ -1174,10 +1179,36 @@ fn project_sync_plans_scoped(
             .map_err(|error| anyhow!("invalid live pointer for {}: {error}", relative.display()))?;
         let pointer_changed = committed.as_ref() != Some(&pointer);
         let document_target = crate::document_layout::document_path(root, &relative, &pointer);
-        let previous_document_target = committed
+        let mut previous_document_target = committed
             .as_ref()
             .map(|prior| crate::document_layout::document_path(root, &relative, prior))
             .filter(|prior| prior != &document_target && prior.exists());
+        if let Some(prior) = &committed {
+            if previous_document_target.is_none()
+                && revisions
+                    .iter()
+                    .any(|revision| revision.id == prior.current_version.asset_id)
+                && prior.checkout_path.is_none()
+                && pointer.checkout_path.is_none()
+                && !crate::document_layout::is_sibling(&relative)
+            {
+                // A pulled Pointer may already name the new folder even when another checkout
+                // reconciled the live row first. Find this identity's ignored local bytes.
+                for folder in model::document_pointers::MatterFolder::ALL {
+                    let candidate = crate::document_layout::bytes_relative(&relative, folder);
+                    let path = root.join(DOCUMENT_DIRECTORY).join(&candidate);
+                    if path == document_target || !path.try_exists()? {
+                        continue;
+                    }
+                    if slug_of_document_bytes(root, &candidate)?.0 != relative {
+                        continue;
+                    }
+                    if previous_document_target.replace(path).is_some() {
+                        return Err(anyhow!("multiple local copies of {}", relative.display()));
+                    }
+                }
+            }
+        }
         if let Some(previous) = &previous_document_target {
             ensure_document_path_is_safe(root, previous, false, true)?;
             let expected = &committed
@@ -1187,13 +1218,13 @@ fn project_sync_plans_scoped(
                 .sha256;
             if !matches_digest(previous, expected)? {
                 return Err(anyhow!(
-                    "provider placement changed but local bytes were edited: {}",
+                    "document placement changed but local bytes were edited: {}",
                     previous.display()
                 ));
             }
             if document_target.exists() {
                 return Err(anyhow!(
-                    "provider placement destination is occupied: {}",
+                    "document placement destination is occupied: {}",
                     document_target.display()
                 ));
             }
@@ -1237,7 +1268,8 @@ fn project_sync_plans_scoped(
                 chain: &chain,
             }),
         });
-        if decision == Decision::Nothing && pointer_changed {
+        if decision == Decision::Nothing && (pointer_changed || previous_document_target.is_some())
+        {
             decision = Decision::RewritePointer;
         }
         if moved_to.is_some() {
@@ -1465,7 +1497,10 @@ fn dry_run_line(plan: &ProjectSyncPlan) -> String {
     let slug = plan.slug.as_deref().unwrap_or(&plan.label);
     match plan.decision {
         Decision::Nothing | Decision::UploadNew => format!("skip {}", plan.label),
-        Decision::RewritePointer => format!("would rewrite pointer {}", plan.label),
+        Decision::RewritePointer => match &plan.previous_document_target {
+            Some(source) => format!("would move {} to {}", source.display(), plan.document_target.display()),
+            None => format!("would rewrite pointer {}", plan.label),
+        },
         Decision::Download if !plan.pointer_target.exists() => {
             format!("would add {}", plan.label)
         }
@@ -1587,6 +1622,9 @@ async fn stage_project_sync(
             if let Some(previous) = &plan.previous_document_target {
                 let staged_path = downloads.join(format!("placement-{}", staged.len()));
                 std::fs::copy(previous, &staged_path)?;
+                if !matches_digest(&staged_path, &plan.pointer.current_version.sha256)? {
+                    return Err(anyhow!("document placement source changed while staging"));
+                }
                 bytes_path = Some(staged_path);
             }
         }
@@ -1624,6 +1662,7 @@ async fn stage_project_sync(
             let staged_path = downloads.join(format!("pointer-{}", staged.len()));
             std::fs::write(&staged_path, plan.pointer.to_yaml()?)?;
             staged.push(StagedPull {
+                require_absent: false,
                 delete_sha256: None,
                 target: plan.pointer_target.clone(),
                 staged: staged_path,
@@ -1631,6 +1670,7 @@ async fn stage_project_sync(
         }
         if let Some(staged_path) = bytes_path {
             staged.push(StagedPull {
+                require_absent: plan.previous_document_target.is_some(),
                 delete_sha256: None,
                 target: plan.document_target.clone(),
                 staged: staged_path,
@@ -1660,6 +1700,7 @@ async fn stage_project_sync(
                     let staged_path = downloads.join(staged.len().to_string());
                     std::fs::write(&staged_path, bytes)?;
                     staged.push(StagedPull {
+                        require_absent: false,
                         delete_sha256: None,
                         target: copy.target.clone(),
                         staged: staged_path,
@@ -1683,6 +1724,7 @@ fn previous_placement_deletion(plan: &ProjectSyncPlan) -> Result<Option<StagedPu
     Ok(Some(StagedPull {
         target: previous.clone(),
         staged: previous.clone(),
+        require_absent: false,
         delete_sha256: Some(committed.current_version.sha256.clone()),
     }))
 }
@@ -2575,6 +2617,7 @@ struct PullTransactionTarget {
 }
 
 struct StagedPull {
+    require_absent: bool,
     delete_sha256: Option<String>,
     target: PathBuf,
     staged: PathBuf,
@@ -2954,6 +2997,7 @@ fn begin_pull_transaction(
                 .file_name()
                 .ok_or_else(|| anyhow!("staged pull has no file name"))?;
             Ok(StagedPull {
+                require_absent: item.require_absent,
                 delete_sha256: item.delete_sha256,
                 staged: transaction.join("downloads").join(file_name),
                 target: item.target,
@@ -2975,10 +3019,13 @@ fn publish_pull_transaction(
     write_pull_transaction_state(&transaction.path, &transaction.state)
         .map_err(PublicationFailure::BeforeCommit)?;
 
-    for item in &transaction.staged {
+    for (index, item) in transaction.staged.iter().enumerate() {
         ensure_pull_target_is_safe(root, &item.target).map_err(PublicationFailure::BeforeCommit)?;
         if let Some(expected) = &item.delete_sha256 {
             if !matches_digest(&item.target, expected).map_err(PublicationFailure::BeforeCommit)? {
+                transaction.state.targets.truncate(index);
+                write_pull_transaction_state(&transaction.path, &transaction.state)
+                    .map_err(PublicationFailure::BeforeCommit)?;
                 return Err(PublicationFailure::BeforeCommit(anyhow!(
                     "placement source changed during pull"
                 )));
@@ -2997,6 +3044,23 @@ fn publish_pull_transaction(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create {}", parent.display()))
             .map_err(PublicationFailure::BeforeCommit)?;
+        if item.require_absent {
+            // Keep a destination created by another writer after planning.
+            let mut file = match std::fs::File::create_new(&item.target) {
+                Ok(file) => file,
+                Err(error) => {
+                    transaction.state.targets.truncate(index);
+                    write_pull_transaction_state(&transaction.path, &transaction.state)
+                        .map_err(PublicationFailure::BeforeCommit)?;
+                    return Err(PublicationFailure::BeforeCommit(error.into()));
+                }
+            };
+            let mut source = std::fs::File::open(&item.staged)
+                .map_err(|e| PublicationFailure::BeforeCommit(e.into()))?;
+            std::io::copy(&mut source, &mut file)
+                .map_err(|e| PublicationFailure::BeforeCommit(e.into()))?;
+            continue;
+        }
         std::fs::copy(&item.staged, &item.target)
             .with_context(|| format!("publish {}", item.target.display()))
             .map_err(PublicationFailure::BeforeCommit)?;
@@ -3690,6 +3754,84 @@ mod tests {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, pointer.to_yaml().unwrap()).unwrap();
         project_sync_plans(root, vec![live], &RemovedPointers::default()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn pulling_a_folder_move_relocates_ignored_bytes_after_other_checkouts_have_synced() {
+        use model::document_pointers::MatterFolder;
+        let root = tempfile::tempdir().unwrap();
+        let bytes = "synthetic document";
+        let mut live = live_signed_letter_with_sha(
+            Uuid::now_v7(),
+            &model::documents::sha256_hex(bytes.as_bytes()),
+        );
+        live.kind = Some("memo".into());
+        live.slug = Some("memo.pdf".into());
+        live.filename = live.slug.clone();
+        live.folder = Some(MatterFolder::Engagement.as_str().into());
+        let plan =
+            || project_sync_plans(root.path(), vec![live.clone()], &RemovedPointers::default());
+        let pointer = plan().unwrap().remove(0).pointer;
+        assert_eq!(pointer.folder, Some(MatterFolder::Engagement));
+        write_under(
+            root.path(),
+            "blobs/memo.pdf.yaml",
+            &pointer.to_yaml().unwrap(),
+        );
+        let old = write_under(root.path(), "documents/Work Product/memo.pdf", "local edit");
+        assert!(plan()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("local bytes were edited"));
+        std::fs::write(&old, bytes).unwrap();
+        let mut newer = live.clone();
+        newer.id = Uuid::now_v7();
+        newer.sha256_hex = model::documents::sha256_hex(b"updated body");
+        let advanced = project_sync_plans(
+            root.path(),
+            vec![newer, live.clone()],
+            &RemovedPointers::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            advanced[0].previous_document_target.as_deref(),
+            Some(old.as_path())
+        );
+        assert_eq!(advanced[0].decision, super::Decision::ReplaceLocal);
+        let plans = plan().unwrap();
+        assert_eq!(
+            plans[0].previous_document_target.as_deref(),
+            Some(old.as_path())
+        );
+        let preview = super::dry_run_line(&plans[0]);
+        assert!(preview.contains("would move") && preview.contains("Engagement/memo.pdf"));
+        let client = crate::remote::DocumentClient::for_check_tests("http://127.0.0.1:1", live.id);
+        let staging = tempfile::tempdir().unwrap();
+        let (files, errors) =
+            super::stage_project_sync(&[(&plans[0], false)], &[], &client, &staging)
+                .await
+                .unwrap();
+        assert!(errors.is_empty());
+        let mut tx = super::begin_pull_transaction(root.path(), staging, files).unwrap();
+        let new = root.path().join("documents/Engagement/memo.pdf");
+        write_under(root.path(), "documents/Engagement/memo.pdf", "occupied");
+        assert!(super::publish_pull_transaction(root.path(), &mut tx).is_err());
+        super::recover_interrupted_pull(root.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "occupied");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), bytes);
+        std::fs::remove_file(&new).unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let (files, _) = super::stage_project_sync(&[(&plans[0], false)], &[], &client, &staging)
+            .await
+            .unwrap();
+        let mut tx = super::begin_pull_transaction(root.path(), staging, files).unwrap();
+        assert!(super::publish_pull_transaction(root.path(), &mut tx).is_ok());
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), bytes);
+        let repeated = plan().unwrap();
+        assert!(repeated[0].previous_document_target.is_none());
+        assert_eq!(repeated[0].decision, super::Decision::Nothing);
     }
 
     #[test]
@@ -4520,11 +4662,13 @@ mod drive_placement_tests {
                 StagedPull {
                     target: new.clone(),
                     staged: fresh,
+                    require_absent: false,
                     delete_sha256: None,
                 },
                 StagedPull {
                     target: old.clone(),
                     staged: old.clone(),
+                    require_absent: false,
                     delete_sha256: Some(store::documents::sha256_hex(b"original")),
                 },
             ],
@@ -4549,6 +4693,7 @@ mod drive_placement_tests {
             vec![StagedPull {
                 target: old.clone(),
                 staged: old.clone(),
+                require_absent: false,
                 delete_sha256: Some(store::documents::sha256_hex(b"original")),
             }],
         )
@@ -4561,6 +4706,7 @@ mod drive_placement_tests {
     }
     fn staged_target(root: &Path, relative: &str) -> StagedPull {
         StagedPull {
+            require_absent: false,
             delete_sha256: None,
             target: root.join(relative),
             staged: PathBuf::from("unused"),
@@ -4716,11 +4862,13 @@ mod drive_placement_tests {
                 StagedPull {
                     target: first.clone(),
                     staged: downloads.join("first"),
+                    require_absent: false,
                     delete_sha256: None,
                 },
                 StagedPull {
                     target: second.clone(),
                     staged: downloads.join("missing"),
+                    require_absent: false,
                     delete_sha256: None,
                 },
             ],
@@ -4751,6 +4899,7 @@ mod drive_placement_tests {
             vec![StagedPull {
                 target: original.clone(),
                 staged: original.clone(),
+                require_absent: false,
                 delete_sha256: Some(store::documents::sha256_hex(b"initial")),
             }],
         )
@@ -4761,8 +4910,8 @@ mod drive_placement_tests {
             Err(PublicationFailure::BeforeCommit(_))
         ));
         assert_eq!(std::fs::read(&original).unwrap(), b"edited during pull");
-        // Nothing was published: retain the user's edit and remove only this fixture's state.
-        std::fs::remove_dir_all(tx.path).unwrap();
+        recover_interrupted_pull(root.path()).unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"edited during pull");
     }
 
     #[test]
@@ -4781,6 +4930,7 @@ mod drive_placement_tests {
             vec![StagedPull {
                 target: target.clone(),
                 staged: downloads.join("replacement"),
+                require_absent: false,
                 delete_sha256: None,
             }],
         )

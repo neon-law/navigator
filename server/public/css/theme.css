@@ -2590,6 +2590,94 @@ main#letter-detail {
   line-height: 1;
 }
 
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/public/fonts/plus-jakarta-sans/PlusJakartaSans-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+body[data-navigator-workspace] {
+  --nav-font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  --brand-font-display: var(--nav-font-family);
+  --brand-font-ui: var(--nav-font-family);
+  --nav-font-mono: var(--nav-font-family);
+  font-family: var(--nav-font-family);
+  font-variant-numeric: tabular-nums;
+}
+
+body[data-navigator-workspace] :is(h1, h2, h3, h4, h5, h6, input, select, textarea, button, code, pre) {
+  font-family: var(--nav-font-family);
+}
+
+.workspace-firm-name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.workspace-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem;
+}
+
+.workspace-links > a {
+  display: block;
+  padding: .55rem .8rem;
+  border-radius: .4rem;
+}
+
+.workspace-links > a:is(:hover, :focus-visible) {
+  background: light-dark(#e2f1ef, var(--nav-color-surface-subtle));
+  color: light-dark(#135a55, var(--nav-color-link));
+}
+
+@media (min-width: 56rem) {
+  body:has(.workspace-links):not(:has(.design-gallery)) {
+    padding-inline-start: 14rem;
+  }
+
+  .lawyer-nav:has(> .workspace-links) {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: 14rem;
+    margin: 0;
+    padding: 1rem;
+    overflow-y: auto;
+    flex-flow: column nowrap;
+    align-items: stretch;
+    border: 0;
+    border-inline-end: 1px solid light-dark(#d4dfdf, var(--nav-color-border));
+    background: light-dark(#f5f8f8, var(--nav-color-surface-raised));
+    color: light-dark(#203536, var(--nav-color-text));
+    z-index: 5;
+  }
+
+  .workspace-links {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .workspace-links > .nav-link {
+    color: light-dark(#294241, var(--nav-color-text));
+  }
+
+  .lawyer-nav:has(.workspace-links) > .lawyer-nav__brand {
+    order: -1;
+    margin: 0;
+  }
+
+  .lawyer-nav:has(.workspace-links) > .lawyer-nav__profile {
+    margin: auto 0 0;
+  }
+
+  .lawyer-nav:has(.workspace-links) .lawyer-nav__profile-menu {
+    position: static;
+  }
+}
+
 .lawyer-nav__profile-menu {
   position: absolute;
   right: 0;
@@ -4777,6 +4865,17 @@ a.lawyer-detail__fact-value:focus-visible {
   display: flex;
   gap: 0.5rem;
   margin-bottom: 1rem;
+}
+
+.page-header .nav-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 0.25rem;
+  box-sizing: border-box;
+}
+
+.page-header .nav-tab {
+  flex: none;
 }
 
 .project-heading {
@@ -7052,3 +7151,215 @@ a.nav-steps__step:focus-visible {
   gap: var(--nav-space-2);
   overflow-wrap: anywhere;
 }
+.workspace-group {
+  margin: .9rem .8rem .2rem;
+  color: light-dark(#49625f, var(--nav-color-text-muted));
+  font-size: .8rem;
+  font-weight: 650;
+}
+
+.workspace-mobile { display: none; }
+.workspace-agenda { max-width: 80rem; margin-inline: auto; padding: clamp(1rem, 3vw, 3rem); }
+.workspace-agenda form { display: flex; align-items: end; gap: .75rem; margin-block: 1rem; }
+.workspace-agenda__list { list-style: none; padding: 0; }
+.workspace-agenda__list li, .billing-proposal-row {
+  display: grid;
+  gap: .5rem;
+  padding: 1rem;
+  margin-bottom: .5rem;
+  border: 1px solid light-dark(#d4dfdf, var(--nav-color-border));
+  border-radius: .55rem;
+  background: light-dark(#fff, var(--nav-color-surface));
+  color: light-dark(#243b39, var(--nav-color-text));
+}
+.workspace-agenda__list li > span { font-size: .875rem; }
+.billing-proposal-row { grid-template-columns: repeat(auto-fit,minmax(min(12rem,100%),1fr)); }
+.billing-proposal-row label { min-width: 0; }
+.billing-proposal-row input, .billing-proposal-row select { width: 100%; }
+
+@media (max-width: 55.99rem) {
+  body:has(.workspace-mobile):not(:has(.design-gallery)) { padding-bottom: calc(4rem + env(safe-area-inset-bottom)); }
+  .lawyer-nav:has(> .workspace-mobile) > :is(.workspace-links, .lawyer-nav__profile) { display: none; }
+  .workspace-mobile {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 8;
+    display: flex;
+    justify-content: space-evenly;
+    align-items: center;
+    padding: .65rem .25rem calc(.65rem + env(safe-area-inset-bottom));
+    background: light-dark(#fff, var(--nav-color-surface));
+    color: light-dark(#203536, var(--nav-color-text));
+    border-top: 1px solid light-dark(#d4dfdf, var(--nav-color-border));
+  }
+  .workspace-mobile > a, .workspace-mobile summary { padding: .5rem .15rem; font-size: .82rem; }
+  .workspace-mobile-menu {
+    position: absolute;
+    inset: auto .5rem 100%;
+    display: grid;
+    max-height: 65dvh;
+    overflow-y: auto;
+    padding: .7rem;
+    background: light-dark(#fff, var(--nav-color-surface));
+    border: 1px solid light-dark(#d4dfdf, var(--nav-color-border));
+    border-radius: .5rem;
+  }
+  .workspace-mobile-menu > a { padding: .55rem; }
+}
+
+.workspace-agenda form { flex-wrap: wrap; }
+.workspace-calendar { padding: 0; list-style: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border: 1px solid light-dark(#d4dfdf, var(--nav-color-border)); }
+.workspace-calendar__day { min-height: 7rem; padding: .6rem; border: 1px solid light-dark(#e4ebeb, var(--nav-color-border)); overflow-wrap: anywhere; }
+.workspace-calendar__day time { color: light-dark(#49625f, var(--nav-color-text-muted)); font-size: .8rem; }
+.workspace-calendar__day a, .workspace-file, .workspace-approval { display: block; padding: .4rem; }
+.workspace-matter { margin-block: .6rem; border: 1px solid light-dark(#d4dfdf, var(--nav-color-border)); border-radius: .6rem; padding: .8rem; }
+.workspace-folder { margin-inline-start: 1rem; padding: .25rem; }
+.workspace-matter summary { cursor: pointer; }
+.billing-dashboard-shell:has(.workspace-links) { display: block; }
+@media (max-width: 40rem) {
+  .workspace-calendar { grid-template-columns: 1fr; }
+  .workspace-calendar__day { min-height: auto; }
+}
+
+.workspace-tools {
+  display: flex;
+  align-items: center;
+  gap: .9rem;
+  padding: .75rem clamp(1rem, 3vw, 3rem);
+  border-bottom: 1px solid light-dark(#d4dfdf, var(--nav-color-border));
+  background: light-dark(#fff, var(--nav-color-surface));
+}
+.workspace-search {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 2rem;
+  min-width: min(17rem, 32vw);
+  padding: .45rem .8rem;
+  border: 1px solid light-dark(#b4c6c7, var(--nav-color-text-muted));
+  border-radius: .5rem;
+  background: light-dark(#f7f9f9, var(--nav-color-surface-raised));
+  color: light-dark(#334c4a, var(--nav-color-text));
+  cursor: pointer;
+}
+.workspace-tools > .workspace-tool-link { margin-inline-start: auto; }
+.workspace-tools .nav-btn--primary {
+  background: light-dark(#16665d, var(--nav-color-primary));
+  color: light-dark(#fff, var(--nav-color-on-primary));
+}
+@media (max-width: 40rem) {
+  .workspace-tools { flex-wrap: wrap; gap: .5rem; }
+  .workspace-search { min-width: 0; gap: .5rem; }
+}
+
+:is(.workspace-tools, .workspace-links, .workspace-mobile, .workspace-agenda, #billing-proposals)
+  :is(a, button, summary, input, select):focus-visible {
+  outline: 3px solid light-dark(#087565, var(--nav-color-focus));
+  outline-offset: 2px;
+}
+.workspace-mobile .nav-link { color: light-dark(#294241, var(--nav-color-text)); }
+.workspace-tools > .workspace-tool-link { color: light-dark(#19594f, var(--nav-color-link)); }
+
+.workspace-links > .nav-link {
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  line-height: 1.3;
+}
+.workspace-count {
+  padding: .12rem .42rem;
+  margin-inline-start: auto;
+  border-radius: 1rem;
+  background: light-dark(#dcece9, var(--nav-color-surface-subtle));
+  color: light-dark(#174b42, var(--nav-color-link));
+  font-size: .77rem;
+}
+.workspace-links > [aria-current="page"], .workspace-mobile > [aria-current="page"] {
+  background: light-dark(#dcece9, var(--nav-color-surface-subtle));
+  color: light-dark(#10483e, var(--nav-color-link));
+}
+
+.workspace-skip {
+  position: fixed;
+  inset: .5rem auto auto .5rem;
+  z-index: 20;
+  padding: .65rem 1rem;
+  background: light-dark(#fff, var(--nav-color-surface));
+  color: light-dark(#10483e, var(--nav-color-link));
+  border: 2px solid currentColor;
+}
+.workspace-skip:not(:focus) { clip-path: inset(100%); pointer-events: none; }
+
+.workspace-stage-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  gap: 1rem;
+}
+
+.workspace-stage-board section {
+  background: var(--nav-color-surface);
+  border: 1px solid var(--nav-color-border);
+  border-radius: .75rem;
+  padding: 1rem;
+}
+
+
+/* A navigation specimen occupies its own space in the component gallery. */
+.design-gallery .lawyer-nav:has(> .workspace-links),
+.design-gallery .workspace-mobile { position: relative; inset: auto; }
+
+.workspace-hub {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(15rem, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+.workspace-card, .workspace-agenda .billing-dashboard-metrics > div {
+  background: var(--nav-color-surface);
+  border: 1px solid var(--nav-color-border);
+  border-radius: 10px;
+  padding: 1rem;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 5%);
+}
+.workspace-card h2 { margin: 0 0 1rem; font-size: 1rem; }
+.workspace-heading > h1 { margin-bottom: .2rem; }
+.workspace-agenda .billing-dashboard-metrics dd { font-size: 1.65rem; }
+.workspace-matters { list-style: none; margin: 0; padding: 0; }
+.workspace-matters li + li { border-top: 1px solid var(--nav-color-border); }
+.workspace-matters li { padding-block: .6rem; }
+.workspace-matters p { margin: .3rem 0 0; color: var(--nav-color-text-muted); }
+.workspace-card .workspace-agenda__list li { border-width: 0 0 1px; border-radius: 0; }
+@media (max-width: 48rem) { .workspace-hub { grid-template-columns: 1fr; } }
+
+#billing-proposals [hidden], #billing-entry-mode[hidden] { display: none; }
+#billing-proposals > output { margin-inline: .75rem; }
+
+.matter-stage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding-inline-start: 0;
+  list-style: none;
+}
+.matter-stage-bar li {
+  border-block-end: .2rem solid var(--nav-color-border);
+  padding: .4rem .7rem;
+}
+.matter-stage-bar [aria-current="step"] {
+  border-color: currentColor;
+  font-weight: 700;
+}
+
+.workspace-create { position: relative; }
+.workspace-create__menu {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 5;
+  display: grid;
+  min-width: 10rem;
+  padding: .5rem;
+  background: var(--nav-color-surface);
+  border: 1px solid var(--nav-color-border);
+  border-radius: .5rem;
+}
+.workspace-create__menu a { padding: .5rem; }

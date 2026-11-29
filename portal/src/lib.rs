@@ -127,6 +127,7 @@ pub mod site_brand;
 pub(crate) mod source_imports_api;
 pub(crate) mod time_proposals_api;
 pub(crate) mod time_tracking_api;
+mod workspace_search;
 /// Shared billing types and Stripe operations.
 pub use billing;
 pub mod admin_contract_reviews;
@@ -1857,6 +1858,70 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let workspace_documents = dioxus_app::csrf_page_router(
+        webapp::workspace_directory::DOCUMENTS,
+        webapp::workspace_directory::Documents,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let workspace_contacts = dioxus_app::csrf_page_router(
+        webapp::workspace_directory::CONTACTS,
+        webapp::workspace_directory::Contacts,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let workspace_home = dioxus_app::csrf_page_router(
+        webapp::workspace_agenda::Surface::Home.path(),
+        webapp::workspace_agenda::WorkspaceHome,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let calendar_providers = state.integration_providers.clone();
+    let calendar_store = state.application_store.clone();
+    let calendar_reader: webapp::workspace_agenda::CalendarProvider = Arc::new(move |project_id| {
+        let providers = calendar_providers.clone();
+        let db = calendar_store.clone();
+        Box::pin(async move { providers.calendar(&db, project_id).await.ok() })
+    });
+    let workspace_calendar = dioxus_app::csrf_page_router(
+        webapp::workspace_agenda::Surface::Calendar.path(),
+        webapp::workspace_agenda::WorkspaceCalendar,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    )
+    .layer(axum::Extension(calendar_reader));
+    let workspace_deadlines = dioxus_app::csrf_page_router(
+        webapp::workspace_agenda::Surface::Deadlines.path(),
+        webapp::workspace_agenda::WorkspaceDeadlines,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let workspace_reports = dioxus_app::csrf_page_router(
+        webapp::lawyer_dashboard::reports::PATH,
+        webapp::lawyer_dashboard::reports::Reports,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let workspace_tasks = dioxus_app::csrf_page_router(
+        webapp::workspace_agenda::Surface::Tasks.path(),
+        webapp::workspace_agenda::WorkspaceTasks,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     let billing_dashboard = dioxus_app::csrf_page_router(
         webapp::billing_dashboard::PATH,
         webapp::billing_dashboard::BillingDashboard,
@@ -2335,6 +2400,13 @@ pub fn bootstrap_with_forgejo_oidc(
         // at `/app/lawyer/notations/{id}/clauses`.
         dioxus_clause_editor,
         dioxus_app_team,
+        workspace_contacts,
+        workspace_documents,
+        workspace_home,
+        workspace_calendar,
+        workspace_deadlines,
+        workspace_tasks,
+        workspace_reports,
         billing_dashboard,
         dioxus_app_brands,
         dioxus_app_brands_edit,
@@ -2938,8 +3010,7 @@ fn is_probe_path(path: &str) -> bool {
 /// request's brand: the [`webapp::firm_footer::FirmFooterModel`] every
 /// footer (`/app`'s and the public chrome's) draws from, and the
 /// [`webapp::app_chrome::AppBrandMark`] the `/app` navbar draws from (ENG-590:
-/// preferring an uploaded brand logo over the compiled one). When that Firm
-/// names a Portal Theme Brand, it supplies the firm-side mark. Runs inside
+/// preferring an uploaded brand logo over the compiled one). The host supplies the client mark and its owning Firm names the firm workspace. Runs inside
 /// `host_layer` so the resolved [`views::brand::BrandKey`] is already on the
 /// request, and wraps the whole merged router once rather than per route, so
 /// every per-route layer that reads either extension — `inject_app_brand_mark`
@@ -2958,24 +3029,16 @@ async fn inject_resolved_firm_context(
         .get::<views::brand::BrandKey>()
         .copied()
         .unwrap_or_default();
-    let model = webapp::firm_footer::resolve_firm_footer_model(&application_store, current, {
-        use chrono::Datelike;
-        chrono::Utc::now().year()
-    })
-    .await;
-    let mark = match webapp::app_chrome::firm_portal_theme_brand(&application_store, current).await
-    {
-        Some(theme) => {
-            webapp::app_chrome::resolve_theme_brand_mark(
-                &application_store,
-                current,
-                theme,
-                std::env::var("NAVIGATOR_PUBLIC_HOST").ok().as_deref(),
-            )
-            .await
-        }
-        None => webapp::app_chrome::resolve_app_brand_mark(&application_store, current).await,
-    };
+    let (firm_name, model) =
+        webapp::firm_footer::resolve_firm_identity(&application_store, current, {
+            use chrono::Datelike;
+            chrono::Utc::now().year()
+        })
+        .await;
+    let mark = webapp::app_chrome::resolve_app_brand_mark(&application_store, current).await;
+    request
+        .extensions_mut()
+        .insert(crate::client_portal::WorkspaceFirm(firm_name));
     request.extensions_mut().insert(application_store);
     request.extensions_mut().insert(model);
     request.extensions_mut().insert(mark);

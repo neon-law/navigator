@@ -566,22 +566,7 @@ fn playbook_edit_body(view: &PlaybookEditView) -> Element {
 #[component]
 fn LawyerNav(role: ViewerRole) -> Element {
     rsx! {
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Portal" }
-            if role.is_lawyer_tier() {
-                a { class: "nav-link", href: "/app/lawyer", "Lawyer" }
-            }
-            if role.is_admin_tier() {
-                a { class: "nav-link", href: "/app/admin", "Admin" }
-            }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-            crate::components::AppProfileMenu {
-                destinations: vec![
-                    crate::components::AppNavLink::new("Projects", "/app/projects"),
-                    crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                ],
-            }
-        }
+        crate::components::AppNavbar { destinations: crate::app_chrome::app_destinations(role) }
     }
 }
 

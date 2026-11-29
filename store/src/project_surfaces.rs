@@ -216,6 +216,38 @@ pub enum SurfaceError {
     ForgejoCredential(#[source] crate::firm_secrets::SecretStoreError),
 }
 
+/// Scope already admitted by the Project participation or Firm directory boundary.
+pub enum ActivityScope<'a> {
+    Projects(&'a [Uuid]),
+    Firm(Uuid),
+}
+
+/// Latest durable activity for each provider. A saved revision or delivery is evidence of
+/// that operation only. The DocuSign cursor covers a whole Firm and is visible only in Firm scope.
+pub async fn activity_receipts(
+    pg: &crate::postgres::PostgresDb,
+    scope: ActivityScope<'_>,
+) -> Result<Vec<(String, chrono::DateTime<Utc>)>, sqlx::Error> {
+    let (projects, firm) = match scope {
+        ActivityScope::Projects(ids) => (Some(ids), None),
+        ActivityScope::Firm(id) => (None, Some(id)),
+    };
+    sqlx::query_as(
+        "WITH visible AS (SELECT id, firm_id FROM project WHERE id = ANY($1) OR firm_id = $2)
+         SELECT 'Project Calendar backup' AS source, MAX(b.backed_up_at) AS recorded
+         FROM project_calendar_event_backup b JOIN visible v ON (b.project_id,b.firm_id)=(v.id,v.firm_id)
+         HAVING COUNT(*) > 0
+         UNION ALL
+         SELECT 'Project Slack Delivery', MAX(d.inserted_at)
+         FROM project_slack_delivery d JOIN visible v ON d.project_id=v.id
+         HAVING COUNT(*) > 0
+         UNION ALL
+         SELECT 'DocuSign completion sync', MAX(c.checked_through)
+         FROM docusign_completion_cursor c WHERE c.firm_id=$2
+         HAVING COUNT(*) > 0 ORDER BY source"
+    ).bind(projects).bind(firm).fetch_all(pg.pool()).await
+}
+
 /// Read one Project's manifest coordinates without reconciling or writing any
 /// external resource. The Project row remains authoritative for links; DRI
 /// emails are derived from its participation markers and Person rows.

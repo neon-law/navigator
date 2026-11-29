@@ -226,17 +226,8 @@ pub fn LawyerEntityList() -> Element {
         document::Title { "{view.firm_name} | Lawyer | Entities" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Projects" }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-            crate::components::AppProfileMenu {
-                destinations: vec![
-                    crate::components::AppNavLink::new("Projects", "/app/projects"),
-                    crate::components::AppNavLink::new("Sign out", "/auth/logout"),
-                ],
-            }
-        }
-        main { id: "entities", class: "nav-theme",
+        crate::components::AppNavbar { main_id: "entities", destinations: crate::app_chrome::app_destinations(view.role) }
+        main { id: "entities", tabindex: "-1", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Entities" }
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/admin/entities/new", "Add entity" } }

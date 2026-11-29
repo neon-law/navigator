@@ -227,15 +227,16 @@ pub async fn require_policy(
                 let role = session.role;
                 let scope_page =
                     session.scope.is_none() && matches!(role, Role::Admin | Role::Client);
+                if session.uses_firm_workspace() {
+                    crate::client_portal::apply_firm_mark(&mut req, role);
+                }
                 req.extensions_mut().insert(session);
-                if scope_page && !crate::wants_json(&path) {
-                    if !crate::client_portal::admits_page(&mut req).await? {
-                        use axum::response::IntoResponse;
-                        return Ok(crate::fallback_not_found(req).await.into_response());
-                    }
-                    if role == Role::Client {
-                        crate::client_portal::apply_host_mark(&mut req).await;
-                    }
+                if scope_page
+                    && !crate::wants_json(&path)
+                    && !crate::client_portal::admits_page(&mut req).await?
+                {
+                    use axum::response::IntoResponse;
+                    return Ok(crate::fallback_not_found(req).await.into_response());
                 }
             }
             Ok(next.run(req).await)
