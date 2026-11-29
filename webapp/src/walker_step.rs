@@ -249,7 +249,7 @@ fn step_body(view: &WalkerStepView) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::form::assert_forms_accessible;
+    use crate::components::form::{assert_forms_accessible, rendered_form};
 
     const NOTATION: &str = "00000000-0000-0000-0000-00000000002a";
 
@@ -457,6 +457,7 @@ mod tests {
             ),
         ];
         let html = render(&view_with_person_candidates("", people));
+        let html = rendered_form(&html, "data-nav-questionnaire");
         assert!(html.contains("Aquarius Lumen"), "{html}");
         assert!(html.contains("Gemini Hollow"), "{html}");
         assert!(html.contains(r#"name="id""#), "{html}");
@@ -469,6 +470,7 @@ mod tests {
         // A matter with no participants yet: `resolve_reference_answer`
         // still accepts a free-typed name to create a new row.
         let html = render(&view_with_person_candidates("", Vec::new()));
+        let html = rendered_form(&html, "data-nav-questionnaire");
         assert!(html.contains(r#"type="text""#), "{html}");
     }
 

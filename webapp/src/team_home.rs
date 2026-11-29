@@ -179,10 +179,11 @@ pub fn team_home_body(view: &TeamHomeView) -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "team-home",
             destinations: crate::app_chrome::app_destinations(role),
             logo: view.logo.clone(),
         }
-        main { id: "team-home", class: "nav-theme",
+        main { id: "team-home", class: "nav-theme", tabindex: "-1",
             header { class: "page-header",
                 h1 { "Team home" }
                 p { class: "page-subtitle",

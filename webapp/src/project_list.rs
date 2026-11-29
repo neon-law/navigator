@@ -392,14 +392,23 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
 
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let (matters, board) = if query.view.as_deref() == Some("board") {
-        let matters = store::access::visible_projects_as_lawyer(&application_store, person_id, store_role)
-            .await.map_err(loader_error)?;
+        let matters =
+            store::access::visible_projects_as_lawyer(&application_store, person_id, store_role)
+                .await
+                .map_err(loader_error)?;
         let ids = matters.iter().map(|p| p.id).collect::<Vec<_>>();
-        let pg = store::postgres::PostgresDb::from_env().await.map_err(loader_error)?;
-        let stages = store::case_stages::board_stages(&pg, &ids).await.map_err(loader_error)?;
+        let pg = store::postgres::PostgresDb::from_env()
+            .await
+            .map_err(loader_error)?;
+        let stages = store::case_stages::board_stages(&pg, &ids)
+            .await
+            .map_err(loader_error)?;
         (matters, Some(stages))
     } else {
-        (accessible_projects(&application_store, person_id, store_role).await?, None)
+        (
+            accessible_projects(&application_store, person_id, store_role).await?,
+            None,
+        )
     };
     let mut brands = store::brands::system_wide(&application_store)
         .await
@@ -542,10 +551,15 @@ fn view_href(view: &ProjectListView, sort: &str, filters: &[(String, String)]) -
     list_href(sort, &pairs)
 }
 
-fn stage_board(rows: &[ProjectRow], stages: &std::collections::BTreeMap<String, String>) -> Element {
+fn stage_board(
+    rows: &[ProjectRow],
+    stages: &std::collections::BTreeMap<String, String>,
+) -> Element {
     let mut columns = std::collections::BTreeMap::<&str, Vec<&ProjectRow>>::new();
     for row in rows {
-        let stage = stages.get(&row.code).map_or("No Case Stage", String::as_str);
+        let stage = stages
+            .get(&row.code)
+            .map_or("No Case Stage", String::as_str);
         columns.entry(stage).or_default().push(row);
     }
     rsx! {
@@ -574,7 +588,8 @@ fn status_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
                 key: (*status).to_string(),
                 label: (*status).to_string(),
                 selected,
-                href: view_href(view,
+                href: view_href(
+                    view,
                     &view.sort,
                     &filters_query(
                         &toggle_status(&view.statuses, status),
@@ -601,7 +616,8 @@ fn brand_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
                 key: facet.key.clone(),
                 label: facet.name.clone(),
                 selected,
-                href: view_href(view,
+                href: view_href(
+                    view,
                     &view.sort,
                     &filters_query(
                         &view.statuses,
@@ -624,7 +640,8 @@ fn label_groups(view: &ProjectListView) -> Vec<(&str, Vec<FilterChip>)> {
                     key: label.id.clone(),
                     label: label.name.clone(),
                     selected: view.labels.contains(&label.id),
-                    href: view_href(view,
+                    href: view_href(
+                        view,
                         &view.sort,
                         &filters_query(
                             &view.statuses,
@@ -643,12 +660,12 @@ fn label_groups(view: &ProjectListView) -> Vec<(&str, Vec<FilterChip>)> {
 /// value in or out of the query string, so selection needs no client JS.
 fn filter_row(label: &str, chips: &[FilterChip]) -> Element {
     rsx! {
-        nav { class: "nav-tabs", role: "group", "aria-label": "{label}",
+        div { class: "nav-tabs", role: "group", "aria-label": "{label}",
             for chip in chips.iter() {
                 a { key: "{chip.key}",
                     class: if chip.selected { "nav-tab is-active" } else { "nav-tab" },
                     href: "{chip.href}",
-                    "aria-current": if chip.selected { "true" } else { "false" },
+                    "aria-label": if chip.selected { format!("{}, remove filter", chip.label) } else { format!("{}, apply filter", chip.label) },
                     "{chip.label}"
                 }
             }
@@ -724,10 +741,11 @@ pub fn LawyerProjects() -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "projects",
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
-        main { id: "projects", class: "nav-theme",
+        main { id: "projects", tabindex: "-1", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Projects" }
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/projects/new", "Add project" } }
@@ -766,7 +784,7 @@ pub fn LawyerProjects() -> Element {
                                     class: "nav-link",
                                     href: "/app/projects/{row.code}",
                                     "data-action": "view",
-                                    "aria-label": "View details for {row.name}",
+                                    "aria-label": "{row.code}, view details for {row.name}",
                                     "{row.code}"
                                 }
                             }
@@ -892,7 +910,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_rows_are_labelled_groups_with_aria_current_chips() {
+    fn filter_rows_name_each_available_action_and_its_group() {
         let chips = vec![
             // The selected chip's href drops its own value; the other chip's
             // adds it — both keep the sort.
@@ -912,7 +930,14 @@ mod tests {
         let html = dioxus_ssr::render_element(filter_row("Project brand", &chips));
         assert!(html.contains(r#"role="group""#), "{html}");
         assert!(html.contains(r#"aria-label="Project brand""#), "{html}");
-        assert!(html.contains(r#"aria-current="true""#), "{html}");
+        assert!(
+            html.contains(r#"aria-label="Neon, remove filter""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"aria-label="Vesta, apply filter""#),
+            "{html}"
+        );
         assert!(html.contains(r#"href="/app/projects?sort=name""#), "{html}");
         assert!(
             html.contains(r#"href="/app/projects?brand=vesta&#38;sort=name""#),

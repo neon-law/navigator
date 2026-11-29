@@ -1598,10 +1598,11 @@ fn InboxWorkspace(page: InboxPage) -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{page.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "inbox",
             destinations: crate::app_chrome::app_destinations(page.role),
             logo: page.logo.clone(),
         }
-        main { id: "inbox", class: "nav-theme",
+        main { id: "inbox", class: "nav-theme", tabindex: "-1",
             { inbox_rail(&page) }
             div { class: "inbox-main",
                 { inbox_list(&page, selected, rows, opener) }
@@ -2578,10 +2579,11 @@ pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{page.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "inbox-thread",
             destinations: crate::app_chrome::app_destinations(role),
             logo: page.logo.clone(),
         }
-        main { id: "inbox-thread", class: "nav-theme",
+        main { id: "inbox-thread", class: "nav-theme", tabindex: "-1",
             if let Some(code) = page.project_code.as_ref() {
                 a { href: "/app/projects/{code}/inbox", "Back to Communications inbox" }
             } else {

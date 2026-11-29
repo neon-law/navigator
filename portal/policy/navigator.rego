@@ -1230,7 +1230,7 @@ route_allow if {
 route_allow if {
     count(input.path) == 2
     input.path[0] == "app"
-    input.path[1] in {"home", "calendar", "deadlines", "tasks", "contacts", "documents"}
+    input.path[1] in {"home", "calendar", "deadlines", "tasks", "contacts", "documents", "search"}
     input.method == "GET"
     is_lawyer(input.session)
 }

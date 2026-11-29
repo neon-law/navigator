@@ -149,6 +149,25 @@ pub async fn list(pg: &PostgresDb, project: Uuid) -> Result<Vec<Proposal>, Error
     .map(decode)
     .collect()
 }
+/// Pending latest revisions in the participating Projects supplied by the caller.
+pub async fn pending_for_projects(
+    pg: &PostgresDb,
+    projects: &[Uuid],
+) -> Result<Vec<Proposal>, Error> {
+    sqlx::query(
+        "SELECT * FROM (
+             SELECT DISTINCT ON (project_id, id) * FROM deadline_proposal
+             WHERE project_id=ANY($1) ORDER BY project_id, id, revision DESC
+         ) latest WHERE status='pending' ORDER BY project_id, id",
+    )
+    .bind(projects)
+    .fetch_all(pg.pool())
+    .await?
+    .iter()
+    .map(decode)
+    .collect()
+}
+
 struct Originals {
     citations: Vec<String>,
     assets: Vec<Uuid>,

@@ -19,8 +19,8 @@ creates an Owner. A local Lawyer needs a role grant before signing in; seed it i
 cargo run -p hudson -- dev grant-lawyer
 ```
 
-Open `NAV_BASE_URL` from `.devx/env`, follow `/auth/login`, and sign in through Rauthy. A firm tier lands on
-`/app/team`; a client lands on `/app/projects`. `/app/*` requires authentication, and `/app/lawyer/*` also requires the
+Open `NAV_BASE_URL` from `.devx/env`, follow `/auth/login`, and sign in through Rauthy. Lawyers, Admins and Owners land on
+`/app/home`. Clerks land on `/app/team` and clients land on `/app/projects`. `/app/*` requires authentication, and `/app/lawyer/*` also requires the
 database role `lawyer` or `admin`. The session carries the role, so sign in again after any role change.
 
 [`docs/access-model.md`](../../../docs/access-model.md) lists the local Rauthy fixture's five role-named accounts. Its

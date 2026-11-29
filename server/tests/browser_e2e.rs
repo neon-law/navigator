@@ -2858,7 +2858,7 @@ async fn project_status_filter_fits_and_toggles_closed() {
         .await
         .unwrap();
 
-    let filter = r#"nav[aria-label="Project status"]"#;
+    let filter = r#"[role="group"][aria-label="Project status"]"#;
     for width in [390, 1200] {
         set_practice_viewport(&c, width, 844).await;
         let fits = c
@@ -2875,13 +2875,16 @@ async fn project_status_filter_fits_and_toggles_closed() {
             "Status filter overflows at {width}px"
         );
     }
-    let closed = "//nav[@aria-label='Project status']//a[normalize-space()='closed']";
+    let closed =
+        "//*[@role='group' and @aria-label='Project status']//a[normalize-space()='closed']";
     let link = c.find(Locator::XPath(closed)).await.unwrap();
     let href = link.attr("href").await.unwrap().unwrap();
     scroll_and_js_click(&c, &format!("{filter} a[href='{href}']")).await;
     c.wait()
         .at_most(Duration::from_secs(10))
-        .for_element(Locator::XPath(&format!("{closed}[@aria-current='true']")))
+        .for_element(Locator::XPath(&format!(
+            "{closed}[@aria-label='closed, remove filter']"
+        )))
         .await
         .expect("the closed status becomes selected");
     let url = c.current_url().await.unwrap();
@@ -3161,20 +3164,13 @@ async fn the_palette_filter_narrows_and_enter_navigates() {
         serde_json::Value::Null,
         "nothing is selected when nothing matches: {state}"
     );
-    let empty = c
-        .execute(
-            "const e = document.querySelector('#nav-palette-dialog \
-               [data-nav-palette-empty]'); \
-             return e && !e.hasAttribute('hidden') ? e.textContent : null;",
-            vec![],
-        )
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::XPath(
+            "//*[@role='status' and normalize-space()='No matching destinations']",
+        ))
         .await
-        .unwrap();
-    assert_eq!(
-        empty,
-        serde_json::json!("No matching destinations"),
-        "an empty filter result did not say so: {empty}"
-    );
+        .expect("the live region announces the completed empty search");
 
     type_text(&c, "cal").await;
     press_enter(&c).await;

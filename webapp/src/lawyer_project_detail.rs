@@ -1225,6 +1225,7 @@ pub fn LawyerProjectDetail() -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "lawyer-project",
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
@@ -1232,7 +1233,7 @@ pub fn LawyerProjectDetail() -> Element {
             if view.active_tab.is_financial() {
                 crate::billing_dashboard::BillingNavigation { matter: Some(view.name.clone()) }
             }
-        main { id: "lawyer-project", class: "nav-theme lawyer-detail",
+        main { id: "lawyer-project", class: "nav-theme lawyer-detail", tabindex: "-1",
             header { class: "page-header",
                 h1 { class: "project-heading",
                     span { "{view.name}" }

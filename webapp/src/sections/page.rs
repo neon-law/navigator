@@ -1186,11 +1186,11 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
         crate::components::AppNavbar {
+            main_id: "matter-page",
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
-        main {
-            id: "matter-page",
+        main { id: "matter-page", tabindex: "-1",
             "data-matter-page-root": "true",
             "data-hydrated": "{hydrated}",
             onmounted: move |_| hydrated.set(true),

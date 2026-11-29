@@ -740,10 +740,11 @@ fn lawyer_dashboard_body(view: &DashboardView) -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "lawyer-dashboard",
             destinations: crate::app_chrome::app_destinations(role),
             logo: view.logo.clone(),
         }
-        main { id: "lawyer-dashboard", class: "nav-theme",
+        main { id: "lawyer-dashboard", class: "nav-theme", tabindex: "-1",
             header { class: "page-header", h1 { "Lawyer workbench" } a { class: "nav-link", href: billing::PATH, "Billing" } }
             section { id: "lawyer-inbox-card", class: "team-home__cards", aria_label: "Messages",
                 article { class: "team-home__card",

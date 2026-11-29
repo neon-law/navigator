@@ -4,7 +4,8 @@ description: Time a lawyer recorded or Navigator proposed from a Project's recor
 ---
 
 A **Time Entry Proposal** is one block of work on a [Project](project.md) that is not yet a priced [Time
-Entry](time-entry.md). A lawyer records one with `navigator project time add`, or `navigator project time backfill`
+Entry](time-entry.md). In Billing, a lawyer chooses **Save for review** for one entry or a batch.
+The CLI records one with `navigator project time add`, or `navigator project time backfill`
 proposes one from a dated record: a [Communication](communication.md), a filed document, a completed
 [Deadline](deadline.md), or an e-filing. It names the timekeeper, the day of the work, whole minutes, and a narrative.
 Work dated before the day it was recorded is **backfilled**; the proposal keeps its insertion time.

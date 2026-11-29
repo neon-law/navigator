@@ -30,10 +30,10 @@ impl Folder {
             folder = folder.children.entry(part.to_owned()).or_default();
         }
     }
-    fn body(&self) -> Element {
+    fn body(&self, expanded: bool) -> Element {
         rsx! {
             for (name, child) in &self.children {
-                details { class: "workspace-folder", summary { "{name}" } {child.body()} }
+                details { class: "workspace-folder", open: expanded, summary { "{name}" } {child.body(expanded)} }
             }
             for (name, href) in &self.files { a { class: "workspace-file", href: "{href}", "{name}" } }
         }
@@ -139,6 +139,9 @@ pub async fn load_directory(documents: bool) -> Result<Directory, ServerFnError>
     {
         let mut folder = Folder::default();
         let mut roster = Vec::new();
+        let matter_matches = project.code.to_lowercase().contains(&term)
+            || project.name.to_lowercase().contains(&term);
+        let mut found_file = false;
         if documents {
             use store::document_pointers::MatterFolder;
             for standard in [
@@ -156,11 +159,10 @@ pub async fn load_directory(documents: bool) -> Result<Directory, ServerFnError>
             {
                 let document = group.current;
                 let path = document.documents_path();
-                if !path.to_lowercase().contains(&term)
-                    && !project.name.to_lowercase().contains(&term)
-                {
+                if !path.to_lowercase().contains(&term) && !matter_matches {
                     continue;
                 }
+                found_file = true;
                 folder.insert(
                     &path,
                     format!("/app/projects/{}/documents/{}", project.code, document.id),
@@ -173,8 +175,12 @@ pub async fn load_directory(documents: bool) -> Result<Directory, ServerFnError>
                     || r.email
                         .as_ref()
                         .is_some_and(|s| s.to_lowercase().contains(&term))
-                    || project.name.to_lowercase().contains(&term)
+                    || matter_matches
+                    || r.role.to_lowercase().contains(&term)
             });
+        }
+        if !matter_matches && !found_file && roster.is_empty() {
+            continue;
         }
         matters.push(Matter {
             name: project.name,
@@ -183,6 +189,7 @@ pub async fn load_directory(documents: bool) -> Result<Directory, ServerFnError>
             folder,
         });
     }
+    matters.sort_by(|a, b| (&a.name, &a.code).cmp(&(&b.name, &b.code)));
     Ok(Directory {
         role: scope.role,
         logo: crate::app_chrome::app_logo_from_context().await,
@@ -208,7 +215,7 @@ fn DirectoryPage(documents: bool) -> Element {
         crate::components::AppNavbar { main_id: "workspace-main", destinations: crate::app_chrome::app_destinations(view.role), logo:view.logo.clone() }
         main { id: "workspace-main", tabindex: "-1", class: "workspace-agenda nav-theme",
             h1 { "{title}" }
-            form { method:"get",
+            form { aria_label: "{title} filters", method:"get",
                 label { "Firm" select { class: "nav-input", name:"firm", option {value:"","All my Firms"}
                     for (id,name) in &view.firms {option {value:"{id}",selected:view.firm==Some(*id),"{name}"}}
                 }}
@@ -216,10 +223,10 @@ fn DirectoryPage(documents: bool) -> Element {
                 label { "Search" input {class: "nav-input",r#type: "search",name:"term",value:"{view.term}"} }
                 button { class: "nav-btn nav-btn--secondary","Apply" }
             }
-            if view.matters.is_empty() { p { "No participating matters." } }
+            if view.matters.is_empty() { p { if view.term.is_empty() { "No participating matters." } else { "No matching records." } } }
             for matter in &view.matters {
                 details { class: "workspace-matter", open:view.project.is_some() || !view.term.is_empty(), summary { "{matter.name}" }
-                    if documents { {matter.folder.body()} }
+                    if documents { {matter.folder.body(!view.term.is_empty())} }
                     else { for contact in &matter.contacts { p { strong { "{contact.name}" } " · {contact.role}"
                         if let Some(email) = &contact.email { " · {email}" }
                     } } }

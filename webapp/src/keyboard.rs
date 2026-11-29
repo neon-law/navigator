@@ -348,6 +348,7 @@ fn PaletteDialog(destinations: Vec<AppNavLink>) -> Element {
             class: "nav-palette-dialog nav-card",
             "aria-labelledby": "{PALETTE_DIALOG_ID}-title",
             "data-nav-palette-destinations": "{json}",
+            "data-record-search": destinations.iter().any(|link| link.href == "/app/home").then_some("/app/search"),
             div { class: "nav-palette-dialog__header",
                 h2 { id: "{PALETTE_DIALOG_ID}-title", class: "nav-palette-dialog__title",
                     "Search"

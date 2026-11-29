@@ -263,7 +263,7 @@ fn start_body(view: &RetainerStartView) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::form::assert_forms_accessible;
+    use crate::components::form::{assert_forms_accessible, rendered_form};
 
     fn view(error: Option<&str>) -> RetainerStartView {
         RetainerStartView {
@@ -335,6 +335,28 @@ mod tests {
         assert_forms_accessible(&html, "retainer_start::LawyerRetainerStart");
     }
 
+    fn selected_retainer(html: &str) -> &str {
+        let form = rendered_form(html, r#"action="/app/lawyer/retainers/new""#);
+        let (_, choices) = form
+            .split_once(r#"name="retainer_template_code""#)
+            .expect("retainer selector");
+        let (choices, _) = choices.split_once("</select>").expect("retainer options");
+        let option = choices
+            .split("<option ")
+            .skip(1)
+            .filter_map(|part| part.split_once('>').map(|(tag, _)| tag))
+            .find(|tag| {
+                tag.split_whitespace()
+                    .any(|attr| attr.starts_with("selected"))
+            })
+            .expect("selected retainer option");
+        option
+            .split_once(r#"value=""#)
+            .and_then(|(_, value)| value.split_once('"'))
+            .expect("selected template code")
+            .0
+    }
+
     #[test]
     fn a_refused_start_renders_the_flash_over_the_echoed_values() {
         // The `POST` refusals redirect back here rather than re-rendering, so
@@ -344,11 +366,7 @@ mod tests {
         assert!(html.contains(">client email needs an @<"), "{html}");
         assert!(html.contains("value=\"libra@example.com\""), "{html}");
         // The echoed template stays selected, not the default.
-        let selected_at = html.find("selected").expect("a chosen option: {html}");
-        let letter_at = html
-            .find("onboarding__letter")
-            .expect("the echoed option renders");
-        assert!(letter_at < selected_at, "{html}");
+        assert_eq!(selected_retainer(&html), "onboarding__letter");
     }
 
     fn template(code: &str, title: &str, firm: Option<uuid::Uuid>) -> store::templates::Template {
@@ -409,16 +427,6 @@ mod tests {
             label: "Firm Retainer — firm_retainer".to_string(),
         });
         let html = render_start(&view);
-        let selected_at = html.find("selected").expect("a chosen option");
-        let retainer_at = html
-            .find("value=\"firm_retainer\"")
-            .expect("the Firm option");
-        let letter_at = html
-            .find("value=\"onboarding__letter\"")
-            .expect("the shared option");
-        assert!(
-            letter_at < retainer_at && retainer_at < selected_at,
-            "{html}"
-        );
+        assert_eq!(selected_retainer(&html), "firm_retainer");
     }
 }

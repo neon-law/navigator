@@ -682,9 +682,14 @@ mod tests {
 
             let current = current_stage(&pg, project_id).await.unwrap().unwrap();
             assert_eq!(current.id, vocabulary.intake);
-            let board = super::super::board_stages(&pg, &[project_id]).await.unwrap();
+            let board = super::super::board_stages(&pg, &[project_id])
+                .await
+                .unwrap();
             assert_eq!(board.values().collect::<Vec<_>>(), [&current.label]);
-            assert!(super::super::board_stages(&pg, &[]).await.unwrap().is_empty());
+            assert!(super::super::board_stages(&pg, &[])
+                .await
+                .unwrap()
+                .is_empty());
 
             // Re-setting the stage the matter already holds is a no-op.
             let unchanged = set_stage(&pg, project_id, actor, vocabulary.intake, None)

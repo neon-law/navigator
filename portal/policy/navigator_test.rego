@@ -3841,7 +3841,7 @@ test_firm_docusign_operations_require_an_interactive_administrator if {
 }
 
 test_workspace_agendas_and_directories_require_lawyer_tier if {
-    every page in ["home","calendar","deadlines","tasks","contacts","documents"] {
+    every page in ["home","calendar","deadlines","tasks","contacts","documents","search"] {
         authz.allow with input as {"path":["app",page],"method":"GET","session":lawyer_session}
         not authz.allow with input as {"path":["app",page],"method":"GET","session":clerk_session}
         not authz.allow with input as {"path":["app",page],"method":"GET","session":client_session}

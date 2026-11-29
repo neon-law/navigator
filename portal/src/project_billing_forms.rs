@@ -234,10 +234,8 @@ pub(crate) async fn review_annotation(
     back_to_billing(&code, None, Some(&error))
 }
 
-/// The log-time control on the Billing tab: what was done, when, for how
-/// long, and whether it bills. The attorney is the reader — the form carries
-/// no attorney picker, so the rate that freezes onto the entry is the
-/// reader's own.
+/// Manual time on a matter belongs to the signed-in timekeeper. The form's
+/// request ID makes re-submitting the same proposal safe.
 #[derive(Deserialize)]
 pub(crate) struct LogTimeForm {
     #[serde(default)]

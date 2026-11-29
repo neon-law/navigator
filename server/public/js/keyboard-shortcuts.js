@@ -461,9 +461,54 @@
     }
   }
 
-  // Narrow the rows to the ones matching the filter. The set the server
-  // scoped never changes — rows only hide; a filter that matches nothing
-  // says so instead of leaving a silently empty list.
+  var searchTimer;
+  var searchRequest;
+
+  function searchRecords(dialog, query) {
+    clearTimeout(searchTimer);
+    if (searchRequest) searchRequest.abort();
+    var list = paletteList(dialog);
+    list.querySelectorAll("[data-search-record]").forEach(function (row) { row.remove(); });
+    var endpoint = dialog.dataset.recordSearch;
+    if (!endpoint || query.length < 2 || query.length > 128) return false;
+    var status = dialog.querySelector("[data-nav-palette-empty]");
+    searchTimer = setTimeout(async function () {
+      var controller = new AbortController();
+      searchRequest = controller;
+      var url = new URL(endpoint, location.origin);
+      var firm = new URL(location.href).searchParams.get("firm");
+      if (firm) url.searchParams.set("firm", firm);
+      url.searchParams.set("term", query);
+      try {
+        var response = await fetch(url, { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error("Matter search failed");
+        var rows = await response.json();
+        if (controller.signal.aborted || !paletteIsOpen()) return;
+        rows.forEach(function (record, index) {
+          var row = document.createElement("li");
+          row.id = "nav-record-result-" + index;
+          row.className = "nav-palette-dialog__option";
+          row.setAttribute("role", "option");
+          row.setAttribute("aria-selected", "false");
+          row.dataset.href = record.href;
+          row.dataset.searchRecord = "";
+          row.textContent = record.label;
+          list.appendChild(row);
+        });
+        var matches = paletteRows(dialog);
+        status.textContent = matches.length
+          ? matches.length + (matches.length === 1 ? " result" : " results")
+          : "No matching destinations";
+        if (!selectedRow && matches.length) selectPaletteRow(matches[0]);
+      } catch (error) {
+        if (!controller.signal.aborted && paletteIsOpen()) {
+          status.textContent = "Matter search is unavailable.";
+        }
+      }
+    }, 180);
+    return true;
+  }
+
   function filterPalette(query) {
     var el = palette();
     if (!el) {
@@ -473,7 +518,8 @@
     if (!list) {
       return;
     }
-    var needle = (query || "").toLowerCase();
+    var needle = (query || "").trim().toLowerCase();
+    var pendingRecords = searchRecords(el, needle);
     var options = list.querySelectorAll("[role=option]");
     var first = null;
     var visible = 0;
@@ -489,8 +535,11 @@
         row.setAttribute("hidden", "hidden");
       }
     }
-    el.querySelector("[data-nav-palette-empty]").textContent =
-      visible === 0 ? "No matching destinations" : "";
+    var status = el.querySelector("[data-nav-palette-empty]");
+    status.textContent = "";
+    if (visible === 0) {
+      status.textContent = pendingRecords ? "Searching matters…" : "No matching destinations";
+    }
     selectPaletteRow(visible > 0 ? first : null);
   }
 
@@ -582,6 +631,15 @@
     if (document.querySelector("court-date-review dialog[open], nav-citation-highlight dialog[open]") || event.isComposing ||
         event.defaultPrevented || MODIFIER_KEYS[event.key]) {
       return;
+    }
+    if (event.key === "Escape") {
+      var disclosure = event.target.closest?.(".workspace-mobile details[open], details.lawyer-nav__profile[open]");
+      if (disclosure) {
+        event.preventDefault();
+        disclosure.open = false;
+        disclosure.querySelector("summary").focus();
+        return;
+      }
     }
     var editable = isEditable(event.target);
     var all = declarations().reverse();

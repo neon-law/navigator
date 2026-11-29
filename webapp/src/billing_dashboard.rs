@@ -259,7 +259,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
                 if view.clerk {
                     p { "Open Projects to work on your assigned matters." }
                 } else {
-                    form { class: "billing-dashboard-period", method: "get", action: PATH,
+                    form { aria_label: "Billing period", class: "billing-dashboard-period", method: "get", action: PATH,
                         label { "From" input { class: "nav-input", name: "start", r#type: "date", value: "{view.start}", required: true } }
                         label { "Through" input { class: "nav-input", name: "end", r#type: "date", value: "{view.end}", required: true } }
                         button { class: "nav-btn nav-btn--secondary", "Apply dates" }
@@ -277,12 +277,12 @@ fn dashboard_body(view: &Dashboard) -> Element {
                     if let Some(error) = &view.error { p { role: "alert", "{error}" } }
                     if let Some(flash) = &view.flash { p { role: "status", "{flash}" } }
                     if !view.projects.is_empty() {
-                        h2 { "Record time" }
+                        h2 { id: "record-time-heading", "Record time" }
                         document::Script { src: "/public/js/billing-proposals.js", defer: true }
                         div {id:"billing-entry-mode",hidden:true,
                             label {"Entry mode" select { class: "nav-select", id:"billing-mode",option {value:"1","Single"} option {value:"5","Multiple · 5 rows"} option {value:"10","Multiple · 10 rows"}}}
                         }
-                        form { id: "billing-proposals", "data-timekeeper":view.timekeeper.map(|id|id.to_string()), method: "post", action: PATH,
+                        form { id: "billing-proposals", aria_labelledby: "record-time-heading", "data-timekeeper":view.timekeeper.map(|id|id.to_string()), method: "post", action: PATH,
                             input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
                             fieldset { class: "billing-proposal-row",
                                 legend { "Time entry" }
@@ -306,10 +306,10 @@ fn dashboard_body(view: &Dashboard) -> Element {
                             button { class: "nav-btn nav-btn--primary", "Save for review" }
                         }
                     }
-                    h2 { "Time awaiting review" }
+                    h2 { id: "pending-time-heading", "Time awaiting review" }
                     if view.pending.is_empty() { p { "No time awaits your review." } }
                     else {
-                        form { method:"post", action:PATH,
+                        form { aria_labelledby: "pending-time-heading", method:"post", action:PATH,
                             input {r#type: "hidden",name:"_csrf",value:"{view.csrf}"}
                             input {r#type: "hidden",name:"action",value:"approve"}
                             for row in &view.pending {

@@ -598,10 +598,11 @@ fn render_profile(resource: &Resource<Result<ProfileView, ServerFnError>>) -> El
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::AppNavbar {
+            main_id: "profile",
             destinations: crate::app_chrome::app_destinations(view.role),
             logo: view.logo.clone(),
         }
-        main { id: "profile", class: "nav-theme",
+        main { id: "profile", class: "nav-theme", tabindex: "-1",
             header { class: "page-header",
                 h1 { "Your profile" }
             }

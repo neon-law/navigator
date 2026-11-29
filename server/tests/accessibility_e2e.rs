@@ -482,6 +482,15 @@ async fn assert_route_passes_axe_at(
         .for_element(Locator::Css(scope))
         .await
         .unwrap_or_else(|error| panic!("`{scope}` never rendered on {route}: {error}"));
+    assert_visible_scope_passes_axe(c, route, scope, scheme).await;
+}
+
+async fn assert_visible_scope_passes_axe(
+    c: &Client,
+    route: &str,
+    scope: &str,
+    scheme: ColorScheme,
+) {
     let report = axe_report(c, scope).await;
 
     if !report.incomplete.is_empty() {
@@ -591,10 +600,8 @@ async fn the_public_shell_passes_a_full_document_audit() {
     }
 }
 
-/// The authenticated chrome is a second shell — a different navbar, the
-/// client-DRI-view banner slot, and the app footer — and no public route renders it. The
-/// team home at `/app/team` is where a firm person lands, so it is the natural
-/// place to audit that shell in full.
+/// Audit the authenticated desktop navigation, the mobile disclosure and the
+/// destination dialog, including the controls and content of each workspace.
 #[tokio::test]
 async fn the_authenticated_shell_passes_a_full_document_audit() {
     for scheme in ColorScheme::both() {
@@ -604,7 +611,38 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
         login_as_lawyer(&c).await;
         for path in ["/app/team", "/app/home", "/app/calendar", "/app/portal"] {
             assert_route_passes_axe(&c, path, DOCUMENT_AXE_SCOPE, scheme).await;
+            if path != "/app/team" {
+                c.find(Locator::Css("main#workspace-main"))
+                    .await
+                    .expect("the authenticated workspace rendered");
+            }
         }
+        c.set_window_size(390, 844).await.expect("mobile viewport");
+        c.find(Locator::Css(".workspace-mobile summary"))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
+        c.find(Locator::Css(".workspace-mobile details[open]"))
+            .await
+            .expect("mobile destinations are visible");
+        assert_visible_scope_passes_axe(&c, "mobile navigation", DOCUMENT_AXE_SCOPE, scheme).await;
+        let dismissed = c.execute(
+            "const menu = document.querySelector('.workspace-mobile details'); \
+             const link = menu.querySelector('a'); link.focus(); \
+             link.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true})); \
+             return !menu.open && document.activeElement === menu.querySelector('summary');",
+            vec![],
+        ).await.unwrap();
+        assert_eq!(dismissed, true, "Escape returns focus to More");
+        c.find(Locator::Css("[data-nav-palette-open]"))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
+        assert_visible_scope_passes_axe(&c, "search", "dialog[open]", scheme).await;
         c.close().await.unwrap();
     }
 }

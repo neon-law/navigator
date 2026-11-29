@@ -127,6 +127,7 @@ pub mod site_brand;
 pub(crate) mod source_imports_api;
 pub(crate) mod time_proposals_api;
 pub(crate) mod time_tracking_api;
+mod workspace_search;
 /// Shared billing types and Stripe operations.
 pub use billing;
 pub mod admin_contract_reviews;

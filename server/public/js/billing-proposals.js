@@ -44,7 +44,9 @@
   resize();
   mode.addEventListener("change", () => {
     resize();
-    try { localStorage.setItem(storageKey, mode.value); } catch { /* Optional. */ }
+    // Persist only a layout preset. Work dates, narratives and hours stay in the form.
+    const preset = mode.value === "10" ? "10" : mode.value === "5" ? "5" : "1";
+    try { localStorage.setItem(storageKey, preset); } catch { /* Optional. */ }
   });
   add.addEventListener("click", () => addRow().querySelector("select").focus());
   form.addEventListener("input", event => {
