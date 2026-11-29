@@ -212,6 +212,11 @@ pub struct SessionData {
 }
 
 impl SessionData {
+    /// Staff styling follows the effective session, including client previews.
+    pub(crate) fn uses_staff_workspace(&self) -> bool {
+        self.role != Role::Client && self.viewing_as_dri.is_none()
+    }
+
     /// True when `exp` has passed.
     #[must_use]
     pub fn is_expired(&self) -> bool {

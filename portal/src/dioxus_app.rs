@@ -303,11 +303,11 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
         .extensions()
         .get::<crate::session::SessionData>()
         .filter(|_| path == "/app" || path.starts_with("/app/"))
-        .map(|s| {
-            if s.role == store::persons::Role::Client || s.viewing_as_dri.is_some() {
-                "client"
-            } else {
+        .map(|session| {
+            if session.uses_staff_workspace() {
                 "staff"
+            } else {
+                "client"
             }
         });
     let footer_model = req

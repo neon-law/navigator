@@ -299,12 +299,21 @@
       heading.textContent = group.heading;
       var dl = document.createElement("dl");
       dl.className = "nav-shortcuts__list";
+      var bindings = new Map();
       rows.forEach(function (shortcut) {
-        var row = document.createElement("div");
-        row.className = "nav-shortcuts__row";
-        var dt = document.createElement("dt");
-        dt.textContent = shortcut.description;
-        var dd = document.createElement("dd");
+        var dd = bindings.get(shortcut.description);
+        if (dd) {
+          dd.appendChild(document.createTextNode(" or "));
+        } else {
+          var row = document.createElement("div");
+          row.className = "nav-shortcuts__row";
+          var dt = document.createElement("dt");
+          dt.textContent = shortcut.description;
+          dd = document.createElement("dd");
+          row.append(dt, dd);
+          dl.appendChild(row);
+          bindings.set(shortcut.description, dd);
+        }
         steps(shortcut.keys).forEach(function (step, index) {
           if (index > 0) {
             var then = document.createElement("span");
@@ -319,9 +328,6 @@
             dd.appendChild(kbd);
           });
         });
-        row.appendChild(dt);
-        row.appendChild(dd);
-        dl.appendChild(row);
       });
       section.appendChild(heading);
       section.appendChild(dl);

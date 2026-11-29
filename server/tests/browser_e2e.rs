@@ -4295,7 +4295,7 @@ async fn lawyer_workbench_card_opens_the_unified_inbox() {
     let db = postgres_browser_store().await.unwrap();
     let saved = seed_inbox_walkthrough(
         &db,
-        "synthetic-receiving-account",
+        &format!("synthetic-receiving-account-{}", Uuid::now_v7()),
         store::inbox::channel::SMS,
         None,
         "synthetic-sender",

@@ -121,6 +121,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
 pub fn workspace_destinations(role: ViewerRole, firm: Option<uuid::Uuid>) -> Vec<AppNavLink> {
     let mut links = app_destinations(role);
     if let Some(firm) = firm {
+        let query = format!("?firm={firm}");
         for link in &mut links {
             if matches!(
                 link.href.as_str(),
@@ -131,8 +132,7 @@ pub fn workspace_destinations(role: ViewerRole, firm: Option<uuid::Uuid>) -> Vec
                     | "/app/contacts"
                     | "/app/documents"
             ) {
-                use std::fmt::Write as _;
-                write!(link.href, "?firm={firm}").expect("writing to a String succeeds");
+                link.href.push_str(&query);
             }
         }
     }

@@ -227,7 +227,7 @@ pub async fn require_policy(
                 let role = session.role;
                 let scope_page =
                     session.scope.is_none() && matches!(role, Role::Admin | Role::Client);
-                if role != Role::Client && session.viewing_as_dri.is_none() {
+                if session.uses_staff_workspace() {
                     crate::client_portal::apply_staff_mark(&mut req, role);
                 }
                 req.extensions_mut().insert(session);
