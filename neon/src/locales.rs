@@ -1517,7 +1517,7 @@ pub(crate) fn private_estate_plan(audience: &str, fee: u32) -> PageContent {
         include_str!("../locales/en/vesta/private-estate-plan.yaml"),
         branding,
     );
-    copy.title = audience.to_owned();
+    audience.clone_into(&mut copy.title);
     copy.hero_lead = format!("${fee} {}", copy.hero_lead);
     marketing_page(copy, None, branding)
 }
