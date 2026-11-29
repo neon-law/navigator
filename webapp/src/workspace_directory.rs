@@ -31,13 +31,13 @@ impl Folder {
             folder = folder.children.entry(part.to_owned()).or_default();
         }
     }
-    fn body(&self, expanded: bool) -> Element {
-        rsx! {
-            for (name, child) in &self.children {
-                details { class: "workspace-folder", open: expanded, summary { "{name}" } {child.body(expanded)} }
-            }
-            for (name, href) in &self.files { a { class: "workspace-file", href: "{href}", "{name}" } }
+}
+fn folder_body(folder: &Folder, expanded: bool) -> Element {
+    rsx! {
+        for (name, child) in &folder.children {
+            details { class: "workspace-folder", open: expanded, summary { "{name}" } {folder_body(child, expanded)} }
         }
+        for (name, href) in &folder.files { a { class: "workspace-file", href: "{href}", "{name}" } }
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -126,14 +126,14 @@ pub async fn load_directory(documents: bool) -> Result<Directory, ServerFnError>
 #[cfg(feature = "server")]
 async fn load_directory_data(documents: bool) -> Result<Directory, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
-    let db = consume_context::<store::application_store::ApplicationStore>();
-    let scope = crate::workspace_agenda::project_scope(&db).await?;
     use dioxus_fullstack_core::FullstackContext;
     #[derive(Deserialize)]
     struct Filter {
         project: Option<String>,
         term: Option<String>,
     }
+    let db = consume_context::<store::application_store::ApplicationStore>();
+    let scope = crate::workspace_agenda::project_scope(&db).await?;
     let axum::extract::Query(filter) =
         FullstackContext::extract::<axum::extract::Query<Filter>, _>().await?;
     let term = filter.term.unwrap_or_default().trim().to_lowercase();
@@ -232,7 +232,7 @@ fn DirectoryPage(documents: bool) -> Element {
             if view.matters.is_empty() { p { if view.term.is_empty() { "No participating matters." } else { "No matching records." } } }
             for matter in &view.matters {
                 details { class: "workspace-matter", open:view.project.is_some() || !view.term.is_empty(), summary { "{matter.name}" }
-                    if documents { {matter.folder.body(!view.term.is_empty())} }
+                    if documents { {folder_body(&matter.folder, !view.term.is_empty())} }
                     else { for contact in &matter.contacts { p { strong { "{contact.name}" } " · {contact.role}"
                         if let Some(email) = &contact.email { " · {email}" }
                     } } }

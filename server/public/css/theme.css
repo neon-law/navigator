@@ -4854,6 +4854,17 @@ a.lawyer-detail__fact-value:focus-visible {
   margin-bottom: 1rem;
 }
 
+.page-header .nav-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 0.25rem;
+  box-sizing: border-box;
+}
+
+.page-header .nav-tab {
+  flex: none;
+}
+
 .project-heading {
   display: flex;
   align-items: baseline;

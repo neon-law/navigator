@@ -1294,6 +1294,9 @@ async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
         ))
         .await
         .is_ok());
+    fill_text_field(&c, "#billing-proposals [name='hours']", "1h 15m").await;
+    let total = c.find(Locator::Css("#billing-total")).await.unwrap();
+    assert_eq!(total.text().await.unwrap(), "1.3 hours");
     scroll_and_js_click(
         &c,
         ".billing-dashboard-matters a[href='/app/projects/sample-litigation/finances']",

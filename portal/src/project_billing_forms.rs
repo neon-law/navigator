@@ -381,23 +381,54 @@ impl DailyBillingForm {
 /// The hours form submits billable time in exact tenths.
 fn daily_billing_minutes(hours: &str) -> Option<i32> {
     let hours = hours.trim();
-    let (whole, fraction) = hours.split_once('.').unwrap_or((hours, ""));
-    let fraction = fraction.trim_end_matches('0');
-    if !whole.bytes().all(|b| b.is_ascii_digit()) || fraction.len() > 1 {
+    if !hours.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || hours
+            .split_once('.')
+            .is_some_and(|(_, fraction)| fraction.trim_end_matches('0').len() > 1)
+    {
         return None;
     }
-    let whole = if whole.is_empty() {
-        0
+    proposal_minutes(hours)
+}
+
+/// Manual proposals use a six-minute billing unit, rounded up once per entry.
+fn proposal_minutes(input: &str) -> Option<i32> {
+    fn digits(text: &str) -> Option<u32> {
+        text.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| text.parse().ok())
+            .flatten()
+    }
+    let input = input.trim();
+    let minutes = if let Some((hours, minutes)) = input.split_once(':') {
+        let minutes = (minutes.len() == 2)
+            .then(|| digits(minutes))
+            .flatten()
+            .filter(|&m| m < 60)?;
+        digits(hours)?.checked_mul(60)?.checked_add(minutes)?
+    } else if let Some((hours, rest)) = input.split_once('h') {
+        let minutes = if rest.trim().is_empty() {
+            0
+        } else {
+            digits(rest.trim().strip_suffix('m')?)?
+        };
+        digits(hours)?.checked_mul(60)?.checked_add(minutes)?
+    } else if let Some(minutes) = input.strip_suffix('m') {
+        digits(minutes)?
     } else {
-        whole.parse::<i32>().ok()?
+        let (whole, fraction) = input.split_once('.').unwrap_or((input, ""));
+        if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let whole = if whole.is_empty() { 0 } else { digits(whole)? };
+        let mut decimals = fraction.bytes();
+        let tenth = decimals.next().map_or(0, |b| u32::from(b - b'0'))
+            + u32::from(decimals.any(|b| b != b'0'));
+        whole.checked_mul(60)?.checked_add(tenth * 6)?
     };
-    let tenth = match fraction.as_bytes() {
-        [] => 0,
-        [digit] if digit.is_ascii_digit() => i32::from(digit - b'0'),
-        _ => return None,
-    };
-    let tenths = whole.checked_mul(10)?.checked_add(tenth)?;
-    (1..=240).contains(&tenths).then(|| tenths * 6)
+    (1..=1440)
+        .contains(&minutes)
+        .then(|| i32::try_from(minutes.div_ceil(6) * 6).expect("at most 24 hours"))
 }
 
 /// Save the dashboard's manual rows in one transaction. Pricing happens at review.
@@ -466,11 +497,9 @@ pub(crate) async fn save_for_review(
         {
             continue;
         }
-        let (Some(minutes), Ok(performed_on), Ok(request_id)) = (
-            daily_billing_minutes(hours),
-            day.parse(),
-            Uuid::parse_str(id),
-        ) else {
+        let (Some(minutes), Ok(performed_on), Ok(request_id)) =
+            (proposal_minutes(hours), day.parse(), Uuid::parse_str(id))
+        else {
             return axum::http::StatusCode::UNPROCESSABLE_ENTITY.into_response();
         };
         if description.trim().is_empty() {
@@ -1629,6 +1658,37 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(form.duration().ok(), expected, "{fields}");
+        }
+    }
+
+    #[test]
+    fn manual_proposals_round_each_duration_to_the_next_six_minutes() {
+        for (input, minutes) in [
+            ("1.2", 72),
+            ("1:15", 78),
+            ("75m", 78),
+            ("1h 15m", 78),
+            ("1h", 60),
+            ("0.01", 6),
+            (".20", 12),
+            ("23:59", 1440),
+        ] {
+            assert_eq!(super::proposal_minutes(input), Some(minutes), "{input}");
+        }
+        for input in [
+            "",
+            "0",
+            "-1",
+            "+1",
+            "1e2",
+            "1:60",
+            "1:5",
+            "24h 1m",
+            "1h 1",
+            "1h 2h",
+            "999999999999h",
+        ] {
+            assert_eq!(super::proposal_minutes(input), None, "{input}");
         }
     }
 

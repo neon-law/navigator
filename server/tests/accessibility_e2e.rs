@@ -700,6 +700,29 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             .await
             .unwrap();
         assert_visible_scope_passes_axe(&c, "search", "dialog[open]", scheme).await;
+        for slug in ["matter-timeline", "documents"] {
+            c.goto(&format!(
+                "{}/app/projects/sample-litigation/{slug}",
+                base_url()
+            ))
+            .await
+            .unwrap();
+            c.wait()
+                .for_element(Locator::Css("#matter-page .nav-tabs a:last-child"))
+                .await
+                .unwrap();
+            let fits = c
+                .execute(
+                    "const tab = document.querySelector('#matter-page .nav-tabs a:last-child'); \
+                 tab.focus(); const r = tab.getBoundingClientRect(); \
+                 return document.documentElement.scrollWidth === innerWidth && \
+                   document.activeElement === tab && r.left >= 0 && r.right <= innerWidth;",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            assert_eq!(fits, true, "{slug} keeps the last focused tab on screen");
+        }
         c.close().await.unwrap();
     }
 }

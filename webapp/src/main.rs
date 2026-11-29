@@ -108,7 +108,7 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         return None;
     }
     Some(match path {
-        "/app/projects" => webapp::project_list::LawyerProjects,
+        "/app/projects" => webapp::matter_surface::Projects,
         "/app/home" => workspace_agenda::WorkspaceHome,
         "/app/calendar" => workspace_agenda::WorkspaceCalendar,
         "/app/deadlines" => workspace_agenda::WorkspaceDeadlines,
@@ -181,6 +181,15 @@ fn private_matter_page_root(path: &str, has_root: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{inbox_root, intake_review_root, private_matter_page_root, InboxRoot};
+
+    #[test]
+    fn projects_hydrate_the_role_dispatcher_that_rendered_the_list() {
+        let root = super::workspace_root("/app/projects", true).unwrap();
+        assert!(std::ptr::fn_addr_eq(
+            root,
+            webapp::matter_surface::Projects as fn() -> dioxus::prelude::Element,
+        ));
+    }
 
     #[test]
     fn workspace_hydration_requires_the_authenticated_page_root() {

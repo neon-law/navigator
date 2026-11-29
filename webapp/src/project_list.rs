@@ -384,34 +384,14 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
     let statuses = selected_statuses(query.status.as_deref());
     let brand_keys = selected_filter_keys(query.brand.as_deref());
     let label_ids = selected_filter_keys(query.label.as_deref());
-    let store_role = match role {
-        ViewerRole::Owner => store::persons::Role::Owner,
-        ViewerRole::Admin => store::persons::Role::Admin,
-        ViewerRole::Lawyer => store::persons::Role::Lawyer,
-        ViewerRole::Clerk => store::persons::Role::Clerk,
-        ViewerRole::Client => store::persons::Role::Client,
-    };
-
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let (matters, board) = if query.view.as_deref() == Some("board") {
-        let matters =
-            store::access::visible_projects_as_lawyer(&application_store, person_id, store_role)
-                .await
-                .map_err(loader_error)?;
-        let ids = matters.iter().map(|p| p.id).collect::<Vec<_>>();
-        let pg = store::postgres::PostgresDb::from_env()
-            .await
-            .map_err(loader_error)?;
-        let stages = store::case_stages::board_stages(&pg, &ids)
-            .await
-            .map_err(loader_error)?;
-        (matters, Some(stages))
-    } else {
-        (
-            accessible_projects(&application_store, person_id, store_role).await?,
-            None,
-        )
-    };
+    let (matters, board) = list_matters(
+        &application_store,
+        person_id,
+        crate::lawyer_dashboard::store_role(role),
+        query.view.as_deref() == Some("board"),
+    )
+    .await?;
     let mut brands = store::brands::system_wide(&application_store)
         .await
         .map_err(loader_error)?;
@@ -486,6 +466,36 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         error: query.error.filter(|message| !message.is_empty()),
     })
+}
+
+#[cfg(feature = "server")]
+async fn list_matters(
+    db: &store::application_store::ApplicationStore,
+    person_id: Option<uuid::Uuid>,
+    store_role: store::persons::Role,
+    board: bool,
+) -> Result<
+    (
+        Vec<store::projects::Project>,
+        Option<std::collections::BTreeMap<String, String>>,
+    ),
+    ServerFnError,
+> {
+    if board {
+        let matters = store::access::visible_projects_as_lawyer(db, person_id, store_role)
+            .await
+            .map_err(loader_error)?;
+        let ids = matters.iter().map(|p| p.id).collect::<Vec<_>>();
+        let pg = store::postgres::PostgresDb::from_env()
+            .await
+            .map_err(loader_error)?;
+        let stages = store::case_stages::board_stages(&pg, &ids)
+            .await
+            .map_err(loader_error)?;
+        Ok((matters, Some(stages)))
+    } else {
+        Ok((accessible_projects(db, person_id, store_role).await?, None))
+    }
 }
 
 #[cfg(feature = "server")]
@@ -753,9 +763,12 @@ pub fn LawyerProjects() -> Element {
                 h1 { "Projects" }
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/projects/new", "Add project" } }
             }
-            nav { aria_label: "Matter views",
-                a { class: "nav-link", href: list_url, aria_current: view.board.is_none().then_some("page"), "List" }
-                a { class: "nav-link", href: board_url, aria_current: view.board.is_some().then_some("page"), "Case Stage board" }
+            crate::components::Tabs {
+                aria_label: "Matter views".to_string(),
+                tabs: vec![
+                    crate::components::Tab::new("List", list_url, view.board.is_none()),
+                    crate::components::Tab::new("Case Stage board", board_url, view.board.is_some()),
+                ],
             }
             if let Some(person) = view.person_id {
                 document::Script { src: "/public/js/matter-views.js", defer: true }

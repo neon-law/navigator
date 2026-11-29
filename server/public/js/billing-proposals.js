@@ -10,6 +10,23 @@
   const hasWork = row => ["project", "activity", "description", "hours"]
     .some(name => row.querySelector('[name="' + name + '"]').value.trim());
 
+  function billableTenths(value) {
+    const text = value.trim();
+    let minutes;
+    let match;
+    if ((match = /^(\d+):(\d{2})$/.exec(text)) && Number(match[2]) < 60) {
+      minutes = Number(match[1]) * 60 + Number(match[2]);
+    } else if ((match = /^(\d+)h(?:\s*(\d+)m)?$/.exec(text))) {
+      minutes = Number(match[1]) * 60 + Number(match[2] || 0);
+    } else if ((match = /^(\d+)m$/.exec(text))) {
+      minutes = Number(match[1]);
+    } else if ((match = /^(\d*)(?:\.(\d*))?$/.exec(text))) {
+      const fraction = match[2] || "";
+      minutes = Number(match[1]) * 60 + (Number(fraction.charAt(0)) + Number(/[1-9]/.test(fraction.slice(1)))) * 6;
+    }
+    return minutes > 0 && minutes <= 1440 ? Math.ceil(minutes / 6) : null;
+  }
+
   function addRow() {
     const previous = rows().at(-1);
     const row = previous.cloneNode(true);
@@ -53,7 +70,7 @@
     event.target.setCustomValidity?.("");
     if (event.target.name !== "hours") return;
     const tenths = rows().reduce((sum, row) =>
-      sum + Math.round(Number(row.querySelector('[name="hours"]').value) * 10), 0);
+      sum + (billableTenths(row.querySelector('[name="hours"]').value) || 0), 0);
     total.value = (tenths / 10).toFixed(1) + " hours";
   });
   form.addEventListener("submit", event => {
@@ -62,9 +79,10 @@
     for (const row of check) {
       for (const name of ["project", "description", "hours", "day"]) {
         const field = row.querySelector('[name="' + name + '"]');
-        if (field.value.trim()) continue;
+        const invalidDuration = name === "hours" && field.value.trim() && !billableTenths(field.value);
+        if (field.value.trim() && !invalidDuration) continue;
         event.preventDefault();
-        field.setCustomValidity("Complete this row or clear it.");
+        field.setCustomValidity(invalidDuration ? "Enter a duration greater than zero and at most 24 hours." : "Complete this row or clear it.");
         field.reportValidity();
         return;
       }

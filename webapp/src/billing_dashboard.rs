@@ -298,8 +298,9 @@ fn dashboard_body(view: &Dashboard) -> Element {
                                 label { "Work date" input { class: "nav-input", name: "day", r#type: "date", value: "{view.day}" } }
                                 label { "Activity" input { class: "nav-input", name: "activity", list: "billing-activities" } }
                                 label { "Work performed" input { class: "nav-input", name: "description", maxlength: 2000 } }
-                                label { "Hours" input { class: "nav-input", name: "hours", r#type: "number", min: "0.1", max: "24", step: "0.1" } }
+                                label { "Duration" input { class: "nav-input", name: "hours", maxlength: 32, aria_describedby: "billing-duration-help" } }
                             }
+                            p { id: "billing-duration-help", "Enter hours (1.2), hours and minutes (1:15 or 1h 15m), or minutes (75m). Each entry rounds up to six minutes." }
                             datalist { id: "billing-activities", option { value: "Analysis" } }
                             button { class: "nav-btn nav-btn--secondary", r#type: "button", id: "billing-add-row", hidden: true, "Add row" }
                             output { id: "billing-total", aria_label: "Total time", "0.0 hours" }

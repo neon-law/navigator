@@ -46,13 +46,12 @@ fn destination_icon(label: &str) -> Element {
     use crate::components::icon::{Icon, IconName};
     let name = match label {
         "Home" => IconName::HouseDoorFill,
-        "Calendar" => IconName::PencilSquare,
         "Deadlines" => IconName::Circle,
         "Tasks" => IconName::CheckLg,
         "Matters" => IconName::LibraScales,
         "Inbox" => IconName::EnvelopeFill,
         "Contacts" => IconName::ChatDotsFill,
-        "Documents" | "Forms" => IconName::PencilSquare,
+        "Calendar" | "Documents" | "Forms" => IconName::PencilSquare,
         "Billing" => IconName::Bank2,
         "Reports" => IconName::Diagram3Fill,
         "Content" => IconName::TreeFill,

@@ -23,6 +23,7 @@ pub enum Surface {
     Tasks,
 }
 impl Surface {
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
@@ -31,6 +32,7 @@ impl Surface {
             Self::Tasks => "Tasks",
         }
     }
+    #[must_use]
     pub const fn path(self) -> &'static str {
         match self {
             Self::Home => "/app/home",
@@ -163,15 +165,6 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
     let pg = store::postgres::PostgresDb::application()
         .await
         .map_err(server_error)?;
-    let deadlines = store::project_deadlines::list_for_projects(&ids)
-        .await
-        .map_err(server_error)?;
-    let tasks = store::tasks::list_for_projects(&pg, &ids)
-        .await
-        .map_err(server_error)?;
-    let appearances = store::cases::current_appearances_for_projects(&db, &ids)
-        .await
-        .map_err(server_error)?;
     let actor = crate::admin_listing::injected_person_id().await;
     let review = store::deadline_proposals::pending_for_projects(&pg, &ids)
         .await
@@ -186,6 +179,78 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
             ))
         })
         .collect();
+    let mut entries = recorded_agenda_entries(&db, &pg, &ids, &by_id, actor).await?;
+    let mut calendar_unavailable = false;
+    if let Some(code) = filters.calendar.as_deref().filter(|code| !code.is_empty()) {
+        let matter_path = format!("/app/projects/{code}");
+        entries.retain(|entry| {
+            entry.href == matter_path
+                || entry
+                    .href
+                    .strip_prefix(&matter_path)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        });
+        if let Some(project) = projects
+            .iter()
+            .find(|p| p.code == code && p.calendar_id.is_some())
+        {
+            let day = filters
+                .day
+                .unwrap_or_else(|| chrono::Utc::now().date_naive());
+            let read = project_calendar_entries(project, day);
+            match tokio::time::timeout(std::time::Duration::from_secs(8), read).await {
+                Ok(Some(events)) => entries.extend(events),
+                _ => calendar_unavailable = true,
+            }
+        }
+    }
+    entries.sort_by(|a, b| {
+        (a.date.is_none(), a.date, &a.project, &a.title).cmp(&(
+            b.date.is_none(),
+            b.date,
+            &b.project,
+            &b.title,
+        ))
+    });
+    Ok(Agenda {
+        calendar_unavailable,
+        person: actor,
+        role,
+        logo: crate::app_chrome::app_logo_from_context().await,
+        firms,
+        firm: selected,
+        today: chrono::Utc::now().date_naive(),
+        entries,
+        unread: usize::try_from(
+            store::inbox::unread_count_for_projects(&ids)
+                .await
+                .map_err(server_error)?,
+        )
+        .map_err(server_error)?,
+        review,
+        filters,
+        matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
+    })
+}
+
+#[cfg(feature = "server")]
+async fn recorded_agenda_entries(
+    db: &store::application_store::ApplicationStore,
+    pg: &store::postgres::PostgresDb,
+    ids: &[Uuid],
+    by_id: &std::collections::HashMap<Uuid, &store::projects::Project>,
+    actor: Option<Uuid>,
+) -> Result<Vec<Entry>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let deadlines = store::project_deadlines::list_for_projects(ids)
+        .await
+        .map_err(server_error)?;
+    let tasks = store::tasks::list_for_projects(pg, ids)
+        .await
+        .map_err(server_error)?;
+    let appearances = store::cases::current_appearances_for_projects(db, ids)
+        .await
+        .map_err(server_error)?;
     let mut entries = Vec::new();
     for d in deadlines {
         let Some(p) = by_id.get(&d.project_id) else {
@@ -235,54 +300,7 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
             state: "scheduled".into(),
         });
     }
-    let mut calendar_unavailable = false;
-    if let Some(code) = filters.calendar.as_deref().filter(|code| !code.is_empty()) {
-        let matter_path = format!("/app/projects/{code}");
-        entries.retain(|entry| {
-            entry.href == matter_path
-                || entry
-                    .href
-                    .strip_prefix(&matter_path)
-                    .is_some_and(|tail| tail.starts_with('/'))
-        });
-        if let Some(project) = projects
-            .iter()
-            .find(|p| p.code == code && p.calendar_id.is_some())
-        {
-            let day = filters
-                .day
-                .unwrap_or_else(|| chrono::Utc::now().date_naive());
-            let read = project_calendar_entries(project, day);
-            match tokio::time::timeout(std::time::Duration::from_secs(8), read).await {
-                Ok(Some(events)) => entries.extend(events),
-                _ => calendar_unavailable = true,
-            }
-        }
-    }
-    entries.sort_by(|a, b| {
-        (a.date.is_none(), a.date, &a.project, &a.title).cmp(&(
-            b.date.is_none(),
-            b.date,
-            &b.project,
-            &b.title,
-        ))
-    });
-    Ok(Agenda {
-        calendar_unavailable,
-        person: actor,
-        role,
-        logo: crate::app_chrome::app_logo_from_context().await,
-        firms,
-        firm: selected,
-        today: chrono::Utc::now().date_naive(),
-        entries,
-        unread: store::inbox::unread_count_for_projects(&ids)
-            .await
-            .map_err(server_error)? as usize,
-        review,
-        filters,
-        matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
-    })
+    Ok(entries)
 }
 
 #[cfg(feature = "server")]
@@ -372,6 +390,10 @@ fn AgendaPage(surface: Surface) -> Element {
     agenda_body(view, surface)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "The four agenda views share one Dioxus layout and filter form."
+)]
 fn agenda_body(view: &Agenda, surface: Surface) -> Element {
     let day = view.filters.day.unwrap_or(view.today);
     let mode = view
@@ -764,7 +786,17 @@ mod tests {
         view.firm = Some(firm);
         let overdue = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
         assert!(overdue.contains(&format!("/app/deadlines?firm={firm}#deadline-proposals")));
-        assert!(overdue.contains(&format!("/app/deadlines?firm={firm}&amp;status=week")));
+        assert!(
+            overdue.split('"').any(
+                |href| href.starts_with(&format!("/app/deadlines?firm={firm}"))
+                    && href.ends_with("status=week")
+            ),
+            "missing reminder link in {:?}",
+            overdue
+                .split('"')
+                .filter(|text| text.contains("status=week"))
+                .collect::<Vec<_>>()
+        );
         assert!(overdue.contains("Review fixture motion"));
         assert!(!overdue.contains("Completed fixture filing"));
         view.filters.status = Some("complete".into());

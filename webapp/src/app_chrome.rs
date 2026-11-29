@@ -117,6 +117,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
 }
 
 /// Keep the selected Firm while moving between workspace views supporting the filter.
+#[must_use]
 pub fn workspace_destinations(role: ViewerRole, firm: Option<uuid::Uuid>) -> Vec<AppNavLink> {
     let mut links = app_destinations(role);
     if let Some(firm) = firm {
@@ -130,7 +131,8 @@ pub fn workspace_destinations(role: ViewerRole, firm: Option<uuid::Uuid>) -> Vec
                     | "/app/contacts"
                     | "/app/documents"
             ) {
-                link.href.push_str(&format!("?firm={firm}"));
+                use std::fmt::Write as _;
+                write!(link.href, "?firm={firm}").expect("writing to a String succeeds");
             }
         }
     }
