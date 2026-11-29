@@ -644,11 +644,19 @@ pub fn stripe_batch_matches_route(
     }
 }
 
-fn trust_route(
-    firm: Option<Uuid>,
-    state: Option<&str>,
-    config: Option<&str>,
-) -> Result<Option<TrustRoute>, SecretStoreError> {
+/// The Firm's configured trust destinations, in configuration order.
+///
+/// # Errors
+/// [`SecretStoreError::InvalidKind`] when the deployment's routes are invalid.
+pub fn firm_trust_routes(firm: Uuid) -> Result<Vec<TrustRoute>, SecretStoreError> {
+    let config = std::env::var("NAVIGATOR_STRIPE_TRUST_ROUTES").ok();
+    Ok(trust_routes(config.as_deref())?
+        .into_iter()
+        .filter(|route| route.firm == firm)
+        .collect())
+}
+
+fn trust_routes(config: Option<&str>) -> Result<Vec<TrustRoute>, SecretStoreError> {
     let routes: Vec<TrustRoute> =
         serde_json::from_str(config.unwrap_or("[]")).map_err(|_| SecretStoreError::InvalidKind)?;
     let mut destinations = std::collections::HashSet::new();
@@ -671,7 +679,17 @@ fn trust_route(
             return Err(SecretStoreError::InvalidKind);
         }
     }
-    let mut firm_routes = routes.into_iter().filter(|route| Some(route.firm) == firm);
+    Ok(routes)
+}
+
+fn trust_route(
+    firm: Option<Uuid>,
+    state: Option<&str>,
+    config: Option<&str>,
+) -> Result<Option<TrustRoute>, SecretStoreError> {
+    let mut firm_routes = trust_routes(config)?
+        .into_iter()
+        .filter(|route| Some(route.firm) == firm);
     let (mut exact, mut nevada) = (None, None);
     for route in firm_routes.by_ref() {
         if Some(route.state.as_str()) == state {

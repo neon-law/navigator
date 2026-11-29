@@ -50,6 +50,17 @@ pub struct SecretMetadataRow {
     pub updated_at: String,
 }
 
+/// One state's IOLTA destination for Stripe trust invoices.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+pub struct TrustRouteRow {
+    pub state: String,
+    pub account: String,
+    /// Billed with the Nevada key; every other route uses the Operating key.
+    pub dedicated_nevada: bool,
+    /// States that collect into this IOLTA while they have none of their own.
+    pub fallback_states: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct SummaryApprovalRow {
     pub id: String,
@@ -168,6 +179,15 @@ pub struct FirmFields {
     /// Owner appoints the DRI and is not an ordinary secret writer.
     #[serde(default)]
     pub can_manage_secrets: bool,
+    /// The Firm's Stripe trust destinations by state, shown with the secrets.
+    #[serde(default)]
+    pub trust_routes: Vec<TrustRouteRow>,
+    /// The deployment's trust-route configuration does not parse or validate.
+    #[serde(default)]
+    pub trust_routes_invalid: bool,
+    /// `live` or `sandbox`: which Stripe keys this deployment accepts.
+    #[serde(default)]
+    pub stripe_mode: String,
     #[serde(default)]
     pub summary_approvals: Vec<SummaryApprovalRow>,
     #[serde(default)]
@@ -466,6 +486,25 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
     } else {
         Vec::new()
     };
+    let routes = if can_view_secrets {
+        store::firm_secrets::firm_trust_routes(id)
+    } else {
+        Ok(Vec::new())
+    };
+    let trust_routes_invalid = routes.is_err();
+    let trust_routes = routes
+        .unwrap_or_default()
+        .into_iter()
+        .map(|route| TrustRouteRow {
+            state: route.state,
+            account: route.account,
+            dedicated_nevada: route.dedicated_nevada,
+            fallback_states: route.fallback_states,
+        })
+        .collect();
+    let stripe_mode = store::firm_secrets::stripe_mode()
+        .map(|mode| mode.to_string())
+        .unwrap_or_default();
     let can_manage_secrets = can_view_secrets
         && matches!(
             store::firm_capability::resolve(
@@ -627,6 +666,9 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
             docusign_review,
             can_view_secrets,
             can_manage_secrets,
+            trust_routes,
+            trust_routes_invalid,
+            stripe_mode,
             csrf_token,
             member_error,
             integration_error,
@@ -787,6 +829,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                 }
             }
             if fields.can_view_secrets {
+                {stripe_billing(fields)}
                 section { id: "firm-secrets",
                     h2 { "Integration secrets" }
                     p { class: "nav-muted",
@@ -991,6 +1034,69 @@ fn can_remove_member(fields: &FirmFields, member: &MemberRow) -> bool {
         }
 }
 
+/// Which Stripe accounts can bill, and which states have an IOLTA route.
+fn stripe_billing(fields: &FirmFields) -> Element {
+    let key_on = |kind: &str| {
+        fields
+            .secrets
+            .iter()
+            .any(|row| row.kind == kind && row.status == "active")
+    };
+    let (operating, nevada) = (
+        key_on("stripe_operating_app_key"),
+        key_on("stripe_nevada_app_key"),
+    );
+    let accounts = [("Operating", operating), ("Nevada IOLTA", nevada)];
+    let status = |on: bool| if on { "On" } else { "Off: no secret key" };
+    rsx! {
+        section { id: "firm-stripe-billing",
+            h2 { "Stripe billing" }
+            p { class: "nav-muted",
+                "Stripe runs in {fields.stripe_mode} mode here. An account bills once its secret key is stored under \
+                 Integration secrets."
+            }
+            div { class: "nav-table-wrap",
+                table { class: "nav-table",
+                    thead { tr { th { "Account" } th { "Billing" } } }
+                    tbody {
+                        for (label, on) in accounts {
+                            tr { key: "{label}",
+                                td { "{label}" }
+                                td { {status(on)} }
+                            }
+                        }
+                    }
+                }
+            }
+            h3 { "IOLTA by state" }
+            if fields.trust_routes_invalid {
+                p { class: "nav-form-error", role: "alert",
+                    "The deployment's trust routes are invalid, so every trust invoice is refused."
+                }
+            } else if fields.trust_routes.is_empty() {
+                p { "No state has an IOLTA route, so every trust invoice is refused." }
+            } else {
+                div { class: "nav-table-wrap",
+                    table { class: "nav-table",
+                        thead { tr { th { "State" } th { "IOLTA" } th { "Stripe account" } th { "Also collects for" } } }
+                        tbody {
+                            for route in fields.trust_routes.iter() {
+                                tr { key: "{route.state}",
+                                    td { "{route.state}" }
+                                    td { {status(if route.dedicated_nevada { nevada } else { operating })} }
+                                    td { "{route.account}" }
+                                    td { "{route.fallback_states.join(\", \")}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                p { class: "nav-muted", "A state not listed has no IOLTA route; its trust invoices are refused." }
+            }
+        }
+    }
+}
+
 fn firm_finances_body(view: &FirmShowView, finances: &FirmFinances) -> Element {
     rsx! {
         document::Title { "{finances.name} | Finances" }
@@ -1112,7 +1218,7 @@ fn ProviderChoice(
 mod tests {
     use super::{
         firm_show_body, FirmFields, FirmFinances, FirmShowView, MemberRow, SecretMetadataRow,
-        SummaryApprovalEventRow, SummaryApprovalRow,
+        SummaryApprovalEventRow, SummaryApprovalRow, TrustRouteRow,
     };
     use crate::firm_invoice_graphs::{
         CurrencyInvoiceGraphsView, FirmInvoiceGraphsView, InvoiceBarView,
@@ -1436,6 +1542,66 @@ mod tests {
             dri_view.contains(r#"action="/app/admin/firms/firm-1/secrets""#),
             "{dri_view}"
         );
+    }
+
+    #[test]
+    fn stripe_billing_shows_each_account_and_state_iolta_switch() {
+        let key = |kind: &str| SecretMetadataRow {
+            provider: "stripe".to_string(),
+            kind: kind.to_string(),
+            status: "active".to_string(),
+            version: 1,
+            updated_at: "2026-11-29T00:00:00Z".to_string(),
+        };
+        let html = render(Some(FirmFields {
+            can_view_secrets: true,
+            stripe_mode: "live".to_string(),
+            secrets: vec![key("stripe_operating_app_key")],
+            trust_routes: vec![
+                TrustRouteRow {
+                    state: "CA".to_string(),
+                    account: "acct_State".to_string(),
+                    dedicated_nevada: false,
+                    fallback_states: vec!["UT".to_string()],
+                },
+                TrustRouteRow {
+                    state: "NV".to_string(),
+                    account: "acct_Nevada".to_string(),
+                    dedicated_nevada: true,
+                    fallback_states: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        }));
+        assert!(html.contains(r#"id="firm-stripe-billing""#), "{html}");
+        assert!(html.contains("live mode"), "{html}");
+        assert!(html.contains("<td>Operating</td><td>On</td>"), "{html}");
+        assert!(
+            html.contains("<td>Nevada IOLTA</td><td>Off: no secret key</td>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<td>CA</td><td>On</td><td>acct_State</td><td>UT</td>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<td>NV</td><td>Off: no secret key</td><td>acct_Nevada</td>"),
+            "{html}"
+        );
+        let invalid = render(Some(FirmFields {
+            can_view_secrets: true,
+            trust_routes_invalid: true,
+            ..Default::default()
+        }));
+        assert!(invalid.contains("trust routes are invalid"), "{invalid}");
+
+        let none = render(Some(FirmFields {
+            can_view_secrets: true,
+            ..Default::default()
+        }));
+        assert!(none.contains("every trust invoice is refused"), "{none}");
+        let hidden = render(Some(FirmFields::default()));
+        assert!(!hidden.contains("firm-stripe-billing"), "{hidden}");
     }
 
     #[test]
