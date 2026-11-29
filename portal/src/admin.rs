@@ -209,7 +209,6 @@ pub fn routes(
         // native-form actions post here: update, welcome-email send, delete.
         // axum merges the Dioxus GET and these POSTs on each path.
         .route("/app/admin/people/{id}", post(admin_person_update))
-        .route("/app/admin/people/{id}/mcp-access", post(person_mcp_access))
         .route(
             "/app/admin/people/{id}/avatar",
             // Axum's own default body limit (~2 MB) sits in front of this
@@ -942,17 +941,9 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             &format!("{prefix}/{{project_code}}/intake/{{notation_id}}"),
             post(crate::intake::intake_save),
         )
-        .route(
-            &format!("{prefix}/{{project_code}}/intake/{{notation_id}}/draft.pdf"),
-            get(crate::intake::formation_draft),
-        )
         // The matter dashboard's Tasks tab — native-form doors for the same
         // commands the JSON API in `project_tasks_api` serves (LAW-186). The
         // handlers redirect (303) back to the workbench's Tasks tab.
-        .route(
-            "/app/lawyer/notations/{id}/formation-draft.pdf",
-            get(crate::intake::lawyer_formation_draft),
-        )
         .route(
             &format!("{prefix}/{{project_code}}/tasks"),
             post(crate::project_tasks_forms::create),
@@ -1608,6 +1599,28 @@ async fn admin_person_update(
         ))
         .into_response(),
     }
+}
+
+/// Browser downloads and the Owner's access form share the ordinary signed-in page boundary.
+pub(crate) fn formation_routes(app: &crate::AppState, state: AdminState) -> Router {
+    let routes = Router::new()
+        .route(
+            "/app/projects/{project_code}/intake/{notation_id}/draft.pdf",
+            get(crate::intake::formation_draft),
+        )
+        .route(
+            "/app/lawyer/notations/{id}/formation-draft.pdf",
+            get(crate::intake::lawyer_formation_draft),
+        )
+        .route(
+            "/app/admin/people/{id}/mcp-access",
+            post(person_mcp_access).layer(middleware::from_fn_with_state(
+                (app.sessions.clone(), crate::csrf::CsrfMode::Strict),
+                crate::csrf::require_csrf,
+            )),
+        )
+        .with_state(state);
+    crate::gated(app, routes)
 }
 
 #[derive(serde::Deserialize)]

@@ -1421,6 +1421,7 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let formation_routes = admin::formation_routes(&state, admin_state.clone());
     let admin = session_boundary(
         admin::routes(
             admin_state,
@@ -2214,6 +2215,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .merge(api)
         .merge(api_docs)
         .merge(admin)
+        .merge(formation_routes)
         .merge(app_mcp)
         .merge(a2a_card)
         .merge(a2a_rpc)
