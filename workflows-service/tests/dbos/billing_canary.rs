@@ -212,7 +212,11 @@ async fn recovery_reuses_the_contact_checkpoint_after_notification_accepts_then_
     .fetch_all(db.store().pool())
     .await
     .expect("read BillingCanary checkpoints");
-    assert_eq!(steps, ["xero"], "Xero checkpointed before email began");
+    assert_eq!(
+        steps,
+        ["resolve-contact"],
+        "Contact lookup checkpointed before email began"
+    );
 
     let recovered = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
     let workflow = billing_canary::register(
@@ -228,7 +232,11 @@ async fn recovery_reuses_the_contact_checkpoint_after_notification_accepts_then_
     recovered.shutdown().await;
 
     assert!(report.idempotent);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2, "Xero step reused");
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        2,
+        "Contact lookup reused"
+    );
     assert_eq!(email.attempts.load(Ordering::SeqCst), 2);
     assert_eq!(
         email.capture.captured().len(),

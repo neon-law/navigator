@@ -1,14 +1,6 @@
-Feature: /app/projects/:code — the client's invoice card reads the Xero mirror
+Feature: The client's invoice card shows the matter balance
 
-  The per-project invoice card the client sees is rendered from the
-  local `xero_invoices` mirror, never from Xero live: the Dioxus
-  `webapp::portal_project_detail` loader reads the mirror and the card
-  shows the amount, the status, and a Paid/Due badge. The nightly
-  `ReconcileInvoices`
-  workflow folds Xero's payment state onto the mirror; this feature
-  grounds the read side — what the client actually sees before and
-  after that fold. The reconcile arithmetic lives in
-  billing-workflows reconcile.rs.
+  The card reads client-visible Matter Invoices and their recorded payments.
 
   Background:
     Given the Neon Law Navigator app is running

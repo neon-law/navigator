@@ -127,11 +127,8 @@ pub mod site_brand;
 pub(crate) mod source_imports_api;
 pub(crate) mod time_proposals_api;
 pub(crate) mod time_tracking_api;
-// The billing-provider seam moved to the `billing` crate so the
-// worker-side `billing-workflows` can share it. Re-exported here so
-// existing `portal::billing` / `portal::xero_auth` paths keep resolving.
+/// Shared billing types and Stripe operations.
 pub use billing;
-pub use billing::xero_auth;
 pub mod admin_contract_reviews;
 pub mod admin_playbooks;
 pub(crate) mod attorney_calendars_api;
@@ -188,7 +185,6 @@ pub mod inbox_transport;
 pub mod intake;
 pub mod integrations;
 pub(crate) mod integrations_api;
-mod journal_webhooks;
 pub mod lead_capture;
 pub mod lead_confirm;
 pub mod legal_sandbox;
@@ -794,7 +790,6 @@ fn public_ingress_routes() -> Router<AppState> {
         .merge(social_webhooks::routes())
         .merge(tiktok_comments::routes())
         .merge(x_activity::routes())
-        .merge(journal_webhooks::routes())
         .merge(social_oauth::public_routes())
         .route(
             crate::twilio_sms::SMS_STATUS_PATH,

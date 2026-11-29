@@ -49,13 +49,13 @@ DRI (or Owner) then edits its name, status, and Entity at `/app/admin/firms/{id}
 the Admin DRI designation.
 
 Finances at `/app/admin/firms/{id}/finances` shows invoice totals, projected contingency cash, and outcome calibration.
-The trailing-30-day billing rollup sums every mirrored Xero invoice issued on one of the Firm's Projects in the last 30
-days, in cents, grouped by brand and by lawyer DRI (a Project with none groups under `"Unassigned"`), and never sums
-across currencies — a Firm billing in two currencies gets two independent totals rather than one misleading sum.
+The trailing-30-day billing rollup sums every Matter Invoice issued on one of the Firm's Projects in the last 30 days,
+in cents, grouped by brand and by lawyer DRI (a Project with none groups under `"Unassigned"`), and never sums across
+currencies — a Firm billing in two currencies gets two independent totals rather than one misleading sum.
 `webapp::firm_invoice_graphs` draws the result as two horizontal grouped bar charts (invoiced cents beside paid cents)
 in inline server-rendered SVG, following the no-charting-library precedent `webapp::lawyer_dashboard`'s status pie
 already set. Every label the chart draws is a brand's or a person's display name (or `"Unassigned"`) — never a Project
-code, matter name, or Xero invoice id, which stay out of this surface entirely.
+code, matter name, or invoice ID, which stay out of this surface entirely.
 
 - Schema: [`firm` in the PostgreSQL schema](../../store/postgres/schema.sql) ·
   [`store::firms`](../../store/src/firms.rs)

@@ -245,7 +245,7 @@ fn rewrite_links(text: &str) -> String {
     out
 }
 
-/// Notion has no site root, so a glossary path such as `/public/glossary/ERD.svg`
+/// Notion has no site root, so a glossary path such as `/public/glossary/postgres/ERD.svg`
 /// needs the public host. The glossary is the firm's vocabulary on that host.
 const NOTION_SITE_ORIGIN: &str = "https://www.neonlaw.com";
 

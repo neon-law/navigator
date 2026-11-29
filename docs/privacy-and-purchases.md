@@ -29,7 +29,7 @@ draft-only for lawyer review under `AGENTS.md`.
 
 ## Recurring purchases
 
-Recurring [Offerings](glossary/offering.md) use Stripe's hosted Checkout. Consultations remain invoiced in Xero.
+Recurring [Offerings](glossary/offering.md) use Stripe's hosted Checkout. Stripe invoices one-time consultations.
 Navigator supplies price and cadence from the catalog, shows renewal and cancellation terms beside its purchase control,
 and requires a separate agreement. Stripe also displays those terms beside payment and requires terms acceptance. Its
 customer invoice footer carries the same terms. The Purchase retains the accepted terms, consent time, Firm, and Stripe
@@ -37,18 +37,14 @@ account before Checkout starts.
 
 One Person cannot open concurrent monthly and yearly Stripe subscriptions. Retries use the Purchase's idempotency key.
 An overdue plan keeps its reservation until Stripe confirms renewal has stopped, and its online cancellation control
-remains available. Pending legacy Xero plans also block a second recurring checkout until reconciled. An uncertain
-attempt outside the safe retry window requires reconciliation. A provider redirect alone never activates access: server-
-side checks confirm the Purchase reference, account, customer, payment, consent, price, and cadence. Access ends at the
-last verified paid period. The durable payment schedule and the purchase and subscription pages refresh Stripe status; a
-provider outage does not extend access.
+remains available. An uncertain attempt outside the safe retry window requires reconciliation. A provider redirect alone
+never activates access: server- side checks confirm the Purchase reference, account, customer, payment, consent, price,
+and cadence. Access ends at the last verified paid period. The durable payment schedule and the purchase and
+subscription pages refresh Stripe status; a provider outage does not extend access.
 
 The authenticated purchase page offers online cancellation. Cancellation requires the session's own Purchase, CSRF, and
-provider confirmation. Stripe stops future renewals and preserves the paid period. Xero cancellation reads the current
-period from its schedule before deleting future renewal and preserves access through that boundary. Existing invoices
-and engagement records remain. Existing Xero renewal must be stopped before opening Stripe Checkout after its current
-period ends; payment details and consent are not transferred automatically. Cancellation of billing does not end an
-attorney-client relationship.
+provider confirmation. Stripe stops future renewals and preserves the paid period. Cancellation of billing does not end
+an attorney-client relationship.
 
 ### Configure and verify hosted subscriptions
 
@@ -68,8 +64,7 @@ Configure the public terms and privacy URLs on the intended Stripe account. Stri
 settings](https://docs.stripe.com/payments/checkout/customization/policies) describe its required terms acceptance.
 Verify a synthetic purchase in Stripe's sandbox: confirm the server grants only paid access, renewal terms appear at
 payment and on invoices, cancellation stops renewal while preserving the paid period, and overdue access still permits
-cancellation. Development and staging accept test keys; live production requires a live key. Do not transfer a legacy
-Xero payment method or consent as part of re-enrollment.
+cancellation. Development and staging accept test keys; live production requires a live key.
 
 ## Copyright notices
 

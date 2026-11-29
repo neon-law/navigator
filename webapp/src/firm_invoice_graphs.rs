@@ -8,7 +8,7 @@
 //! lawyer DRI's display name, or the literal `"Unassigned"` —
 //! [`store::matter_invoices::firm_thirty_day_rollup`] is the one place that
 //! builds those labels, and it never carries a Project code, matter name,
-//! client name, or Xero invoice id into them. This module has no other
+//! client name, or external invoice ID into them. This module has no other
 //! field to leak one through.
 
 use dioxus::prelude::*;
@@ -280,11 +280,11 @@ mod tests {
     }
 
     /// ENG-591 privacy: this module has no field to carry a Project code,
-    /// matter name, or Xero invoice id through, and this renders every kind
+    /// matter name, or external invoice ID through, and this renders every kind
     /// of label the store can hand it (a brand name, a lawyer DRI name, and
     /// "Unassigned") to prove none of that leaks in by accident.
     #[test]
-    fn no_project_code_matter_name_or_xero_id_appears_in_the_rendered_html() {
+    fn no_project_code_matter_name_or_accounting_contact_id_appears_in_the_rendered_html() {
         let html = render(FirmInvoiceGraphsView {
             currencies: vec![CurrencyInvoiceGraphsView {
                 currency: "USD".to_string(),
@@ -300,7 +300,7 @@ mod tests {
                 }],
             }],
         });
-        for forbidden in ["xero", "matter", "project_id", "INV-"] {
+        for forbidden in ["matter", "project_id", "INV-"] {
             assert!(
                 !html.to_lowercase().contains(&forbidden.to_lowercase()),
                 "{forbidden} leaked into: {html}"

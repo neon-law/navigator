@@ -1475,7 +1475,7 @@ mod tests {
     }
 
     /// The billing and cap-table listings are gone — the Firm bills through
-    /// Xero and keeps each cap-table ledger outside Navigator — and their
+    /// Stripe and keeps each cap-table ledger outside Navigator — and their
     /// routes are unmounted. So
     /// is the people index: ENG-304 deleted the `/app/lawyer/people` mirror, and the
     /// one people surface now answers at `/app/admin/people`, which this workbench's

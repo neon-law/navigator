@@ -39,10 +39,10 @@ impl BillingCanaryProvider for BillingProviderAdapter {
     }
 }
 
-/// Result of the Xero canary step.
+/// Result of the contact verification step.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct CanaryReport {
-    /// The Xero contact id resolved by the canary.
+    /// The billing contact id resolved by the canary.
     pub contact_id: String,
     /// Whether repeated stable-email resolves returned the same id.
     pub idempotent: bool,
@@ -79,11 +79,11 @@ pub fn notify_recipient<F: Fn(&str) -> Option<String>>(get: F) -> String {
 pub fn build_confirmation(report: &CanaryReport, recipient: &str) -> crate::OutboundEmail {
     let status = if report.idempotent { "OK" } else { "FAILED" };
     let subject = format!(
-        "Billing canary {status} — Xero contact {}",
+        "Billing canary {status} — billing contact {}",
         report.contact_id
     );
     let body = format!(
-        "The weekly billing canary ran against Xero.\n\n\
+        "Billing contact verification finished.\n\n\
          Resolved contact: {}\n\n\
          Idempotent (same id on re-resolve): {}\n\n\
          This is an automated health check — it find-or-creates one stable \

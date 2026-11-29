@@ -100,10 +100,10 @@ and `name`. The earlier flat `host:` and scalar `project:` shape remains readabl
 is an exact release tag, never `latest`, `main`, or `HEAD`. `project` must carry the lawyer and client DRI emails plus
 private Slack and Notion URLs. Populate live values with `navigator project set --from-live`, or pass individual
 `--lawyer-dri`, `--client-dri`, `--private-slack-channel`, and `--private-notion-page` flags to `project set`. The gate
-rejects missing, malformed, or placeholder values. Shared Slack/Notion and Xero handles are optional. `host` is a
-hostname; `name` is a Project code. An Owner or Admin with authority over the target Firm may also change live ownership
-with `navigator project set <code> --firm <firm-name> --brand <brand-key>`. Supply the pair together; the server checks
-the Firm wears that brand. This updates the live row and records `project.firm` (the Firm UUID) and `project.brand` (the
+rejects missing, malformed, or placeholder values. Shared Slack and Notion handles are optional. `host` is a hostname;
+`name` is a Project code. An Owner or Admin with authority over the target Firm may also change live ownership with
+`navigator project set <code> --firm <firm-name> --brand <brand-key>`. Supply the pair together; the server checks the
+Firm wears that brand. This updates the live row and records `project.firm` (the Firm UUID) and `project.brand` (the
 brand key) together in the manifest. `project set --from-live` adopts the live ownership pair: it fills an absent pair
 and repairs a drifted one, printing each manifest key it changes as `old -> new`. When the manifest host is registered
 to a different brand than the live one, it also proposes the same-environment host registered for the live brand,

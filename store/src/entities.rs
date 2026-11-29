@@ -47,12 +47,12 @@ pub struct Entity {
     /// none. Set only by [`set_avatar_url`], never by [`create`] or
     /// [`update`].
     pub avatar_url: Option<String>,
-    /// The Xero `ContactID` for this entity, when linked — an external
-    /// identity, not a credential, mirroring `person.xero_contact_id`. Unlike
+    /// The accounting contact identifier for this entity, when linked — an external
+    /// identity, not a credential, mirroring `person.accounting_contact_id`. Unlike
     /// that column, this one is editable straight from the admin form: an
-    /// entity's Xero contact is entered directly rather than synced by the
+    /// entity's billing contact is entered directly rather than synced by the
     /// billing workflow.
-    pub xero_id: Option<String>,
+    pub accounting_contact_id: Option<String>,
     /// Private supplemental attributes, such as `ein`, stored on this Entity.
     pub metadata: Option<serde_json::Value>,
     pub inserted_at: DateTime<Utc>,
@@ -74,7 +74,7 @@ impl Entity {
 /// The projection every read shares, so one field list describes the
 /// row and a new column cannot reach [`EntityRow`] from only one query.
 const SELECT: &str = "id, name, entity_type_id, jurisdiction_id, phone, url, avatar_url, \
-                      xero_id, metadata, firm_anchor_key, inserted_at, updated_at";
+                      accounting_contact_id, metadata, firm_anchor_key, inserted_at, updated_at";
 
 /// What a write stores. `firm_anchor_key` is computed by
 /// `entity_commands`, never supplied by a request body.
@@ -85,7 +85,7 @@ pub struct NewEntity {
     pub jurisdiction_id: Uuid,
     pub phone: Option<String>,
     pub url: Option<String>,
-    pub xero_id: Option<String>,
+    pub accounting_contact_id: Option<String>,
     pub firm_anchor_key: Option<String>,
 }
 
@@ -115,7 +115,7 @@ fn from_pg(row: &PgRow) -> Result<Entity, sqlx::Error> {
         phone: row.try_get("phone")?,
         url: row.try_get("url")?,
         avatar_url: row.try_get("avatar_url")?,
-        xero_id: row.try_get("xero_id")?,
+        accounting_contact_id: row.try_get("accounting_contact_id")?,
         metadata: row.try_get("metadata")?,
         inserted_at: row.try_get("inserted_at")?,
         updated_at: row.try_get("updated_at")?,
@@ -505,10 +505,10 @@ async fn upsert_with_metadata(
     let pg = authority::authority().await?;
     let sql = format!(
         "INSERT INTO entity (id, name, entity_type_id, jurisdiction_id, phone, url, \
-         xero_id, firm_anchor_key, metadata) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+         accounting_contact_id, firm_anchor_key, metadata) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, \
          entity_type_id = EXCLUDED.entity_type_id, jurisdiction_id = EXCLUDED.jurisdiction_id, \
-         phone = EXCLUDED.phone, url = EXCLUDED.url, xero_id = EXCLUDED.xero_id, \
+         phone = EXCLUDED.phone, url = EXCLUDED.url, accounting_contact_id = EXCLUDED.accounting_contact_id, \
          firm_anchor_key = EXCLUDED.firm_anchor_key, \
          metadata = COALESCE(EXCLUDED.metadata, entity.metadata), updated_at = now() \
          RETURNING {SELECT}"
@@ -520,7 +520,7 @@ async fn upsert_with_metadata(
         .bind(input.jurisdiction_id)
         .bind(input.phone.clone())
         .bind(input.url.clone())
-        .bind(input.xero_id.clone())
+        .bind(input.accounting_contact_id.clone())
         .bind(input.firm_anchor_key.clone())
         .bind(metadata.cloned().map(serde_json::Value::Object));
     Box::pin(pg_write(&pg, db, query))
@@ -600,7 +600,7 @@ pub(crate) async fn update_fields(
     // A Firm anchor keeps its name: the rename is refused as `None`.
     let sql = format!(
         "UPDATE entity SET name = $2, entity_type_id = $3, jurisdiction_id = $4, \
-         xero_id = $5, firm_anchor_key = $6, \
+         accounting_contact_id = $5, firm_anchor_key = $6, \
          phone = CASE WHEN $7 THEN $8 ELSE phone END, \
          url = CASE WHEN $9 THEN $10 ELSE url END, \
          metadata = COALESCE($11, metadata), updated_at = now() \
@@ -611,7 +611,7 @@ pub(crate) async fn update_fields(
         .bind(input.name.trim())
         .bind(input.entity_type_id)
         .bind(input.jurisdiction_id)
-        .bind(input.xero_id.clone())
+        .bind(input.accounting_contact_id.clone())
         .bind(input.firm_anchor_key.clone())
         .bind(contact.phone)
         .bind(input.phone.clone())
@@ -754,7 +754,7 @@ mod tests {
             jurisdiction_id,
             phone: None,
             url: None,
-            xero_id: None,
+            accounting_contact_id: None,
             firm_anchor_key: None,
         }
     }
@@ -947,11 +947,14 @@ mod tests {
         crate::test_support::with_required_postgres(async {
             let db = ApplicationStore::uninitialized();
             let row = create(&db, &input(&db, "Beta LLC").await).await.unwrap();
-            assert_eq!(row.xero_id, None, "a fresh entity has no Xero contact yet");
+            assert_eq!(
+                row.accounting_contact_id, None,
+                "a fresh entity has no billing contact yet"
+            );
             let mut edit = input(&db, "Beta Holdings LLC").await;
             edit.phone = Some("+1 702 555 0100".into());
             edit.url = Some("https://example.com".into());
-            edit.xero_id = Some("contact-123".into());
+            edit.accounting_contact_id = Some("contact-123".into());
 
             let updated = update(&db, row.id, &edit).await.unwrap().unwrap();
             assert_eq!(updated.id, row.id);
@@ -959,7 +962,10 @@ mod tests {
             assert_eq!(updated.entity_type_id, edit.entity_type_id);
             assert_eq!(updated.phone.as_deref(), Some("+1 702 555 0100"));
             assert_eq!(updated.url.as_deref(), Some("https://example.com"));
-            assert_eq!(updated.xero_id.as_deref(), Some("contact-123"));
+            assert_eq!(
+                updated.accounting_contact_id.as_deref(),
+                Some("contact-123")
+            );
 
             assert_eq!(update(&db, Uuid::now_v7(), &edit).await.unwrap(), None);
         })

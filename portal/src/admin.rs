@@ -116,9 +116,7 @@ pub struct AdminState {
     /// passed through so the admin "Send welcome" handler reaches
     /// the audited [`crate::email::LoggingEmail`] decorator.
     pub email: Arc<dyn crate::email::EmailService>,
-    /// Accounting seam — read-only from `web`'s side. Invoices originate in
-    /// Xero, where lawyers raise them directly; nothing here computes or
-    /// raises money. Same `Arc` as `AppState.billing_provider`.
+    /// Shared accounting provider for simulated operations.
     pub billing_provider: Arc<dyn billing::BillingProvider>,
     /// Inbound-contract deviation reviewer (same `Arc` as
     /// `AppState.contract_reviewer`). The `analysis__contract_deviations`
@@ -2574,7 +2572,7 @@ struct EntityInput {
     jurisdiction_id: Uuid,
 }
 
-/// The edit form's body — [`EntityInput`] plus the Xero contact id, which
+/// The edit form's body — [`EntityInput`] plus the billing contact id, which
 /// only the edit form (not "Add entity") offers. A blank submission clears
 /// the stored id; the field is always present because the native form
 /// always submits it.
@@ -2584,7 +2582,7 @@ struct EntityUpdateInput {
     entity_type_id: Uuid,
     jurisdiction_id: Uuid,
     #[serde(default)]
-    xero_id: String,
+    accounting_contact_id: String,
 }
 
 async fn entities_create(State(s): State<AdminState>, Form(input): Form<EntityInput>) -> Response {
@@ -2653,8 +2651,8 @@ fn back_to_entity_form(
         );
         push_query(
             &mut query,
-            "xero_id",
-            values.xero_id.as_deref().unwrap_or(""),
+            "accounting_contact_id",
+            values.accounting_contact_id.as_deref().unwrap_or(""),
         );
     }
     if query.is_empty() {
@@ -2672,13 +2670,13 @@ async fn entities_update(
     // The admin form always submits every field, so this door's own
     // "partial" is always the full quartet — the JSON command's genuine
     // partial-update semantics (ENG-518) exist for the API caller, not for
-    // this browser form. `xero_id` carries the blank-clears convention
+    // this browser form. `accounting_contact_id` carries the blank-clears convention
     // `update_entity` applies: an empty submission clears the stored contact.
     let command = store::entity_commands::UpdateEntityCommand {
         name: Some(input.name),
         entity_type_id: Some(input.entity_type_id),
         jurisdiction_id: Some(input.jurisdiction_id),
-        xero_id: Some(input.xero_id),
+        accounting_contact_id: Some(input.accounting_contact_id),
         metadata: None,
     };
     match store::entity_commands::update_entity(

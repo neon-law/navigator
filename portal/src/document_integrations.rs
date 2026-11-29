@@ -1,8 +1,7 @@
 //! Server-side resolution of a document's external ids.
 //!
 //! `GET /app/api/projects/{id}/documents/integrity` is where a CI session asks
-//! whether an external id still resolves. The session never receives Xero or
-//! DocuSign credentials; Navigator reads the firm's integration secrets.
+//! whether an external id still resolves. The session never receives provider credentials; Navigator reads the firm's integration secrets.
 //! A document pointer has no external-id field, so nothing here resolves and
 //! the list is empty.
 
@@ -14,7 +13,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Finding {
     pub asset_id: Uuid,
-    /// `xero` or `docusign`.
+    /// Integration name.
     pub integration: String,
     /// `absent` when the remote record does not resolve, `could_not_read`
     /// when the integration could not be asked.

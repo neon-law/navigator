@@ -344,7 +344,7 @@ mod tests {
             role: store::persons::Role::Lawyer,
             title: None,
             phone: None,
-            xero_contact_id: None,
+            accounting_contact_id: None,
             profile_image_url: Some("https://example.test/avatar.png".to_string()),
             linkedin_url: None,
             email_confirmed: false,

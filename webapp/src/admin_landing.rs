@@ -38,7 +38,7 @@ const ADMIN_LINKS: &[AdminLink] = &[
     AdminLink {
         title: "Entities",
         blurb: "Every legal organization the firm tracks — its type, jurisdiction, \
-                avatar, and Xero billing contact.",
+                avatar, and accounting contact.",
         href: "/app/admin/entities",
         cta: "Manage entities",
         external: false,

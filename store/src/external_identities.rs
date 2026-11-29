@@ -52,7 +52,7 @@
 //!
 //! Navigator does not confirm that GitHub user `12345` really is this
 //! Person. The identifier is entered or imported, the way
-//! `person.xero_contact_id` already is. A wrong id is a data-entry bug
+//! `person.accounting_contact_id` already is. A wrong id is a data-entry bug
 //! with data-entry consequences, and a stale row is wrong data rather
 //! than a security incident — which is what makes reconciliation,
 //! webhooks, and drift detection out of scope rather than missing.

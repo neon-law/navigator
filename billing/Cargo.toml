@@ -1,8 +1,3 @@
-# The vendor-neutral billing-provider seam (`BillingProvider` trait +
-# `XeroBillingProvider` + `StubBillingProvider` + Xero client-credentials
-# auth). Extracted from `web` so the worker-side billing workflows in
-# `billing-workflows` can reach the same provider; `web` re-exports it as
-# `web::billing` / `web::xero_auth`. Billing library shared by runtime callers.
 [package]
 name = "billing"
 version.workspace = true
@@ -20,9 +15,6 @@ anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 base64.workspace = true
-# GCP billing-export reader (`gcp_cost`): ADC token minting for the
-# BigQuery REST API. Isolated to that module — the Xero provider needs
-# neither.
 google-cloud-auth.workspace = true
 google-cloud-token.workspace = true
 reqwest.workspace = true

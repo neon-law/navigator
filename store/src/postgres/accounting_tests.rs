@@ -113,10 +113,10 @@ async fn matter_invoices_record_payments_and_allocation_reads_are_postgres_only(
             matter_invoices::record(project, None, &changed).await,
             Err(matter_invoices::MatterInvoiceError::Conflict(_))
         ));
-        let mut xero = invoice("x-1", "Matter ACCT-1");
-        xero.source = Source::Xero;
+        let mut imported = invoice("x-1", "Matter ACCT-1");
+        imported.source = Source::Imported;
         assert!(matches!(
-            matter_invoices::record(project, None, &xero).await,
+            matter_invoices::record(project, None, &imported).await,
             Err(matter_invoices::MatterInvoiceError::Invalid(_))
         ));
 
@@ -239,8 +239,8 @@ async fn iolta_accounts_upsert_and_reads_are_postgres_only() {
                 &application_store,
                 &UpsertIoltaAccount {
                     jurisdiction_id: jurisdiction,
-                    xero_account_id: "xero-nv".to_string(),
-                    xero_account_code: Some("090".to_string()),
+                    external_account_id: "account-nv".to_string(),
+                    external_account_code: Some("090".to_string()),
                     name: "IOLTA AS — Trust".to_string(),
                     currency: "USD".to_string(),
                     balance_cents: 1_000_000,
@@ -259,8 +259,8 @@ async fn iolta_accounts_upsert_and_reads_are_postgres_only() {
                     &application_store,
                     &UpsertIoltaAccount {
                         jurisdiction_id: jurisdiction,
-                        xero_account_id: "xero-other".to_string(),
-                        xero_account_code: None,
+                        external_account_id: "account-other".to_string(),
+                        external_account_code: None,
                         name: "IOLTA AS — Other".to_string(),
                         currency: "USD".to_string(),
                         balance_cents: 0,
@@ -273,8 +273,8 @@ async fn iolta_accounts_upsert_and_reads_are_postgres_only() {
 
             let refreshed = UpsertIoltaAccount {
                 jurisdiction_id: account.jurisdiction_id,
-                xero_account_id: account.xero_account_id.clone(),
-                xero_account_code: account.xero_account_code.clone(),
+                external_account_id: account.external_account_id.clone(),
+                external_account_code: account.external_account_code.clone(),
                 name: account.name.clone(),
                 currency: account.currency.clone(),
                 balance_cents: 1_500_000,
@@ -318,8 +318,8 @@ async fn iolta_withdrawal_writes_and_reads_are_postgres_only() {
                 .await
                 .unwrap();
         let input = WithdrawalInput {
-            xero_transaction_id: "txn-1".to_string(),
-            xero_account_id: "xero-nv".to_string(),
+            external_transaction_id: "txn-1".to_string(),
+            external_account_id: "account-nv".to_string(),
             total_cents: 40_000,
             currency: "USD".to_string(),
             occurred_at: when(),

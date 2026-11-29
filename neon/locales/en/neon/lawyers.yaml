@@ -63,7 +63,7 @@ bands:
       - Apache AGE
       - DBOS
       - Twilio
-      - Xero
+      - Stripe
   - kind: video
     anchor: video
     overline: Video

@@ -88,7 +88,7 @@ async fn fixture() -> (
             jurisdiction_id: jurisdiction.id,
             phone: None,
             url: None,
-            xero_id: None,
+            accounting_contact_id: None,
             firm_anchor_key: Some(store::seed::FIRM_ENTITY_NAME.to_lowercase()),
         },
     )
@@ -234,7 +234,7 @@ async fn a_delete_racing_a_rename_into_the_firm_name_never_removes_the_anchor() 
                 jurisdiction_id: jur_id,
                 phone: None,
                 url: None,
-                xero_id: None,
+                accounting_contact_id: None,
                 firm_anchor_key: None,
             },
         )
@@ -337,7 +337,7 @@ async fn a_rename_racing_a_rename_into_the_firm_name_never_loses_the_anchor() {
                 jurisdiction_id: jur_id,
                 phone: None,
                 url: None,
-                xero_id: None,
+                accounting_contact_id: None,
                 firm_anchor_key: None,
             },
         )

@@ -19,7 +19,6 @@ const TABLE: &str = "firm_integration_secret";
 /// Providers with a Firm-secret attachment in this lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum IntegrationProvider {
-    Xero,
     DocuSign,
     Mercury,
     Slack,
@@ -37,7 +36,6 @@ impl IntegrationProvider {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Xero => "xero",
             Self::DocuSign => "docusign",
             Self::Mercury => "mercury",
             Self::Slack => "slack",
@@ -55,13 +53,8 @@ impl IntegrationProvider {
 /// view builds its "create a secret" choices from this rather than a
 /// hand-kept second list, so a new kind cannot be added to the enum without
 /// also appearing there.
-pub const ALL_KINDS: [IntegrationSecretKind; 17] = [
+pub const ALL_KINDS: [IntegrationSecretKind; 12] = [
     IntegrationSecretKind::MercuryReadToken,
-    IntegrationSecretKind::XeroTenantId,
-    IntegrationSecretKind::XeroWebhookKey,
-    IntegrationSecretKind::XeroClientId,
-    IntegrationSecretKind::XeroClientSecret,
-    IntegrationSecretKind::XeroRefreshToken,
     IntegrationSecretKind::SlackBotToken,
     IntegrationSecretKind::NotionToken,
     IntegrationSecretKind::GitHubAppPrivateKey,
@@ -80,11 +73,6 @@ pub const ALL_KINDS: [IntegrationSecretKind; 17] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum IntegrationSecretKind {
     MercuryReadToken,
-    XeroTenantId,
-    XeroWebhookKey,
-    XeroClientId,
-    XeroClientSecret,
-    XeroRefreshToken,
     SlackBotToken,
     NotionToken,
     GitHubAppPrivateKey,
@@ -159,11 +147,6 @@ impl IntegrationSecretKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MercuryReadToken => "mercury_read_token",
-            Self::XeroTenantId => "xero_tenant_id",
-            Self::XeroWebhookKey => "xero_webhook_key",
-            Self::XeroClientId => "xero_client_id",
-            Self::XeroClientSecret => "xero_client_secret",
-            Self::XeroRefreshToken => "xero_refresh_token",
             Self::SlackBotToken => "slack_bot_token",
             Self::NotionToken => "notion_token",
             Self::GitHubAppPrivateKey => "github_app_private_key",
@@ -181,11 +164,6 @@ impl IntegrationSecretKind {
     #[must_use]
     pub const fn provider(self) -> IntegrationProvider {
         match self {
-            Self::XeroTenantId
-            | Self::XeroWebhookKey
-            | Self::XeroClientId
-            | Self::XeroClientSecret
-            | Self::XeroRefreshToken => IntegrationProvider::Xero,
             Self::MercuryReadToken => IntegrationProvider::Mercury,
             Self::SlackBotToken => IntegrationProvider::Slack,
             Self::NotionToken => IntegrationProvider::Notion,
@@ -300,7 +278,6 @@ pub enum SecretStoreError {
 #[must_use]
 pub fn parse_provider(value: &str) -> Option<IntegrationProvider> {
     match value {
-        "xero" => Some(IntegrationProvider::Xero),
         "slack" => Some(IntegrationProvider::Slack),
         "notion" => Some(IntegrationProvider::Notion),
         "github" => Some(IntegrationProvider::GitHub),

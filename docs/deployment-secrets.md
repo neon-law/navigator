@@ -399,9 +399,9 @@ twice.
 Objects that no deployment supplies are trimmed from the catalog rather than stubbed, because a stub is a value an
 application accepts before the feature fails against. Three sets have been trimmed on those grounds: the four Workspace
 Drive ids (documented in [`environments.md`](environments.md) but unconfigured; only
-`NAVIGATOR_DRIVE_GCP_SERVICE_ACCOUNT_ID` exists), the three Xero ids (required only where that capability is enabled),
-and `DOCUSIGN_ACCESS_TOKEN` (the alternative to the DocuSign JWT triple, which every deployment authenticates with
-instead). Re-add each alongside the deployment that first carries a real value.
+`NAVIGATOR_DRIVE_GCP_SERVICE_ACCOUNT_ID` exists), and `DOCUSIGN_ACCESS_TOKEN` (the alternative to the DocuSign JWT
+triple, which every deployment authenticates with instead). Re-add each alongside the deployment that first carries a
+real value.
 
 `NAVIGATOR_GITHUB_APP_LOGIN` is misfiled, and it is the one entry in the production deployment's `secrets.enc.yaml` that
 is not key material. A bot login is a public coordinate and belongs in `config.toml`.

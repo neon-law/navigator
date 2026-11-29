@@ -45,8 +45,8 @@
 //!
 //! # No live provider
 //!
-//! Every provider-shaped id below (an invoice's external id, IOLTA `xero_account_id`,
-//! `xero_transaction_id`) is a literal constant. Nothing here calls Xero, a
+//! Every provider-shaped id below (an invoice's external id, IOLTA `external_account_id`,
+//! `external_transaction_id`) is a literal constant. Nothing here calls a billing provider, a
 //! bank, Drive, GitHub, or any other live provider; every write lands in the
 //! local store or the configured [`cloud::StorageService`] mirror/stub.
 
@@ -113,15 +113,15 @@ const DOCUMENT_CONTENT: &str = "# Synthetic Portfolio Intake\n\n\
      Invented intake note for the versioned synthetic staging portfolio \
      fixture. No real client, matter, or person is represented here.\n";
 
-const XERO_INVOICE_ID: &str = "synthetic-portfolio-invoice";
-const XERO_INVOICE_REFERENCE: &str = "Synthetic portfolio invoice";
+const EXTERNAL_INVOICE_ID: &str = "synthetic-portfolio-invoice";
+const INVOICE_REFERENCE: &str = "Synthetic portfolio invoice";
 const INVOICE_CENTS: i64 = 50_000;
 
 const TRUST_DEPOSIT_EXTERNAL_REF: &str = "synthetic-portfolio-deposit";
 
-const IOLTA_XERO_ACCOUNT_ID: &str = "synthetic-portfolio-iolta-account";
+const IOLTA_ACCOUNT_ID: &str = "synthetic-portfolio-iolta-account";
 const IOLTA_ACCOUNT_NAME: &str = "IOLTA Trust — Nevada (Synthetic Portfolio)";
-const IOLTA_XERO_TRANSACTION_ID: &str = "synthetic-portfolio-withdrawal";
+const IOLTA_TRANSACTION_ID: &str = "synthetic-portfolio-withdrawal";
 
 /// An Admin who participates in no matter here, demonstrating the ENG-81
 /// participation-only rendering `docs/access-model.md#admin` describes: the
@@ -684,8 +684,8 @@ async fn plan_primary_matter_finance(
         plan,
         mode,
         project_id,
-        XERO_INVOICE_ID,
-        XERO_INVOICE_REFERENCE,
+        EXTERNAL_INVOICE_ID,
+        INVOICE_REFERENCE,
         "AUTHORISED",
         INVOICE_CENTS,
         "USD",
@@ -699,7 +699,7 @@ async fn plan_primary_matter_finance(
         plan,
         mode,
         jurisdiction_id,
-        IOLTA_XERO_ACCOUNT_ID,
+        IOLTA_ACCOUNT_ID,
         IOLTA_ACCOUNT_NAME,
         "USD",
         INVOICE_CENTS,
@@ -710,11 +710,11 @@ async fn plan_primary_matter_finance(
         application_store,
         plan,
         mode,
-        IOLTA_XERO_TRANSACTION_ID,
-        IOLTA_XERO_ACCOUNT_ID,
+        IOLTA_TRANSACTION_ID,
+        IOLTA_ACCOUNT_ID,
         "USD",
         chrono::Utc::now(),
-        vec![(XERO_INVOICE_ID.to_string(), INVOICE_CENTS)],
+        vec![(EXTERNAL_INVOICE_ID.to_string(), INVOICE_CENTS)],
     )
     .await
 }
@@ -764,7 +764,7 @@ async fn plan_entity(
                 jurisdiction_id,
                 phone: None,
                 url: None,
-                xero_id: None,
+                accounting_contact_id: None,
                 firm_anchor_key: None,
             },
         )
@@ -1415,17 +1415,17 @@ async fn plan_iolta_account(
     plan: &mut PortfolioPlan,
     mode: Mode,
     jurisdiction_id: Uuid,
-    xero_account_id: &str,
+    external_account_id: &str,
     name: &str,
     currency: &str,
     balance_cents: i64,
 ) -> anyhow::Result<()> {
     let existing = crate::iolta_accounts::for_jurisdiction(application_store, jurisdiction_id)
         .await?
-        .filter(|account| account.xero_account_id == xero_account_id);
+        .filter(|account| account.external_account_id == external_account_id);
     plan.record(
         "iolta_account",
-        xero_account_id,
+        external_account_id,
         action_for(existing.is_some()),
     );
     if mode.is_apply() {
@@ -1433,8 +1433,8 @@ async fn plan_iolta_account(
             application_store,
             &crate::iolta_accounts::UpsertIoltaAccount {
                 jurisdiction_id,
-                xero_account_id: xero_account_id.to_string(),
-                xero_account_code: None,
+                external_account_id: external_account_id.to_string(),
+                external_account_code: None,
                 name: name.to_string(),
                 currency: currency.to_string(),
                 balance_cents,
@@ -1448,22 +1448,23 @@ async fn plan_iolta_account(
 
 /// Plan (and in [`Mode::Apply`] write) one pooled IOLTA withdrawal:
 /// [`crate::iolta_withdrawals::apply`], idempotent on its own
-/// `xero_transaction_id`.
+/// `external_transaction_id`.
 #[allow(clippy::too_many_arguments)]
 async fn plan_iolta_withdrawal(
     application_store: &ApplicationStore,
     plan: &mut PortfolioPlan,
     mode: Mode,
-    xero_transaction_id: &str,
-    xero_account_id: &str,
+    external_transaction_id: &str,
+    external_account_id: &str,
     currency: &str,
     occurred_at: chrono::DateTime<chrono::Utc>,
     lines: Vec<(String, i64)>,
 ) -> anyhow::Result<()> {
-    let existing = crate::iolta_withdrawals::find(application_store, xero_transaction_id).await?;
+    let existing =
+        crate::iolta_withdrawals::find(application_store, external_transaction_id).await?;
     plan.record(
         "iolta_withdrawal",
-        xero_transaction_id,
+        external_transaction_id,
         action_for(existing.is_some()),
     );
     if mode.is_apply() {
@@ -1471,8 +1472,8 @@ async fn plan_iolta_withdrawal(
         crate::iolta_withdrawals::apply(
             application_store,
             &crate::iolta_withdrawals::WithdrawalInput {
-                xero_transaction_id: xero_transaction_id.to_string(),
-                xero_account_id: xero_account_id.to_string(),
+                external_transaction_id: external_transaction_id.to_string(),
+                external_account_id: external_account_id.to_string(),
                 total_cents,
                 currency: currency.to_string(),
                 occurred_at,
@@ -1489,7 +1490,7 @@ async fn plan_iolta_withdrawal(
         )
         .await
         .map_err(|error| {
-            anyhow!("synthetic portfolio: iolta withdrawal {xero_transaction_id}: {error}")
+            anyhow!("synthetic portfolio: iolta withdrawal {external_transaction_id}: {error}")
         })?;
     }
     Ok(())
@@ -1567,7 +1568,7 @@ const EUR_GROUP_UNPAID_CENTS: i64 = 90_000;
 const EUR_GROUP_PAID_CENTS: i64 = 60_000;
 
 const CALIFORNIA_JURISDICTION_NAME: &str = "California";
-const IOLTA_CA_XERO_ACCOUNT_ID: &str = "synthetic-portfolio-iolta-account-ca";
+const IOLTA_CA_ACCOUNT_ID: &str = "synthetic-portfolio-iolta-account-ca";
 const IOLTA_CA_ACCOUNT_NAME: &str = "IOLTA Trust — California (Synthetic Portfolio)";
 const IOLTA_CA_BALANCE_CENTS: i64 = 150_000;
 
@@ -1652,7 +1653,7 @@ async fn plan_finance_portfolio(
         plan,
         mode,
         california_id,
-        IOLTA_CA_XERO_ACCOUNT_ID,
+        IOLTA_CA_ACCOUNT_ID,
         IOLTA_CA_ACCOUNT_NAME,
         "USD",
         IOLTA_CA_BALANCE_CENTS,
@@ -2076,7 +2077,7 @@ async fn plan_pooled_draw(
         plan,
         mode,
         POOLED_WITHDRAWAL_TRANSACTION_ID,
-        IOLTA_XERO_ACCOUNT_ID,
+        IOLTA_ACCOUNT_ID,
         "USD",
         fixed_date(PERIOD_TWO_DUE),
         vec![
@@ -2319,13 +2320,13 @@ mod tests {
             );
             assert!(crate::matter_invoices::find_for_allocation(
                 &application_store,
-                XERO_INVOICE_ID
+                EXTERNAL_INVOICE_ID
             )
             .await
             .unwrap()
             .is_none());
             assert!(
-                crate::iolta_withdrawals::find(&application_store, IOLTA_XERO_TRANSACTION_ID)
+                crate::iolta_withdrawals::find(&application_store, IOLTA_TRANSACTION_ID)
                     .await
                     .unwrap()
                     .is_none()
@@ -2461,7 +2462,7 @@ mod tests {
                 1
             );
             assert_eq!(
-                crate::iolta_withdrawals::lines_for(&application_store, IOLTA_XERO_TRANSACTION_ID)
+                crate::iolta_withdrawals::lines_for(&application_store, IOLTA_TRANSACTION_ID)
                     .await
                     .unwrap()
                     .len(),
@@ -3099,7 +3100,7 @@ mod tests {
 
     /// The California pool exists beside Nevada's, with its own deposit and
     /// partial refund reconciling independently, and the existing
-    /// one-account-per-state seam still refuses a second Xero account
+    /// one-account-per-state seam still refuses a second bank account
     /// claiming a state that already mirrors one.
     #[tokio::test]
     async fn california_pool_is_independent_of_nevada_and_rejects_a_second_account() {
@@ -3133,16 +3134,16 @@ mod tests {
                 .await
                 .unwrap()
                 .expect("nevada pool exists");
-            assert_eq!(nv_account.xero_account_id, IOLTA_XERO_ACCOUNT_ID);
+            assert_eq!(nv_account.external_account_id, IOLTA_ACCOUNT_ID);
 
             let ca_account =
                 crate::iolta_accounts::for_jurisdiction(&application_store, california.id)
                     .await
                     .unwrap()
                     .expect("california pool exists");
-            assert_eq!(ca_account.xero_account_id, IOLTA_CA_XERO_ACCOUNT_ID);
+            assert_eq!(ca_account.external_account_id, IOLTA_CA_ACCOUNT_ID);
             assert_ne!(
-                nv_account.xero_account_id, ca_account.xero_account_id,
+                nv_account.external_account_id, ca_account.external_account_id,
                 "each state mirrors its own, distinct provider account"
             );
 
@@ -3150,8 +3151,8 @@ mod tests {
                 &application_store,
                 &crate::iolta_accounts::UpsertIoltaAccount {
                     jurisdiction_id: california.id,
-                    xero_account_id: "synthetic-portfolio-iolta-account-ca-second".to_string(),
-                    xero_account_code: None,
+                    external_account_id: "synthetic-portfolio-iolta-account-ca-second".to_string(),
+                    external_account_code: None,
                     name: "IOLTA Trust — California (Second)".to_string(),
                     currency: "USD".to_string(),
                     balance_cents: 0,
@@ -3273,7 +3274,7 @@ mod tests {
 
     /// Every provider-shaped id this section introduces is a deterministic,
     /// visibly synthetic literal — never something that could be mistaken
-    /// for (or accidentally forwarded to) a live Xero id. This guards only
+    /// for (or accidentally forwarded to) a live external ID. This guards only
     /// the *data* half of the "no live provider call is reachable"
     /// guarantee; see `_no_provider_client_seam_exists` below for the *code*
     /// half (that `apply`/`dry_run` take no provider-client parameter at
@@ -3287,7 +3288,7 @@ mod tests {
             INVOICE_MATRIX_PAID_ID,
             EUR_GROUP_UNPAID_ID,
             EUR_GROUP_PAID_ID,
-            IOLTA_CA_XERO_ACCOUNT_ID,
+            IOLTA_CA_ACCOUNT_ID,
             POOL_CLIENT_A_INVOICE_ID,
             POOL_CLIENT_B_INVOICE_ID,
             POOL_CLIENT_A_DEPOSIT_REF,

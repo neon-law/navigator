@@ -310,6 +310,32 @@ pub fn parse_schema(sql: &str) -> Result<BTreeMap<String, Table>, Error> {
                 }
                 continue;
             }
+            if let [name, "RENAME", "COLUMN", old, "TO", new] = words.as_slice() {
+                let table = tables
+                    .get_mut(*name)
+                    .filter(|table| !table.columns.contains_key(*new))
+                    .ok_or_else(|| Error::UnsupportedSql(line.to_string()))?;
+                let declaration = table
+                    .columns
+                    .remove(*old)
+                    .ok_or_else(|| Error::UnsupportedSql(line.to_string()))?;
+                table.columns.insert((*new).to_owned(), declaration);
+                table.foreign_keys = table
+                    .foreign_keys
+                    .iter()
+                    .map(|(column, target)| {
+                        (
+                            if column.as_str() == *old {
+                                (*new).to_owned()
+                            } else {
+                                column.clone()
+                            },
+                            target.clone(),
+                        )
+                    })
+                    .collect();
+                continue;
+            }
             if let [name, "DROP", "COLUMN", column] = words.as_slice() {
                 let table = tables
                     .get_mut(*name)
@@ -777,6 +803,20 @@ pub const fn tenancy_authority_migration() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renaming_a_column_preserves_its_type_and_foreign_key() {
+        let sql = "CREATE TABLE item (\n id UUID PRIMARY KEY,\n owner UUID REFERENCES person(id)\n);\nALTER TABLE item RENAME COLUMN owner TO person_id;\n";
+        let table = &parse_schema(sql).unwrap()["item"];
+        assert_eq!(
+            table.columns.get("person_id").map(String::as_str),
+            Some("UUID")
+        );
+        assert!(!table.columns.contains_key("owner"));
+        assert!(table
+            .foreign_keys
+            .contains(&("person_id".into(), "person".into())));
+    }
 
     #[test]
     fn not_valid_foreign_key_preserves_the_parent_reference() {
@@ -1489,6 +1529,7 @@ mod tests {
             ("20261128050500_purchase_stripe_only.sql", include_str!("../postgres/migrations/20261128050500_purchase_stripe_only.sql")),
             ("20261128180000_add_docusign_connect_health.sql", include_str!("../postgres/migrations/20261128180000_add_docusign_connect_health.sql")),
             ("20261128181000_stripe_invoice_account_identity.sql", include_str!("../postgres/migrations/20261128181000_stripe_invoice_account_identity.sql")),
+            ("20261129001500_accounting_source_identifiers.sql", include_str!("../postgres/migrations/20261129001500_accounting_source_identifiers.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

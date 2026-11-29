@@ -231,7 +231,7 @@ pub enum OfferingCadence {
     Year,
 }
 
-/// Something a signed-in Client may buy online. Consultations use Xero;
+/// Something a signed-in Client may buy online. Consultations use Stripe;
 /// recurring plans use hosted Stripe Checkout and verified payment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct OfferingCopy {
@@ -246,7 +246,7 @@ pub struct OfferingCopy {
     /// Recurring checkout is unavailable while these are absent.
     #[serde(default)]
     pub renewal_terms: Option<String>,
-    /// The Xero chart-of-accounts code the revenue posts to.
+    /// The ledger account code the revenue posts to.
     pub account_code: String,
     /// Waived for a Client who signed in with Google using their address.
     #[serde(default)]
@@ -508,7 +508,7 @@ impl ServicesCatalog {
                     .all(|byte| byte.is_ascii_alphanumeric())
             {
                 return Err(format!(
-                    "{SERVICES_CATALOG_STEM}: offering `{id}` needs a Xero account code"
+                    "{SERVICES_CATALOG_STEM}: offering `{id}` needs a account code"
                 ));
             }
         }

@@ -6,9 +6,9 @@ application history. Missing or unavailable PostgreSQL fails admission. Project 
 benefits from an entry. A Project statement includes only those allocations.
 
 Each Journal Entry has a Navigator UUID and command key. Bank and accounting provider IDs remain source references,
-scoped by provider, tenant, account, object type, external ID, and optional transfer locator. Xero invoice UUIDs,
-payment UUIDs, and display invoice numbers remain distinct. A reviewed `journal_account` maps provider account IDs to
-the Navigator account used by postings; the external account identity remains in the source reference. One payment can
+scoped by provider, tenant, account, object type, external ID, and optional transfer locator. Invoice IDs, payment
+UUIDs, and display invoice numbers remain distinct. A reviewed `journal_account` maps provider account IDs to the
+Navigator account used by postings; the external account identity remains in the source reference. One payment can
 allocate across several Projects.
 
 ## Accounts and quantities
@@ -58,10 +58,7 @@ Repair keys include scoped source identity, revision, and repair type. Pending s
 sources, and incomplete statement coverage prevent reconciliation. Provider requests are read-only.
 
 `--refresh-project` re-fetches only the source references declared in a reconciliation file. Add `--interval-seconds`
-with at least 60 seconds to poll those records. The Project must belong to the Firm. Xero reads use Firm-owned custom
-connection credentials and tenant identity, with granular invoice, credit note, payment, bank transaction, settings, and
-attachment read scopes. Original bank-currency quantities govern bank reconciliation; invoice currency and rates remain
-evidence.
+with at least 60 seconds to poll those records. The Project must belong to the Firm.
 
 ## Journal store
 
@@ -80,11 +77,6 @@ original timestamp evidence is established. Occurrence time never substitutes fo
 deletes or rewrites the source and refuses replay once PostgreSQL owns the journal.
 
 ## Linked source signals and monitoring
-
-Configure the Firm's encrypted `xero_webhook_key` for `POST /webhook/journal/xero/{firm}`. The handler verifies HMAC-
-SHA256 against the original request bytes before accepting an event. Invoice and Credit Note events wake only already-
-linked sources; event URLs are never followed and events never authorize a financial write. Signed empty handshake
-requests return success. Unsupported event categories do not expand the job's scope.
 
 Polling resumes from the latest PostgreSQL audit cursor and checks signals every five seconds between scheduled runs.
 Missed events and objects without a supported webhook are covered by the regular polling interval. Use `--summary` for

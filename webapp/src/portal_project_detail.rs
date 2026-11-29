@@ -8,7 +8,7 @@
 //! their perspective). The page gathers, server-side of the render:
 //!
 //! - the matter name and status;
-//! - the invoice from the local Xero mirror (never Xero live);
+//! - client-visible invoices from the matter ledger;
 //! - the matter's notations (retainer, etc.) with a download link per PDF that
 //!   exists in the object store (`store::notations` keys, probed through the
 //!   injected storage handle) — except the signed copy, which additionally
@@ -55,8 +55,7 @@ pub struct InvoiceView {
 /// IOLTA is a pooled bank account: the firm's Nevada account holds many
 /// clients' money at once. A client is shown their own position and nothing
 /// else — never the pooled balance, never another matter's cents. The numbers
-/// are folded from `store::trust`, which mirrors what the firm recorded in
-/// Xero.
+/// are folded from the stored trust movements in `store::trust`.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct TrustView {
     /// Total this matter has paid into trust, e.g. `"$5,000.00"`.
@@ -85,7 +84,7 @@ pub struct TrustView {
 ///
 /// The bank made one transfer covering several matters. What is rendered
 /// here is only the part funded by this client's money — never the pooled
-/// total, never another matter's share, and never the Xero ids behind
+/// total, never another matter's share, and never the external IDs behind
 /// either.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct TrustAllocationView {
@@ -223,7 +222,7 @@ pub struct ProjectDetailView {
     #[serde(default)]
     pub onboarding_status: String,
     /// Every invoice mirrored for this matter, newest first — a matter may
-    /// carry more than one over time (ENG-588). Empty until Xero raises one.
+    /// carry more than one over time (ENG-588). Empty until an invoice is recorded.
     pub invoices: Vec<InvoiceView>,
     /// This matter's client-trust position. Never another matter's, and
     /// never the pooled account's own balance.

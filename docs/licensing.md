@@ -30,7 +30,7 @@ agreements are not amended by the source-code license.
 
 Calling a provider's public API from first-party code does not change that code's license. The code stays `MIT OR
 Apache-2.0`, because the obligations of a license attach to what the project incorporates and distributes, not to the
-services it talks to. That holds for Slack, Xero, Twilio, SendGrid, DocuSign, and for a credit and privacy monitoring
+services it talks to. That holds for Slack, Stripe, Twilio, SendGrid, DocuSign, and for a credit and privacy monitoring
 provider such as Array.
 
 Three things keep it true:

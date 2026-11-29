@@ -4,9 +4,8 @@ Navigator's authoritative accounting journal belongs to the Firm and persists in
 entries keep operating accounts and IOLTA accounts distinct. See [Firm journal](firm-journal.md) for commands and
 reconciliation boundaries.
 
-This page documents the separate Xero-backed trust projection used by the existing matter views. The projection reads
-Xero deposits, refunds, and withdrawals; it does not import those records into the authoritative journal automatically.
-See [Xero billing](xero-billing.md) for the invoice integration.
+Matter views read the recorded trust position and withdrawal allocations. See [Stripe billing](stripe-billing.md) for
+invoicing.
 
 The modules are [`store/src/trust.rs`](../store/src/trust.rs) (the per-matter ledger),
 [`store/src/iolta_accounts.rs`](../store/src/iolta_accounts.rs) (one pooled account per state), and
@@ -21,9 +20,7 @@ closes early. That earned/unearned split and the refund are a bar-rules obligati
 accounting package computes them for us. So the firm-specific logic lives in `store::trust` as pure, provider- and
 asset-agnostic Rust.
 
-Navigator **does not custody funds** — the invariant from [`xero-billing.md`](xero-billing.md) holds. It opens no
-account, moves no money, raises no withdrawal, and writes nothing back to Xero. What it owns is the **legal-meaning
-overlay**: which matter a movement belongs to, what it means, and the running trust position per matter.
+Navigator records matter-level movements and trust positions. The bank holds the funds.
 
 ## What a trust ledger has to do (IOLTA)
 
@@ -34,25 +31,13 @@ three-way reconciliation**:
 2. **The trust master ledger** — the firm's own book balance for that account.
 3. **The per-matter balances** — how much of the pooled money belongs to each client/matter, summing to the master.
 
-For this projection, Xero supplies balances 1 and 2. Navigator mirrors the account balance Xero reports
-(`iolta_account.balance_cents`) and folds balance 3 from the matter ledgers. Because Navigator holds no funds, it cannot
-*break* reconciliation; it exists to make the per-matter side auditable at any time, and to show a client their own
-share of it.
+The matter view derives each balance from the recorded ledger movements. Compare their sum to the bank statement and the
+Firm journal.
 
 ## One pooled account per US state
 
 IOLTA is pooled **by jurisdiction**: every client whose matter is governed by Nevada law shares one Nevada trust account
-at the bank. `iolta_account` mirrors one Xero bank account per `jurisdiction` of type `state`, UNIQUE on the
-jurisdiction — a second Xero account claiming Nevada is a refused write, not a silent second master balance.
-
-A matter reaches its pool through **`project.jurisdiction_id`**, the matter's general governing jurisdiction. The pooled
-account is derived from it rather than recorded a second time, so there is one authoritative jurisdiction per matter and
-no second mapping to drift. A matter that names no jurisdiction, or names a country, has no pooled state account: the
-nightly mirror **counts** it and moves on. Nothing infers a trust account from the client entity or the owning firm.
-
-Xero has no field for "which US state does this account pool for", so the firm declares it in the **account name** —
-`IOLTA NV — Trust` — the twin of the `Matter <code>` convention invoices use. The firm's operating and payroll accounts
-come back on the same Xero read and are counted as unscoped, never turned into a trust pool.
+at the bank. Each recorded pool belongs to one state. The matter’s governing jurisdiction identifies the pool.
 
 ## The model: immutable double-entry postings
 
@@ -74,8 +59,8 @@ three off the same fold. `held` is always derived, never a stored column that co
 A posting is mirrored only if it holds together three ways: the transaction's `Matter <code>` reference resolves to a
 live Project, that Project's jurisdiction has a mirrored pooled account, and the money moved through **that** account. A
 Nevada deposit landing against a California-governed matter is a bookkeeping error; it is counted for a human rather
-than posted somewhere plausible. Every posting carries the Xero `BankTransactionID` in `Movement::external_ref`, which
-is what makes a re-read of the same night idempotent.
+than posted somewhere plausible. Every posting carries the bank transaction identifier in `Movement::external_ref`,
+which is what makes a re-read of the same night idempotent.
 
 ### One withdrawal, many invoices
 
@@ -97,20 +82,13 @@ Overdraw is never clipped to what fits. Drawing more than a client has in trust 
 prevent, and clipping would hide it where a refusal puts it in front of a human. The refusal is *reported*, not fatal —
 one bad transfer does not stop the rest of the night's states from reconciling.
 
-### What the firm hears each night
-
-The nightly run posts its report to Slack **`#finance`** through the same bot that posts to `#general`: how many
-invoices were ingested, how many deposits, refunds, and withdrawals landed, what was refused and needs a human, and one
-line per matter that moved — Project code and cents. Firm-internal, never a client's name or a portal link. The
-destination is `SLACK_FINANCE_CHANNEL_ID`; unset fails the run rather than reconciling silently.
-
 ### What each audience sees
 
 A **client** sees their own matter's position — paid in, still held, earned and drawn, refunded — and their own
 allocation lines: how much of the firm's draw settled which of *their* invoices, and when. They never see the pooled
-transfer's total, another matter's share, or any Xero id. A **lawyer** on the matter sees the same client-safe numbers;
-both surfaces render through one constructor so they cannot drift apart. The firm-side read of a whole pooled withdrawal
-(`iolta_withdrawals::lines_for`) is not on any client surface.
+transfer's total, another matter's share, or bank transaction identifiers. A **lawyer** on the matter sees the same
+client-safe numbers; both surfaces render through one constructor so they cannot drift apart. The firm-side read of a
+whole pooled withdrawal (`iolta_withdrawals::lines_for`) is not on any client surface.
 
 ### Proration
 
@@ -142,14 +120,13 @@ assuming USD cents (a wei-denominated ETH amount overflows `i64`). The **fee obl
 accounting math runs on the common denominator `usd_value_cents` — the USD value credited at receipt — while `asset` /
 `amount` / `rail` / `external_ref` preserve the in-kind record for audit.
 
-The legal frame differs by asset. Pooled **USD** held for clients is the classic **IOLTA** concern, and is what the Xero
-mirror covers. Client **crypto** is not IOLTA at all — it is **safekeeping of client property** under RPC 1.15's
+The legal frame differs by asset. Pooled **USD** held for clients is the classic **IOLTA** concern, and is what the
+trust mirror covers. Client **crypto** is not IOLTA at all — it is **safekeeping of client property** under RPC 1.15's
 property branch, tracked in kind like a held stock certificate rather than swept into a pooled interest-bearing account.
 The schema does not bake in "cents in a USD bank account," so both fit the same postings.
 
 ## Related
 
-* [`xero-billing.md`](xero-billing.md) — the receivables side: who raises an invoice, the `Matter` reference, and the
-  nightly ingest.
+* [Stripe billing](stripe-billing.md) covers invoice routing, payments, and reconciliation.
 * [`third-party-integrations.md`](third-party-integrations.md) — the vendor-account convention. Mercury appears there
   as a People and Entities integration; it is not a money rail for Navigator.

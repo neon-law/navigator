@@ -83,7 +83,6 @@ const PROJECT_KEYS: &[&str] = &[
     "private_slack_channel",
     "shared_notion_page",
     "shared_slack_channel",
-    "xero_customer",
 ];
 
 const HANDLE_KEYS: &[&str] = &[
@@ -94,7 +93,6 @@ const HANDLE_KEYS: &[&str] = &[
     "private_notion_page",
     "shared_slack_channel",
     "shared_notion_page",
-    "xero_customer",
     "calendar_id",
     "drive_folder_id",
     "jurisdiction",
@@ -1065,7 +1063,7 @@ fn lint_handle(path: &Path, key: &str, value: &serde_yaml::Value) -> Vec<Manifes
         | "private_notion_page"
         | "shared_slack_channel"
         | "shared_notion_page" => is_https_url(&value),
-        "xero_customer" | "legal_plan" => true,
+        "legal_plan" => true,
         "jurisdiction" => value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_uppercase()),
         "calendar_id" => model::projects::is_valid_calendar_id(&value),
         "drive_folder_id" => model::projects::is_valid_drive_folder_id(&value),

@@ -4,7 +4,7 @@
 //! onboarding can contain several template instances, while each instance is
 //! still a separate [`crate::notations::Notation`] with its own signing and
 //! audit trail. The package holds a starting price, never an invoice or a
-//! promise to perform unquoted work. Xero remains the invoicing record.
+//! promise to perform unquoted work. Matter Invoices record charges.
 //!
 //! PostgreSQL holds the catalog wherever it is configured: every read and
 //! write here goes to PostgreSQL

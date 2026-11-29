@@ -11,7 +11,7 @@
 //! welcome-email action (a native `<details>` disclosure whose confirm button
 //! `POST`s the send; the surface confirmed through HTMX's `hx-confirm`,
 //! which this no-JS form cannot use under its strict CSP, and the disclosure
-//! stays on the page so unsaved edits are not discarded), and the Xero contact
+//! stays on the page so unsaved edits are not discarded), and the billing contact
 //! link.
 //!
 //! The read-only legal-name parts and a locked role select disable rather than
@@ -115,9 +115,9 @@ pub struct PersonShowView {
     /// The prefilled fields; `None` when the id resolves to no person (a 404).
     pub fields: Option<PersonFields>,
     pub edit_lock: EditLock,
-    /// The Xero contact id when synced (an external link); `None` renders the
+    /// The billing contact id when synced (an external link); `None` renders the
     /// "not synced yet" note.
-    pub xero_contact_id: Option<String>,
+    pub accounting_contact_id: Option<String>,
     /// The flash notice, from `?notice=` / `?error=`; `None` on a plain visit.
     pub notice: Option<PersonNotice>,
     pub csrf_token: String,
@@ -311,7 +311,7 @@ async fn load_person_show(role: ViewerRole) -> Result<PersonShowView, ServerFnEr
             phones,
         }),
         edit_lock,
-        xero_contact_id: p.xero_contact_id,
+        accounting_contact_id: p.accounting_contact_id,
         notice,
         csrf_token,
         role,
@@ -435,12 +435,11 @@ pub fn AdminPersonShow() -> Element {
 }
 
 /// The per-record actions panel below the edit form: the welcome-email
-/// confirmation disclosure and the Xero contact link. `welcome_recipient` is
+/// confirmation disclosure and the billing contact link. `welcome_recipient` is
 /// the person's email, named in the confirmation prompt.
 fn person_actions(view: &PersonShowView, welcome_recipient: &str) -> Element {
     let welcome_action = format!("{DETAIL_PATH}/{}/welcome", view.id);
     let csrf_token = view.csrf_token.clone();
-    let xero_contact_id = view.xero_contact_id.clone();
     rsx! {
         section { id: "person-actions", class: "person-actions",
             h2 { "Actions" }
@@ -461,22 +460,6 @@ fn person_actions(view: &PersonShowView, welcome_recipient: &str) -> Element {
                         p { "Send welcome email to {welcome_recipient}?" }
                         button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Confirm and send welcome email" }
                     }
-                }
-                match xero_contact_id {
-                    Some(contact_id) => rsx! {
-                        a {
-                            class: "nav-link",
-                            href: "https://go.xero.com/Contacts/View/{contact_id}",
-                            target: "_blank",
-                            rel: "noopener noreferrer",
-                            "View in Xero"
-                        }
-                    },
-                    None => rsx! {
-                        span { class: "nav-muted",
-                            "Not synced to Xero yet — this client has no Xero contact on file."
-                        }
-                    },
                 }
                 // The lawyer-graph page is the read-only neighborhood view of
                 // this person; every viewer of an admin record page is at
@@ -559,7 +542,7 @@ fn avatar_upload_card(view: &PersonShowView, fields: &PersonFields) -> Element {
 
 /// Render the resolved person show/edit page: the prefilled edit form posting to
 /// the native `POST /app/admin/people/{id}` update route, then the per-record
-/// actions (welcome email and the Xero link).
+/// actions (welcome email and relationship graph).
 fn render_person_show(resource: &Resource<Result<PersonShowView, ServerFnError>>) -> Element {
     let view = match &*resource.read() {
         Some(Ok(view)) => view.clone(),

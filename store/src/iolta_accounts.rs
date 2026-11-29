@@ -3,16 +3,16 @@
 //! IOLTA is pooled **by jurisdiction**: every client whose matter is governed
 //! by Nevada law shares one Nevada trust account at the bank, and the firm's
 //! obligation is to know, at any moment, how much of that pooled balance
-//! belongs to each matter. This module projects the Xero account; the Firm's
+//! belongs to each matter. This module projects the bank account; the Firm's
 //! authoritative journal lives in `firm_journal`. The firm's
 //! bookkeeper records deposits and the withdrawal there, and Navigator reads.
 //! Navigator opens no account, moves no money, and writes nothing back.
 //!
 //! A row's identity is its [`IoltaAccount::jurisdiction_id`], UNIQUE in the
-//! schema: one pooled account per state, so a second Xero account claiming
+//! schema: one pooled account per state, so a second bank account claiming
 //! Nevada is a refused write ([`IoltaAccountError::JurisdictionTaken`])
 //! rather than a silent second master balance. The row's own record id is the
-//! Xero `AccountID`, so two nightly reads of one Xero account address one key
+//! external account ID, so two reads of one bank account address one key
 //! rather than minting two rows the index would only notice afterwards.
 //!
 //! # Which account a matter belongs to
@@ -30,7 +30,7 @@
 //! The per-matter side of the three-way reconciliation. That stays in
 //! [`crate::trust`], folded from the journal on read, so the master balance
 //! and the per-matter balances can never drift apart through a stale column
-//! here. [`IoltaAccount::balance_cents`] is only what Xero last reported for
+//! here. [`IoltaAccount::balance_cents`] is only what the accounting source last reported for
 //! the bank account itself.
 
 use chrono::{DateTime, Utc};
@@ -42,23 +42,23 @@ use crate::application_store::ApplicationStore;
 use crate::jurisdictions::JURISDICTION_TYPE_STATE;
 use crate::postgres::accounting as authority;
 
-/// The prefix a Xero bank account's name carries to declare which state's
+/// The prefix a bank account's name carries to declare which state's
 /// IOLTA pool it is — the account-side twin of the `Matter <code>` reference
 /// invoices use ([`crate::matter_invoices::project_scope_from_reference`]).
 ///
-/// The firm names the account `IOLTA NV — Trust` in Xero and Navigator reads
-/// the state code out of it. Xero has no field for "which US state's client
+/// The firm names the account `IOLTA NV — Trust` in the accounts and Navigator reads
+/// the state code out of it. The source has no field for "which US state's client
 /// funds pool is this", so the mapping has to be declared somewhere; a
 /// convention in the account name keeps it in the bookkeeper's own tool
 /// rather than in a Navigator-only table an operator would have to remember
 /// to edit.
 pub const IOLTA_ACCOUNT_NAME_PREFIX: &str = "IOLTA";
 
-/// Read the jurisdiction code out of a Xero bank-account name.
+/// Read the jurisdiction code out of a bank-account name.
 ///
 /// `"IOLTA NV — Trust"` → `Some("NV")`. `None` for any account that does not
 /// open with the prefix and a plausible code — the firm's operating and
-/// payroll accounts are listed by the same Xero read, and an account that
+/// payroll accounts are listed by the same account listing, and an account that
 /// does not declare a state is skipped and counted, never attached to one.
 #[must_use]
 pub fn jurisdiction_scope_from_account_name(name: &str) -> Option<String> {
@@ -79,7 +79,7 @@ pub fn jurisdiction_scope_from_account_name(name: &str) -> Option<String> {
     plausible.then(|| code.to_ascii_uppercase())
 }
 
-/// Resolve a Xero bank-account name to the state jurisdiction it declares.
+/// Resolve a bank-account name to the state jurisdiction it declares.
 ///
 /// `Ok(None)` when the name declares no code, the code names no
 /// jurisdiction, or that jurisdiction is not a state. The caller counts
@@ -104,25 +104,25 @@ pub async fn resolve_jurisdiction_scope(
     Ok(Some(jurisdiction.id))
 }
 
-/// One state's pooled IOLTA account, as Xero last reported it.
+/// One state's pooled IOLTA account, as the accounting source last reported it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct IoltaAccount {
     /// The US state this pooled account serves. One account per state.
     pub jurisdiction_id: Uuid,
-    /// Xero `AccountID` (a GUID), and this row's own record id.
-    pub xero_account_id: String,
-    /// Xero's short chart-of-accounts code (`"090"`), when the account has
-    /// one. Display only — [`Self::xero_account_id`] is the identity.
-    pub xero_account_code: Option<String>,
-    /// The account name as Xero holds it (`"IOLTA Trust — Nevada"`).
+    /// external account ID (a GUID), and this row's own record id.
+    pub external_account_id: String,
+    /// The bank’s short chart-of-accounts code (`"090"`), when the account has
+    /// one. Display only — [`Self::external_account_id`] is the identity.
+    pub external_account_code: Option<String>,
+    /// The account name as the accounting source holds it (`"IOLTA Trust — Nevada"`).
     pub name: String,
-    /// ISO currency of the account, as Xero reports it.
+    /// ISO currency of the account, as the accounting source reports it.
     pub currency: String,
-    /// The bank balance Xero last reported, in minor units. This is the
+    /// The bank balance the accounting source last reported, in minor units. This is the
     /// bank-statement leg; the per-matter leg is folded from
     /// [`crate::trust`].
     pub balance_cents: i64,
-    /// When the nightly mirror last read this account. `None` on a row
+    /// When the account mirror last read this account. `None` on a row
     /// created before its first successful read.
     pub mirrored_at: Option<DateTime<Utc>>,
     pub inserted_at: DateTime<Utc>,
@@ -130,12 +130,12 @@ pub struct IoltaAccount {
 }
 
 /// The pooled-account row as PostgreSQL's `to_jsonb` serves it. The row's
-/// `id` is the Xero account id itself, so it adds nothing to decode.
+/// `id` is the bank account id itself, so it adds nothing to decode.
 #[derive(serde::Deserialize)]
 struct PgIoltaAccountRow {
     jurisdiction_id: Uuid,
-    xero_account_id: String,
-    xero_account_code: Option<String>,
+    external_account_id: String,
+    external_account_code: Option<String>,
     name: String,
     currency: String,
     balance_cents: i64,
@@ -148,8 +148,8 @@ impl From<PgIoltaAccountRow> for IoltaAccount {
     fn from(row: PgIoltaAccountRow) -> Self {
         IoltaAccount {
             jurisdiction_id: row.jurisdiction_id,
-            xero_account_id: row.xero_account_id,
-            xero_account_code: row.xero_account_code,
+            external_account_id: row.external_account_id,
+            external_account_code: row.external_account_code,
             name: row.name,
             currency: row.currency,
             balance_cents: row.balance_cents,
@@ -178,10 +178,10 @@ pub enum IoltaAccountError {
         code: String,
         jurisdiction_type: String,
     },
-    /// Another Xero account is already mirrored for this state. One pooled
+    /// Another bank account is already mirrored for this state. One pooled
     /// account per state is the whole point of the model, so this is
     /// reported with both ids rather than silently replacing the incumbent.
-    #[error("jurisdiction {jurisdiction_id} already mirrors Xero account {existing}")]
+    #[error("jurisdiction {jurisdiction_id} already mirrors bank account {existing}")]
     JurisdictionTaken {
         jurisdiction_id: Uuid,
         existing: String,
@@ -193,14 +193,14 @@ pub enum IoltaAccountError {
     Postgres(#[from] crate::postgres::accounting::AccountingAuthorityError),
 }
 
-/// What the nightly mirror captures for one pooled account.
+/// What the account mirror captures for one pooled account.
 #[derive(Clone, Debug)]
 pub struct UpsertIoltaAccount {
     /// The state this pooled account serves.
     pub jurisdiction_id: Uuid,
-    /// Xero `AccountID`.
-    pub xero_account_id: String,
-    pub xero_account_code: Option<String>,
+    /// external account ID.
+    pub external_account_id: String,
+    pub external_account_code: Option<String>,
     pub name: String,
     pub currency: String,
     pub balance_cents: i64,
@@ -209,10 +209,10 @@ pub struct UpsertIoltaAccount {
 }
 
 /// Mirror one pooled account, creating the row or refreshing the one this
-/// Xero account already has.
+/// bank account already has.
 ///
 /// Refuses a jurisdiction that does not exist or is not a state, and refuses
-/// to attach a **second** Xero account to a state that already mirrors a
+/// to attach a **second** bank account to a state that already mirrors a
 /// different one — both as typed errors a caller reports, never as a silent
 /// second master balance.
 ///
@@ -234,19 +234,19 @@ pub async fn upsert(
         });
     }
     if let Some(existing) = for_jurisdiction(db, input.jurisdiction_id).await? {
-        if existing.xero_account_id != input.xero_account_id {
+        if existing.external_account_id != input.external_account_id {
             return Err(IoltaAccountError::JurisdictionTaken {
                 jurisdiction_id: input.jurisdiction_id,
-                existing: existing.xero_account_id,
+                existing: existing.external_account_id,
             });
         }
     }
 
     let pg = authority::authority().await?;
     let row = serde_json::json!({
-        "id": input.xero_account_id, "jurisdiction_id": input.jurisdiction_id,
-        "xero_account_id": input.xero_account_id,
-        "xero_account_code": input.xero_account_code, "name": input.name,
+        "id": input.external_account_id, "jurisdiction_id": input.jurisdiction_id,
+        "external_account_id": input.external_account_id,
+        "external_account_code": input.external_account_code, "name": input.name,
         "currency": input.currency, "balance_cents": input.balance_cents,
         "mirrored_at": input.mirrored_at,
     });
@@ -255,7 +255,7 @@ pub async fn upsert(
          jsonb_populate_record(NULL::iolta_account, \
          $1 || jsonb_build_object('inserted_at', now(), 'updated_at', now())) \
          ON CONFLICT (id) DO UPDATE SET jurisdiction_id = EXCLUDED.jurisdiction_id, \
-         xero_account_code = EXCLUDED.xero_account_code, name = EXCLUDED.name, \
+         external_account_code = EXCLUDED.external_account_code, name = EXCLUDED.name, \
          currency = EXCLUDED.currency, balance_cents = EXCLUDED.balance_cents, \
          mirrored_at = EXCLUDED.mirrored_at, updated_at = now() \
          RETURNING to_jsonb(iolta_account) AS row",
@@ -271,7 +271,10 @@ pub async fn upsert(
         Err(error) if error.violates("iolta_account_jurisdiction_key") => {
             let existing = for_jurisdiction(db, input.jurisdiction_id)
                 .await?
-                .map_or_else(|| input.xero_account_id.clone(), |row| row.xero_account_id);
+                .map_or_else(
+                    || input.external_account_id.clone(),
+                    |row| row.external_account_id,
+                );
             return Err(IoltaAccountError::JurisdictionTaken {
                 jurisdiction_id: input.jurisdiction_id,
                 existing,
@@ -386,11 +389,11 @@ mod tests {
         .id
     }
 
-    fn mirror(jurisdiction_id: Uuid, xero_account_id: &str, name: &str) -> UpsertIoltaAccount {
+    fn mirror(jurisdiction_id: Uuid, external_account_id: &str, name: &str) -> UpsertIoltaAccount {
         UpsertIoltaAccount {
             jurisdiction_id,
-            xero_account_id: xero_account_id.to_string(),
-            xero_account_code: Some("090".to_string()),
+            external_account_id: external_account_id.to_string(),
+            external_account_code: Some("090".to_string()),
             name: name.to_string(),
             currency: "USD".to_string(),
             balance_cents: 500_000,
@@ -399,7 +402,7 @@ mod tests {
     }
 
     /// The issue's first acceptance criterion: two states are two rows, each
-    /// with its own Xero account.
+    /// with its own bank account.
     #[tokio::test]
     async fn two_states_carry_two_pooled_accounts() {
         crate::test_support::with_required_postgres(async {
@@ -407,34 +410,34 @@ mod tests {
             let nevada = state(&db, "Nevada", "NV").await;
             let california = state(&db, "California", "CA").await;
 
-            upsert(&db, &mirror(nevada, "xero-nv", "IOLTA NV — Trust"))
+            upsert(&db, &mirror(nevada, "account-nv", "IOLTA NV — Trust"))
                 .await
                 .unwrap();
-            upsert(&db, &mirror(california, "xero-ca", "IOLTA CA — Trust"))
+            upsert(&db, &mirror(california, "account-ca", "IOLTA CA — Trust"))
                 .await
                 .unwrap();
 
             let nv = for_jurisdiction(&db, nevada).await.unwrap().unwrap();
             let ca = for_jurisdiction(&db, california).await.unwrap().unwrap();
-            assert_eq!(nv.xero_account_id, "xero-nv");
-            assert_eq!(ca.xero_account_id, "xero-ca");
+            assert_eq!(nv.external_account_id, "account-nv");
+            assert_eq!(ca.external_account_id, "account-ca");
             assert_eq!(all(&db).await.unwrap().len(), 2);
         })
         .await;
     }
 
-    /// A re-run of the nightly mirror refreshes the one row rather than
+    /// A re-run of the account mirror refreshes the one row rather than
     /// adding a second master balance for the same state.
     #[tokio::test]
     async fn re_mirroring_the_same_account_refreshes_one_row() {
         crate::test_support::with_required_postgres(async {
             let db = crate::application_store::ApplicationStore::uninitialized();
             let nevada = state(&db, "Nevada", "NV").await;
-            upsert(&db, &mirror(nevada, "xero-nv", "IOLTA NV — Trust"))
+            upsert(&db, &mirror(nevada, "account-nv", "IOLTA NV — Trust"))
                 .await
                 .unwrap();
 
-            let mut refreshed = mirror(nevada, "xero-nv", "IOLTA NV — Trust");
+            let mut refreshed = mirror(nevada, "account-nv", "IOLTA NV — Trust");
             refreshed.balance_cents = 750_000;
             upsert(&db, &refreshed).await.unwrap();
 
@@ -445,24 +448,24 @@ mod tests {
         .await;
     }
 
-    /// One pooled account per state: a *different* Xero account claiming a
+    /// One pooled account per state: a *different* bank account claiming a
     /// state that already has one is refused, naming the incumbent, rather
     /// than quietly replacing it.
     #[tokio::test]
-    async fn a_second_xero_account_for_one_state_is_refused() {
+    async fn a_second_bank_account_for_one_state_is_refused() {
         crate::test_support::with_required_postgres(async {
             let db = crate::application_store::ApplicationStore::uninitialized();
             let nevada = state(&db, "Nevada", "NV").await;
-            upsert(&db, &mirror(nevada, "xero-nv", "IOLTA NV — Trust"))
+            upsert(&db, &mirror(nevada, "account-nv", "IOLTA NV — Trust"))
                 .await
                 .unwrap();
 
-            let second = upsert(&db, &mirror(nevada, "xero-nv-2", "IOLTA NV — Second")).await;
+            let second = upsert(&db, &mirror(nevada, "account-nv-2", "IOLTA NV — Second")).await;
             assert!(
                 matches!(
                     second,
                     Err(IoltaAccountError::JurisdictionTaken { ref existing, .. })
-                        if existing == "xero-nv"
+                        if existing == "account-nv"
                 ),
                 "unexpected upsert result shape"
             );
@@ -498,7 +501,7 @@ mod tests {
     async fn an_unknown_jurisdiction_is_refused() {
         crate::test_support::with_required_postgres(async {
             let db = crate::application_store::ApplicationStore::uninitialized();
-            let attached = upsert(&db, &mirror(Uuid::now_v7(), "xero-x", "IOLTA XX")).await;
+            let attached = upsert(&db, &mirror(Uuid::now_v7(), "account-x", "IOLTA XX")).await;
             assert!(
                 matches!(attached, Err(IoltaAccountError::NoSuchJurisdiction(_))),
                 "expected NoSuchJurisdiction error"
@@ -516,7 +519,7 @@ mod tests {
             let db = crate::application_store::ApplicationStore::uninitialized();
             let nevada = state(&db, "Nevada", "NV").await;
             let california = state(&db, "California", "CA").await;
-            upsert(&db, &mirror(nevada, "xero-nv", "IOLTA NV — Trust"))
+            upsert(&db, &mirror(nevada, "account-nv", "IOLTA NV — Trust"))
                 .await
                 .unwrap();
 
@@ -528,8 +531,8 @@ mod tests {
                 for_project(&db, nv_matter)
                     .await
                     .unwrap()
-                    .map(|a| a.xero_account_id),
-                Some("xero-nv".to_string())
+                    .map(|a| a.external_account_id),
+                Some("account-nv".to_string())
             );
             assert_eq!(
                 for_project(&db, ca_matter).await.unwrap(),
@@ -580,7 +583,7 @@ mod tests {
             jurisdiction_scope_from_account_name("IOLTA NV-Pooled"),
             Some("NV".to_string())
         );
-        // The firm's other accounts are listed by the same Xero read and
+        // The firm's other accounts are listed by the same account listing and
         // must not be mistaken for a trust pool.
         assert_eq!(
             jurisdiction_scope_from_account_name("Business Checking"),

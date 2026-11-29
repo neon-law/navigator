@@ -45,10 +45,8 @@ pub struct Person {
     pub title: Option<String>,
     /// The contact's direct phone line. `None` until set.
     pub phone: Option<String>,
-    /// Xero `ContactID` (GUID) once this person has been mirrored to
-    /// Xero Contacts via the billing seam (one-way, Neon Law Navigator →
-    /// Xero). `None` until first synced.
-    pub xero_contact_id: Option<String>,
+    /// External identifier for the accounting contact.
+    pub accounting_contact_id: Option<String>,
     /// This person's avatar. Firm-tier native uploads are public asset URLs
     /// for the canonical `people/{id}/avatar.{png,jpg}` object; their profile
     /// form discloses this before it submits. Client and historical rows hold
@@ -713,25 +711,25 @@ pub async fn set_admitted(
     .await
 }
 
-/// Cache the Xero `ContactID` on a person. No-op (`Ok(None)`) when the
+/// Cache the accounting contact identifier on a person. No-op (`Ok(None)`) when the
 /// person row no longer exists. Idempotent: re-setting the same id just
 /// bumps `updated_at`.
 ///
 /// # Errors
 ///
 /// [`PersonError::Db`] if the write fails.
-pub async fn set_xero_contact_id(
+pub async fn set_accounting_contact_id(
     db: &ApplicationStore,
     id: Uuid,
-    xero_contact_id: &str,
+    accounting_contact_id: &str,
 ) -> Result<Option<Person>, PersonError> {
     let pg = postgres_authority().await?;
     Box::pin(crate::postgres::people::set_text(
         &pg,
         db,
         id,
-        "xero_contact_id",
-        Some(xero_contact_id),
+        "accounting_contact_id",
+        Some(accounting_contact_id),
     ))
     .await
 }

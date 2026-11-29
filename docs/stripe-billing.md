@@ -1,22 +1,7 @@
-# Xero and Stripe billing — setup, invoice flow, and production cutover
+# Stripe billing
 
-**Stripe issues every invoice; Xero holds the Firm's books.** Lawyers agree a matter's price with the client. Navigator
-drafts the matter's invoice in Stripe, from approved billing work or from the lines a lawyer writes, and the lawyer
-reviews and sends it. Each invoice lands on the matter's [Matter Invoice](glossary/matter-invoice.md) ledger. Xero keeps
-the accounting: the nightly mirror reads its IOLTA bank accounts and transactions, and the billing canary finds or
-creates a Xero contact. **One custom connection per organisation** keeps test activity off the live ledger. The
-client-trust side is [`trust-accounting.md`](trust-accounting.md).
-
-Local sandbox values use a gitignored `.env`; production values live in that deployment's `secrets.enc.yaml` per
-[`deployment-secrets.md`](deployment-secrets.md). The environment-variable convention is in
-[`third-party-integrations.md`](third-party-integrations.md). This page is the Xero specifics.
-
-The billing seam lives in [`billing/src/lib.rs`](../billing/src/lib.rs) (the `BillingProvider` trait + the
-`XeroBillingProvider` and `StubBillingProvider` impls), client-credentials auth in
-[`billing/src/xero_auth.rs`](../billing/src/xero_auth.rs), and the worker-side nightly reconcile in
-[`billing-workflows`](../billing-workflows/). The crate is re-exported as `portal::billing` so the app and tests share
-one trait. An unconfigured vendor falls back to the in-process stub, so a fresh checkout boots and self-tests without a
-Xero account.
+Navigator drafts matter invoices in Stripe for lawyer review. The Matter Invoice ledger tracks payments and the
+outstanding balance.
 
 ## Stripe draft routing
 
@@ -63,33 +48,11 @@ navigator project invoice record --method check --external-id 1001 --amount 250 
 Recurring Offerings use a separate hosted Checkout path with renewal consent and online cancellation. Its activation,
 fee-handling prerequisites, and verification are in [privacy and recurring purchases](privacy-and-purchases.md).
 
-## One connection per organisation (the contrast with DocuSign)
-
-DocuSign promotes **one app** across environments — at Go-Live the integration key is *copied*, so demo and production
-share a GUID. **Xero is the opposite.** A Xero *custom connection* is a machine-to-machine app bound to exactly **one
-organisation**, so each environment needs its **own** connection:
-
-| Environment | Connection | Organisation | Ledger weight | Cost |
-| --- | --- | --- | --- | --- |
-| dev / CI | sandbox custom connection | the free **demo company** | none — resets periodically | free |
-| production | live custom connection | the firm's real **organisation** | real receivables | $5/mo USD |
-
-Both use the same `XERO_*` variable names — the env *file* is the namespace (`.env` = sandbox, `.env.production` =
-live), so no code branches on environment. The connected org is fixed per connection and sent as the `Xero-Tenant-Id`
-header on every Accounting API call.
-
-### Testing never touches the live ledger
-
-The demo company is the one free, non-binding target: invoices and contacts created there carry no receivable weight and
-are self-cleaning (the demo org resets periodically). That is why dev, CI, and the live grounding test all point at the
-demo company — a leaked sandbox secret cannot raise a real invoice against a real client.
-
 ## Money collected outside Stripe
 
 A check, a wire, or cash is recorded on the same ledger with `navigator project invoice record`, naming its method and
-its check number, wire reference, or receipt number. Invoices Xero issued before it was retired are kept on the ledger
-as history with source `xero`; a document pointer names its invoice by `stripe_invoice_id`, or by `source` and
-`external_id`.
+its check number, wire reference, or receipt number. A document pointer identifies its invoice by Stripe invoice ID or
+by source and external ID.
 
 **A trust receipt is not an invoice.** A client's deposit into the firm's IOLTA account is a bank transaction on a
 pooled trust account. What connects the two is the **withdrawal**: when the firm draws earned fees out of trust, its
@@ -99,10 +62,9 @@ See [`trust-accounting.md`](trust-accounting.md).
 ## A Client's self-serve Purchase is collected through Stripe
 
 A signed-in Client may buy an [Offering](glossary/offering.md) at its published price from `/purchases`: a consultation,
-or a Delete Your Data plan billed monthly or yearly. That [Purchase](glossary/purchase.md) belongs to no matter and
-never reaches Xero; it lives in the PostgreSQL `purchase` table and collects into the Firm's Stripe Operating account
-(`STRIPE_DEFAULT` and the Firm's Operating key). Whether Purchases stay outside trust-first collection is open in
-LAW-362.
+or a Delete Your Data plan billed monthly or yearly. That [Purchase](glossary/purchase.md) belongs to the client. It
+lives in the PostgreSQL `purchase` table and collects into the Firm's Stripe Operating account (`STRIPE_DEFAULT` and the
+Firm's Operating key). Whether Purchases stay outside trust-first collection is open in LAW-362.
 
 1. `portal::purchases::buy` reserves the Purchase on the Firm's Stripe account, then creates, finalizes, and sends a
    Stripe invoice due in 14 days. Every write carries the Purchase id as its `Idempotency-Key`; an interrupted attempt
@@ -119,67 +81,17 @@ The monthly Legal Sandbox reset bills each subscriber's closed-month overage the
 the account and Customer of their Stripe subscription. A subscriber whose plan predates Stripe has no Stripe account to
 bill and is reported as skipped.
 
-A Purchase Xero invoiced before Stripe keeps its Xero invoice and repeating-invoice ids as read-only history. An unpaid
-or unanswered Xero Purchase is expired; a plan that renews through a Xero repeating invoice is cancelled by the Firm in
-Xero, not online.
-
 ## Where the price comes from: the matter, agreed per client
 
 There is no catalog and no published price for matters. Every engagement is bespoke: lawyers agree the figure with the
 client for that matter, and the invoice Navigator drafts is what was billed. The pooled IOLTA account a matter's client
 funds sit in is derived from the matter's jurisdiction, as described in [`trust-accounting.md`](trust-accounting.md).
 
-The live sandbox test exercises the Xero connection against the demo company:
+## Reconciliation
 
-```bash
-set -a; source .env; set +a
-NAVIGATOR_RUN_LIVE_SANDBOX=1 cargo test -p server --test xero_sandbox -- --nocapture
-```
-
-It reads the CI `XERO_SANDBOX_*` names first, each falling back to the canonical `XERO_*` name, so a local `.env` drives
-it without separate sandbox vars.
-
-## Nightly ingest and paid-status reconciliation
-
-The nightly `ReconcileInvoices` workflow (worker-side, in [`billing-workflows`](../billing-workflows/)) refreshes the
-IOLTA side: the pooled bank account mirrored for each state, the client deposits and refunds that moved through it, and
-any withdrawal that settles invoices. Its report counts what it posted and what it refused — a deposit that does not sit
-on its matter's pool, a withdrawal whose lines do not add up. This workflow only ever *reads* from Xero. Like every
-workflow, it is hosted by `workflows-service` — no per-workflow worker pod.
-
-### Slack reports the nightly run
-
-After the mirror settles, the same run posts its report to Slack **`#finance`** as a second journaled step, so a retry
-of the post never re-runs the reconcile. It uses the same Slack App installation and Web API bot as `#general`, not a
-second credential or an incoming webhook. Invite that app to the channel and set `SLACK_FINANCE_CHANNEL_ID`; an unset
-value fails the run as a **terminal error** rather than reconciling with nowhere to report it.
-
-The app's visible display name is managed in the Slack workspace, separately from its installed identifiers and the
-deployment credential. New installations should use **Navigator** as the display name. Verify the actual workspace
-display name before enabling live reports; changing it is an external Slack administration step, not a Navigator code
-change.
-
-The copy is firm-internal: trust counts and one line per matter that moved, naming the **Project code** and the
-**cents**. Never a client's name, email address, or portal link. A simulated-matters deployment folds in the staging
-disclosure, the same signal `#general` gets.
-
-## Production cutover
-
-1. Create the **live** custom connection (separate from the demo one) authorised against the firm's real organisation.
-2. Put its `XERO_CLIENT_ID` / `XERO_CLIENT_SECRET` / `XERO_TENANT_ID` in the production deployment's
-   `secrets.enc.yaml` (applied to Secret Manager and projected into the `navigator-web-secrets` Secret), never in
-   plaintext source.
-3. Confirm the live org grants the same `accounting.contacts accounting.settings.read accounting.transactions.read`
-   scopes.
-4. Verify that `ReconcileInvoices` mirrors the live IOLTA bank accounts and reports to `#finance`.
-
-## Related
-
-- [`trust-accounting.md`](trust-accounting.md) — the client-trust (IOLTA) side of this integration.
-- [`third-party-integrations.md`](third-party-integrations.md) — the per-environment vendor-account convention and the
-  full integration catalog.
-- [`docusign-esignature.md`](docusign-esignature.md) — the sibling e-signature integration (one app, two environments).
-  [`deployment-secrets.md`](deployment-secrets.md) — how production secrets are rendered.
+Signed Stripe events, nightly reconciliation, and manual refresh update the ledger using the Firm account and invoice
+ID. Register a hand-issued invoice with `navigator project invoice import-stripe`. Use `project invoice link-time` and
+`project invoice link-cost` to associate each item with the registered invoice.
 
 ## Staging time from Jujutsu
 

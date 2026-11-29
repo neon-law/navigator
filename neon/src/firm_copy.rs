@@ -629,7 +629,7 @@ mod firm_copy_tests {
                 "Apache AGE",
                 "DBOS",
                 "Twilio",
-                "Xero"
+                "Stripe"
             ]
         );
     }

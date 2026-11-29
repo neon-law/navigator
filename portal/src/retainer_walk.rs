@@ -536,7 +536,7 @@ async fn create_human_entity(
             jurisdiction_id,
             phone: None,
             url: None,
-            xero_id: None,
+            accounting_contact_id: None,
             // A solo client's `Human` entity is never the firm anchor.
             firm_anchor_key: None,
         },
@@ -1418,7 +1418,7 @@ async fn finish_questionnaire_step(
                     );
                     // A closing letter has just ended the matter and there is
                     // no review to offer. Closing a matter records legal work;
-                    // it raises no money, and accounting originates in Xero
+                    // it raises no money, and invoices are drafted separately
                     // where lawyers agree the price and raise the invoice
                     // themselves.
                     if workflows::spec::StateName::end() == final_state {
@@ -4266,7 +4266,7 @@ Sign: {{client.signature}}";
             role: store::persons::Role::Client,
             title: None,
             phone: None,
-            xero_contact_id: None,
+            accounting_contact_id: None,
             profile_image_url: None,
             linkedin_url: None,
             email_confirmed: false,

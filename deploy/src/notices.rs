@@ -278,7 +278,7 @@ pub fn render(notices: &Notices) -> String {
          not cover anyone's names or marks, and nothing here grants a right to use one.\n\
          \n\
          Service providers. Array, DocuSign, GitHub, Google Cloud, Mercury, SendGrid, Slack,\n\
-         Twilio, and Xero are names of third-party services, owned by their respective owners.\n\
+         and Twilio are names of third-party services, owned by their respective owners.\n\
          They appear only to identify services this project integrates with or the firm uses,\n\
          and imply no affiliation, sponsorship, or endorsement. Code here that calls a provider's\n\
          public API is first-party work under the licence above. A provider's own SDKs,\n\
@@ -836,7 +836,6 @@ source = "git+https://example.invalid/repo"
             "SendGrid",
             "Slack",
             "Twilio",
-            "Xero",
         ] {
             assert!(out.contains(provider), "{provider} missing: {out}");
         }
