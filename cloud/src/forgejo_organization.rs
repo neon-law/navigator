@@ -3,9 +3,7 @@
 //!
 //! The installation sets `DISABLE_REGULAR_ORG_CREATION`, so only a site
 //! administrator may create an organization. Navigator holds one dedicated
-//! provisioning account for that, whose token is
-//! [`NAVIGATOR_FORGEJO_PROVISIONER_TOKEN_ENV`] on the web process and never
-//! on anyone's workstation. [`ForgejoOrganizations`] is the only client that
+//! provisioning identity with a rotating grant under [`FORGEJO_IDENTITY_DIR`]. [`ForgejoOrganizations`] is the only client that
 //! uses it, and it does two things: make sure an organization of a given name
 //! exists and is private, and make sure a given account sits in that
 //! organization's owners team. Both converge: a re-run against an existing
@@ -21,10 +19,53 @@ use serde::Deserialize;
 use crate::forge::ForgeError;
 use crate::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
 
-/// The provisioning account's access token: a Forgejo site administrator
-/// that exists only for Navigator, scoped to `write:organization` and
-/// `read:user`.
-pub const NAVIGATOR_FORGEJO_PROVISIONER_TOKEN_ENV: &str = "NAVIGATOR_FORGEJO_PROVISIONER_TOKEN";
+/// Operator-owned directory containing separate workload identities per Firm and duty.
+pub const FORGEJO_IDENTITY_DIR: &str = "NAVIGATOR_FORGEJO_IDENTITY_DIR";
+
+#[derive(Clone)]
+pub(crate) enum ForgejoCredential {
+    Supplied(String),
+    Projected {
+        directory: std::path::PathBuf,
+        origin: String,
+    },
+}
+
+impl ForgejoCredential {
+    pub(crate) async fn read(&self) -> Result<String, ForgeError> {
+        match self {
+            Self::Supplied(token) => Ok(token.clone()),
+            Self::Projected { directory, origin } => projected_credential(directory, origin).await,
+        }
+    }
+}
+
+/// Read the current identity from an operator-controlled mount. Each duty has
+/// its own issuer, service-account subject, audience, and recipient origin.
+pub async fn projected_credential(
+    directory: &std::path::Path,
+    origin: &str,
+) -> Result<String, ForgeError> {
+    let invalid = || ForgeError::InvalidConfig(FORGEJO_IDENTITY_DIR);
+    if !directory.is_absolute() {
+        return Err(invalid());
+    }
+    let binding: model::forgejo_projection::Binding = serde_json::from_slice(
+        &tokio::fs::read(directory.join("binding.json"))
+            .await
+            .map_err(|_| invalid())?,
+    )
+    .map_err(|_| invalid())?;
+    if binding.origin.trim_end_matches('/') != origin.trim_end_matches('/') {
+        return Err(invalid());
+    }
+    let raw = tokio::fs::read_to_string(directory.join("token"))
+        .await
+        .map_err(|_| invalid())?;
+    let token = raw.trim();
+    model::forgejo_projection::validate(token, Some(&binding)).map_err(|_| invalid())?;
+    Ok(token.to_owned())
+}
 /// Every Firm organization's visibility.
 pub const ORGANIZATION_VISIBILITY: &str = "private";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -115,7 +156,7 @@ struct UserBody {
 #[derive(Clone)]
 pub struct ForgejoOrganizations {
     api_base: String,
-    token: String,
+    credential: ForgejoCredential,
     http: reqwest::Client,
 }
 
@@ -131,10 +172,19 @@ impl std::fmt::Debug for ForgejoOrganizations {
 
 /// The API base of `root_url`, refusing anything but `https` (or `http` on a
 /// loopback test host).
-fn api_base(root_url: &str) -> Result<String, ForgeError> {
+pub(crate) fn api_base(root_url: &str) -> Result<String, ForgeError> {
     let root = root_url.trim().trim_end_matches('/');
-    let loopback = root.starts_with("http://127.0.0.1") || root.starts_with("http://localhost");
-    if !(root.starts_with("https://") || loopback) {
+    let url = url::Url::parse(root)
+        .map_err(|_| ForgeError::InvalidConfig(NAVIGATOR_FORGEJO_ROOT_URL_ENV))?;
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if !url.has_host()
+        || !(url.scheme() == "https" || (url.scheme() == "http" && local))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
         return Err(ForgeError::InvalidConfig(NAVIGATOR_FORGEJO_ROOT_URL_ENV));
     }
     Ok(format!("{root}/api/v1"))
@@ -201,13 +251,23 @@ impl ForgejoOrganizations {
     pub fn new(root_url: &str, token: &str) -> Result<Self, ForgeError> {
         let api_base = api_base(root_url)?;
         if token.trim().is_empty() {
-            return Err(ForgeError::MissingConfig(
-                NAVIGATOR_FORGEJO_PROVISIONER_TOKEN_ENV,
-            ));
+            return Err(ForgeError::MissingConfig(FORGEJO_IDENTITY_DIR));
         }
         Ok(Self {
             api_base,
-            token: token.trim().to_string(),
+            credential: ForgejoCredential::Supplied(token.trim().to_string()),
+            http: reqwest::Client::new(),
+        })
+    }
+
+    /// Construct the organization provisioner using its rotating grant.
+    pub fn projected(root: &str, directory: std::path::PathBuf) -> Result<Self, ForgeError> {
+        Ok(Self {
+            api_base: api_base(root)?,
+            credential: ForgejoCredential::Projected {
+                directory,
+                origin: root.to_owned(),
+            },
             http: reqwest::Client::new(),
         })
     }
@@ -222,7 +282,9 @@ impl ForgejoOrganizations {
     async fn find(&self, name: &str) -> Result<Option<OrganizationBody>, ForgeError> {
         let action = "reading the organization";
         let url = Self::org_url(name, &self.api_base)?;
-        let response = request(&self.token, self.http.get(url)).send().await;
+        let response = request(&self.credential.read().await?, self.http.get(url))
+            .send()
+            .await;
         let response = match response {
             Ok(response) if response.status().as_u16() == 404 => return Ok(None),
             other => checked(other, action)?,
@@ -287,7 +349,7 @@ impl ForgejoOrganizations {
     async fn create(&self, name: &str) -> Result<Option<OrganizationBody>, OrganizationError> {
         let action = "creating the organization";
         let response = request(
-            &self.token,
+            &self.credential.read().await?,
             self.http.post(format!("{}/orgs", self.api_base)),
         )
         .json(&serde_json::json!({
@@ -310,7 +372,7 @@ impl ForgejoOrganizations {
         let action = "making the organization private";
         let url = Self::org_url(name, &self.api_base)?;
         checked(
-            request(&self.token, self.http.patch(url))
+            request(&self.credential.read().await?, self.http.patch(url))
                 .json(&serde_json::json!({ "visibility": ORGANIZATION_VISIBILITY }))
                 .send()
                 .await,
@@ -333,7 +395,9 @@ impl ForgejoOrganizations {
         let action = "listing the organization's teams";
         let url = format!("{}/teams", Self::org_url(name, &self.api_base)?);
         let response = checked(
-            request(&self.token, self.http.get(url)).send().await,
+            request(&self.credential.read().await?, self.http.get(url))
+                .send()
+                .await,
             action,
         )?;
         let teams: Vec<TeamBody> = json(response, action).await?;
@@ -345,7 +409,9 @@ impl ForgejoOrganizations {
             })?;
         let member = format!("{}/teams/{}/members/{login}", self.api_base, owners.id);
         let action = "reading the owners team membership";
-        let response = request(&self.token, self.http.get(&member)).send().await;
+        let response = request(&self.credential.read().await?, self.http.get(&member))
+            .send()
+            .await;
         match response {
             Ok(response) if response.status().as_u16() == 404 => {}
             other => {
@@ -357,7 +423,7 @@ impl ForgejoOrganizations {
             // Forgejo reads no body here, but a bodiless PUT goes out
             // without a `Content-Length` and is refused with 411 Length
             // Required in front of the forge (ENG-1226).
-            request(&self.token, self.http.put(&member))
+            request(&self.credential.read().await?, self.http.put(&member))
                 .header(reqwest::header::CONTENT_LENGTH, "0")
                 .send()
                 .await,
@@ -392,6 +458,43 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const ORG: &str = "example-law-pc";
+
+    #[tokio::test]
+    async fn provisioner_reads_renewed_grant_and_refuses_lost_or_foreign_binding() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let server = MockServer::start().await;
+        let mount = tempfile::tempdir().unwrap();
+        let binding = json!({"origin":server.uri(),"issuer":"test-issuer","subject":"provisioner","audience":"org"});
+        let binding_path = mount.path().join("binding.json");
+        std::fs::write(&binding_path, binding.to_string()).unwrap();
+        let client =
+            ForgejoOrganizations::projected(&server.uri(), mount.path().to_owned()).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        for issued in [now - 10, now] {
+            let claims = json!({"iss":"test-issuer","sub":"provisioner","aud":"org","iat":issued,"exp":issued+600});
+            let token = format!(
+                "fixture.{}.fixture",
+                URL_SAFE_NO_PAD.encode(claims.to_string())
+            );
+            std::fs::write(mount.path().join("token"), &token).unwrap();
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/orgs/{ORG}")))
+                .and(header("authorization", format!("token {token}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(org(1, "private")))
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert!(client.find(ORG).await.unwrap().is_some());
+        }
+        let mut foreign = binding.clone();
+        foreign["origin"] = json!("https://another.example.test");
+        std::fs::write(&binding_path, foreign.to_string()).unwrap();
+        assert!(client.find(ORG).await.is_err());
+        std::fs::write(binding_path, binding.to_string()).unwrap();
+        std::fs::remove_file(mount.path().join("token")).unwrap();
+        assert!(client.find(ORG).await.is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
 
     fn org(id: i64, visibility: &str) -> serde_json::Value {
         json!({ "id": id, "name": "Example Law PC", "username": ORG, "visibility": visibility })

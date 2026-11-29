@@ -970,7 +970,7 @@ fn canonical_document(base: &str) -> Value {
             ],
             "responses": {
               "200": { "description": "Person", "content": { "application/json": {
-                "schema": { "$ref": "#/components/schemas/Person" }
+                "schema": { "$ref": "#/components/schemas/DirectoryPerson" }
               } } },
               "404": { "description": "Not found" }
             }
@@ -1203,11 +1203,11 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/entities": {
           "get": {
-            "summary": "List all entities",
+            "summary": "List Entities visible in the caller’s Firm directory",
             "x-mcp-tool": "list_entities",
             "responses": {
               "200": { "description": "Entity list", "content": { "application/json": {
-                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Entity" } }
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/DirectoryEntity" } }
               } } }
             }
           },
@@ -1428,7 +1428,7 @@ fn canonical_document(base: &str) -> Value {
             "summary": "Create or reconcile a Firm's Forgejo organization",
             "description":
               "Navigator's provisioning identity creates the private organization named by the Firm's slug when it is missing, \
-               makes it private when it is not, and keeps the account the Firm's own `forgejo_access_token` authenticates in its owners team. \
+               makes it private when it is not, and keeps the account the Firm's projected Forgejo identity authenticates in its owners team. \
                A re-run converges: nothing is created or added twice, and the Firm's one record is updated. \
                Owner, or an Admin whose membership admits `manage_membership` on the Firm.",
             "tags": ["Firms"],
@@ -2087,7 +2087,7 @@ fn canonical_document(base: &str) -> Value {
             ],
             "responses": {
               "200": { "description": "Entity", "content": { "application/json": {
-                "schema": { "$ref": "#/components/schemas/Entity" }
+                "schema": { "$ref": "#/components/schemas/DirectoryEntity" }
               } } },
               "404": { "description": "Not found" }
             }
@@ -2616,7 +2616,7 @@ fn canonical_document(base: &str) -> Value {
                skips that surface with a reason in the response. Partial or invalid provider \
                configuration fails the request with its initialization error. A Project whose \
                Firm is missing a Forgejo coordinate (the Forgejo root URL, or the Firm's \
-               `forgejo_access_token` integration secret) answers `422 forgejo_unavailable` \
+               projected Forgejo identity) answers `422 forgejo_unavailable` \
                naming every missing piece, so a fleet-wide backfill sweep can report it per \
                Project and continue. \
                Matter-open runs this pass best-effort; this door is the \
@@ -4236,6 +4236,7 @@ fn canonical_document(base: &str) -> Value {
           },
           "post": {
             "summary": "Log a communication",
+            "x-mcp-tool": "add_matter_note",
             "description": "Log a call (channel call) as an internal-note Communication with its direction, counterparty and role, start time, duration, recording consent, meet-and-confer issue, and agreements, each unconfirmed until an email confirms it; or log an email (channel email_inbound or email_outbound) that confirms a call's agreements by naming the call in confirms. Email requests may include optional source_ref (1–512 bytes), an opaque client-supplied idempotency key, not proof of provider identity. A duplicate key returns the existing row only within the same Project; reuse from another Project is rejected with 400. A call with opposing counsel is always internal. Use channel sms with direction inbound or outbound to log an existing text as a firm-internal Communication. An optional asset_id references a filed document in the same Project. SMS may use a source_ref to avoid duplicate logging. Returns the stored row.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
@@ -7013,11 +7014,19 @@ fn canonical_document(base: &str) -> Value {
               "commission_expires": { "type": "string", "format": "date" }
             }
           },
+          "DirectoryPerson": {
+            "type": "object", "required": ["id","name","email","role"],
+            "properties": {"id":{"type":"string","format":"uuid"},"name":{"type":"string"},"email":{"type":"string"},"role":{"type":"string"}}
+          },
+          "DirectoryEntity": {
+            "type": "object", "required": ["id","name","entity_type_id","jurisdiction_id"],
+            "properties": {"id":{"type":"string","format":"uuid"},"name":{"type":"string"},"entity_type_id":{"type":"string","format":"uuid"},"jurisdiction_id":{"type":"string","format":"uuid"}}
+          },
           "PersonPage": {
             "type": "object",
             "required": ["data", "links", "meta"],
             "properties": {
-              "data": { "type": "array", "items": { "$ref": "#/components/schemas/Person" } },
+              "data": { "type": "array", "items": { "$ref": "#/components/schemas/DirectoryPerson" } },
               "links": {
                 "type": "object",
                 "required": ["self"],

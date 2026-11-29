@@ -892,11 +892,8 @@ Every Project repository follows one branch contract:
 - Publishing a page or a Draft means merging its pull request.
 
 On a Forgejo checkout, `navigator project repository push` reads the Forgejo origin from the checkout's remote and the
-credential from `FORGEJO_TOKEN` when set, otherwise from the credential git already holds for that host, so a shell
-signed in over git needs no variables. `NAVIGATOR_FORGEJO_ROOT_URL` overrides the origin. A `user@host` HTTPS remote is
-the same origin as the plain URL; a remote with an embedded password is refused. When Forgejo refuses the credential,
-the error names its source and asks for a new sign-in. A git credential that lacks API scope fails there; the Forgejo
-token lifecycle is ENG-1233.
+short-lived OAuth access token from the Git credential helper for that exact origin. Sign in again if the helper cannot
+renew the token. `NAVIGATOR_FORGEJO_ROOT_URL` overrides the origin. A remote containing an embedded password is refused.
 
 On a GitHub checkout with a configured Forgejo mirror, the push checks that the mirror is readable before publishing the
 topic. If the mirror cannot be read, the error names the Project and directs the operator to check access or repair it.
@@ -1273,9 +1270,9 @@ provisioning was requested and the row still has no repository URL, the command 
 pushing.
 
 With `NAVIGATOR_FORGE_BACKEND=forgejo`, provisioning creates a private `<firm-slug>/<code>` repository on the instance
-at `NAVIGATOR_FORGEJO_ROOT_URL`, authenticated with the owning Firm's `forgejo_access_token` integration secret. An
-existing repository is adopted only when Forgejo reports it private, in that Firm's namespace, and named for the code.
-Missing settings are named together, and nothing falls back to another Firm's token or namespace. The repository URL and
+at `NAVIGATOR_FORGEJO_ROOT_URL`, authenticated with the owning Firm's projected Forgejo identity. An existing repository
+is adopted only when Forgejo reports it private, in that Firm's namespace, and named for the code. Missing settings are
+named together, and nothing falls back to another Firm's token or namespace. The repository URL and
 `forge_provisioned_at` are written in one statement and never replace a URL another writer recorded;
 `git_initialized_at` stays empty until source has actually landed. Unset, the backend is GitHub.
 

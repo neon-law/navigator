@@ -26,7 +26,7 @@
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use cloud::forgejo_user_keys::{
-    fingerprint_of_blob, DesiredKey, ForgejoUserKeys, KeyReconciliation, KeySyncError,
+    fingerprint_of_blob, ForgejoUserKeys, KeyReconciliation, KeySyncError,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -513,11 +513,7 @@ pub async fn sync_person(
         list_for_person(pg, person_id)
             .await?
             .into_iter()
-            .map(|key| DesiredKey {
-                public_key: key.public_key,
-                fingerprint: key.fingerprint,
-                label: key.label,
-            })
+            .map(|key| key.fingerprint)
             .collect()
     } else {
         Vec::new()
@@ -547,7 +543,7 @@ pub async fn sync_person_from_env(
     pg: &PostgresDb,
     person_id: Uuid,
 ) -> Result<SyncOutcome, SshKeyError> {
-    let client = ForgejoUserKeys::from_env()?;
+    let client = ForgejoUserKeys::from_env().await?;
     sync_person(application_store, pg, client.as_ref(), person_id, false).await
 }
 
@@ -557,7 +553,7 @@ pub async fn sync_person_from_env(
 /// for the operator sweep (`navigator ops forgejo ssh-keys sync`), never
 /// surfaced as a failure of the membership change itself.
 pub async fn after_membership_removed(application_store: &ApplicationStore, person_id: Uuid) {
-    let client = match ForgejoUserKeys::from_env() {
+    let client = match ForgejoUserKeys::from_env().await {
         Ok(Some(client)) => client,
         Ok(None) => return,
         Err(error) => {

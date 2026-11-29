@@ -10,6 +10,51 @@ Configure a client that can send the deployment’s bearer credential in the HTT
 it expires. The server checks the Person’s MCP access and returns the tools available to the connection. [ChatGPT
 setup](connect-navigator-to-chatgpt.md) uses Navigator sign-in and OAuth consent.
 
+## Claude on Android and iOS
+
+In Claude on the web, open **Customize → Connectors** and add a custom connector. Enter your installation's public HTTPS
+URL ending in `/app/mcp`. Select sign-in, the installation's Rauthy authorization server, and **Use your own OAuth
+client**. Enter the client ID and, for a confidential registration, its secret in Claude's OAuth settings. Sign in as
+the Navigator Person authorized for the Firm. Enable the connector in the mobile conversation.
+[Setup](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+
+The connector lists the signed-in lawyer's participating Projects in the selected Firm. It can create a contact, open a
+matter against an existing client and Entity in that Firm, and add an internal note to a participating Project. Opening
+a matter requires a conflict attestation and, when the Firm has multiple Brands, a Brand key.
+
+### Configure the authorization grant
+
+Register a dedicated client in Rauthy with the exact callback `https://claude.ai/api/mcp/auth_callback`, the
+authorization-code and refresh-token grants, S256 PKCE, short-lived RS256 access tokens, and the installation's
+`https://<host>/app/mcp` resource in `allowed_resources`. Configure the resource as the client’s default audience when
+the client omits the resource parameter. Set `NAVIGATOR_MCP_CLAUDE_CLIENT_ID` to the registered client ID. Navigator
+verifies the signature against its configured `OIDC_JWKS_URL` and checks the issuer against `OIDC_ISSUER`.
+
+Configure the `navigator:lawyer` scope to include the administrator-managed `firm_id` user attribute under
+`custom.firm_id` in access tokens. Only identity administrators may assign or edit this attribute. An administrator
+grant additionally requires the `navigator:admin` scope and current Admin membership in the signed Firm. On every
+request Navigator checks the current Person, MCP admission, revocation time and Firm membership. Rauthy handles
+refreshes. Keep client secrets and individual Firm assignments in the deployment's approved stores.
+
+For a fresh Rauthy installation, mount these entries under the configured bootstrap directory. The Firm attribute has no
+default. Assign a reviewed Firm UUID to each enrolled Person. Apply the client resource settings through the Rauthy
+client administration API after bootstrap.
+
+`user_attributes.json`
+
+```json
+[{"name":"firm_id","desc":"Owning Firm for the Navigator connector","user_editable":false}]
+```
+
+`scopes.json`
+
+```json
+[
+  {"name":"navigator:lawyer","attr_include_access":["firm_id"]},
+  {"name":"navigator:admin","attr_include_access":["firm_id"]}
+]
+```
+
 ## Find a Template in chat
 
 Ask Claude to list Navigator Templates or describe the document you want. The read-only `list_templates` tool returns

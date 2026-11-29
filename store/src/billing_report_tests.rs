@@ -14,8 +14,9 @@ async fn billing_matter(pg: &PostgresDb) -> (crate::firm_side::tests::Matter, Pr
     sqlx::query(
         "WITH owner AS (INSERT INTO brand(name,brand_key,firm_id)
          SELECT 'Synthetic Billing Brand', 'billing-fixture', firm_id FROM project WHERE id=$1
-         RETURNING brand_key)
-         UPDATE project SET brand=owner.brand_key FROM owner WHERE project.id=$1",
+         RETURNING firm_id,brand_key), attached AS (
+            INSERT INTO firm_brand(firm_id,brand_key) SELECT firm_id,brand_key FROM owner RETURNING brand_key)
+         UPDATE project SET brand=attached.brand_key FROM attached WHERE project.id=$1",
     )
     .bind(fixture.project_id)
     .execute(pg.pool())

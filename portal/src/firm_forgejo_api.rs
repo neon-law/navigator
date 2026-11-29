@@ -165,6 +165,7 @@ mod tests {
                 csrf_token: "synthetic-csrf".into(),
                 source: SessionSource::Cli,
                 provider: None,
+                authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
                 viewing_as_dri: None,
                 email_verified: false,
                 scope: None,
@@ -194,17 +195,23 @@ mod tests {
 
     #[tokio::test]
     async fn any_signed_in_person_reaches_the_firm_libraries_door() {
-        // The door reads PostgreSQL only; no SurrealDB engine answers here.
-        let db = store::test_support::uninitialized_store();
-        let app = crate::router(crate::test_support::app_state(db).await);
-        let route = "/app/api/firm-libraries";
-
-        let (status, _) = send(&app, "GET", route, "").await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "no session");
-        // A client is admitted, not refused as a non-administrator; without
-        // PostgreSQL the door says so rather than answering an empty list.
-        let (status, body) = send(&app, "GET", route, &bearer(Uuid::now_v7(), Role::Client)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-        assert!(body.contains("firm_libraries_require_postgresql"), "{body}");
+        store::test_support::with_postgres(async {
+            let db = store::test_support::uninitialized_store();
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Synthetic Client", "library-client@example.test"),
+            )
+            .await
+            .unwrap();
+            let app = crate::router(crate::test_support::app_state(db).await);
+            let route = "/app/api/firm-libraries";
+            assert_eq!(
+                send(&app, "GET", route, "").await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            let (status, body) = send(&app, "GET", route, &bearer(person.id, person.role)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        })
+        .await;
     }
 }

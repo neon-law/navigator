@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 pub async fn issue(
     person: Uuid,
+    authenticated_at_micros: i64,
     project: Option<Uuid>,
     code: &str,
     resource: &str,
@@ -14,8 +15,8 @@ pub async fn issue(
     sqlx::query("DELETE FROM mcp_authorization_code WHERE expires_at <= now()")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO mcp_authorization_code (code_hash,person_id,resource,challenge,project_id,expires_at) VALUES ($1,$2,$3,$4,$5,now()+interval '5 minutes')")
-        .bind(hash_token(code)).bind(person).bind(resource).bind(challenge).bind(project).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO mcp_authorization_code (code_hash,person_id,resource,challenge,project_id,authenticated_at_micros,expires_at) VALUES ($1,$2,$3,$4,$5,$6,now()+interval '5 minutes')")
+        .bind(hash_token(code)).bind(person).bind(resource).bind(challenge).bind(project).bind(authenticated_at_micros).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -24,9 +25,9 @@ pub async fn redeem(
     code: &str,
     resource: &str,
     challenge: &str,
-) -> anyhow::Result<Option<(Uuid, Option<Uuid>)>> {
+) -> anyhow::Result<Option<(Uuid, Option<Uuid>, i64)>> {
     let pg = PostgresDb::application().await?;
-    Ok(sqlx::query_as("DELETE FROM mcp_authorization_code WHERE code_hash=$1 AND resource=$2 AND challenge=$3 AND expires_at>now() RETURNING person_id,project_id")
+    Ok(sqlx::query_as("DELETE FROM mcp_authorization_code WHERE code_hash=$1 AND resource=$2 AND challenge=$3 AND expires_at>now() AND authenticated_at_micros IS NOT NULL RETURNING person_id,project_id,authenticated_at_micros")
         .bind(hash_token(code)).bind(resource).bind(challenge).fetch_optional(pg.pool()).await?)
 }
 

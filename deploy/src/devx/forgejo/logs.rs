@@ -95,9 +95,7 @@ pub(in crate::devx) fn run(
 ) -> Result<()> {
     super::runner::repository_scope(repository)?;
     ensure!(!context.trim().is_empty(), "Kubernetes context is required");
-    let token = std::env::var("FORGEJO_TOKEN")
-        .context("FORGEJO_TOKEN must be configured on the trusted operator host")?;
-    let forgejo = Forgejo::new(url, token)?;
+    let forgejo = Forgejo::new(url, cli::forgejo_release::Credential::operator(url))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

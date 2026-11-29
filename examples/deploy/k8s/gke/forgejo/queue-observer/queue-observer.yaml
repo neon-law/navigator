@@ -1,3 +1,10 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: navigator-forgejo-queue-observer
+  namespace: navigator
+automountServiceAccountToken: false
+---
 # Staging canary for one synthetic, private repository.
 apiVersion: apps/v1
 kind: Deployment
@@ -18,12 +25,21 @@ spec:
       labels:
         app: navigator-forgejo-queue-observer
     spec:
+      serviceAccountName: navigator-forgejo-queue-observer
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      volumes:
+        - name: forgejo-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: YOUR_QUEUE_OBSERVER_INTEGRATION_AUDIENCE
+                  expirationSeconds: 600
+                  path: token
       containers:
         - name: observer
           image: YOUR_IMAGE_REGISTRY/navigator-ops:YY.M.D
@@ -41,11 +57,10 @@ spec:
                 configMapKeyRef:
                   name: navigator-forgejo-queue-observer
                   key: repository
-            - name: FORGEJO_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: navigator-forgejo-queue-observer
-                  key: FORGEJO_TOKEN
+          volumeMounts:
+            - name: forgejo-identity
+              mountPath: /var/run/forgejo-identity
+              readOnly: true
           envFrom:
             - configMapRef:
                 name: navigator-otel-env

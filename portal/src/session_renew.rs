@@ -18,8 +18,9 @@
 //! response's `Set-Cookie` header.
 
 use axum::extract::{Request, State};
+use axum::http::{header, StatusCode};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use tower_cookies::Cookies;
 
 use crate::session::{
@@ -32,6 +33,7 @@ use crate::session::{
 #[derive(Clone)]
 pub struct RenewState {
     pub sessions: SessionStore,
+    pub application_store: store::application_store::ApplicationStore,
     pub secure: bool,
 }
 
@@ -44,16 +46,56 @@ pub fn should_renew(data: &SessionData, now: i64) -> bool {
     data.source == SessionSource::Browser && (data.exp - now) < DEFAULT_SESSION_TTL_SECS / 2
 }
 
+async fn current(st: &RenewState, session: &SessionData) -> Result<(), StatusCode> {
+    let id = session.person_id.ok_or(StatusCode::UNAUTHORIZED)?;
+    let actor = session
+        .viewing_as_dri
+        .as_ref()
+        .map(|view| view.actor_person_id.ok_or(StatusCode::UNAUTHORIZED))
+        .transpose()?;
+    if store::persons::session_is_current(
+        &st.application_store,
+        id,
+        session.role,
+        session.authenticated_at_micros,
+        actor,
+    )
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
 pub async fn renew_session(
     State(st): State<RenewState>,
     cookies: Cookies,
     req: Request,
     next: Next,
 ) -> Response {
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|header| header.strip_prefix("Bearer "))
+        .and_then(|token| st.sessions.decode(token));
+    if let Some(session) = bearer {
+        if let Err(status) = current(&st, &session).await {
+            return status.into_response();
+        }
+    }
     if let Some(c) = cookies.get(SESSION_COOKIE_NAME) {
         // `decode` already rejects expired / tampered cookies, so a
         // value here is a live, valid session.
         if let Some(mut data) = st.sessions.decode(c.value()) {
+            if let Err(status) = current(&st, &data).await {
+                if status == StatusCode::UNAUTHORIZED {
+                    cookies.add(crate::oauth::expired_cookie(SESSION_COOKIE_NAME));
+                }
+                return status.into_response();
+            }
             if should_renew(&data, now_unix_secs()) {
                 data.exp = now_unix_secs() + DEFAULT_SESSION_TTL_SECS;
                 cookies.add(crate::oauth::session_cookie(
@@ -82,6 +124,7 @@ mod tests {
             csrf_token: "csrf".into(),
             source,
             provider: None,
+            authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
             viewing_as_dri: None,
             email_verified: false,
             scope: None,

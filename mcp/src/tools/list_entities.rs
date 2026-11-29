@@ -9,13 +9,13 @@
 use serde_json::{json, Value};
 use store::application_store::ApplicationStore;
 
-use super::ToolError;
+use super::{ReadScope, ToolError};
 
 #[must_use]
 pub fn descriptor() -> Value {
     json!({
         "name": "list_entities",
-        "description": "List every legal Entity Neon Law Navigator knows about (LLCs, trusts, \
+        "description": "List legal Entities visible in the caller’s Firm directory (LLCs, trusts, \
                         corporations, foundations, etc.), returning id, name, entity_type, \
                         and jurisdiction. Use this when a user wants to bind a Project to \
                         an existing Entity but only knows the name (e.g. \"the Shook family \
@@ -30,9 +30,15 @@ pub fn descriptor() -> Value {
 
 pub async fn call(
     application_store: &ApplicationStore,
+    scope: &ReadScope,
     _arguments: &Value,
 ) -> Result<Value, ToolError> {
-    let rows = store::entities::all(application_store).await?;
+    let firms = scope
+        .directory_scope()?
+        .firm_ids(application_store)
+        .await
+        .map_err(|error| ToolError::Database(error.to_string()))?;
+    let rows = store::entities::directory(firms.as_deref(), None).await?;
     // Both reference tables live in the same engine as `entity` now.
     let types = store::entity_types::list(application_store, &[]).await?;
     let jurs = store::jurisdictions::list_all(application_store).await?;
@@ -154,7 +160,13 @@ mod tests {
     async fn empty_database_returns_zero_count_not_an_error() {
         store::test_support::with_postgres(async {
             let application_store = crate::test_fixtures::handle();
-            let r = call(&application_store, &json!({})).await.unwrap();
+            let r = call(
+                &application_store,
+                &super::ReadScope::Deployment,
+                &json!({}),
+            )
+            .await
+            .unwrap();
             assert_eq!(r["structuredContent"]["count"], 0);
             let text = r["content"][0]["text"].as_str().unwrap();
             assert!(text.contains("No entities"));
@@ -171,7 +183,13 @@ mod tests {
             let trust = seed_entity_type(&application_store, "Family Trust").await;
             seed(&application_store, "Zeta Holdings", llc, jur).await;
             seed(&application_store, "Alpha Trust", trust, jur).await;
-            let r = call(&application_store, &json!({})).await.unwrap();
+            let r = call(
+                &application_store,
+                &super::ReadScope::Deployment,
+                &json!({}),
+            )
+            .await
+            .unwrap();
             let names: Vec<&str> = r["structuredContent"]["entities"]
                 .as_array()
                 .unwrap()
@@ -196,7 +214,13 @@ mod tests {
                 jur,
             )
             .await;
-            let r = call(&application_store, &json!({})).await.unwrap();
+            let r = call(
+                &application_store,
+                &super::ReadScope::Deployment,
+                &json!({}),
+            )
+            .await
+            .unwrap();
             let row = &r["structuredContent"]["entities"][0];
             assert_eq!(row["name"], crate::test_fixtures::ORGANIZATION.as_str());
             assert_eq!(row["entity_type"], "Family Trust");
@@ -220,7 +244,13 @@ mod tests {
                 jur,
             )
             .await;
-            let r = call(&application_store, &json!({})).await.unwrap();
+            let r = call(
+                &application_store,
+                &super::ReadScope::Deployment,
+                &json!({}),
+            )
+            .await
+            .unwrap();
             let text = r["content"][0]["text"].as_str().unwrap();
             assert!(text.contains("1 entities:"));
             assert!(text.contains(&format!(
@@ -244,9 +274,13 @@ mod tests {
                 jur,
             )
             .await;
-            let r = call(&application_store, &json!({ "garbage": 42 }))
-                .await
-                .unwrap();
+            let r = call(
+                &application_store,
+                &super::ReadScope::Deployment,
+                &json!({ "garbage": 42 }),
+            )
+            .await
+            .unwrap();
             assert_eq!(r["structuredContent"]["count"], 1);
         })
         .await;

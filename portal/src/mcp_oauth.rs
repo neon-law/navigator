@@ -38,6 +38,20 @@ impl OAuth {
             resource: format!("{issuer}/app/mcp"),
         }
     }
+    pub(crate) fn protected_resource(&self, prefer_firm: bool) -> serde_json::Value {
+        let mut issuers = vec![self.issuer.as_str()];
+        let mut scopes = vec![SCOPE];
+        if let Some(issuer) = self.app.auth.mcp_issuer() {
+            issuers.push(issuer);
+            scopes.extend(["navigator:lawyer", "navigator:admin"]);
+            if prefer_firm {
+                issuers.swap(0, 1);
+            }
+        }
+        json!({"resource":self.resource,"authorization_servers":issuers,
+            "bearer_methods_supported":["header"],"resource_name":"Navigator","scopes_supported":scopes})
+    }
+
     pub(crate) fn routes(&self) -> Router {
         Router::new()
             .route("/.well-known/oauth-authorization-server", get(metadata))
@@ -46,14 +60,23 @@ impl OAuth {
             .with_state(self.clone())
     }
 
-    fn browser(&self, cookies: &Cookies) -> Option<SessionData> {
+    async fn browser(&self, cookies: &Cookies) -> Option<SessionData> {
         let user = self
             .app
             .sessions
             .decode(cookies.get(SESSION_COOKIE_NAME)?.value())?;
         (user.source == SessionSource::Browser
             && user.scope.is_none()
-            && user.viewing_as_dri.is_none())
+            && user.viewing_as_dri.is_none()
+            && store::persons::session_is_current(
+                &self.app.application_store,
+                user.person_id?,
+                user.role,
+                user.authenticated_at_micros,
+                None,
+            )
+            .await
+            .ok()?)
         .then_some(user)
     }
 }
@@ -103,7 +126,7 @@ async fn consent(
     if !q.valid(&o) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Some(user) = o.browser(&cookies) else {
+    let Some(user) = o.browser(&cookies).await else {
         let query = reqwest::Url::parse_with_params(
             "https://localhost/auth/login",
             &[("return_to", uri.to_string())],
@@ -179,7 +202,7 @@ async fn authorize(
     if !q.valid(&o) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Some(user) = o.browser(&cookies) else {
+    let Some(user) = o.browser(&cookies).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let Some(person) = user.person_id else {
@@ -234,9 +257,16 @@ async fn authorize(
         }
     };
     let code = random_token_32();
-    if store::mcp_authorization_codes::issue(person, project, &code, &o.resource, &q.code_challenge)
-        .await
-        .is_err()
+    if store::mcp_authorization_codes::issue(
+        person,
+        user.authenticated_at_micros,
+        project,
+        &code,
+        &o.resource,
+        &q.code_challenge,
+    )
+    .await
+    .is_err()
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -272,6 +302,7 @@ struct Token {
     project: Option<Uuid>,
     aud: String,
     person: Uuid,
+    authenticated_at_micros: i64,
     exp: i64,
 }
 
@@ -296,7 +327,7 @@ async fn exchange(State(o): State<OAuth>, Form(q): Form<Exchange>) -> Response {
         return invalid();
     }
     let challenge = crate::oauth::pkce_challenge(&q.code_verifier);
-    let (person, project) =
+    let (person, project, authenticated_at_micros) =
         match store::mcp_authorization_codes::redeem(&q.code, &q.resource, &challenge).await {
             Ok(Some(person)) => person,
             Ok(None) => return invalid(),
@@ -307,6 +338,7 @@ async fn exchange(State(o): State<OAuth>, Form(q): Form<Exchange>) -> Response {
         aud: o.resource,
         project,
         person,
+        authenticated_at_micros,
         exp: now_unix_secs() + 3600,
     };
     let signed = o
@@ -317,13 +349,20 @@ async fn exchange(State(o): State<OAuth>, Form(q): Form<Exchange>) -> Response {
 }
 
 pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next: Next) -> Response {
-    let Some(token) = req
+    let Some(bearer) = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .and_then(|v| v.strip_prefix(PREFIX))
     else {
+        return next.run(req).await;
+    };
+    let Some(token) = bearer.strip_prefix(PREFIX) else {
+        if let Some(access) = o.app.auth.firm_access(bearer, &o.resource) {
+            if let Err(status) = attach_firm_access(&o, &mut req, access).await {
+                return status.into_response();
+            }
+        }
         return next.run(req).await;
     };
     let Some(token) = o
@@ -340,11 +379,26 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    match store::persons::session_is_current(
+        &o.app.application_store,
+        person.id,
+        person.role,
+        token.authenticated_at_micros,
+        None,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
     let mut user = SessionData::fresh(&person.email, person.role);
+    user.authenticated_at_micros = token.authenticated_at_micros;
     user.person_id = Some(person.id);
     user.email = Some(person.email.clone());
     user.exp = token.exp;
     let mut principal = mcp::Principal::new(&person.email);
+    principal.person_id = Some(person.id);
     principal.formation_project = token.project;
     req.extensions_mut().insert(principal);
     req.extensions_mut().insert(crate::auth::AuthClaims {
@@ -355,4 +409,55 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
     req.extensions_mut().insert(user);
     req.extensions_mut().insert(mcp::server::PersonalCatalog);
     next.run(req).await
+}
+
+async fn attach_firm_access(
+    o: &OAuth,
+    req: &mut Request,
+    access: crate::auth::FirmAccessToken,
+) -> Result<(), StatusCode> {
+    use store::firms::FirmMembership;
+    let db = &o.app.application_store;
+    let person = store::persons::admitted_oidc_person(db, &access.sub)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let firm = access.custom.firm_id;
+    let member = store::firms::membership_for_person(db, person.id, firm)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::FORBIDDEN)?;
+    if !person.role.is_lawyer_tier()
+        || member.membership == FirmMembership::Clerk
+        || (access.admin()
+            && (!person.role.is_admin_tier() || member.membership != FirmMembership::Admin))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let issued = access
+        .iat
+        .checked_mul(1_000_000)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if !store::persons::session_is_current(db, person.id, person.role, issued, None)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut user = SessionData::fresh(&access.sub, person.role);
+    user.authenticated_at_micros = issued;
+    user.person_id = Some(person.id);
+    user.email = Some(person.email.clone());
+    user.exp = access.exp;
+    let mut principal = mcp::Principal::new(person.email.clone());
+    principal.person_id = Some(person.id);
+    principal.firm_id = Some(firm);
+    req.extensions_mut().insert(principal);
+    req.extensions_mut().insert(crate::auth::AuthClaims {
+        sub: access.sub,
+        role: person.role,
+        exp: access.exp,
+    });
+    req.extensions_mut().insert(user);
+    Ok(())
 }

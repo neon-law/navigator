@@ -1,6 +1,6 @@
 # Forgejo beside Navigator
 
-The opt-in `k8s/forgejo/` StatefulSet runs Forgejo 15.0.9 LTS, rootless, pinned to the published multi-platform image
+The opt-in `k8s/forgejo/` StatefulSet runs Forgejo 17.0.2, rootless, pinned to the published multi-platform image
 digest. It connects to the existing `navigator-postgres` service: the PostgreSQL 16.15 / AGE 1.6.0 / pgvector 0.8.7
 image documented in [PostgreSQL Kubernetes](postgres-kubernetes.md). Forgejo owns a separate `forgejo` database and
 login. It never uses Navigator's database or bootstrap superuser. Limit its connection pool to ten. Forgejo manages its
@@ -159,70 +159,41 @@ construction. The GKE Forgejo staging/production overlays do not create or enabl
 the rendered web Deployment before provisioning it. Removing the ConfigMap leaves the optional references unset and the
 route disabled.
 
-This verifier follows the pinned Forgejo 15.0.9 source contract: issuer `TrimSuffix(AppURL, "/") + "/api/actions"`;
-discovery at the issuer's `/.well-known/openid-configuration`; keys at `<AppURL>/api/actions/.well-known/keys`; RS256;
-and signed `repository`, `repository_owner`, `event_name`, `ref`, `base_ref`, `workflow`, `workflow_ref`, `sha`,
-`run_id`, and `run_attempt` claims. The verifier allows `push` and `workflow_dispatch` on `main`, plus `pull_request`
-head refs (`refs/pull/<n>/head`, the ref Forgejo 15.0.9 runs a pull request on) targeting `main`, for the
-deployment-selected workflow. It rejects other events, refs, issuers, audiences, signatures, and workflow identities. A
-minted session is limited to the live Project whose registered repository URL matches both the Forgejo host/installation
-root and the signed `owner/name`; it expires no later than the verified JWT and has only the existing `DocumentScope`.
-It cannot mint the seed capability or publish Project content.
-
-Forgejo 15.0.9's `GenerateGiteaContext` sets signed `ref_protected` to false unconditionally, so Navigator does not
-interpret it as branch-protection evidence. This route authorizes only metadata/document reads; deployments must enforce
-protected `main` and workflow review through their Forgejo policy. The pinned claims contain no immutable repository
-identifier, so deleting and recreating the same owner/name at the same installation path cannot be distinguished here.
-Replay detection hashes the exact signed JWT in process memory until its expiration. It rejects repeated exchanges at
-that process, but does not claim replay prevention across replicas or restarts.
-
-The implementation contract is grounded in the pinned [Forgejo 15.0.9 OIDC claim
-construction](https://codeberg.org/forgejo/forgejo/src/tag/v15.0.9/services/actions/context.go), [custom claims and
-subject construction](https://codeberg.org/forgejo/forgejo/src/tag/v15.0.9/services/actions/auth.go), [issuer and
-ID-token signing](https://codeberg.org/forgejo/forgejo/src/tag/v15.0.9/routers/api/actions/id_token.go), [discovery and
-JWKS handlers](https://codeberg.org/forgejo/forgejo/src/tag/v15.0.9/routers/api/actions/oidc.go), and [ID-token
-integration test](https://codeberg.org/forgejo/forgejo/src/tag/v15.0.9/tests/integration/api_actions_id_token_test.go).
-These checks prove the verifier against signed local fixtures matching that source contract; they do not claim a live
-Forgejo Actions run or fleet-wide replay test.
+Forgejo signs the event, workflow, repository, reference, commit, and run identity. Navigator checks the gate on pull
+requests targeting main and the configured workflows on main. New repositories have numeric owner and repository IDs in
+their signed subject. Navigator checks both against the signed ID claims. Upgraded repositories can retain their earlier
+subject format. The Project binding uses its registered repository URL. An operator must review a repository that is
+deleted and recreated at that URL. Each Navigator process rejects reuse of a signed token until expiry. [Forgejo Actions
+OIDC](https://forgejo.org/docs/v17.0/user/actions/security-openid-connect/)
 
 ## SSH public keys
 
-A Firm user registers an [SSH Public Key](glossary/ssh-public-key.md) once in Navigator: on `/app/profile`, or with
-`hudson site person ssh-key add ~/.ssh/id_ed25519.pub`. Navigator then makes it a key on their Forgejo account. The same
-verb's `list`, `remove <id-or-fingerprint>`, and `sync` subcommands read, revoke, and re-reconcile. Navigator reconciles
-a Person's account after each registration or revocation and after a Firm membership is removed. The operator sweep
-`hudson ops forgejo ssh-keys sync [--person <id-or-email>] [--dry-run]` reconciles every Person holding a key row. Only
-ed25519 and NIST ECDSA public keys are accepted, and a private key is refused, by the CLI before it is sent.
+Forgejo disables SSH authentication. Navigator retains the [SSH Public Key](glossary/ssh-public-key.md) registry to
+identify and revoke previously provisioned keys. Removing a key or a Firm membership triggers reconciliation. The
+operator can preview outstanding revocations with `hudson ops forgejo ssh-keys sync --dry-run`. Reconciliation removes
+obsolete keys bearing the managed `navigator:` prefix, reports unmanaged keys by fingerprint, and leaves newly
+registered keys unpublished.
 
-Reconciliation finds the Forgejo account whose email exactly matches the Person's. It adds every live key the account
-lacks, titled `navigator:<label>`. It removes every `navigator:`-titled key Navigator no longer holds. A Person without
-a Firm membership wants no keys, so leaving a Firm removes them. A key Navigator neither holds nor manages is drift: the
-sweep prints its fingerprint, leaves it in place, and exits nonzero. A Person who has not yet signed in to Forgejo has
-no account. Their keys arrive on the first reconciliation after that sign-in (`hudson site person ssh-key sync`).
+The revocation worker reads `NAVIGATOR_FORGEJO_ROOT_URL`, `NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN` and a dedicated projection
+at `NAVIGATOR_FORGEJO_IDENTITY_DIR/key-revocation/`. Bind the grant to its service account and the Forgejo integration
+audience. Grant only the admin key-management and user-read permissions. Before deleting a managed key, the worker
+verifies its own Forgejo login and finds the target account by exact email.
 
-The sync runs as a dedicated service identity, never the reserved `navigator-admin` seat or an operator's account.
-Forgejo 15.0.9 serves `POST`/`DELETE /api/v1/admin/users/{username}/keys` and the admin user list only to a site
-administrator, so the account carries that flag. Its access token is scoped to `write:admin` and `read:user` only. With
-no repository or organization scope, the token cannot reach the forced-merge path described below. Before any write,
-each reconciliation reads `GET /api/v1/user` and refuses unless the token answers as the configured login. The web
-process and the operator sweep read three settings:
+Human Git access uses HTTPS and Forgejo’s authorization-code flow. Configure the Git credential helper for the specific
+Forgejo origin and sign in with the Person’s own account. The server registers the public `git-credential-oauth`
+application, issues access tokens for one hour, and rotates a refresh token on use. Verify repository access with a
+synthetic user before withdrawing an existing credential. Verify that the same credential fails after revocation. Git
+commit signing and SSH server host identity have separate keys.
 
-| Setting | Value |
-| --- | --- |
-| `NAVIGATOR_FORGEJO_ROOT_URL` | The installation's Forgejo root URL |
-| `NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN` | The service identity's Forgejo login, for example `navigator-key-sync` |
-| `NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN` | Its scoped access token (key material; keep it in the deployment's secrets) |
-
-With any setting unset, keys are still stored and every reconciliation reports `not_configured`. Provisioning the
-service identity, adding the token to the web Secret, and enabling SSH stay deployment steps. SSH is enabled in the
-overlay, not by hand, with its own host key and an `SSH_DOMAIN`, after this has shipped. Until then the base keeps
-`DISABLE_SSH = true`, and Git access remains HTTPS with a personal token.
-
-**Decision (ENG-1219, against ENG-1050's short-lived certificates).** Stored static keys come before certificates and do
-not replace them. A static key stays valid until it is removed, so removal is driven from Navigator: on revocation, on
-leaving a Firm, and by the sweep. A certificate expires on its own and needs a signing authority Forgejo trusts, which
-this installation does not run yet. When that authority exists, certificates can replace static keys for interactive Git
-access. The `ssh_public_key` rows then remain the registry of which public keys a Person may have certified.
+Forgejo 17 accepts short-lived Kubernetes credentials through [Authorized
+Integrations](https://forgejo.org/docs/v17.0/user/api/authorized-integrations/). Create one Generic JWT integration for
+the observer and another for the controller. Each integration trusts the exact Kubernetes issuer and uses an equality
+rule on the full service-account subject, including its namespace. The issuer must publish discovery and HTTPS signing
+keys on the same host. Copy each integration's generated audience into its matching deployment. Restrict both grants to
+the intended private repository. Grant the observer Actions read access. Grant the controller only the permissions its
+repository runner operations require. Pre-stage dependencies where the controller lacks package access. Before rollout,
+verify a successful read, a rejected write by the observer, rejection by another repository, and denial after expiration
+and revocation. Leave a workload disabled if its grant is insufficient.
 
 ## Repository policy and Actions migration
 
@@ -239,11 +210,11 @@ be `true`; a public repository or missing privacy metadata stops setup, verifica
 inspection. These commands never change repository visibility. Remove `--dry-run` to protect `main`, apply squash-only
 settings, and verify the readable controls. A second run reports that those controls already match. Additional
 branch-protection rules require review before reconciliation or scheduling, so a wildcard rule cannot silently override
-the checked `main` rule. `FORGEJO_TOKEN` supplies the credential; it travels in an authorization header. Select the
-exact required check context from a real gate run on that installation. The reconciler requires checks, signed commits
-and pull requests, applies protection to repository administrators (not to an instance administrator's forced merge),
-requires zero approving reviews, and blocks merges while a review requests changes. Forgejo enforces that review state
-at merge time, including after auto-merge has been scheduled.
+the checked `main` rule. The Git OAuth helper supplies the operator credential. Select the exact required check context
+from a real gate run on that installation. The reconciler requires checks, signed commits and pull requests, applies
+protection to repository administrators (not to an instance administrator's forced merge), requires zero approving
+reviews, and blocks merges while a review requests changes. Forgejo enforces that review state at merge time, including
+after auto-merge has been scheduled.
 
 `hudson ops forgejo auto-merge <owner/repository> --url <origin> --check-context <context> --pull-request <number>`
 re-reads the protection and refuses drafts, closed pull requests, a base other than `main`, or policy drift. It requests
@@ -270,8 +241,7 @@ It schedules only when the head is unchanged, the PR is open and targets `main`,
 required-check and repository-policy guards pass. Forgejo receives the same merge request as `auto-merge`: scheduled
 while checks are pending, immediate once the required check has passed. Drafts and non-`main` bases are reported as
 skips; conflicts and per-pull-request failures are reported as structured JSON outcomes and return a nonzero exit
-status. `FORGEJO_TOKEN` must come from the trusted operator host environment. Never pass it into a
-pull-request-controlled workflow.
+status. Run these operator commands on the trusted host.
 
 These commands prepare source support for the merge-policy portion of the migration. Installing a trusted PR-open event
 trigger, Actions check identity and publication triggers, CODEOWNERS, merge-time resolved-thread enforcement, automatic
@@ -317,7 +287,7 @@ The verb resolves the Firm from the Firm directory, which lists each visible Fir
 `/app/api/firms/{id}/forgejo-organization`. Owner, or an Admin whose Firm membership admits `manage_membership`, may
 call it. The web process then works through `store::firms::forgejo_organization::provision`:
 
-1. Reads the Firm's own `forgejo_access_token` integration secret and asks Forgejo which account it authenticates.
+1. Reads the Firm's own projected Forgejo identity and asks Forgejo which account it authenticates.
 2. With the provisioning identity, creates the private organization named by `firm.slug`, or adopts it when it exists,
    and makes it private if it is not.
 3. Adds the Firm's account to the organization's owners team, unless it is already there.
@@ -328,11 +298,14 @@ A re-run creates nothing and adds nobody twice. A name held by a user account is
 renamed or suffixed. The Firm's account can then create or copy the Firm's Project repositories into the organization
 with the Firm's own token.
 
-The provisioning identity is a Forgejo account that exists only for Navigator. It is a site administrator, because
-Forgejo grants organization creation to no one else. Its token, `NAVIGATOR_FORGEJO_PROVISIONER_TOKEN`, lives only on the
-web process ([deployment secrets](deployment-secrets.md)). Scope it to `write:organization` and `read:user`. A token
-without `write:repository` cannot reach the forced-merge path described above. Give the account no password login and no
-other token.
+The organization provisioner has a separate Generic JWT grant on a dedicated account with site administration and
+`write:organization` and `read:user` scopes. Each Firm's repository identity belongs to its own organization. Pin each
+grant to the exact Kubernetes issuer, subject and generated audience. Keep the organization and repository duties in
+separate grants. Mount the kubelet's rotating ten-minute token as `token` beside an operator-owned `binding.json`
+containing `origin`, `issuer`, `subject`, and `audience`. Under the absolute path configured by
+`NAVIGATOR_FORGEJO_IDENTITY_DIR`, use `provisioner/` for organization administration and the immutable Firm UUID as the
+directory name for each Firm's credential. Mount only the identities a workload needs. Verify scopes with a synthetic
+organization before enabling a grant in the deployment repository. A missing grant stops the operation.
 
 Deployment Actions defaults off. The KIND tier runs one runner (Forgejo Runner 13.2.0, pinned by digest in
 `k8s/forgejo/runner/`) on the `host` executor to prove registration and a workflow run; it is not an isolation boundary.
@@ -345,7 +318,7 @@ and existing Project publisher behavior during migration.
 ## Disposable repository runners
 
 `hudson ops forgejo runner-once <owner/repository>` registers a repository-scoped ephemeral runner through the Forgejo
-15 API, then starts the pinned runner image in a fresh Kubernetes Job. The trusted operator supplies `FORGEJO_TOKEN`,
+API, then starts the pinned runner image in a fresh Kubernetes Job. The operator uses the Git OAuth helper and supplies
 `--url <https-origin>`, `--context <context>`, `--runner-namespace <namespace>`, and the job's egress: repeated
 `--egress-host <name>` (resolved to its current public IPv4 addresses at launch) or `--egress-ip <public-ipv4>`. Pass
 the Forgejo and Navigator hosts; nothing else is needed. The operator credential stays on that host; the pod receives
@@ -402,17 +375,14 @@ operator runs the verb only to pre-stage a release. A job whose release is missi
 `hudson ops forgejo runner-controller` starts a disposable runner for every queued job, so no Forgejo pull request waits
 for a person. It runs as one Deployment in the application namespace
 ([`runner-controller.yaml`](../examples/deploy/k8s/gke/forgejo/runner-controller/runner-controller.yaml)), with a
-dedicated controller credential projected by [Forgejo service
-apply](deployment-secrets.md#postgresql-and-forgejo-service-secrets). Grant access to the admin runner queue and
-registrations, repository runner registration, run metadata, and package uploads for pinned releases. Keep the
-credential in the controller's application namespace. Every 20 seconds it:
+dedicated service account. Kubernetes projects a ten-minute token into the controller. The controller opens the token
+file on each request. A missing or expired credential stops authenticated operations. Every 20 seconds it:
 
 1. **Recovers leftovers.** A finished runner Job that no live launch owns is removed with its registration two minutes
    after it finished. Each Job carries its registration ID and repository as annotations for exactly this. A
    `forgejo-job-*` registration with no Job on two ticks in a row is deleted. After the controller is killed mid-job,
    the next process removes everything once that job finishes.
-2. **Reads the queue.** `GET /api/v1/admin/actions/runners/jobs?labels=self-hosted` lists waiting jobs
-   installation-wide.
+2. **Reads the queue.** The controller lists waiting jobs in the selected private repository.
 3. **Mirrors releases.** It mirrors the release each waiting run's `navigator.yaml` pins into the package registry, if
    it is not there yet. A mirror failure defers new launches for that repository until the next tick.
 4. **Launches.** For each repository it starts one runner per waiting job, minus its own runners that have not picked
@@ -426,11 +396,10 @@ accounts and NetworkPolicies. Its ClusterRole reads that one namespace object. T
 never enters a job pod. `--once` runs one tick, waits for its runners and exits. `--context` drives a cluster through
 `kubectl` from an operator host instead.
 
-For a canary, add `--repository <owner/repository>` to the controller arguments. The controller verifies the exact
-private repository and retains its numeric identity. It uses that repository’s queue and runner registration endpoints,
-so the credential needs runner administration on the selected repository. It launches and observes only that repository
-and recovers only Jobs and registrations attributed to it. Registrations without repository metadata require explicit
-operator cleanup. Omit the flag for installation-wide operation.
+Set `--repository <owner/repository>` to the controller arguments. The controller verifies the exact private repository
+and retains its numeric identity. It uses that repository’s queue and runner registration endpoints, so the credential
+needs runner administration on the selected repository. It launches and observes only that repository and recovers only
+Jobs and registrations attributed to it. Registrations without repository metadata require explicit operator cleanup.
 
 Forgejo 15.0.9 has no API to re-run a run (the endpoint returns 404). To re-run a failed job, push a new commit; the
 controller picks it up within one tick.
@@ -438,10 +407,9 @@ controller picks it up within one tick.
 ### Queue alerts on staging
 
 Deploy the [queue observer](../examples/deploy/k8s/gke/forgejo/queue-observer) beside the runner controller. It polls
-one private synthetic repository using the dedicated read credential from the Forgejo service inventory every 20
-seconds. The Pod has no Kubernetes API token. It emits run numbers and queue ages for waiting runs and run numbers for
-recent failed gates and CD runs on `main`. Each poll replaces the sample. The observer keeps collecting if the
-controller stops.
+one private synthetic repository using its own projected service-account token every 20 seconds. The Pod has no
+Kubernetes API token. It emits run numbers and queue ages for waiting runs and run numbers for recent failed gates and
+CD runs on `main`. Each poll replaces the sample. The observer keeps collecting if the controller stops.
 
 Set the `repository` key of the `navigator-forgejo-queue-observer` ConfigMap in the application namespace to the exact
 synthetic `owner/repository` before deploying the observer.
@@ -454,9 +422,10 @@ exact run. Use the staging dataset and the existing Slack route for the `forgejo
 
 `hudson ops forgejo logs <owner>/<repository> --run <n> --url <forgejo> --context <context>` prints every job log of run
 `<n>`, the number on the run's page. Forgejo 15.0.9 serves job logs only through a web route that refuses tokens. So the
-verb lists the run's tasks through the API with `FORGEJO_TOKEN`, then reads each finished log through `kubectl exec`
-into `navigator-forgejo-0`. A job that is still running has no file yet. Shared telemetry records the run number and
-outcome so an authorized operator can find the job in Forgejo. See [observability](observability.md#forgejo-actions).
+verb lists the run's tasks through the API using the Git OAuth helper, then reads each finished log through `kubectl
+exec` into `navigator-forgejo-0`. A job that is still running has no file yet. Shared telemetry records the run number
+and outcome so an authorized operator can find the job in Forgejo. See
+[observability](observability.md#forgejo-actions).
 
 ## Git bundle archive and restore
 
@@ -517,8 +486,8 @@ Sources:
 During a maintenance window, pause provisioning, Project repository edits and pushes for the Firm. Drain its Actions
 jobs and update any deployment-specific runner filters, mirrors and trust policies that pin the owner. Keep the previous
 values in the private change record. Confirm the installation, Firm UUID, Forgejo origin and numeric organization ID.
-The command uses the installation's PostgreSQL migration role, `NAVIGATOR_FORGEJO_ROOT_URL`, and an organization owner's
-`FORGEJO_TOKEN` with organization write, user read and access to the bound repositories.
+The command uses the installation's PostgreSQL migration role, `NAVIGATOR_FORGEJO_ROOT_URL`, and the organization
+owner's Git OAuth credential. It requires organization write, user read and access to the bound repositories.
 
 ```bash
 hudson ops forgejo rename-organization --firm "$firm_id" --from "$old_slug" --to "$new_slug" --organization-id "$org_id"
@@ -529,9 +498,9 @@ If the existing organization has a different name from the recorded Firm slug, a
 Project URL or provisioning record binds it to the same Firm. The receipt retains both original names. A second account
 or conflicting Project under either source requires reconciliation before the move.
 
-Use `--token-stdin` for a credential supplied through a pipe. Append `--apply` to record the intent and rename. If the
-connection drops, repeat the same command. It checks each repository's numeric ID at the new path before committing the
-Firm slug, recorded organization and Project URLs. An unprovisioned Firm keeps its provisioning status. Run the preview
-again to verify completion, update checkout remotes and prove a signed push and its deployment before reopening writes.
-For a move that began with one shared name, preview and apply the reverse move in a maintenance window. A move that
-began with two names records both for recovery. Resume an interrupted move to the approved destination.
+Append `--apply` to record the intent and rename. If the connection drops, repeat the same command. It checks each
+repository's numeric ID at the new path before committing the Firm slug, recorded organization and Project URLs. An
+unprovisioned Firm keeps its provisioning status. Run the preview again to verify completion, update checkout remotes
+and prove a signed push and its deployment before reopening writes. For a move that began with one shared name, preview
+and apply the reverse move in a maintenance window. A move that began with two names records both for recovery. Resume
+an interrupted move to the approved destination.

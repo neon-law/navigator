@@ -2249,7 +2249,7 @@ struct FirmNamespaceMove {
     /// Independently confirmed numeric Forgejo organization ID.
     #[arg(long)]
     organization_id: i64,
-    /// Read the Forgejo token from a pipe instead of `FORGEJO_TOKEN`.
+    /// Retired input spelling. Operator access uses the Git OAuth helper.
     #[arg(long)]
     token_stdin: bool,
     /// Execute or resume the move during the operator's maintenance window.
@@ -2261,19 +2261,17 @@ struct FirmNamespaceMove {
 enum ForgejoPolicyCmd {
     /// Move one existing Firm organization and its bound Project URLs on this installation.
     RenameOrganization(FirmNamespaceMove),
-    /// Reconcile Firm users' SSH public keys onto their Forgejo accounts.
+    /// Revoke obsolete managed SSH public keys on Forgejo accounts.
     SshKeys {
         #[command(subcommand)]
         action: ForgejoSshKeysCmd,
     },
     /// Run one repository-scoped Actions job in a disposable, network-isolated Kubernetes pod.
-    #[command(
-        after_help = "Run only from a trusted operator host. FORGEJO_TOKEN must never enter a pull-request-controlled job."
-    )]
+    #[command(after_help = "Authenticate with the Git OAuth helper on a trusted operator host.")]
     RunnerOnce(ForgejoRunnerArgs),
     /// Start a disposable runner for every queued Actions job, forever. Runs in-cluster.
     #[command(
-        after_help = "FORGEJO_TOKEN authorizes the selected Forgejo scope and never enters a job pod. \
+        after_help = "The controller reads its projected workload identity for the selected Forgejo scope. \
 Each runner is the same isolated, repository-scoped one-job Job `runner-once` starts. \
 See docs/forgejo-deployment.md."
     )]
@@ -2311,7 +2309,7 @@ See docs/forgejo-deployment.md."
         once: bool,
     },
     /// Observe waiting and failed Actions runs for one private repository.
-    #[command(after_help = "Use a repository-read FORGEJO_TOKEN for the selected repository.")]
+    #[command(after_help = "Use a repository-read workload identity for the selected repository.")]
     QueueObserver {
         /// Public HTTPS Forgejo origin.
         #[arg(long)]
@@ -2322,7 +2320,7 @@ See docs/forgejo-deployment.md."
     },
     /// Print every job log of one Actions run, read from the Forgejo volume.
     #[command(
-        after_help = "Needs FORGEJO_TOKEN on the trusted operator host and kubectl exec on the Forgejo pod. \
+        after_help = "Needs the Git OAuth helper on the trusted operator host and kubectl exec on the Forgejo pod. \
 A queued job has no log yet; a running job's log appears when it finishes."
     )]
     Logs {
@@ -2414,9 +2412,7 @@ A queued job has no log yet; a running job's log appears when it finishes."
         pull_request: u64,
     },
     /// Discover open pull requests from an explicitly selected repository and schedule eligible ones.
-    #[command(
-        after_help = "Run only from a trusted operator host. FORGEJO_TOKEN must never enter a pull-request-controlled job."
-    )]
+    #[command(after_help = "Authenticate with the Git OAuth helper on a trusted operator host.")]
     ScheduleOpen {
         /// Explicit owner/repository; never inferred from a checkout or event payload.
         repository: String,
@@ -2434,7 +2430,7 @@ enum ForgejoReleaseCmd {
     /// Download one release's Linux archive and digest from GitHub, verify the SHA-256, and
     /// publish both as the public `navigator` organization's generic package. Idempotent.
     #[command(
-        after_help = "Needs FORGEJO_TOKEN for a site administrator on the trusted operator host. \
+        after_help = "Authenticate with the Git OAuth helper for package publication on the trusted operator host. \
 Forgejo workflows install from <url>/api/packages/navigator/generic/navigator/<version>/."
     )]
     Mirror {
@@ -2453,7 +2449,7 @@ enum ForgejoSshKeysCmd {
     /// key-sync service identity. Drift is reported, never removed; exits
     /// nonzero while any account holds drift or failed.
     #[command(
-        after_help = "Needs NAVIGATOR_FORGEJO_ROOT_URL, NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN and NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN, plus the SurrealDB and PostgreSQL settings."
+        after_help = "Needs NAVIGATOR_FORGEJO_ROOT_URL, NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN and NAVIGATOR_FORGEJO_IDENTITY_DIR, plus the PostgreSQL settings."
     )]
     Sync {
         /// One Person, by id or email; every Person holding a key otherwise.
@@ -2469,7 +2465,7 @@ enum ForgejoSshKeysCmd {
 struct ForgejoRunnerArgs {
     /// Explicit owner/repository; organization-wide and global runners are refused.
     repository: String,
-    /// Public HTTPS Forgejo origin. `FORGEJO_TOKEN` stays on this trusted operator host.
+    /// Public HTTPS Forgejo origin.
     #[arg(long)]
     url: String,
     /// Explicit Kubernetes context; never inferred from the active context.

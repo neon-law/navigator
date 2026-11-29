@@ -47,17 +47,19 @@ async fn journal_routes_refuse_an_unrelated_administrator_and_forged_actor() {
     )
     .await
     .unwrap();
+    let owner = store::persons::create(&db, &NewPerson::with_role("Synthetic Owner", "journal-owner@example.test", Role::Owner)).await.unwrap();
     let app = native_router(db).await;
-    let token = |role| {
+    let token = |person_id, role| {
         SessionStore::new(portal::test_support::TEST_SESSION_KEY).encode(&portal::SessionData {
             sub: "synthetic-journal-actor".into(),
             email: None,
-            person_id: Some(outsider.id),
+            person_id: Some(person_id),
             exp: now_unix_secs() + 60,
             role,
             csrf_token: "synthetic-csrf".into(),
             source: SessionSource::Cli,
             provider: None,
+            authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
             viewing_as_dri: None,
             email_verified: false,
             scope: None,
@@ -71,7 +73,7 @@ async fn journal_routes_refuse_an_unrelated_administrator_and_forged_actor() {
                     .uri(format!("/app/api/firms/{}/journal{suffix}", firm.id))
                     .header(
                         header::AUTHORIZATION,
-                        format!("Bearer {}", token(Role::Admin)),
+                        format!("Bearer {}", token(outsider.id, Role::Admin)),
                     )
                     .body(Body::empty())
                     .unwrap(),
@@ -90,7 +92,7 @@ async fn journal_routes_refuse_an_unrelated_administrator_and_forged_actor() {
                 ))
                 .header(
                     header::AUTHORIZATION,
-                    format!("Bearer {}", token(Role::Owner)),
+                    format!("Bearer {}", token(owner.id, Role::Owner)),
                 )
                 .body(Body::empty())
                 .unwrap(),
@@ -112,7 +114,7 @@ async fn journal_routes_refuse_an_unrelated_administrator_and_forged_actor() {
                 .uri(format!("/app/api/firms/{}/journal", firm.id))
                 .header(
                     header::AUTHORIZATION,
-                    format!("Bearer {}", token(Role::Owner)),
+                    format!("Bearer {}", token(owner.id, Role::Owner)),
                 )
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(entry.to_string()))
@@ -128,10 +130,10 @@ async fn journal_routes_refuse_an_unrelated_administrator_and_forged_actor() {
     let app = portal::router(portal::test_support::app_state(store::application_store::ApplicationStore::uninitialized()).await);
     let response = app.oneshot(Request::builder()
         .uri(format!("/app/api/firms/{}/journal/migration-triage", firm.id))
-        .header(header::AUTHORIZATION, format!("Bearer {}", token(Role::Owner)))
+        .header(header::AUTHORIZATION, format!("Bearer {}", token(owner.id, Role::Owner)))
         .body(Body::empty()).unwrap()).await.unwrap();
-    // Authorization itself must refuse damaged storage before reaching the report.
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // Session admission requires healthy storage before the report can run.
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }).await;
 }
 
@@ -175,6 +177,7 @@ async fn journal_routes_preview_post_deduplicate_and_report_balances() {
             csrf_token: "synthetic-csrf".into(),
             source: SessionSource::Cli,
             provider: None,
+            authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
             viewing_as_dri: None,
             email_verified: false,
             scope: None,

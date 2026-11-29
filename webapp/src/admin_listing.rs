@@ -404,6 +404,32 @@ pub(crate) async fn injected_person_id() -> Option<uuid::Uuid> {
     .and_then(|raw| raw.parse::<uuid::Uuid>().ok())
 }
 
+#[cfg(feature = "server")]
+fn store_role(role: ViewerRole) -> store::persons::Role {
+    match role {
+        ViewerRole::Owner => store::persons::Role::Owner,
+        ViewerRole::Admin => store::persons::Role::Admin,
+        ViewerRole::Lawyer => store::persons::Role::Lawyer,
+        ViewerRole::Clerk => store::persons::Role::Clerk,
+        ViewerRole::Client => store::persons::Role::Client,
+    }
+}
+
+#[cfg(feature = "server")]
+pub(crate) async fn conflict_firms(
+    db: &store::application_store::ApplicationStore,
+    role: ViewerRole,
+) -> Result<Vec<uuid::Uuid>, ServerFnError> {
+    store::firm_capability::allowed_firm_ids(
+        db,
+        store_role(role),
+        injected_person_id().await,
+        store::firm_capability::FirmCapability::AccessRelationshipObservations,
+    )
+    .await
+    .map_err(|e| ServerFnError::new(e.to_string()))
+}
+
 /// The gate for a listing that reads **matter content**: the lawyer-tier check
 /// [`require_lawyer`] runs, plus the [`MatterScope`] the caller reads through.
 ///
@@ -428,13 +454,7 @@ pub async fn require_lawyer_in_matters(
     }
 
     let person_id = injected_person_id().await;
-    let store_role = match role {
-        ViewerRole::Owner => store::persons::Role::Owner,
-        ViewerRole::Admin => store::persons::Role::Admin,
-        ViewerRole::Lawyer => store::persons::Role::Lawyer,
-        ViewerRole::Clerk => store::persons::Role::Clerk,
-        ViewerRole::Client => store::persons::Role::Client,
-    };
+    let store_role = store_role(role);
     let visible =
         store::access::visible_projects_as_lawyer(application_store, person_id, store_role)
             .await

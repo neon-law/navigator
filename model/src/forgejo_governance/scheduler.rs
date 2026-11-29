@@ -391,7 +391,7 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         Server {
-            forgejo: Forgejo::new(&origin, "synthetic-token".into()).unwrap(),
+            forgejo: Forgejo::new(&origin, "synthetic-token").unwrap(),
             state,
             task,
         }

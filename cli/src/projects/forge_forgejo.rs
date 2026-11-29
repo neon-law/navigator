@@ -9,6 +9,8 @@ use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::forgejo_release::git_credential_token;
+
 use super::forge::{
     ArmOutcome, CheckVerdict, DeploymentJob, DeploymentRun, Forge, ReviewRef, ReviewRequest,
 };
@@ -27,7 +29,7 @@ pub struct ForgejoForge {
 impl ForgejoForge {
     pub fn new(root: &str, repository: &str, token: String) -> Result<Self> {
         model::forgejo_governance::repository_target(repository)?;
-        let governance = Forgejo::new(root, token.clone())?;
+        let governance = Forgejo::with_bearer(root, &token)?;
         Ok(Self {
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
@@ -58,8 +60,7 @@ impl ForgejoForge {
     /// Bind a checkout's remote to the forge it names. The root is
     /// `NAVIGATOR_FORGEJO_ROOT_URL` when set, otherwise the remote's own host,
     /// which callers have already tied to the Project's recorded source. The
-    /// token is `FORGEJO_TOKEN` when set, otherwise the credential git holds
-    /// for that host, so an agent shell signed in over git needs no variables.
+    /// credential comes from the person's HTTPS Git OAuth login for that origin.
     fn from_remote_with(
         remote: &str,
         git_token: impl FnOnce(&str) -> Result<String>,
@@ -69,16 +70,11 @@ impl ForgejoForge {
             None => Self::remote_root(remote)?,
         };
         let repository = Self::remote_repository(&root, remote)?;
-        let (token, credential) = match set_env("FORGEJO_TOKEN") {
-            Some(token) => (token, "FORGEJO_TOKEN".to_owned()),
-            None => (
-                git_token(&root)?,
-                format!(
-                    "the git credential for {}",
-                    root.trim_start_matches("https://")
-                ),
-            ),
-        };
+        let token = git_token(&root)?;
+        let credential = format!(
+            "the git credential for {}",
+            root.trim_start_matches("https://")
+        );
         Ok(Self::new(&root, &repository, token)?.with_credential(credential))
     }
 
@@ -204,14 +200,14 @@ impl ForgejoForge {
         let mut request = self
             .http
             .request(method, format!("{}/api/v1/{path}", self.root))
-            .header("Authorization", format!("token {}", self.token));
+            .bearer_auth(&self.token);
         if let Some(body) = body {
             request = request.json(body);
         }
         let response = request.send().await?;
         ensure!(
             !matches!(response.status().as_u16(), 401 | 403),
-            "Forgejo refused {}; sign in again with git for this host, or set FORGEJO_TOKEN to a token with repository access",
+            "Forgejo refused {}; sign in again with the Git OAuth helper for this host",
             self.credential
         );
         response
@@ -631,49 +627,6 @@ fn set_env(name: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-/// The password git's credential helpers hold for a forge origin. The helper
-/// is asked with prompting off, so a missing credential fails fast instead of
-/// hanging an agent shell; the value is returned to the caller and appears in
-/// no message. `env` lets a test isolate git's configuration.
-fn git_credential_token(root: &str, env: &[(&str, &str)]) -> Result<String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let url = url::Url::parse(root)?;
-    let host = url.host_str().context("Forgejo origin needs a host")?;
-    let authority = url
-        .port()
-        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
-    let missing = || {
-        format!(
-            "no Forgejo credential for {authority}: set FORGEJO_TOKEN, or sign in so git holds one for this host"
-        )
-    };
-    let mut child = Command::new("git")
-        .args(["credential", "fill"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .envs(env.iter().copied())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context(missing())?;
-    child
-        .stdin
-        .take()
-        .context("git credential stdin")?
-        .write_all(format!("protocol={}\nhost={authority}\n\n", url.scheme()).as_bytes())?;
-    let output = child.wait_with_output()?;
-    ensure!(output.status.success(), "{}", missing());
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.strip_prefix("password="))
-        .filter(|password| !password.is_empty())
-        .map(str::to_owned)
-        .with_context(missing)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,9 +1032,7 @@ mod tests {
 
     #[test]
     fn a_checkout_binds_only_to_the_configured_forgejo_origin() {
-        use crate::projects::test_login::checkout;
         std::env::set_var("NAVIGATOR_FORGEJO_ROOT_URL", "https://forge.example.test");
-        std::env::set_var("FORGEJO_TOKEN", "forge-token");
         for (origin, expected) in [
             (
                 "git@forge.example.test:example/sample-litigation.git",
@@ -1104,8 +1055,7 @@ mod tests {
                 Err("checkout remote differs from configured Forgejo origin"),
             ),
         ] {
-            let dir = checkout("project: sample-litigation\n", Some(origin));
-            let bound = ForgejoForge::from_checkout(dir.path());
+            let bound = ForgejoForge::from_remote_with(origin, |_| Ok("test-oauth-token".into()));
             assert_eq!(
                 bound
                     .map(|forge| assert_eq!(forge.repository, REPOSITORY))
@@ -1169,34 +1119,17 @@ mod tests {
         assert!(!error.to_string().contains("secret"));
     }
 
-    /// With nothing in the environment, the checkout binds from its remote and
-    /// the credential git already holds; `FORGEJO_TOKEN` still wins when set.
     #[test]
-    fn the_token_comes_from_the_environment_first_then_from_git() {
-        let remote = "https://git@forge.example.test/example/sample-litigation.git";
-        let asked = std::cell::RefCell::new(Vec::new());
-        let git = |root: &str| {
-            asked.borrow_mut().push(root.to_owned());
-            Ok("git-token".to_owned())
-        };
+    fn the_checkout_uses_the_origin_bound_git_credential() {
         std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
-        std::env::remove_var("FORGEJO_TOKEN");
-        let forge = ForgejoForge::from_remote_with(remote, git).unwrap();
+        let remote = "https://git@forge.example.test/example/sample-litigation.git";
+        let forge = ForgejoForge::from_remote_with(remote, |root| {
+            assert_eq!(root, "https://forge.example.test");
+            Ok("git-token".to_owned())
+        })
+        .unwrap();
         assert_eq!(forge.token, "git-token");
-        assert_eq!(forge.root, "https://forge.example.test");
         assert_eq!(forge.repository, REPOSITORY);
-        assert_eq!(asked.borrow().as_slice(), ["https://forge.example.test"]);
-
-        std::env::set_var("FORGEJO_TOKEN", "env-token");
-        let forge = ForgejoForge::from_remote_with(remote, git).unwrap();
-        assert_eq!(forge.token, "env-token");
-        assert_eq!(
-            asked.borrow().len(),
-            1,
-            "git is not asked when the env is set"
-        );
-
-        std::env::remove_var("FORGEJO_TOKEN");
         let error = ForgejoForge::from_remote_with(remote, |_| bail!("no credential"))
             .err()
             .unwrap();
@@ -1211,8 +1144,7 @@ mod tests {
         let config = home.path().join("gitconfig");
         std::fs::write(
             &config,
-            "[credential \"https://forge.example.test\"]\n\
-             \thelper = \"!f() { echo username=oauth; echo password=oauth-token; }; f\"\n",
+            format!("[credential \"https://forge.example.test\"]\n\thelper = \"!f() {{ echo username=oauth; echo password=oauth-token; echo password_expiry_utc={}; }}; f\"\n", chrono::Utc::now().timestamp() + 300),
         )
         .unwrap();
         let env = [
@@ -1226,8 +1158,14 @@ mod tests {
         let error = git_credential_token("https://other.example.test", &env).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("other.example.test"), "{message}");
-        assert!(message.contains("FORGEJO_TOKEN"), "{message}");
+        assert!(message.contains("Git OAuth helper"), "{message}");
         assert!(!message.contains("oauth-token"), "{message}");
+        let mismatched = std::fs::read_to_string(&config).unwrap().replace(
+            "echo username=oauth",
+            "echo host=other.example.test; echo username=oauth",
+        );
+        std::fs::write(&config, mismatched).unwrap();
+        assert!(git_credential_token("https://forge.example.test", &env).is_err());
     }
 
     #[tokio::test]

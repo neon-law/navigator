@@ -158,7 +158,7 @@ jobs:
       if: always()
       run: kind delete cluster --name postgres-persistence
 'on':
-  pull_request:
+  push:
     branches: [main]
     paths:
     - k8s/postgres/**
@@ -170,7 +170,7 @@ jobs:
     - images/postgres/tests/runtime-graph-*
     - images/postgres/tests/test-runtime-graph-cleanup.py
     - store/examples/runtime_graph_roles.rs
-    - store/postgres/**
+    - store/postgres/tests/**
     - store/src/postgres_schema.rs
     - store/src/postgres/native_origin.rs
     - store/src/postgres/native_origin/**

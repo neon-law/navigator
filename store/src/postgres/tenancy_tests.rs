@@ -1193,6 +1193,25 @@ async fn brand_wrappers_authorize_and_guard_the_brand_seams() {
             )
             .await
             .unwrap();
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO project(id,code,name,status,entity_id,firm_id,brand) VALUES ($1,'brand-reassignment','Synthetic Project','open',$2,$3,$4)")
+                .bind(project).bind(seed.entity).bind(firm.id).bind(&created.key).execute(pg.pool()).await.unwrap();
+            assert!(matches!(tenancy::move_brand(&created.key, target.id).await, Err(FirmError::BrandHasProjects)));
+            let replacement = tenancy::create_brand(crate::persons::Role::Owner, Some(seed.dri), &NewBrand {
+                name: "Replacement Brand".into(), key: "replacement-brand".into(), firm_id: Some(firm.id), ..NewBrand::default()
+            }).await.unwrap();
+            tenancy::attach_brand(firm.id, &replacement.key).await.unwrap();
+            crate::postgres::fixtures::activate_application(&pg).await;
+            let reassigned = crate::postgres::PostgresDb::with_test_db(pg.clone(), async {
+                crate::projects::change_brand(
+                    &crate::application_store::ApplicationStore::uninitialized(),
+                    project,
+                    firm.id,
+                    replacement.key.clone(),
+                ).await
+            }).await.unwrap();
+            assert_eq!(reassigned.firm_id, Some(firm.id));
+            assert_eq!(reassigned.brand, replacement.key);
             tenancy::move_brand(&created.key, target.id).await.unwrap();
             assert_eq!(
                 tenancy::brand_by_key(&created.key)
@@ -1202,7 +1221,7 @@ async fn brand_wrappers_authorize_and_guard_the_brand_seams() {
                     .firm_id,
                 Some(target.id)
             );
-            assert!(tenancy::firm_brand_keys(firm.id).await.unwrap().is_empty());
+            assert_eq!(tenancy::firm_brand_keys(firm.id).await.unwrap(), vec![replacement.key]);
             assert_eq!(
                 tenancy::firm_brand_keys(target.id).await.unwrap(),
                 vec!["wrapper-brand".to_string()]

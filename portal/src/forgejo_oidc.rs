@@ -23,7 +23,7 @@ const JWKS_REFETCH_FLOOR: Duration = Duration::from_mins(5);
 const TOKEN_CLOCK_LEEWAY_SECS: u64 = 30;
 const MAX_TOKEN_AGE_SECS: i64 = 3600;
 
-/// Claims emitted by Forgejo Actions v15.0.9.
+/// Signed Forgejo Actions workflow identity.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ForgejoActionsClaims {
     pub sub: String,
@@ -45,6 +45,10 @@ pub struct ForgejoActionsClaims {
     pub ref_type: String,
     pub repository: String,
     pub repository_owner: String,
+    #[serde(default)]
+    pub repository_owner_id: String,
+    #[serde(default)]
+    pub repository_id: String,
     pub run_attempt: String,
     pub run_id: String,
     pub run_number: String,
@@ -345,11 +349,31 @@ impl ForgejoOidc {
                 .run_attempt
                 .parse::<u32>()
                 .is_ok_and(|attempt| attempt > 0);
+        let matches_subject = |suffix: &str| {
+            if claims.sub == format!("repo:{repository}:{suffix}") {
+                return true;
+            }
+            let Some((owner, name)) = repository.split_once('/') else {
+                return false;
+            };
+            let numeric_id = |value: &str| {
+                value
+                    .parse::<u64>()
+                    .is_ok_and(|id| id > 0 && id.to_string() == value)
+            };
+            numeric_id(&claims.repository_owner_id)
+                && numeric_id(&claims.repository_id)
+                && claims.sub
+                    == format!(
+                        "repo:{owner}-{}/{name}-{}:{suffix}",
+                        claims.repository_owner_id, claims.repository_id
+                    )
+        };
         let subject_valid = match claims.event_name.as_str() {
             "push" | "workflow_dispatch" => {
                 claims.git_ref == "refs/heads/main"
                     && claims.ref_type == "branch"
-                    && claims.sub == format!("repo:{repository}:ref:{}", claims.git_ref)
+                    && matches_subject(&format!("ref:{}", claims.git_ref))
             }
             // Forgejo 15.0.9 runs a pull request on its head ref,
             // `refs/pull/<n>/head` (`PullRequest.GetGitRefName`); it has no
@@ -364,9 +388,7 @@ impl ForgejoOidc {
                             && number.bytes().all(|byte| byte.is_ascii_digit())
                             && number.parse::<u64>().is_ok_and(|value| value > 0)
                     });
-                claims.base_ref == "main"
-                    && is_head_ref
-                    && claims.sub == format!("repo:{repository}:pull_request")
+                claims.base_ref == "main" && is_head_ref && matches_subject("pull_request")
             }
             _ => false,
         };

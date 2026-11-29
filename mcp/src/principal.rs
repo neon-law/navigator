@@ -19,8 +19,11 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
     pub email: String,
+    pub person_id: Option<uuid::Uuid>,
     /// Client Project the lawyer explicitly authorized at browser consent.
     pub formation_project: Option<uuid::Uuid>,
+    /// Firm bound into a remote connector's signed access token.
+    pub firm_id: Option<uuid::Uuid>,
 }
 
 impl Principal {
@@ -29,6 +32,19 @@ impl Principal {
         Self {
             email: email.into(),
             formation_project: None,
+            firm_id: None,
+            person_id: None,
+        }
+    }
+    /// Use the immutable Person identifier on Navigator sessions. The external
+    /// verified-email transport resolves its address through the directory.
+    pub(crate) async fn person(
+        &self,
+        db: &store::application_store::ApplicationStore,
+    ) -> Result<Option<store::persons::Person>, store::persons::PersonError> {
+        match self.person_id {
+            Some(id) => store::persons::find_by_id(db, id).await,
+            None => store::persons::find_by_email_ci(db, self.email.trim()).await,
         }
     }
 }

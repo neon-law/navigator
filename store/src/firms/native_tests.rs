@@ -220,6 +220,7 @@ async fn project_firm_id_round_trips() {
         )
         .await
         .unwrap();
+        crate::test_support::seed_project_brand(&fixture.pg, firm.id, "neon").await;
         let created = projects::create(
             &store,
             &NewProject {

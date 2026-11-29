@@ -49,9 +49,29 @@ fn database(_error: sqlx::Error) -> PersonError {
 
 pub(crate) async fn by_id(pg: &PostgresDb, id: Uuid) -> Result<Option<Person>, PersonError> {
     sqlx::query(AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM person WHERE id = $1"
+        "SELECT {COLUMNS} FROM person WHERE id=$1"
     )))
     .bind(id)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(database)?
+    .as_ref()
+    .map(person)
+    .transpose()
+    .map_err(database)
+}
+
+pub(crate) async fn directory_by_id(
+    pg: &PostgresDb,
+    id: Uuid,
+    firms: Option<&[Uuid]>,
+) -> Result<Option<Person>, PersonError> {
+    sqlx::query(AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM person WHERE id = $1 AND ($2::uuid[] IS NULL OR EXISTS
+         (SELECT 1 FROM firm_visible_person v WHERE v.person_id=person.id AND v.firm_id=ANY($2)))"
+    )))
+    .bind(id)
+    .bind(firms)
     .fetch_optional(&pg.0)
     .await
     .map_err(database)?
@@ -79,10 +99,13 @@ pub(crate) async fn by_subject(
     pg: &PostgresDb,
     column: &'static str,
     subject: &str,
+    admitted_only: bool,
 ) -> Result<Option<Person>, PersonError> {
-    let sql = format!("SELECT {COLUMNS} FROM person WHERE {column} = $1");
+    let sql =
+        format!("SELECT {COLUMNS} FROM person WHERE {column} = $1 AND (NOT $2 OR is_admitted)");
     sqlx::query(AssertSqlSafe(sql))
         .bind(subject)
+        .bind(admitted_only)
         .fetch_optional(&pg.0)
         .await
         .map_err(database)?
@@ -200,7 +223,16 @@ pub(crate) async fn directory_page(
         ));
     }
     let limit_bind = firms_bind + usize::from(visible_to_firms.is_some());
+    let firm_names = match visible_to_firms {
+        Some(_) => format!(
+            "ARRAY(SELECT f.name FROM person_firm_role r JOIN firm f ON f.id = r.firm_id
+             WHERE r.person_id = person_directory.id AND r.firm_id = ANY(${firms_bind})
+             ORDER BY r.inserted_at, r.id)"
+        ),
+        None => "firm_names".to_owned(),
+    };
     let read = DirectoryRead {
+        firm_names: &firm_names,
         columns: &columns,
         clauses: &clauses,
         texts: &texts,
@@ -218,7 +250,7 @@ pub(crate) async fn directory_page(
         .map(|cursor| cursor.values.as_slice())
         .unwrap_or_default();
     let sql = format!(
-        "SELECT {COLUMNS}, firm_names FROM person_directory {} \
+        "SELECT {COLUMNS}, {firm_names} AS firm_names FROM person_directory {} \
          ORDER BY {} LIMIT ${limit_bind}",
         filter_sql(&clauses),
         listing::pg_order(params, &columns)
@@ -247,6 +279,7 @@ pub(crate) async fn directory_page(
 }
 
 struct DirectoryRead<'a> {
+    firm_names: &'a str,
     columns: &'a [(&'a str, &'a str)],
     clauses: &'a [String],
     texts: &'a [String],
@@ -291,7 +324,8 @@ async fn directory_offset_page(
     let total = u64::try_from(total).unwrap_or(0);
     let (offset, _, _) = listing::position(requested, u64::from(params.size), total);
     let sql = format!(
-        "SELECT {COLUMNS}, firm_names FROM person_directory {} ORDER BY {} LIMIT ${limit_bind} OFFSET ${}",
+        "SELECT {COLUMNS}, {} AS firm_names FROM person_directory {} ORDER BY {} LIMIT ${limit_bind} OFFSET ${}",
+        read.firm_names,
         filter_sql(read.clauses),
         listing::pg_order(params, read.columns),
         limit_bind + 1
@@ -378,7 +412,7 @@ pub(crate) async fn is_admitted(pg: &PostgresDb, id: Uuid) -> Result<bool, Perso
             .fetch_optional(&pg.0)
             .await
             .map_err(database)?
-            .unwrap_or(true),
+            .unwrap_or(false),
     )
 }
 
@@ -1022,6 +1056,14 @@ pub(crate) async fn create(
     _db: &ApplicationStore,
     input: &NewPerson,
 ) -> Result<Person, PersonError> {
+    create_with_origin(pg, input, None).await
+}
+
+pub(crate) async fn create_with_origin(
+    pg: &PostgresDb,
+    input: &NewPerson,
+    origin: Option<(Uuid, Uuid)>,
+) -> Result<Person, PersonError> {
     let id = Uuid::now_v7();
     let mut tx = person_transaction(pg, id).await?;
     // The mailbox claim has a Person foreign key, so write the Person first.
@@ -1034,6 +1076,23 @@ pub(crate) async fn create(
         .execute(&mut *tx)
         .await
         .map_err(classify)?;
+    if let Some((firm, actor)) = origin {
+        let updated = sqlx::query(
+            "UPDATE person SET originating_firm_id=$2 WHERE id=$1 AND role='client'
+               AND EXISTS (SELECT 1 FROM person_firm_role m JOIN person a ON a.id=m.person_id
+                 WHERE m.firm_id=$2 AND m.person_id=$3 AND m.membership IN ('admin','lawyer')
+                   AND a.is_admitted AND a.role IN ('owner','admin','lawyer') FOR SHARE OF m,a)",
+        )
+        .bind(id)
+        .bind(firm)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+        if updated.rows_affected() != 1 {
+            return Err(PersonError::WriteReturnedNothing);
+        }
+    }
     tx.commit().await.map_err(database)?;
     Ok(row)
 }

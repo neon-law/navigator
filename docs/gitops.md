@@ -200,11 +200,8 @@ reconcile that never converges is a reconcile whose drift report means nothing.
 
 #### One required check, named `ci` everywhere
 
-Every administered repository terminates its `ci` workflow in a single aggregating job spelled exactly `ci`, and that
-one context is what the ruleset requires. The job runs nothing itself: it `needs:` the real jobs and fails unless they
-all succeeded. The jobs behind it stay free to differ per repository — this workspace runs one `cargo test (workspace)`
-job and a `cargo clippy` job, `neon-law/ui` runs a `lint`/`verify` pair — and free to be renamed, because the required
-context never moves.
+Every administered repository reports the required check as `ci`. Navigator runs the checks as steps in that job. Other
+repositories may aggregate several jobs into the same required check.
 
 The indirection exists because the alternative fails silently. A required status check is matched by string, so renaming
 the job renames its check run while the ruleset goes on waiting for the old spelling. Nothing turns red; pull requests
@@ -347,7 +344,7 @@ both report zero while every `rust` run restores a full match. The `gate` job ru
 entry lives in GitHub's own store and counts against the 10 GB quota. Grep the job for `Cache hit`, `No cache found`,
 and `full match` instead — that is the only authoritative signal.
 
-`ci.yml`'s `gate content` job no longer inspects commit signatures. The founder removed that requirement on 2026-10-30:
+`ci.yml`'s content validation no longer inspects commit signatures. The founder removed that requirement on 2026-10-30:
 Obvious autobuild pushes unsigned commits, so the check blocked every armed auto-merge from firing.
 
 | Workflow | Trigger | Job |
@@ -393,44 +390,11 @@ gh pr view <n> --json statusCheckRollup \
 
 ### PR flow — `ci.yml`
 
-`ci.yml` runs for PRs to `main`, never pushes. The `gate` job always runs: it builds the `navigator` CLI and walks the
-tree with `navigator project gate` (Markdown, YAML syntax, seed documents, locale catalogs, consumed mutable tags), then
-runs Presidio and secret scans. The `rust` job runs formatting, clippy with warnings denied, and the workspace tests
-with coverage. It runs only when the PR touches Rust sources or the files that job is the proof for (`.rs`, `.surql`,
-`.feature`, Cargo manifests, the toolchain, nextest config, or `ci.yml` itself). A locale or Markdown edit therefore
-still validates and does not spend a Blacksmith runner on the workspace suite.
-
-The `changes`, required `ci` result, and auto-merge jobs use standard GitHub-hosted `ubuntu-24.04` runners. The
-release-cut merge job and release-deploy preflight, deduplication, rollback lookup, prerelease hold, and final report
-also use these runners. In `deploy.yml`, tag creation, Homebrew and Zed dispatches, success and failure reports, and
-rollout dispatch also move to GitHub. These jobs run shell commands and API calls without compiling Rust or building
-images.
-
-The content gate also runs on `ubuntu-24.04`: the gate compiles one debug CLI, the same build `quickstart.yml` proves on
-that runner. So do the release decision, the Linux CLI archive, the CLI container and Release publish, the daily release
-cut, both release-deploy ships, and native KIND integration. The Rust suite and buildx image builds (`build`,
-`publish-service`, `publish-triggers`) retain their per-job Blacksmith runner selections. Public GitHub Linux runners
-provide four CPUs, 16 GB RAM, and 14 GB SSD storage; private repositories get two CPUs and 8 GB RAM with the same label.
-Free usage depends on actual repository visibility. See [GitHub's runner
-specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-
-The Rust workflow records a measured peak of 142 GB disk use, so CPU count alone does not make a standard runner a
-suitable replacement. Its header preserves the four-versus-eight-core timing and memory measurements. Before moving any
-remaining Blacksmith job, measure peak disk and memory, cold and warm cache behavior, and elapsed time on the candidate
-runner. The workflow remains the source of truth for commands, caches, and pinned tool versions.
-
-The `ci` job is the required status check — see [One required check, named `ci`
-everywhere](#one-required-check-named-ci-everywhere). It aggregates `changes`, `gate`, `rust`, and `clippy`, and fails
-unless `changes` and `gate` succeeded and the scoped test jobs succeeded or were skipped. It tests each dependency's
-result explicitly rather than relying on a bare `needs:`, because a skipped required check is not a red one: GitHub
-reports no result at all, so the gate would quietly stop blocking exactly when the job it guards had failed. A copy-only
-PR can skip the scoped tests and still post `ci`.
-
-`deploy.yml` has no `pull_request` trigger, so no PR depends on the release workflow's script and image builds. UI and
-browser changes are verified locally before opening a PR — see the `web-preview` and
-[`kind-local-dev`](../.agents/skills/kind-local-dev/SKILL.md) skills — and a tagged release (or a `kind-ci/**` branch
-push, below) remains the CI-side KIND proof. Other path-scoped workflows check quickstart and database compatibility on
-relevant pull requests.
+Pull requests to `main` run one `ci` job. It validates content and scans for private data and secrets. On ready pull
+requests that change the application, database schema, or Rust tooling, the same job runs formatting, Clippy, and the
+workspace tests with coverage. The PostgreSQL fixture exercises authorization and storage behavior. Infrastructure
+persistence and Forgejo KIND checks run after relevant changes reach `main` or on manual dispatch. Code scanning reports
+its own findings.
 
 ### One workflow owns publishing — `deploy.yml`
 
@@ -979,7 +943,7 @@ job in `deploy.yml` can mutate a cluster. `cli/tests/deploy_workflow.rs` asserts
 the two publish jobs exchange a credential.
 
 Every roll target is a directory in this repository's `deployments/` tree: `<deployment>` and `<deployment>`, each a
-`config.toml` of plaintext coordinates and a `secrets.enc.yaml` of SOPS ciphertext. `ci.yml`'s `gate` job runs Run
+`config.toml` of plaintext coordinates and a `secrets.enc.yaml` of SOPS ciphertext. `ci.yml`'s `ci` job runs Run
 `scripts/validate-sops-inventory.sh` and `hudson ops deployments` against the external tree before each pull request;
 both read key names only.
 

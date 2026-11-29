@@ -154,19 +154,15 @@ impl GoogleOauthConfig {
             .query(&[("access_token", token)])
             .send()
             .await
-            .map_err(|e| format!("tokeninfo request: {e}"))?;
+            .map_err(|e| format!("tokeninfo request: {}", e.without_url()))?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(format!("tokeninfo http {status}: {body}"));
+            return Err(format!("tokeninfo http {status}"));
         }
-        let info: TokenInfo = serde_json::from_str(&body)
-            .map_err(|e| format!("tokeninfo parse: {e}; body={body}"))?;
-        // aud OR azp must match an allowlisted client; tokeninfo
-        // returns both for some flows, only one for others. Normalize
-        // both sides (drop the `.apps.googleusercontent.com` suffix)
-        // so a bare numeric ID in the token still matches a
-        // fully-qualified entry in the allowlist (and vice versa).
+        let info: TokenInfo =
+            serde_json::from_str(&body).map_err(|e| format!("tokeninfo parse: {e}"))?;
+        // Require the intended audience and, when supplied, an authorized presenter.
         let normalized_allowed: HashSet<&str> = allowed
             .iter()
             .map(|s| strip_oauth_suffix_borrowed(s))
@@ -176,7 +172,7 @@ impl GoogleOauthConfig {
         };
         let aud_match = info.aud.as_deref().is_some_and(matches_allowed);
         let azp_match = info.azp.as_deref().is_some_and(matches_allowed);
-        if !aud_match && !azp_match {
+        if !aud_match || (info.azp.is_some() && !azp_match) {
             return Err(format!(
                 "aud={:?} azp={:?} not in allowlist (size {})",
                 info.aud,
@@ -258,6 +254,10 @@ pub async fn require_google_oauth(
         tracing::warn!("google_oauth: missing Authorization: Bearer header; returning 401");
         return Err(StatusCode::UNAUTHORIZED);
     };
+    // Only the Google access-token transport may disclose a credential to tokeninfo.
+    if token.strip_prefix("ya29.").is_none_or(str::is_empty) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let info = match cfg.verify(token).await {
         Ok(i) => i,
         Err(reason) => {
@@ -324,7 +324,7 @@ async fn resolve_person(
     application_store: Option<&store::application_store::ApplicationStore>,
     email: &str,
 ) -> Option<store::persons::Person> {
-    store::persons::find_by_email_ci(application_store?, email)
+    store::persons::admitted_person_by_email(application_store?, email)
         .await
         .ok()
         .flatten()
@@ -344,6 +344,7 @@ mod tests {
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    const GOOGLE_TEST_BEARER: &str = "ya29.synthetic";
     const ALLOWED_CLIENT: &str =
         "123456789012-abcdefghijklmnopqrstuvwxyzabcdef.apps.googleusercontent.com";
 
@@ -380,7 +381,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/tokeninfo"))
-            .and(query_param("access_token", "abc"))
+            .and(query_param("access_token", GOOGLE_TEST_BEARER))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "aud": ALLOWED_CLIENT,
                 "azp": ALLOWED_CLIENT,
@@ -394,7 +395,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("abc")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"libra@example.com");
@@ -453,6 +454,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unknown_credentials_never_reach_google() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let cfg = GoogleOauthConfig::for_test([ALLOWED_CLIENT], None, mock_url(&server));
+        for value in ["header.payload.signature", "session.signature", "opaque"] {
+            assert_eq!(
+                call(app(cfg.clone()), Some(value)).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn missing_bearer_is_unauthorized() {
         let server = MockServer::start().await;
         let cfg =
@@ -472,7 +490,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("bogus")).await;
+        let resp = call(app(cfg), Some("ya29.invalid")).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -483,7 +501,7 @@ mod tests {
             .and(path("/tokeninfo"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "aud": "999999999.apps.googleusercontent.com",
-                "azp": "999999999.apps.googleusercontent.com",
+                "azp": ALLOWED_CLIENT,
                 "sub": "x",
                 "email": "x@example.com",
                 "email_verified": "true"
@@ -493,7 +511,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("abc")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -513,7 +531,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("abc")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -533,7 +551,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("abc")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 
@@ -557,7 +575,7 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
-        let resp = call(app(cfg), Some("abc")).await;
+        let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::OK);
     }
 }

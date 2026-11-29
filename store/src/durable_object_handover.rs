@@ -262,20 +262,13 @@ mod tests {
                 .fetch_one(pg.pool())
                 .await
                 .unwrap();
-            sqlx::query(
-                "INSERT INTO brand (name,brand_key,firm_id) VALUES ('Synthetic Cutover','synthetic-cutover',$1)",
-            )
-            .bind(firm_id)
-            .execute(pg.pool())
-            .await
-            .unwrap();
             let new_project = crate::postgres::projects::create_on(
                 &pg,
                 &crate::projects::NewProject {
                     code: "synthetic-after-cutover".into(),
                     name: "Synthetic Project".into(),
                     status: "open".into(),
-                    brand: "synthetic-cutover".into(),
+                    brand: "calendar-brand".into(),
                     firm_id: Some(firm_id),
                     entity_id,
                     ..Default::default()

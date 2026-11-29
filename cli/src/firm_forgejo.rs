@@ -219,7 +219,7 @@ mod tests {
             .and(path(format!("/app/api/firms/{FIRM}/forgejo-organization")))
             .respond_with(ResponseTemplate::new(503).set_body_json(json!({
                 "error": "forgejo_provisioning_unconfigured",
-                "message": "Forgejo organization provisioning needs NAVIGATOR_FORGEJO_PROVISIONER_TOKEN"
+                "message": "Forgejo organization provisioning needs NAVIGATOR_FORGEJO_IDENTITY_DIR"
             })))
             .mount(&server)
             .await;
@@ -227,9 +227,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains("NAVIGATOR_FORGEJO_PROVISIONER_TOKEN"),
+            error.to_string().contains("NAVIGATOR_FORGEJO_IDENTITY_DIR"),
             "{error}"
         );
     }

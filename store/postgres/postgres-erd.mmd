@@ -653,6 +653,7 @@ erDiagram
     }
     entity_role {
         uuid entity_id
+        uuid firm_id
         uuid id
         datetime inserted_at
         uuid person_id
@@ -1336,6 +1337,7 @@ erDiagram
         string title
     }
     mcp_authorization_code {
+        int authenticated_at_micros
         string challenge
         string code_hash
         datetime expires_at
@@ -1621,9 +1623,11 @@ erDiagram
         string middle_name
         string name
         string oidc_subject
+        uuid originating_firm_id
         string phone
         string profile_image_url
         string role
+        datetime sessions_revoked_at
         string title
         datetime updated_at
     }
@@ -1709,6 +1713,7 @@ erDiagram
         string benefit_code
         boolean conflict_blocking
         boolean conflict_checked
+        uuid conflict_firm_id
         string conflict_summary
         uuid conversation_id
         datetime decided_at
@@ -2155,13 +2160,16 @@ erDiagram
         datetime updated_at
     }
     relationship {
+        uuid actor_person_id
         int confidence_pct
         string detail
+        uuid firm_id
         string id
         json in
         datetime inserted_at
         string kind
         json out
+        uuid project_id
         json source_id
         string source_kind
         datetime updated_at
@@ -2660,6 +2668,7 @@ erDiagram
     project }o--|| onboarding_signature_evidence : references
     person }o--|| outcome_estimate : references
     project }o--|| outcome_estimate : references
+    firm }o--|| person : references
     person }o--|| person_calendar : references
     person }o--|| person_delegate : references
     person }o--|| person_external_identity : references
@@ -2674,6 +2683,7 @@ erDiagram
     brand }o--|| post : references
     entity }o--|| project : references
     firm }o--|| project : references
+    firm_brand }o--|| project : references
     jurisdiction }o--|| project : references
     legal_plan }o--|| project : references
     person }o--|| project : references
@@ -2720,6 +2730,8 @@ erDiagram
     project }o--|| project_task : references
     person }o--|| project_task_events : references
     project_task }o--|| project_task_events : references
+    person }o--|| relationship : references
+    project }o--|| relationship : references
     person }o--|| relationship_log : references
     project }o--|| relationship_log : references
     person }o--|| sandbox_usage : references

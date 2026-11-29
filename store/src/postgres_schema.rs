@@ -253,28 +253,40 @@ pub fn parse_schema(sql: &str) -> Result<BTreeMap<String, Table>, Error> {
                     continue;
                 }
             }
-            let foreign_key_words = words.strip_suffix(&["NOT", "VALID"]).unwrap_or(&words);
-            if let [name, "ADD", "CONSTRAINT", _, "FOREIGN", "KEY", column, "REFERENCES", target] =
-                foreign_key_words
+            if let Some((name, declaration)) =
+                rest.trim_end_matches(';').split_once(" ADD CONSTRAINT ")
             {
-                let column = column
-                    .strip_prefix('(')
-                    .and_then(|value| value.strip_suffix(')'))
-                    .filter(|value| !value.is_empty() && !value.contains(','))
-                    .ok_or_else(|| Error::UnsupportedSql(line.to_string()))?;
-                let target = target
-                    .strip_suffix("(id)")
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| Error::UnsupportedSql(line.to_string()))?;
-                let table = tables
-                    .get_mut(*name)
-                    .filter(|table| table.columns.contains_key(column))
-                    .ok_or_else(|| Error::UnsupportedSql(line.to_string()))?;
-                table.references.insert(target.to_string());
-                table
-                    .foreign_keys
-                    .insert((column.to_string(), target.to_string()));
-                continue;
+                if let Some((_, foreign)) = declaration.split_once(" FOREIGN KEY (") {
+                    let invalid = || Error::UnsupportedSql(line.to_string());
+                    let foreign = foreign.strip_suffix(" NOT VALID").unwrap_or(foreign);
+                    let (local, reference) =
+                        foreign.split_once(") REFERENCES ").ok_or_else(invalid)?;
+                    let (target, referenced) = reference.split_once('(').ok_or_else(invalid)?;
+                    let referenced = referenced.strip_suffix(')').ok_or_else(invalid)?;
+                    let columns: Vec<_> = local.split(',').map(str::trim).collect();
+                    let referenced: Vec<_> = referenced.split(',').map(str::trim).collect();
+                    let target = target.trim();
+                    if target.is_empty()
+                        || columns.len() != referenced.len()
+                        || !referenced.iter().all(|c| {
+                            !c.is_empty()
+                                && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        })
+                    {
+                        return Err(invalid());
+                    }
+                    let table = tables.get_mut(name).ok_or_else(invalid)?;
+                    for column in columns {
+                        if !table.columns.contains_key(column) {
+                            return Err(invalid());
+                        }
+                        table
+                            .foreign_keys
+                            .insert((column.to_string(), target.to_string()));
+                    }
+                    table.references.insert(target.to_string());
+                    continue;
+                }
             }
             if let [name, "ADD", "CONSTRAINT", constraint, "CHECK", ..] = words.as_slice() {
                 let declaration = rest.trim_end_matches(';');
@@ -1528,10 +1540,19 @@ mod tests {
             ("20261128180000_add_docusign_connect_health.sql", include_str!("../postgres/migrations/20261128180000_add_docusign_connect_health.sql")),
             ("20261128181000_stripe_invoice_account_identity.sql", include_str!("../postgres/migrations/20261128181000_stripe_invoice_account_identity.sql")),
             ("20261129001500_accounting_source_identifiers.sql", include_str!("../postgres/migrations/20261129001500_accounting_source_identifiers.sql")),
+            ("20261129010000_revoke_person_sessions.sql", include_str!("../postgres/migrations/20261129010000_revoke_person_sessions.sql")),
+            ("20261129010100_firm_visible_entity.sql", include_str!("../postgres/migrations/20261129010100_firm_visible_entity.sql")),
+            ("20261129010200_scope_graph_observation_writes.sql", include_str!("../postgres/migrations/20261129010200_scope_graph_observation_writes.sql")),
+            ("20261129010300_attribute_project_relationships.sql", include_str!("../postgres/migrations/20261129010300_attribute_project_relationships.sql")),
+            ("20261129010400_filter_graph_traversal.sql", include_str!("../postgres/migrations/20261129010400_filter_graph_traversal.sql")),
+            ("20261129010500_scope_cached_conflict_reports.sql", include_str!("../postgres/migrations/20261129010500_scope_cached_conflict_reports.sql")),
             ("20261129120000_create_derived_relationship_log.sql", include_str!("../postgres/migrations/20261129120000_create_derived_relationship_log.sql")),
             ("20261129121500_matter_invoice_credit.sql", include_str!("../postgres/migrations/20261129121500_matter_invoice_credit.sql")),
             ("20261129121600_matter_invoice_replacement.sql", include_str!("../postgres/migrations/20261129121600_matter_invoice_replacement.sql")),
             ("20261129121700_mcp_authorization_code.sql", include_str!("../postgres/migrations/20261129121700_mcp_authorization_code.sql")),
+            ("20261129121800_mcp_consent_session.sql", include_str!("../postgres/migrations/20261129121800_mcp_consent_session.sql")),
+            ("20261129121900_project_firm_brand.sql", include_str!("../postgres/migrations/20261129121900_project_firm_brand.sql")),
+            ("20261129122000_person_originating_firm.sql", include_str!("../postgres/migrations/20261129122000_person_originating_firm.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

@@ -1,168 +1,42 @@
 name: ci
 
-# The PR flow (see docs/gitops.md "CI/CD workflows"). Lean on purpose: the
-# `gate` job always runs `navigator project gate` over YAML and Markdown. The
-# `rust` job — fmt + clippy + the whole workspace test suite, which also
-# carries the coverage floor under `cargo llvm-cov` — runs only when the PR
-# touches Rust or the files that job is the proof for. Coverage is a byproduct
-# of that existing gate and NOT a second test run.
-# Integration (KIND), docker image builds, browser tests, and the deploy
-# Slack report all live in the release flow (`deploy.yml`), which runs on
-# pushes to `main` and release-verification branches.
-#
-# Do NOT add audit/deny/cucumber/docker/e2e jobs back here — the Cucumber BDD
-# suite already runs inside the test step, and the heavy paths
-# belong in the release flow so PR latency stays low. Coverage is the
-# one deliberate exception: it piggybacks on the existing test pass rather than
-# adding a job, and `--fail-under-lines` fails that job in-run, so the whole
-# signal lives in this workflow with no third-party service in the merge path
-# and no status context of its own.
-#
-# Dioxus bundle and browser/accessibility checks run during release verification
-# in `deploy.yml`. UI changes also use the local worktree browser gate before
-# review; the required PR merge gate below remains independent of that workflow.
-#
-# Shell/API coordination jobs and the content gate
-# use standard GitHub-hosted `ubuntu-24.04` runners, free for public
-# repositories (four vCPU, 16 GB RAM). The `rust` job alone retains Blacksmith
-# disk capacity: the workspace suite peaks at 142 GB (see below), against the
-# roughly 14 GB a standard runner promises free.
-# The macOS legs in `deploy.yml` stay on GitHub-hosted runners.
-#
-# The history matters, because the previous label cost a full CI cycle to
-# diagnose. This workflow used to name `neon-law-medium`, a GitHub-hosted
-# larger runner on the *previous* organisation, back when the repository lived
-# on a tenant with no Marketplace and so no third-party fleets.
-# Neither that label nor `neon-law-large` exists in `neon-law-source-code`, and
-# a `runs-on` label with no runner behind it does not fail — GitHub queues the
-# job forever, so the PR waits on a check that can never report.
-#
-# Four vCPU is measured, not guessed, and the measurement is a two-arm matrix
-# rather than a comparison across days: run 32536363029 ran this exact job on
-# `blacksmith-4vcpu-ubuntu-2404` and `blacksmith-8vcpu-ubuntu-2404` from one
-# commit against one cache entry, so core count was the only variable. Both
-# were green.
-#
-#   phase                      8 vCPU   4 vCPU   ratio
-#   build navigator CLI          2.3m     3.3m   1.43x
-#   cargo clippy                 2.0m     2.2m   1.10x
-#   cargo test with coverage    10.5m    11.3m   1.08x
-#   whole job                   15.8m    18.0m   1.14x
-#
-# Blacksmith bills LINEARLY in cores — 2 vCPU is $0.004/min, 4 is $0.008, 8 is
-# $0.016 — and the 3,000 included minutes are 2-vCPU-EQUIVALENTS, so an 8-vCPU
-# job spends them four times as fast. Both the bill and the quota are therefore
-# core-minutes, which means halving the cores saves nothing unless the job
-# takes less than 2x as long. It takes 1.14x. Per run, rounding up to the whole
-# minute Blacksmith charges: $0.256 -> $0.144, and 64 -> 36 included minutes.
-#
-# The ratio is that small because the job is not core-bound. `cargo test with
-# coverage` is 11 of the 18 minutes. The other phases are compiles, and the
-# cache step below restores the third-party graph before they start, so they
-# have far less to divide across extra cores than a cold build would.
-#
-# 1.14x is therefore the WARM ratio, and this job is not always warm: the gate
-# owns its cache end to end, so the first push of a new pull request restores
-# nothing and compiles the graph. The conclusion survives that anyway, and the
-# algebra is worth keeping because it is what makes the choice robust rather
-# than lucky. Split the job into a core-insensitive part T and a parallel part
-# B, and take the worst case for four cores, B scaling perfectly to 2B:
-#
-#   cost(4) / cost(8) = (T + 2B) x $0.008 / (T + B) x $0.016
-#                     = (T + 2B) / (2T + 2B)
-#
-# That is below 1 for any T greater than zero, and equal to 1 only if the job
-# were entirely parallel. Four cores is cheaper or the same at every cache
-# state; warm merely makes it cheapest, because T is 11 of 18 minutes there.
-# What would overturn it is not a cold cache but T shrinking to nothing —
-# a run phase that scales with cores the same way the compile does.
-#
-# The two ways a narrower runner fails are cliffs, not slopes, so both were
-# measured rather than reasoned about. Memory peaks LOWER at 4 cores — 5.1 GB
-# against 7.2 GB — because fewer link jobs run at once, so the smaller box is
-# under less memory pressure, not more. Disk is the real narrowing: the 4-vCPU
-# image has a 150 GB root against the 8-vCPU image's 246 GB. Run 38068387566
-# finished a green instrumented suite at 142 GB used / 244 MB free (100%).
-# The 27 GB headroom from run 32536363029 is gone. One more crate now loses
-# the runner mid-nextest; the image sweep below is what leaves room.
-#
-# Sixteen cores is the same argument from the other end, and was rejected on
-# the retired GitHub-hosted fleet: `neon-law-large` ran this suite in 29.2 min
-# against `neon-law-medium`'s ~40 (runs 144357516 and 144682316), buying the
-# build half and nothing else at twice the rate.
-#
-# Stock `ubuntu-latest` does not fit either. It
-# carries no second disk, so the /mnt escape hatch below finds nothing, and an
-# uninstrumented run of this suite ended with 87 MB free on a 72 GB root (run
-# 144427521) — against the 142 GB this job now peaks at.
-#
-# `cargo nextest` is what makes the run phase schedule across binaries instead
-# of one after another. See the test step.
-#
-# The `free-disk-space` sweep is back: a green run now finishes at 100% disk
-# (run 38068387566, 244 MB free), so the 1.2-1.5 min reclaim is what the
-# instrumented suite spends to stay on the runner. `strip=symbols`, lld and
-# the narrowed clean stay — they are cheap, and they are what keep the peak
-# from growing faster than the sweep can cover.
-#
-# Confirm a label exists before putting it here. A label nothing can schedule
-# does not fail the run, it hangs it: run 139216706 asked for
-# `blacksmith-8vcpu-ubuntu-2404` after that fleet was removed, then sat with
-# `runner_name: ""` for 24h0m2s before expiring — a silent day of nothing, not a
-# red build.
-
 on:
-  # Pull requests targeting `main` only. `main` itself never runs THIS workflow
-  # on push: it advances solely through PRs (merge-only), so the PR run is the
-  # single gate before merge and a post-merge repeat would prove nothing new.
-  #
-  # `deploy.yml` DOES run on every push to `main`, and the division of labour is
-  # worth holding: this workflow decides whether the code is good, that one
-  # decides whether the commit is a release. Its first job answers in seconds and
-  # stops, because almost no merge carries a version bump.
-  #
-  # NOTHING RUNS EITHER PIPELINE ON A CLOCK, which is worth knowing before
-  # relying on it: `deploy.yml` was scheduled nightly and now waits for a version
-  # bump, and the one remaining scheduled workflow (`ghcr-retention.yml`) only
-  # prunes the registry. See docs/gitops.md § "What detects a broken pipeline".
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
 
-# One in-flight run per PR; a new push cancels the superseded run. Without this
-# every push left its predecessor running: the workspace job holds a runner for
-# the better part of an hour, so two or three pushes in a row queued up that
-# many full builds, all but the last of them answering a question about a commit
-# that is no longer the PR head. `github.ref` is `refs/pull/<n>/merge` here, so
-# the group is per-PR and one PR never cancels another.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Default every job to read-only. Auto-merge is armed by `automerge.yml`, so no
-# job here needs write access.
 permissions:
   contents: read
+  security-events: write
 
 jobs:
-  # Classify the PR so a copy-only or docs-only change does not spend a
-  # Blacksmith runner on the workspace test suite. Fail OPEN: if the diff
-  # cannot be computed the answer is "run rust". A scope test that silently
-  # declines to run is the same hole the wasm-scope step exists to close.
-  #
-  # Do NOT replace this with a workflow-level `paths:` filter. That would skip
-  # the whole workflow, including the required `ci` check, and GitHub would
-  # wait forever on a context nothing posts.
-  changes:
-    name: classify the pull request
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      rust: ${{ steps.scope.outputs.rust }}
+  ci:
+    name: ci
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C strip=symbols"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          persist-credentials: false
+      - name: Initialize security analysis
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: actions,javascript-typescript,python,rust
+          build-mode: none
+          queries: security-extended
+          config-file: ./.github/codeql/codeql-config.yml
+      - name: Analyze source
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       - name: does this PR touch Rust
         id: scope
         run: |
@@ -177,7 +51,7 @@ jobs:
           # A pipe into grep -q can SIGPIPE its producer as soon as a large
           # diff matches. Give grep the complete input directly under pipefail.
           if grep -qE \
-              '\.(rs|feature)$|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain\.toml$|^\.cargo/|^\.config/nextest\.toml$|^\.github/workflows/ci\.yml$|^\.github/coverage-baseline-exclusions\.txt$|^features/' \
+              '\.(rs|feature)$|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain\.toml$|^\.cargo/|^\.config/nextest\.toml$|^\.github/workflows/ci\.yml$|^\.github/coverage-baseline-exclusions\.txt$|^features/|^store/postgres/' \
               <<< "${changed}"; then
               echo "-> in scope: running cargo test (workspace)"
               echo "rust=true" >> "${GITHUB_OUTPUT}"
@@ -185,193 +59,19 @@ jobs:
               echo "-> out of scope: no Rust sources in this PR"
               echo "rust=false" >> "${GITHUB_OUTPUT}"
           fi
-
-  # Always run. A locale or Markdown edit still has to pass `navigator project
-  # gate`; that is the cheap gate that lets the rust job stay skipped.
-  gate:
-    name: gate content
-    # This standard runner builds one debug `navigator` binary. A cold-cache
-    # CLI build takes 36 minutes (run 41067171840), so the job needs a full
-    # hour for the content, personal-data, secret, and integrity checks too.
-    #
-    # Off Blacksmith, `rust-cache` below writes to GitHub's own Actions cache,
-    # inside the repository's shared 10 GB quota rather than Blacksmith's
-    # transparent store. `quickstart.yml` reads the same `gate-cli` key on the
-    # same pull request.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: 1.98.0
-      - name: cache the Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: gate-cli
-      - name: build Hudson privacy scanner
-        run: cargo build -p hudson --quiet
-      - name: build navigator CLI
-        run: cargo build -p cli --bin navigator --quiet
-      - name: gate the content tree with navigator
-        run: "${CARGO_TARGET_DIR:-target}/debug/navigator project gate --ci"
-      - name: start the local PII analyzer
-        run: |
-          # Start the analyzer as a plain docker step, not a job service: its
-          # lifetime then spans only the scan instead of the whole build. The
-          # analyzer is healthy in seconds after `docker run` but has been
-          # observed dying (or dropping its port mapping) ~8-11 minutes after
-          # startup, so jobs whose build reaches the old job-service poll later
-          # than that always failed (runs 41185810987, 41187088855 x3) while
-          # shorter builds passed the identical poll. Same pinned digest, port,
-          # env, and log suppression as the service it replaces. Analyzer
-          # errors can contain input text. Never upload its raw logs.
-          docker run --detach --name presidio-analyzer \
-            --env LOG_LEVEL=WARNING \
-            --publish 3000:3000 \
-            --log-driver none \
-            ghcr.io/data-privacy-stack/presidio-analyzer:2.2.364@sha256:ae8f6f111ac2f04e3fec552f7f80edd0dcbfa2dd69ee1b9e030475be31669885
-      - name: wait for the local PII analyzer
-        # --retry-all-errors, not just --retry-connrefused: docker's port proxy
-        # accepts the connection and the booting app resets it, which curl
-        # reports as exit 56 and would otherwise not retry at all.
-        run: curl --fail --silent --output /dev/null --retry 30 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health
-      - name: scan for personal data with Presidio
-        run: '"${CARGO_TARGET_DIR:-target}/debug/hudson" pii --analyzer-url http://127.0.0.1:3000'
-      - name: scan the working tree for secrets
-        run: |
-          scan_root="$(mktemp -d)"
-          trap 'rm -rf "$scan_root"' EXIT
-          git archive HEAD | tar -xf - -C "$scan_root"
-          docker run --rm \
-            --volume "$scan_root:/repo:ro" \
-            ghcr.io/gitleaks/gitleaks:v8.30.1 \
-            dir --redact --config /repo/.gitleaks.toml /repo
-      # The reusable workflows and composite actions under `.github/` name this
-      # repository's OWN actions by an absolute tag, so a bump that moves
-      # `[workspace.package].version` without sweeping the pins publishes a gate
-      # no consumer can run. The `cut-release` preflight runs this same command
-      # before a bump is pushed; here it runs on the pull request, which is the
-      # last place a stale pin is still free to fix.
-      #
-      # IT BELONGS IN THIS JOB, not in `rust`. The scanned roots are `.github/`
-      # and `docs/examples/`, and none of those paths selects `rust` — a PR
-      # editing only a composite action would skip it, and the aggregate accepts
-      # a skipped `rust`. `gate` is unconditional and its result is required
-      # with no skip allowance, and it has already built the CLI above.
-      - name: do the self-referencing action pins name the workspace version
-        run: "${CARGO_TARGET_DIR:-target}/debug/navigator release pins"
-      # Source CI uses only synthetic deployment rows. The private deployment
-      # tree is supplied by operators through NAVIGATOR_DEPLOYMENTS_DIR.
-      - name: validate the SOPS key inventory
-        run: ./scripts/tests/check-sops-inventory.sh
-      - name: check the staging e2e harness api capture pattern
-        run: ./scripts/tests/check-staging-jev-e2e-subshell.sh
-      - name: check the deployment tree
-        run: >-
-          "${CARGO_TARGET_DIR:-target}/debug/hudson"
-          ops deployments
-          --deployments-dir deploy/tests/fixtures/deployment-tree
-      - name: test the external deployment-coordinate denylist scanner
-        run: python3 scripts/validate-deployment-coordinates.py --self-test
-  rust:
-    name: cargo test (workspace)
-    needs: [changes]
-    # A draft is a pull request still being written, and every push to one
-    # used to spend a full metered run that the next push cancelled. Marking it
-    # ready (`ready_for_review`) runs the suite; a skipped `rust` reads as
-    # success in the `ci` job below, and a draft cannot merge anyway.
-    if: needs.changes.outputs.rust == 'true' && github.event.pull_request.draft == false
-    # `neon-law-medium` does not exist in the `neon-law-source-code` org. That
-    # label was a GitHub-hosted larger runner on the previous org, and a label
-    # with no runner behind it does not fail the job — it queues it forever, so
-    # the PR waits on a required check that can never report. The org's runners
-    # are `ubuntu-large` (GitHub-hosted) and the Blacksmith fleet.
-    #
-    # Four vCPU is the sizing the comment above measures. The label is probed,
-    # not assumed: run 32536363029 scheduled on it (`runner_name:
-    # blacksmith-...-4vcpu`), which is the check the paragraph above demands
-    # before any label goes here.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    # A wedge detector, not a duration budget: a hung build must not hold a
-    # metered runner for hours. The run includes the instrumented build and PostgreSQL test pass.
-    timeout-minutes: 120
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      # Link with LLVM lld instead of GNU ld. The workspace produces ~40 test
-      # binaries, several of which (notably `features`) statically link most of
-      # the tree — portal, webapp, wiremock, fantoccini and their
-      # transitive graph in one image. Four of those link
-      # steps run concurrently on a small runner, and GNU ld died
-      # partway through with
-      #
-      #     collect2: fatal error: ld terminated with signal 7 [Bus error]
-      #
-      # while 40 GB of disk was still free, so this is memory, not space. lld
-      # holds far less resident per link and is substantially faster on inputs
-      # this size.
-      # Strip symbols from the integration binaries to keep their linked size bounded.
-      RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C strip=symbols"
-    steps:
-      # Run 38068387566 finished this job at
-      # `/dev/root 150G 142G 244M 100% /`. The 27 GB headroom from run
-      # 32536363029 is gone; a PR that grows the linked graph now loses the
-      # runner mid-nextest (runs 38066397793, 38070561694) whether or not
-      # the worker log still has room to print ENOSPC. Reclaim the image
-      # bloat. `swap-storage: false` is load-bearing. `large-packages`
-      # (the action default) purges `llvm-*` apt packages, so this step
-      # stays before `install lld`.
-      #
-      # A full disk still does not always print ENOSPC: a linker writes
-      # through `mmap`, so it surfaces as
-      #
-      #     ld terminated with signal 7 [Bus error]
-      #
-      # Read a returning SIGBUS or a lost runner during this job as "the
-      # job outgrew the runner", never as a flake to re-run.
       - name: free disk space
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           swap-storage: false
-      # lld is absent from this image (`ld.lld: absent`, run 144671916) and
-      # RUSTFLAGS below requires it, so the install is not optional here.
-      # poppler-utils supplies `pdftotext` for the real-binary PDF letterhead
-      # tests: without it they early-return silently, and the store-backed PDF
-      # render — which this job's databases are the only CI fixture for — would
-      # never assert anything.
       - name: install lld and poppler-utils
         run: |
           sudo apt-get update
           sudo apt-get install -y lld poppler-utils
           ld.lld --version
           pdftotext -v 2>&1 | head -1
-      # Build on whichever disk is actually large enough.
-      #
-      # `blacksmith-4vcpu-ubuntu-2404` now splits storage: a 150 GB `/dev/root`
-      # and a 590 GB `/dev/vdb` mounted at `/var/lib/docker` (run 38072476583).
-      # Leaving `target/` on root fills it during the instrumented workspace
-      # run — `ld terminated with signal 7 [Bus error]` on the features link,
-      # or the runner dying on its own diagnostic log — while hundreds of
-      # gigabytes sit unused. `/mnt` is still checked first for runners that
-      # expose a dedicated scratch mount. `/var/lib/docker` is the same
-      # filesystem as root on images that do not split, so `-gt` stays false
-      # there and this step remains a no-op.
-      #
-      # Guarded rather than assumed, and it prints which branch it took — read
-      # that line before trusting any claim about this runner's disks.
-      #
-      # Blacksmith attaches `/dev/vdb` a few minutes after the job starts
-      # (run 38074588448: absent at 18:09:23, present at 18:12:07). A single
-      # df here loses that race and leaves clippy plus the instrumented
-      # suite on the 150 GB root. Wait up to 240s so both land on the
-      # 590 GB volume; the post-clippy relocate is the fallback if attach
-      # is later still.
       - name: place the build directory on the largest disk
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         id: place
         run: |
           set -euo pipefail
@@ -430,72 +130,26 @@ jobs:
               echo "build directory -> workspace default (root is the larger disk)"
               echo "cache-target=target" >> "${GITHUB_OUTPUT}"
           fi
-      # Depth 2, not 1. On a `pull_request` event this checks out
-      # `refs/pull/<n>/merge`, whose first parent is the base tip and whose
-      # second is the PR head — so `HEAD^ HEAD` is exactly this PR's diff, and
-      # two commits is the whole history needed to compute it. The wasm scope
-      # test below is the only consumer; nothing else in this job reads
-      # history.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.98.0
           # `llvm-tools-preview` supplies `llvm-profdata`/`llvm-cov`, the
           # instrumentation tooling the coverage floor in the test step needs.
           components: rustfmt, clippy, llvm-tools-preview
-      # Pinned for the same reason `deploy.yml` pins nextest: the coverage floor
-      # is a merge gate, so the number it measures must not move because the
-      # installer silently picked up a new cargo-llvm-cov. 0.8.7 is the version
-      # the floor below was measured with; bump both together, deliberately.
       - name: install cargo-llvm-cov
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: cargo-llvm-cov@0.8.7
-      # Pinned to the same version `deploy.yml`'s browser gate pins, for the
-      # same reason: the test runner must not change under the coverage floor
-      # because an installer picked up a newer release.
       - name: install cargo-nextest
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: nextest@0.9.140
-      # Cache the compiled DEPENDENCIES, not just their sources.
-      #
-      # The plain `actions/cache` this replaces kept only the `~/.cargo`
-      # download caches, because caching a raw `target/` runs the standard
-      # hosted runner out of disk: `cargo test --workspace` already ends the job
-      # at 5.1 GB free on a 72 GB root (run 139871776), and the 209 linked test
-      # binaries are what fills it. `rust-cache` is the way to keep the useful
-      # part without that: before saving it prunes the target directory down to
-      # `deps`/`build`/`.fingerprint` and drops every artifact belonging to a
-      # workspace member, so the test binaries — the whole reason `target/` is
-      # too big to cache — are never in the archive. What is left is the
-      # third-party rlib set, on the order of a couple of GB compressed against
-      # a 10 GB repository quota. Restoring it costs no more disk than building
-      # it did, because these are byte-for-byte the artifacts the job would
-      # otherwise produce in the same paths.
-      #
-      # On a Blacksmith runner this action is transparently served by
-      # Blacksmith's colocated cache (25 GB per repository, free, LRU after 7
-      # idle days), not the repository's 10 GB GitHub Actions quota.
-      #
-      # `workspaces` MUST name the directory the build actually uses. The
-      # action defaults to `./target`, and the step above moves the build to
-      # the large disk, so without it the action archived an empty `./target`
-      # and saved only `~/.cargo` (235 MB, run 44371787937): every run, hit or
-      # miss, recompiled the whole third-party graph for ~26 minutes.
-      #
-      # The cache is branch-scoped unless "branch scoping" is turned off in the
-      # Blacksmith dashboard (Settings > Caching). `main` never runs this
-      # workflow, so with scoping on there is no default-branch entry to fall
-      # back to and the first push of every pull request starts cold.
-      #
-      # This step both restores AND saves; the post step saves only on success.
       - name: cache the Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: ". -> ${{ steps.place.outputs.cache-target }}"
+          workspaces: ". -> ${{ steps.place.outputs.cache-target || 'target' }}"
           # `shared-key`, NOT `key`. `key` is added to an automatic per-job key
           # (`add-job-id-key` defaults to true), which would scope the entry to
           # this job id and make it unreadable the moment the job is renamed.
@@ -505,47 +159,17 @@ jobs:
           # A red test run still compiled a good dependency graph; keep it so
           # the fixing push does not start cold.
           cache-on-failure: true
+      - name: discard compiled workspace packages after cache restore
+        run: &clean-workspace-packages |
+          set -euo pipefail
+          cargo metadata --no-deps --format-version 1 \
+              | jq -r '.packages[].name | "--package=" + .' \
+              | xargs cargo clean --verbose
       - name: cargo fmt
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: cargo fmt --all -- --check
-      # The wasm client build, which nothing else in this workflow compiles.
-      #
-      # `webapp` is the only crate `dx` compiles to `wasm32-unknown-unknown`,
-      # and that target admits a different dependency graph than the host one:
-      # a crate can be perfectly green under `cargo test --workspace` and still
-      # refuse to compile for the browser. Run 150772186 is the worked example
-      # — an ungated `uuid` gained the workspace `v7` pin, whose `rng` module
-      # has no randomness source on `wasm32-unknown-unknown` and hard-errors
-      # until one is named. Every gate here passed; the break surfaced only in
-      # `deploy.yml`'s `build navigator-web` image build, 20 minutes in, on
-      # `main`, after the merge.
-      #
-      # `check`, not `build`: the failure class is "this graph does not compile
-      # for wasm", which type-checking catches in a fraction of a release
-      # codegen. Placed before the CLI build so it fails in minutes rather than
-      # behind the workspace test pass.
-      #
-      # Conditional, because the wasm graph is small and precisely bounded.
-      # Under `--features web` it resolves to 205 crates, and `webapp` is the
-      # ONLY workspace member among them — every other path crate the manifest
-      # names (`store`, `views`, `cloud`, `axum`, `tracing`, `dioxus-ssr`) is
-      # behind `server`, and `neon` links `webapp` for SSR on the host
-      # target and is never compiled to wasm. So no other crate's SOURCE can
-      # break this build; only the manifests that pin and configure it can:
-      #
-      #   webapp/**            the crate itself
-      #   Cargo.toml           workspace dependency pins, features, lints
-      #   Cargo.lock           the resolved versions (this break was a pin)
-      #   rust-toolchain.toml  the compiler
-      #   this workflow        the check itself
-      #
-      # It stays inside the `rust` job rather than becoming its own, so the
-      # `ci` gate below needs no new dependency and a skip is a skipped STEP,
-      # never a skipped required check.
-      #
-      # Fail OPEN: if the diff cannot be computed the answer is "run it". A
-      # scope test that silently declines to run is the same hole this step
-      # exists to close, and the check is cheap next to a wrong skip.
       - name: does this PR touch the wasm client graph
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         id: wasm-scope
         run: |
           set -uo pipefail
@@ -564,133 +188,92 @@ jobs:
               echo "run=false" >> "${GITHUB_OUTPUT}"
           fi
       - name: install the wasm client target
-        if: steps.wasm-scope.outputs.run == 'true'
+        if: steps.wasm-scope.outputs.run == 'true' && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: rustup target add wasm32-unknown-unknown
       - name: cargo check (webapp, wasm client)
-        if: steps.wasm-scope.outputs.run == 'true'
+        if: steps.wasm-scope.outputs.run == 'true' && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: cargo check -p webapp --target wasm32-unknown-unknown --features web
-      # Dogfood the CLI as the Markdown gate: build `navigator` once, then run
-      # that binary over the full visible repository tree (including
-      # README/CLAUDE-style files). Ordinary docs get prose Markdown rules, and
-      # templates get the notation-template superset
-      # (questionnaire/workflow/template rules).
-      # `${CARGO_TARGET_DIR:-target}`, not `./target`: the step above may have
-      # moved the build directory onto the larger disk.
+      - name: build Hudson privacy scanner
+        run: cargo build -p hudson --quiet
       - name: build navigator CLI
         run: cargo build -p cli --bin navigator --quiet
-      - name: build Hudson operator CLI
-        run: cargo build -p hudson --quiet
-      - name: verify generated SendGrid adapter
-        run: "${CARGO_TARGET_DIR:-target}/debug/hudson dev sendgrid-openapi --verify"
-      # One content validator over the whole tree: lint every `.md` against the
-      # classified rule set, run the typed event checks over each event file,
-      # and parse every `.yaml`/`.yml` in the same walk.
       - name: gate the content tree with navigator
-        run: "${CARGO_TARGET_DIR:-target}/debug/hudson project gate --ci"
-      # ---- The release preflight, run on every pull request ----------------
-      #
-      # THESE CHECKS USED TO LIVE ONLY IN A SCRIPT SOMEONE REMEMBERED TO RUN.
-      # `cut-release`'s preflight asked them on the operator's machine, before a
-      # tag was pushed; nothing in CI did. Now that a merge to `main` is what
-      # publishes, the pull request is the last place either is still free to
-      # fix — so they are required checks rather than a habit.
-      #
-      # Both are cheap and neither is release-specific: they pass on every
-      # ordinary PR and only have anything to say when a bump is involved.
-      #
+        run: "${CARGO_TARGET_DIR:-target}/debug/navigator project gate --ci"
+      - name: start the local PII analyzer
+        run: |
+          # Start the analyzer as a plain docker step, not a job service: its
+          # lifetime then spans only the scan instead of the whole build. The
+          # analyzer is healthy in seconds after `docker run` but has been
+          # observed dying (or dropping its port mapping) ~8-11 minutes after
+          # startup, so jobs whose build reaches the old job-service poll later
+          # than that always failed (runs 41185810987, 41187088855 x3) while
+          # shorter builds passed the identical poll. Same pinned digest, port,
+          # env, and log suppression as the service it replaces. Analyzer
+          # errors can contain input text. Never upload its raw logs.
+          docker run --detach --name presidio-analyzer \
+            --env LOG_LEVEL=WARNING \
+            --publish 3000:3000 \
+            --log-driver none \
+            ghcr.io/data-privacy-stack/presidio-analyzer:2.2.364@sha256:ae8f6f111ac2f04e3fec552f7f80edd0dcbfa2dd69ee1b9e030475be31669885
+      - name: wait for the local PII analyzer
+        # --retry-all-errors, not just --retry-connrefused: docker's port proxy
+        # accepts the connection and the booting app resets it, which curl
+        # reports as exit 56 and would otherwise not retry at all.
+        run: curl --fail --silent --output /dev/null --retry 30 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health
+      - name: scan for personal data with Presidio
+        run: '"${CARGO_TARGET_DIR:-target}/debug/hudson" pii --analyzer-url http://127.0.0.1:3000'
+      - name: stop the local PII analyzer
+        if: always()
+        run: docker rm -f presidio-analyzer >/dev/null 2>&1 || true
+      - name: scan the working tree for secrets
+        run: |
+          scan_root="$(mktemp -d)"
+          trap 'rm -rf "$scan_root"' EXIT
+          git archive HEAD | tar -xf - -C "$scan_root"
+          docker run --rm \
+            --volume "$scan_root:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            dir --redact --config /repo/.gitleaks.toml /repo
+      - name: do the self-referencing action pins name the workspace version
+        run: "${CARGO_TARGET_DIR:-target}/debug/navigator release pins"
+      - name: validate the SOPS key inventory
+        run: ./scripts/tests/check-sops-inventory.sh
+      - name: check the staging e2e harness api capture pattern
+        run: ./scripts/tests/check-staging-jev-e2e-subshell.sh
+      - name: check the deployment tree
+        run: >-
+          "${CARGO_TARGET_DIR:-target}/debug/hudson"
+          ops deployments
+          --deployments-dir deploy/tests/fixtures/deployment-tree
+      - name: test the external deployment-coordinate denylist scanner
+        run: python3 scripts/validate-deployment-coordinates.py --self-test
+      - name: cargo clippy
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: verify generated SendGrid adapter
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: "${CARGO_TARGET_DIR:-target}/debug/hudson dev sendgrid-openapi --verify"
       - name: is the workspace version a releasable one
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: "${CARGO_TARGET_DIR:-target}/debug/navigator release check"
-      # `ops notices --check` is here now. It could not be while `notices_for`
-      # read "this crate's source is absent" and "this crate ships no licence
-      # file" as the same empty result: `Cargo.lock` is deliberately
-      # over-inclusive across target platforms, so a macOS desk and a Linux
-      # runner each rendered the other's platform-only crates as gaps and could
-      # never agree on the file.
-      #
-      # Two things make it reproducible. The command now REFUSES an unread
-      # registry instead of rendering it as the crates' own licence gap, and
-      # `cargo fetch` with no --target unpacks EVERY target platform's graph
-      # where the build steps above unpack only this runner's — Linux plus
-      # wasm32. The fetch is what makes this step pass rather than merely
-      # correct, so it is not tidiness and must not be dropped.
-      #
-      # It earns a required check because THIRD-PARTY-NOTICES.txt is compiled
-      # into the binary with `include_str!` (cli/src/commands.rs) and printed by
-      # `navigator --third-party-notices`. Whatever is committed is what every
-      # published archive ships, on both platforms at once, and a
-      # permissive licence whose text was never read is one whose notice did
-      # not travel with the work it covers.
-      #
-      # Two costs to read off the run rather than assume: the extra ~500 crate
-      # sources land on the root disk this job already fights for, and they
-      # grow the `~/.cargo` half of the rust-cache archive against a 10 GB
-      # repository-wide quota. The `df -h` prices the first. If either bites,
-      # move this pair into its own small job. Re-extract the cached archives so
-      # mutable files left in registry/src by an earlier run cannot change the
-      # generated notice text for an unchanged Cargo.lock.
       - name: are the third-party notices current
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: |
           rm -rf "${CARGO_HOME:-$HOME/.cargo}/registry/src"
           cargo fetch --locked
           df -h
           "${CARGO_TARGET_DIR:-target}/debug/hudson" ops notices --check
-      # `Cargo.lock` pins every workspace crate's version too, and the release
-      # builds with `--locked` in four places. A bump that carried only
-      # `Cargo.toml` would fail those builds AFTER the release tag exists, which
-      # is the one failure in the pipeline that cannot be re-run away.
-      # `navigator release version` refreshes both files together; this is the check
-      # that proves it happened.
       - name: does Cargo.lock agree with the manifest
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: cargo metadata --locked --no-deps --format-version 1 > /dev/null
-      # The repo holds the firm's OWN data and synthetic fixtures — never a
-      # client's. That invariant is enforced by `cli/tests/no_client_data.rs`,
-      # which scans the shipped data surfaces (store/seeds, templates,
-      # server/content) inside the workspace test pass below. See AGENTS.md
-      # "No client data in the repo".
-      # Start coverage without cached workspace binaries.
-      # A stale binary can map old source lines into the merged LCOV even
-      # when all the tests that ran used current binaries.
-      #
-      # A bare `cargo clean` deletes the entire target directory, which threw
-      # away every third-party rlib the two steps above had just built —
-      # `cargo test` then recompiled the whole dependency graph from zero. That
-      # was the single most expensive line in this file: the test step ran 63.6
-      # minutes of an 88-minute job (run 139871776), a large share of it
-      # rebuilding dependencies that already existed on disk seconds earlier.
-      #
-      # The clean was not gratuitous, though, so it is narrowed rather than
-      # dropped. `RUSTC_WORKSPACE_WRAPPER` — how cargo injects clippy-driver —
-      # applies only to workspace members, so registry dependencies are compiled
-      # by plain rustc into ordinary rlibs that `cargo test` reuses verbatim.
-      # Workspace members are the opposite: clippy leaves check-only `.rmeta`
-      # behind at fingerprints the test build cannot use, so those files are
-      # pure dead weight on a job where disk is the binding constraint. Cleaning
-      # exactly the members keeps the reusable half and discards the unusable
-      # half, which makes this step disk-neutral against the old `cargo clean`
-      # while removing the recompile.
-      #
-      # `cargo metadata --no-deps` is the package list, so the arguments are
-      # always real workspace members and `cargo clean -p` cannot fail on an
-      # unmatched spec.
       - name: clear workspace build artifacts before coverage
-        run: |
-          set -euo pipefail
-          cargo metadata --no-deps --format-version 1 \
-              | jq -r '.packages[].name | "--package=" + .' \
-              | xargs cargo clean --verbose
-      # Disk is the binding constraint on this job, and it fails as a SIGBUS in
-      # the linker rather than as ENOSPC, so the headroom going in is the single
-      # most useful number when it breaks. Record it.
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: *clean-workspace-packages
       - name: report free disk before the test build
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: df -h
-      # The early "largest disk" step runs before Blacksmith attaches the
-      # 590 GB `/dev/vdb` at `/var/lib/docker` (run 38074588448: the volume
-      # is absent at 18:09:23 and present by 18:12:07). Re-evaluate here,
-      # after clippy, and move `target/` across if a larger filesystem is
-      # now mounted. Leaving the instrumented suite on the 150 GB root
-      # fills it; `llvm-cov` still needs those binaries, so they have to
-      # live on the large disk rather than be deleted.
       - name: relocate the build directory onto the largest disk
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: |
           set -euo pipefail
           df -h
@@ -734,31 +317,8 @@ jobs:
           echo "CARGO_TARGET_DIR=${dest}" >> "${GITHUB_ENV}"
           echo "build directory -> ${dest} ($((dest_avail / 1024 / 1024)) GiB free)"
           df -h
-      # One `cargo test --workspace` pass covers the whole workspace including
-      # the Cucumber BDD suite. This is the merge gate, and it carries the
-      # coverage floor: the pass runs under `cargo llvm-cov` instrumentation and
-      # the report at the end of the step fails the job when total workspace
-      # line coverage drops below the floor.
-      #
-      # `cargo llvm-cov show-env` rather than `cargo llvm-cov --workspace`, and
-      # the difference is load-bearing twice over.
-      #
-      #   * It leaves the four invocations below literally unchanged, so the
-      #     build/run split — full-width build, then a bounded run — survives,
-      #     and so does running `features` and the doctests as their own lanes.
-      #     `cargo llvm-cov` is one shot with no build-only mode (its
-      #     `--no-run` means "report without running", the opposite of
-      #     cargo's), so it cannot express any of that.
-      #   * `cargo llvm-cov --workspace` runs `cargo test --tests`, which drops
-      #     DOCTESTS. Switching to it would have quietly narrowed the merge gate
-      #     to buy coverage. This shape adds measurement and subtracts no tests.
-      #
-      # It also keeps the ordinary target directory (instrumentation rides a
-      # `RUSTC_WRAPPER` applied to workspace crates only), so `rust-cache` and
-      # the largest-disk step above keep working untouched.
-      # The image is the digest k8s/postgres/kustomization.yaml pins, read at run
-      # time: the weekly pin pull request cannot edit a workflow file.
       - name: start PostgreSQL for covered journal tests
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: |
           image="$(awk '/newName:/ {name=$2} /digest: sha256:/ {print name "@" $2; exit}' k8s/postgres/kustomization.yaml)"
           docker run -d --name test-postgres --shm-size=256m -p 127.0.0.1:25432:5432 \
@@ -776,6 +336,7 @@ jobs:
           docker logs test-postgres
           exit 1
       - name: acquire the pinned DuckDB reference fixture
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         timeout-minutes: 5
         run: |
           python3 - <<'PYTHON'
@@ -822,6 +383,7 @@ jobs:
               output.write(f'NAVIGATOR_TEST_DUCKDB_BIN={executable}\nNAVIGATOR_REQUIRE_DUCKDB=1\n')
           PYTHON
       - name: cargo test with coverage
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         env:
           NAVIGATOR_TEST_POSTGRES_PORT: "25432"
           RUST_BACKTRACE: full
@@ -893,117 +455,20 @@ jobs:
               --ignore-filename-regex "$live_driver_paths|(^|/)($prior_paths)\$" || test_status=$?
           exit "$test_status"
       - name: stop covered PostgreSQL fixture
-        if: always()
+        if: always() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: docker rm -f test-postgres
       - name: upload nextest JUnit
-        if: always()
+        if: always() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-junit
           path: target/nextest/ci/junit.xml
       - name: upload workspace test log
-        if: failure()
+        if: failure() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: workspace-test-log
           path: /tmp/navigator-workspace-tests.log
       - name: report free disk after the test build
-        if: always()
+        if: always() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: df -h
-
-  # Lints on a standard GitHub-hosted runner, free for this public
-  # repository, in parallel with `rust`. Check mode emits only metadata, so it
-  # fits the standard runner's disk once the image bloat is swept, and moving
-  # it off the metered `rust` job saves 11-15 metered minutes per run.
-  clippy:
-    name: cargo clippy
-    needs: [changes]
-    # Drafts skip it for the reason `rust` gives.
-    if: needs.changes.outputs.rust == 'true' && github.event.pull_request.draft == false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: free disk space
-        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
-        with:
-          swap-storage: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: 1.98.0
-          components: clippy
-      - name: cache the Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: clippy
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: report free disk after clippy
-        if: always()
-        run: df -h
-
-  # The merge gate, and the only check `navigator github setup` requires.
-  #
-  # This job runs nothing. It exists so the required status check has a name
-  # that never changes: every repository the Firm administers terminates its
-  # `ci` workflow in a job spelled exactly `ci`, and the ruleset requires that
-  # one context everywhere. What CI actually *does* stays free to differ per
-  # repository and to be renamed at will.
-  #
-  # The indirection is worth a job slot because the failure it removes is
-  # silent. A required context is matched by string: rename `rust`'s `name:`
-  # and GitHub starts posting a check under the new spelling while the ruleset
-  # goes on waiting for the old one, which never arrives. That does not read as
-  # a broken gate — the pull request simply sits on an expected check forever,
-  # or, if the rule is dropped to fix it, merges with nothing enforced at all.
-  # `navigator github setup` asserts this job exists before it will bind
-  # the gate, so the two halves cannot drift apart.
-  #
-  # `if: always()` with an explicit result test, rather than a bare `needs:`.
-  # A plain dependency would let this job be *skipped* when `rust` fails, and a
-  # skipped required check is not a red one — GitHub reports no result, so the
-  # gate would quietly stop blocking exactly when it matters. Testing the
-  # result makes every non-success outcome, including `cancelled`, a failure of
-  # this job. `rust` may be `skipped` when the PR touches no Rust files; that
-  # is success so long as `gate` succeeded.
-  #
-  # Auto-merge arming (`automerge.yml`) is deliberately not a dependency: it is
-  # opt-in by label, it does not run on forks, and whether auto-merge got armed
-  # is not a statement about whether the code is good.
-  ci:
-    name: ci
-    needs: [changes, gate, rust, clippy]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: report the gate result
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          GATE_RESULT: ${{ needs.gate.result }}
-          RUST_RESULT: ${{ needs.rust.result }}
-          CLIPPY_RESULT: ${{ needs.clippy.result }}
-        run: |
-          set -euo pipefail
-          echo "classify the pull request: ${CHANGES_RESULT}"
-          echo "gate content: ${GATE_RESULT}"
-          echo "cargo test (workspace): ${RUST_RESULT}"
-          if [ "${CHANGES_RESULT}" != "success" ]; then
-              echo "::error::the merge gate is red — classify the pull request reported ${CHANGES_RESULT}"
-              exit 1
-          fi
-          if [ "${GATE_RESULT}" != "success" ]; then
-              echo "::error::the merge gate is red — gate content reported ${GATE_RESULT}"
-              exit 1
-          fi
-          if [ "${RUST_RESULT}" != "success" ] && [ "${RUST_RESULT}" != "skipped" ]; then
-              echo "::error::the merge gate is red — cargo test (workspace) reported ${RUST_RESULT}"
-              exit 1
-          fi
-          echo "cargo clippy: ${CLIPPY_RESULT}"
-          if [ "${CLIPPY_RESULT}" != "success" ] && [ "${CLIPPY_RESULT}" != "skipped" ]; then
-              echo "::error::the merge gate is red — cargo clippy reported ${CLIPPY_RESULT}"
-              exit 1
-          fi

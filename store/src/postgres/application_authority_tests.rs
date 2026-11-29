@@ -186,6 +186,7 @@ async fn application_fixture() -> (PostgresDb, uuid::Uuid, uuid::Uuid, uuid::Uui
         .execute(pg.pool())
         .await
         .unwrap();
+    crate::test_support::seed_project_brand(&pg, firm, &key).await;
     sqlx::query("UPDATE project SET brand=$2 WHERE id=$1")
         .bind(project)
         .bind(&key)

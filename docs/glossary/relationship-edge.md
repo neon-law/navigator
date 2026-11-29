@@ -37,9 +37,9 @@ The edge appears in all three conflict graphs: the Project graph, the attorney's
 records where a fact was learned. It never hides the fact from a broader scope, so an edge learned in one Project is
 still in the attorney's and the Firm's graphs.
 
-Code does not yet do this. Today the `relationship` table carries none of the three anchors (its provenance is
-`source_kind` and `source_id`), and a Relationship Log row carries one `graph_scope` (`project`, `attorney`, or `firm`)
-rather than all three.
+A Project adversity write records its Project, author, and owning Firm from the source log in the same transaction.
+Tenant graph views follow attributed sources within the authorized Firm. A historical edge with unknown ownership stays
+hidden pending reviewed attribution. Changing Project ownership does not transfer an earlier observation.
 
 - Schema and queries: [`store::relationships`](../../store/src/relationships.rs) — Lives in the
   `relationship` relation

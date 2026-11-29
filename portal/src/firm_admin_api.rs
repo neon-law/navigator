@@ -35,7 +35,8 @@ fn firm_refusal(error: &FirmError) -> Response {
         | FirmError::NoSuchFirm(_)
         | FirmError::UnknownBrand(_)
         | FirmError::BrandHasNoFirm(_) => ApiError::NotFound.into_response(),
-        FirmError::FirmOwnsProjects(_)
+        FirmError::BrandHasProjects
+        | FirmError::FirmOwnsProjects(_)
         | FirmError::FirmOwnsBrands(_)
         | FirmError::ThemeBrandNotOwned(_, _) => conflict(&error.user_message()),
         _ => {

@@ -4,10 +4,8 @@
 //! calls them by literal name with bound payloads, decodes the `agtype`
 //! rows as JSON text, and assembles `{nodes, edges}` views.
 //!
-//! All three views are read-only over the projection — authorization happens
-//! before these functions run (portal handlers scope the seed by firm_id and
-//! participation), and the traversal itself carries no tenancy filter: the
-//! graph is global, the view is not.
+//! Portal handlers authorize the seed. Each traversal step limits its frontier
+//! to stored Firm attribution before it can return or expand an edge.
 
 use std::collections::BTreeMap;
 
@@ -166,7 +164,12 @@ pub async fn project_view(
         if frontier.is_empty() {
             break;
         }
-        let rows = read_graph(pg, PROJECT_EXPAND_SQL, &frontier_payload(&frontier)).await?;
+        let rows = read_graph(
+            pg,
+            PROJECT_EXPAND_SQL,
+            &serde_json::json!({"frontier": frontier, "project": project_id}).to_string(),
+        )
+        .await?;
         frontier = Vec::new();
         for row in rows {
             let raw: EdgeRow = decode(&row, "graph view edge")?;
@@ -183,6 +186,7 @@ pub async fn project_view(
 pub async fn lawyer_view(
     pg: &PostgresDb,
     person_id: Uuid,
+    firms: &[Uuid],
     depth: u8,
 ) -> Result<GraphView, GraphError> {
     let seed = person_id.to_string();
@@ -197,7 +201,12 @@ pub async fn lawyer_view(
         if frontier.is_empty() {
             break;
         }
-        let rows = read_graph(pg, LAWYER_EXPAND_SQL, &frontier_payload(&frontier)).await?;
+        let rows = read_graph(
+            pg,
+            LAWYER_EXPAND_SQL,
+            &serde_json::json!({"frontier": frontier, "firms": firms}).to_string(),
+        )
+        .await?;
         frontier = Vec::new();
         for row in rows {
             let raw: EdgeRow = decode(&row, "graph view edge")?;
@@ -376,10 +385,6 @@ fn edge_from_row(raw: &EdgeRow) -> Result<GraphEdge, GraphError> {
 const IMPLICIT_ROLE_CONFIDENCE: i32 = 100;
 
 /// The bound payload for a frontier reader: one JSON object with the id array.
-fn frontier_payload(frontier: &[String]) -> String {
-    serde_json::json!({ "frontier": frontier }).to_string()
-}
-
 fn assemble_view(
     nodes: BTreeMap<String, GraphNode>,
     edges: BTreeMap<String, GraphEdge>,

@@ -5,7 +5,7 @@
 #
 # The in-cluster Hudson image includes CA certificates. Its Kubernetes RBAC
 # is limited to the runner namespace. Forgejo service apply projects the
-# controller credential as FORGEJO_TOKEN in navigator-forgejo-runner-controller.
+# controller Authorized Integration audience on the projected token.
 # A job pod holds only its own one-job runner credential.
 apiVersion: v1
 kind: Namespace
@@ -106,6 +106,14 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      volumes:
+        - name: forgejo-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: YOUR_RUNNER_CONTROLLER_INTEGRATION_AUDIENCE
+                  expirationSeconds: 600
+                  path: token
       containers:
         - name: controller
           image: YOUR_IMAGE_REGISTRY/navigator-ops:YY.M.D
@@ -114,6 +122,7 @@ spec:
             - forgejo
             - runner-controller
             - --url=YOUR_FORGEJO_ROOT_URL
+            - --repository=YOUR_PRIVATE_OWNER/YOUR_PRIVATE_REPOSITORY
             - --runner-namespace=navigator-forgejo-runners
             # A job reaches only Forgejo and the Navigator host its
             # `navigator.yaml` names. Add an --egress-host per extra Brand host
@@ -125,11 +134,10 @@ spec:
               value: navigator-forgejo-runner-controller
             - name: RUST_LOG
               value: info
-            - name: FORGEJO_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: navigator-forgejo-runner-controller
-                  key: FORGEJO_TOKEN
+          volumeMounts:
+            - name: forgejo-identity
+              mountPath: /var/run/forgejo-identity
+              readOnly: true
           envFrom:
             - configMapRef:
                 name: navigator-otel-env

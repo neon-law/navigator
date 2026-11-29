@@ -326,7 +326,7 @@ mod tests {
     }
 
     fn client(server: &MockServer) -> Forgejo {
-        Forgejo::new(&server.uri(), "synthetic-token".into()).unwrap()
+        Forgejo::new(&server.uri(), "synthetic-token").unwrap()
     }
 
     fn writes(requests: &[Request]) -> Vec<(String, String)> {

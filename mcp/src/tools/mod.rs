@@ -18,6 +18,7 @@ use store::persons::Role;
 use crate::principal::Principal;
 use crate::server::McpState;
 
+mod add_matter_note;
 pub mod answer_notation;
 pub mod bulk_import;
 pub mod close_project;
@@ -51,6 +52,7 @@ pub mod validate_notation;
 #[must_use]
 pub fn list_tools() -> Vec<Value> {
     let mut tools = vec![
+        add_matter_note::descriptor(),
         create_person::descriptor(),
         show_person::descriptor(),
         list_jurisdictions::descriptor(),
@@ -227,6 +229,7 @@ pub fn is_side_effecting(tool_name: &str) -> bool {
 const CONFIRMATION_EXEMPT_TOOLS: &[&str] = &[
     formation::START,
     formation::ANSWER,
+    "add_matter_note",
     "create_person",
     "create_project",
     "close_project",
@@ -285,26 +288,25 @@ pub async fn call_tool(
     dispatch_tool(state, principal, &caller, name, arguments).await
 }
 
-/// HTTP has no lawyer-approval exchange. Record the tier decision for each known
-/// writer before execution, including refusals and failed identity lookups.
-pub(super) async fn call_http_tool(
+#[must_use]
+pub fn firm_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "list_projects" | "create_project" | "create_person" | "add_matter_note"
+    )
+}
+
+/// Both named-tool transports use the same admission, audit and execution path.
+/// Only the A2A confirmation exchange supplies a confirmed decision.
+pub async fn dispatch_single(
     state: &McpState,
     principal: Option<&Principal>,
     name: &str,
     arguments: &Value,
     within_scope: bool,
+    confirmed: bool,
 ) -> Result<Value, ToolError> {
-    if !is_known_tool(name) {
-        return Err(ToolError::Unknown(name.into()));
-    }
-    if !is_side_effecting(name) {
-        if !within_scope {
-            return Err(ToolError::Forbidden(
-                "Outside this connection’s scope.".into(),
-            ));
-        }
-        return call_tool(state, principal, name, arguments).await;
-    }
+    let known = is_known_tool(name);
     let caller = resolve_caller(&state.application_store, principal).await;
     let actor = match &caller {
         Ok(Caller::Authenticated { identity, .. }) => *identity,
@@ -312,34 +314,99 @@ pub(super) async fn call_http_tool(
     };
     let confirmation_required = requires_confirmation(name);
     let personal = matches!(name, formation::START | formation::ANSWER);
-    let authorized = within_scope
-        && actor.is_some_and(|i| personal || i.role.is_lawyer_tier())
-        && !confirmation_required;
+    let authorized = known
+        && within_scope
+        && (principal.and_then(|p| p.firm_id).is_none() || firm_tool(name))
+        && actor.is_some_and(|i| personal || !is_side_effecting(name) || i.role.is_lawyer_tier())
+        && (!confirmation_required || confirmed);
+    let result = match caller {
+        _ if !known => Err(ToolError::Unknown(name.into())),
+        _ if confirmation_required && !confirmed => {
+            Err(ToolError::Forbidden(withheld_message(name)))
+        }
+        Err(error) => Err(error),
+        Ok(_) if !authorized => Err(ToolError::Forbidden(
+            "This tool requires an authorized Navigator person.".into(),
+        )),
+        Ok(caller) => dispatch_tool(state, principal, &caller, name, arguments).await,
+    };
     tracing::info!(
         target: "audit",
         event = "mcp.tool.authorization",
-        skill = name,
+        skill = if known { name } else { "unknown" },
         person_id = %actor.map_or_else(|| "none".to_owned(), |i| i.person_id.to_string()),
         role = actor.map_or("none", |i| i.role.as_str()),
-        authorized,
+        authorized = authorized && !matches!(&result, Err(ToolError::Forbidden(_))),
+        outcome = result.as_ref().err().map_or("ok", ToolError::kind),
+        firm_id = ?principal.and_then(|p| p.firm_id),
         confirmation_required,
-        confirmed = false,
+        confirmed,
         audit = true,
-        "MCP write authorization",
+        "MCP tool authorization",
     );
-    if confirmation_required {
-        return Err(ToolError::Forbidden(withheld_message(name)));
+    result
+}
+
+async fn dispatch_firm_tool(
+    application_store: &store::application_store::ApplicationStore,
+    principal: &Principal,
+    identity: Identity,
+    firm: uuid::Uuid,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    let member = store::firms::membership_for_person(application_store, identity.person_id, firm)
+        .await
+        .map_err(|error| ToolError::Database(error.to_string()))?;
+    if !identity.role.is_lawyer_tier()
+        || !member.is_some_and(|row| {
+            matches!(
+                row.membership,
+                store::firms::FirmMembership::Lawyer | store::firms::FirmMembership::Admin
+            )
+        })
+    {
+        return Err(ToolError::Forbidden("Firm membership is required.".into()));
     }
-    let caller = caller?;
-    if !authorized {
-        return Err(ToolError::Forbidden(
-            "This tool requires a signed-in lawyer.".into(),
-        ));
+    match name {
+        "create_project" => {
+            create_project::call(application_store, Some(principal), arguments).await
+        }
+        "add_matter_note" => add_matter_note::call(Some(firm), identity.person_id, arguments).await,
+        "create_person" => {
+            create_person::for_firm(application_store, arguments, identity.person_id, firm).await
+        }
+        "list_projects" => {
+            list_projects::for_firm(application_store, identity, firm, arguments).await
+        }
+        _ => Err(ToolError::Forbidden(
+            "This tool is outside the connector scope.".into(),
+        )),
     }
-    dispatch_tool(state, principal, &caller, name, arguments).await
 }
 
 async fn dispatch_tool(
+    state: &McpState,
+    principal: Option<&Principal>,
+    caller: &Caller,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    if let Some((principal, firm)) = principal.and_then(|p| p.firm_id.map(|firm| (p, firm))) {
+        return dispatch_firm_tool(
+            &state.application_store,
+            principal,
+            caller.answer_identity()?,
+            firm,
+            name,
+            arguments,
+        )
+        .await;
+    }
+    dispatch_person_tool(state, principal, caller, name, arguments).await
+}
+
+async fn dispatch_person_tool(
     state: &McpState,
     principal: Option<&Principal>,
     caller: &Caller,
@@ -370,9 +437,12 @@ async fn dispatch_tool(
             )
             .await
         }
+        "add_matter_note" => {
+            add_matter_note::call(None, caller.answer_identity()?.person_id, arguments).await
+        }
         "show_person" => show_person::call(application_store, &scope, arguments).await,
         "list_jurisdictions" => list_jurisdictions::call(application_store, arguments).await,
-        "list_entities" => list_entities::call(application_store, arguments).await,
+        "list_entities" => list_entities::call(application_store, &scope, arguments).await,
         "create_notation" => {
             create_notation::call(
                 application_store,
@@ -477,20 +547,26 @@ async fn resolve_caller(
     application_store: &store::application_store::ApplicationStore,
     principal: Option<&Principal>,
 ) -> Result<Caller, ToolError> {
-    let Some(email) = principal.map(|p| p.email.trim()).filter(|e| !e.is_empty()) else {
+    let Some(principal) = principal.filter(|p| !p.email.trim().is_empty()) else {
         return Ok(Caller::Anonymous);
     };
-    // Case-insensitive, like every other email lookup: a row stored as
-    // `Attorney@Example.com` must still answer for a caller whose IdP
-    // presents `attorney@example.com`.
+    let email = principal.email.trim();
+    let person = principal.person(application_store).await?;
+    if let Some(person) = &person {
+        if !store::persons::is_admitted(application_store, person.id).await? {
+            return Err(ToolError::Forbidden(
+                "Navigator admission is required.".into(),
+            ));
+        }
+    }
     Ok(Caller::Authenticated {
-        email: email.to_string(),
-        identity: store::persons::find_by_email_ci(application_store, email)
-            .await?
-            .map(|person| Identity {
-                person_id: person.id,
-                role: person.role,
-            }),
+        email: person
+            .as_ref()
+            .map_or_else(|| email.to_owned(), |p| p.email.clone()),
+        identity: person.map(|p| Identity {
+            person_id: p.id,
+            role: p.role,
+        }),
     })
 }
 
@@ -593,12 +669,7 @@ impl Caller {
 /// Which lens a read tool answers through — the store-level identity a
 /// [`Principal`]'s email resolves to.
 ///
-/// `Principal` deliberately stays an email: it is the transport's trusted
-/// identity, and the Google-OAuth path has nothing else to offer. The
-/// person row and tier that participation scoping needs are resolved
-/// here instead, once per dispatch, so both protocol surfaces get the
-/// same answer and neither middleware has to carry fields it cannot fill.
-///
+/// The dispatcher reads the role from the stored Person for every call.
 /// These are not degrees of one query. `Membership` reads the
 /// participation ledger, `Directory` reads oversight, and `Deployment` is
 /// the local path with no identity to read at all — see
@@ -643,6 +714,23 @@ fn portal_access() -> store::access::ClientPortal<'static> {
 }
 
 impl ReadScope {
+    fn directory_scope(&self) -> Result<store::firms::DirectoryScope, ToolError> {
+        match self {
+            Self::Deployment => Ok(store::firms::DirectoryScope::Everyone),
+            Self::Directory { role, person_id } | Self::Membership { role, person_id }
+                if role.is_lawyer_tier() =>
+            {
+                Ok(store::firms::DirectoryScope::for_actor(
+                    *role,
+                    Some(*person_id),
+                ))
+            }
+            _ => Err(ToolError::Forbidden(
+                "The Firm directory requires lawyer access.".into(),
+            )),
+        }
+    }
+
     /// `true` when this caller reads from the firm's side of the house.
     ///
     /// The firm's people directory is firm-internal: oversight and the
@@ -652,11 +740,7 @@ impl ReadScope {
     /// status, and supervising lawyer — and Client do not.
     #[must_use]
     pub fn reads_firm_directory(&self) -> bool {
-        match self {
-            Self::Deployment | Self::Directory { .. } => true,
-            Self::Membership { role, .. } => role.is_lawyer_tier(),
-            Self::Unlinked => false,
-        }
+        self.directory_scope().is_ok()
     }
 }
 

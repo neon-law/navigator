@@ -31,10 +31,47 @@ use crate::session::{SessionData, SessionStore};
 pub struct AuthClaims {
     pub sub: String,
     pub exp: i64,
-    /// System-wide tier carried in the JWT. Defaults to
-    /// [`Role::Client`] when the token omits it.
-    #[serde(default = "default_role")]
+    /// Navigator sets the tier after resolving the verified identity.
+    #[serde(skip_deserializing, default = "default_role")]
     pub role: Role,
+}
+
+#[derive(Deserialize)]
+struct VerifiedBearer {
+    #[serde(flatten)]
+    claims: AuthClaims,
+    // Older bearers without an issuance time precede any revocation.
+    #[serde(default)]
+    iat: i64,
+    #[serde(default)]
+    scope: String,
+    azp: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FirmAccessToken {
+    pub sub: String,
+    pub iat: i64,
+    pub exp: i64,
+    pub custom: FirmClaim,
+    scope: String,
+    typ: String,
+    azp: String,
+    act: Option<serde_json::Value>,
+    cnf: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FirmClaim {
+    pub firm_id: uuid::Uuid,
+}
+
+impl FirmAccessToken {
+    pub(crate) fn admin(&self) -> bool {
+        self.scope
+            .split_ascii_whitespace()
+            .any(|s| s == "navigator:admin")
+    }
 }
 
 fn default_role() -> Role {
@@ -43,7 +80,7 @@ fn default_role() -> Role {
 
 /// Runtime auth configuration. Cheap to clone.
 #[derive(Clone)]
-pub struct AuthConfig(Arc<AuthConfigInner>);
+pub struct AuthConfig(Arc<AuthConfigInner>, Option<Arc<str>>);
 
 /// One verifier per supported algorithm. `from_env` picks one or
 /// the other; production deployments will typically use `Jwks`.
@@ -84,23 +121,18 @@ impl AuthConfig {
     /// pass-through.
     pub async fn from_env() -> Self {
         let disabled = std::env::var("OIDC_DISABLED").is_ok_and(|v| v == "true" || v == "1");
+        let audience = std::env::var("OIDC_AUDIENCE").ok();
+        let issuer = std::env::var("OIDC_ISSUER").ok();
         if let Ok(url) = std::env::var("OIDC_JWKS_URL") {
-            // When configured, pin the audience and issuer so a token
-            // minted for a *different* client in the same IdP/tenant is
-            // rejected (the token-confusion defense). Absent, we fall
-            // back to signature+expiry only and warn.
-            let audience = std::env::var("OIDC_AUDIENCE")
-                .ok()
-                .filter(|s| !s.is_empty());
-            let issuer = std::env::var("OIDC_ISSUER").ok().filter(|s| !s.is_empty());
-            if audience.is_none() {
-                tracing::warn!(
-                    "auth: OIDC_AUDIENCE unset — bearer tokens are accepted without audience pinning",
-                );
-            }
             match Self::from_jwks_url(disabled, &url, audience.as_deref(), issuer.as_deref()).await
             {
-                Ok(cfg) => return cfg,
+                Ok(cfg) => {
+                    return cfg.with_firm_client(
+                        std::env::var("NAVIGATOR_MCP_CLAUDE_CLIENT_ID")
+                            .ok()
+                            .as_deref(),
+                    )
+                }
                 Err(e) => {
                     // Fail CLOSED. An explicitly-configured JWKS endpoint we
                     // cannot load must crash the boot, never silently turn
@@ -115,31 +147,44 @@ impl AuthConfig {
             }
         }
         let secret = std::env::var("OIDC_HS256_SECRET").ok();
-        Self::new(disabled, secret.as_deref())
+        let mut validation = Validation::new(Algorithm::HS256);
+        if secret.is_some() && !disabled {
+            bind_issuer_and_audience(&mut validation, issuer.as_deref(), audience.as_deref())
+                .expect("configured bearer verification requires issuer and audience");
+        }
+        Self::with_hs256_validation(disabled, secret.as_deref(), validation)
     }
 
     #[must_use]
     pub fn new(disabled: bool, hs256_secret: Option<&str>) -> Self {
+        Self::with_hs256_validation(disabled, hs256_secret, Validation::default())
+    }
+
+    fn with_hs256_validation(
+        disabled: bool,
+        hs256_secret: Option<&str>,
+        validation: Validation,
+    ) -> Self {
         let verifier =
             hs256_secret.map(|secret| match DecodingKey::from_secret(secret.as_bytes()) {
-                Ok(key) => Verifier::Hs256 {
-                    key,
-                    validation: Validation::default(),
-                },
+                Ok(key) => Verifier::Hs256 { key, validation },
                 Err(error) => {
                     tracing::error!(%error, "auth: invalid OIDC_HS256_SECRET, rejecting JWTs");
                     Verifier::RejectAll
                 }
             });
-        Self(Arc::new(AuthConfigInner { disabled, verifier }))
+        Self(Arc::new(AuthConfigInner { disabled, verifier }), None)
     }
 
     #[must_use]
     pub fn new_disabled() -> Self {
-        Self(Arc::new(AuthConfigInner {
-            disabled: true,
-            verifier: None,
-        }))
+        Self(
+            Arc::new(AuthConfigInner {
+                disabled: true,
+                verifier: None,
+            }),
+            None,
+        )
     }
 
     /// Fetch a JWKS document from `url` and build an RS256 verifier
@@ -185,24 +230,17 @@ impl AuthConfig {
             return Err(AuthSetupError::Empty);
         }
         let mut validation = Validation::new(Algorithm::RS256);
-        // Enforce the audience only when one is configured; pinning it is
-        // the defense against a token minted for a different client of
-        // the same IdP being replayed here. `set_audience` flips
-        // `validate_aud` on for us.
-        match audience {
-            Some(aud) => validation.set_audience(&[aud]),
-            None => validation.validate_aud = false,
-        }
-        if let Some(iss) = issuer {
-            validation.set_issuer(&[iss]);
-        }
-        Ok(Self(Arc::new(AuthConfigInner {
-            disabled,
-            verifier: Some(Verifier::Jwks {
-                keys: entries,
-                validation,
+        bind_issuer_and_audience(&mut validation, issuer, audience)?;
+        Ok(Self(
+            Arc::new(AuthConfigInner {
+                disabled,
+                verifier: Some(Verifier::Jwks {
+                    keys: entries,
+                    validation,
+                }),
             }),
-        })))
+            None,
+        ))
     }
 
     #[must_use]
@@ -210,23 +248,116 @@ impl AuthConfig {
         !self.0.disabled && self.0.verifier.is_some()
     }
 
-    fn verify(&self, token: &str) -> Option<AuthClaims> {
+    /// Enable a separately registered OAuth client against this deployment's JWKS.
+    #[must_use]
+    pub fn with_firm_client(mut self, client: Option<&str>) -> Self {
+        let Some(Verifier::Jwks { validation, .. }) = self.0.verifier.as_ref() else {
+            return self;
+        };
+        self.1 = client
+            .map(str::trim)
+            .filter(|id| {
+                !id.is_empty()
+                    && *id != "navigator-chatgpt"
+                    && !validation.aud.as_ref().is_some_and(|aud| aud.contains(*id))
+            })
+            .map(Arc::from);
+        self
+    }
+
+    pub(crate) fn mcp_issuer(&self) -> Option<&str> {
+        self.1.as_ref()?;
+        let Verifier::Jwks { validation, .. } = self.0.verifier.as_ref()? else {
+            return None;
+        };
+        validation
+            .iss
+            .as_ref()?
+            .iter()
+            .next()
+            .map(String::as_str)
+            .filter(|_| self.is_enforced())
+    }
+
+    /// Validate a Rauthy access token against the MCP resource and its registered client.
+    pub(crate) fn firm_access(&self, token: &str, resource: &str) -> Option<FirmAccessToken> {
+        let client = self.1.as_deref()?;
+        if !self.is_enforced() {
+            return None;
+        }
+        let Verifier::Jwks { keys, validation } = self.0.verifier.as_ref()? else {
+            return None;
+        };
+        let kid = decode_header(token).ok()?.kid?;
+        let key = &keys.iter().find(|entry| entry.kid == kid)?.key;
+        let mut validation = validation.clone();
+        validation.set_audience(&[resource]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub", "nbf"]);
+        validation.validate_nbf = true;
+        validation.leeway = 0;
+        let claims = decode::<FirmAccessToken>(token, key, &validation)
+            .ok()?
+            .claims;
+        (claims.typ == "Bearer"
+            && claims.azp == client
+            && claims.iat > 0
+            && claims.iat <= crate::session::now_unix_secs()
+            && claims.iat < claims.exp
+            && claims.act.is_none()
+            && claims.cnf.is_none()
+            && !claims.custom.firm_id.is_nil()
+            && claims
+                .scope
+                .split_ascii_whitespace()
+                .any(|s| matches!(s, "navigator:lawyer" | "navigator:admin")))
+        .then_some(claims)
+    }
+
+    fn verify(&self, token: &str) -> Option<VerifiedBearer> {
         let v = self.0.verifier.as_ref()?;
         match v {
             Verifier::RejectAll => None,
-            Verifier::Hs256 { key, validation } => decode::<AuthClaims>(token, key, validation)
+            Verifier::Hs256 { key, validation } => decode::<VerifiedBearer>(token, key, validation)
                 .ok()
                 .map(|d| d.claims),
             Verifier::Jwks { keys, validation } => {
                 let header = decode_header(token).ok()?;
                 let kid = header.kid?;
                 let entry = keys.iter().find(|e| e.kid == kid)?;
-                decode::<AuthClaims>(token, &entry.key, validation)
+                decode::<VerifiedBearer>(token, &entry.key, validation)
                     .ok()
                     .map(|d| d.claims)
             }
         }
+        .filter(|bearer| {
+            (0..=crate::session::now_unix_secs()).contains(&bearer.iat)
+                && bearer
+                    .azp
+                    .as_deref()
+                    .is_none_or(|azp| self.1.as_deref() != Some(azp))
+                && !bearer
+                    .scope
+                    .split_ascii_whitespace()
+                    .any(|s| matches!(s, "navigator:lawyer" | "navigator:admin"))
+        })
     }
+}
+
+fn bind_issuer_and_audience(
+    validation: &mut Validation,
+    issuer: Option<&str>,
+    audience: Option<&str>,
+) -> Result<(), AuthSetupError> {
+    let audience = audience
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(AuthSetupError::MissingBinding)?;
+    let issuer = issuer
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(AuthSetupError::MissingBinding)?;
+    validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+    validation.set_audience(&[audience]);
+    validation.set_issuer(&[issuer]);
+    Ok(())
 }
 
 /// Minimal JWKS document shape, enough to extract RSA `n`/`e` or EC
@@ -257,6 +388,8 @@ pub struct JwksKey {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthSetupError {
+    #[error("the bearer verifier requires OIDC_ISSUER and OIDC_AUDIENCE")]
+    MissingBinding,
     #[error("fetching JWKS: {0}")]
     Fetch(String),
     #[error("parsing JWKS: {0}")]
@@ -293,8 +426,40 @@ pub async fn require_auth(
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let claims = cfg.verify(token).ok_or(StatusCode::UNAUTHORIZED)?;
-    req.extensions_mut().insert(claims);
+    attach_bearer_person(&mut req, claims).await?;
     Ok(next.run(req).await)
+}
+
+async fn attach_bearer_person(req: &mut Request, bearer: VerifiedBearer) -> Result<(), StatusCode> {
+    let mut claims = bearer.claims;
+    let issued = bearer
+        .iat
+        .checked_mul(1_000_000)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let db = req
+        .extensions()
+        .get::<store::application_store::ApplicationStore>()
+        .cloned()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let person = store::persons::admitted_oidc_person(&db, &claims.sub)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if !store::persons::session_is_current(&db, person.id, person.role, issued, None)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    claims.role = person.role;
+    let mut session = SessionData::fresh(claims.sub.clone(), person.role);
+    session.person_id = Some(person.id);
+    session.email = Some(person.email);
+    session.exp = claims.exp;
+    session.authenticated_at_micros = issued;
+    req.extensions_mut().insert(session);
+    req.extensions_mut().insert(claims);
+    Ok(())
 }
 
 /// The `Authorization: Bearer <token>` value, if the request carries one.
@@ -357,7 +522,9 @@ pub async fn require_session(
     // environment would leave valid JWTs authenticating here.
     if session.is_none() && auth.is_enforced() {
         if let Some(claims) = bearer_token(&req).and_then(|token| auth.verify(token)) {
-            req.extensions_mut().insert(claims);
+            if let Err(status) = attach_bearer_person(&mut req, claims).await {
+                return status.into_response();
+            }
             return next.run(req).await;
         }
     }
@@ -657,8 +824,8 @@ mod tests {
         let cfg = AuthConfig::new(false, Some("secret"));
         let token = sign("secret", "nick");
         let claims = cfg.verify(&token).expect("valid token");
-        assert_eq!(claims.sub, "nick");
-        assert_eq!(claims.role, super::Role::Admin);
+        assert_eq!(claims.claims.sub, "nick");
+        assert_eq!(claims.claims.role, super::Role::Client);
     }
 
     #[test]
@@ -709,7 +876,22 @@ mod tests {
                 alg: Some("RS256".into()),
             }],
         };
-        let cfg = AuthConfig::from_jwks_document(false, &doc, None, None).unwrap();
+        for (aud, iss) in [
+            (None, Some("https://issuer.example")),
+            (Some("navigator"), None),
+        ] {
+            assert!(matches!(
+                AuthConfig::from_jwks_document(false, &doc, aud, iss),
+                Err(super::AuthSetupError::MissingBinding)
+            ));
+        }
+        let cfg = AuthConfig::from_jwks_document(
+            false,
+            &doc,
+            Some("navigator"),
+            Some("https://issuer.example"),
+        )
+        .unwrap();
         assert!(cfg.is_enforced());
         // No matching kid → rejected.
         assert!(cfg.verify("invalid.token.here").is_none());

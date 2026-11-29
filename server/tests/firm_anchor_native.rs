@@ -40,8 +40,21 @@ fn entity_write_succeeded(response: &axum::response::Response) -> bool {
     entity_write_outcome(response) == EntityWriteOutcome::Created
 }
 
-fn admin_session_cookie_and_csrf() -> (String, String) {
-    let session = portal::SessionData::fresh("admin@neonlaw.com", store::persons::Role::Admin);
+async fn admin_session_cookie_and_csrf(
+    db: &store::application_store::ApplicationStore,
+) -> (String, String) {
+    let admin = store::persons::create(
+        db,
+        &store::persons::NewPerson::with_role(
+            "Fixture Admin",
+            "anchor-admin@example.test",
+            store::persons::Role::Admin,
+        ),
+    )
+    .await
+    .unwrap();
+    let mut session = portal::SessionData::fresh(admin.email, admin.role);
+    session.person_id = Some(admin.id);
     let csrf = session.csrf_token.clone();
     let cookie = format!(
         "{}={}",
@@ -145,7 +158,7 @@ async fn concurrent_creates_cannot_fork_the_firm_anchor() {
     move_anchor_aside(&application_store, &firm, "Placeholder Holdings LLC").await;
 
     let app = native_router(state).await;
-    let (cookie, csrf) = admin_session_cookie_and_csrf();
+    let (cookie, csrf) = admin_session_cookie_and_csrf(&application_store).await;
 
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..8 {
@@ -242,7 +255,7 @@ async fn a_delete_racing_a_rename_into_the_firm_name_never_removes_the_anchor() 
         .unwrap();
 
         let app = native_router(state).await;
-        let (cookie, csrf) = admin_session_cookie_and_csrf();
+        let (cookie, csrf) = admin_session_cookie_and_csrf(&application_store).await;
         let vid = victim.id;
 
         let delete = {
@@ -345,7 +358,7 @@ async fn a_rename_racing_a_rename_into_the_firm_name_never_loses_the_anchor() {
         .unwrap();
 
         let app = native_router(state).await;
-        let (cookie, csrf) = admin_session_cookie_and_csrf();
+        let (cookie, csrf) = admin_session_cookie_and_csrf(&application_store).await;
         let vid = victim.id;
 
         let into_firm = {

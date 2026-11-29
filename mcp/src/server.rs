@@ -199,6 +199,9 @@ async fn dispatch(
         // `tools::advertised_catalog` for why the two differ.
         "tools/list" => {
             let mut catalog = tools::advertised_catalog();
+            if principal.is_some_and(|p| p.firm_id.is_some()) {
+                catalog.retain(|tool| tool["name"].as_str().is_some_and(tools::firm_tool));
+            }
             if personal {
                 catalog.retain(|tool| tool["name"].as_str().is_some_and(personal_tool));
                 for tool in &mut catalog {
@@ -247,12 +250,13 @@ async fn handle_tools_call(
     // on both protocol surfaces. Identifiers and counts only: the span and the
     // metric carry the tool NAME and the OUTCOME enum, never `arguments` (which
     // can hold a client name, email, or answer body) and never the result body.
-    let result = tools::call_http_tool(
+    let result = tools::dispatch_single(
         state,
         principal,
         name,
         &arguments,
         !personal || personal_tool(name),
+        false,
     )
     .instrument(tracing::info_span!("mcp.tool.call", tool = tool_label))
     .await;
@@ -482,9 +486,11 @@ mod tests {
     #[tokio::test]
     async fn tools_call_list_templates_clarifies_work_in_progress() {
         store::test_support::with_postgres(async {
-        let router = build_router(state(&crate::test_fixtures::handle()));
-        let (status, body) = call(
-            router,
+        let db = crate::test_fixtures::handle();
+        let actor = lawyer(&db).await;
+        let router = build_router(state(&db));
+        let (status, body) = call_as(
+            router, Some(&actor),
             json!({
                 "jsonrpc": "2.0",
                 "id": 3,
@@ -615,9 +621,19 @@ mod tests {
                 }),
             )
             .await;
+            let owner = store::persons::create(
+                &application_store,
+                &store::persons::NewPerson::with_role(
+                    "Directory owner",
+                    "owner@example.invalid",
+                    store::persons::Role::Owner,
+                ),
+            )
+            .await
+            .unwrap();
             let (_, body) = call_as(
                 router,
-                Some(&caller),
+                Some(&owner.email),
                 json!({
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -655,8 +671,10 @@ mod tests {
             .unwrap();
 
             let router = build_router(state(&application_store));
-            let (_, body) = call(
+            let caller = lawyer(&application_store).await;
+            let (_, body) = call_as(
                 router,
+                Some(&caller),
                 json!({
                     "jsonrpc": "2.0",
                     "id": 1,

@@ -21,6 +21,13 @@ async fn seed(pg: &PostgresDb) -> Fixture {
 
     let (entity, lead, counsel, client, opposing) = seed_reference(pg, inserted_at).await;
     let fixture = seed_edges(pg, inserted_at, entity, lead, counsel, client, opposing).await;
+    sqlx::query("UPDATE project SET firm_id = CASE WHEN id = $1 THEN $2::uuid ELSE $3::uuid END WHERE id = ANY($4)")
+        .bind(fixture.matter_one).bind(fixture.firm_a).bind(fixture.firm_b)
+        .bind([fixture.matter_one, fixture.matter_two].as_slice())
+        .execute(pg.pool()).await.unwrap();
+    // Model an explicitly attributed source alongside an unreviewed historical edge.
+    sqlx::query("UPDATE relationship SET source_id = to_jsonb(id), firm_id = $1, project_id = $2 WHERE kind='adverse_to'")
+        .bind(fixture.firm_a).bind(fixture.matter_one).execute(pg.pool()).await.unwrap();
     crate::postgres_graph::project_graph(pg).await.unwrap();
     fixture
 }
@@ -282,70 +289,22 @@ async fn project_view_renders_the_matter_neighborhood() {
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
 
-    // Depth 2: the matter, its parties, the handling firms, and one
-    // relationship hop outward (the opposing lawyer, related to the lead).
     let view = project_view(&pg, f.matter_one, 2).await.unwrap();
     let ids = node_ids(&view);
-    for id in [
-        f.matter_one,
-        f.lead,
-        f.client,
-        f.opposing,
-        f.entity,
-        f.firm_a,
-        f.firm_b,
-    ] {
-        assert!(ids.contains(&id.to_string()), "missing {id} in {ids:?}");
+    for id in [f.matter_one, f.lead, f.client, f.firm_a, f.firm_b] {
+        assert!(ids.contains(&id.to_string()));
     }
-    assert!(
-        !ids.contains(&f.counsel.to_string()),
-        "co-counsel works Matter Two only"
-    );
-    assert!(
-        !ids.contains(&f.matter_two.to_string()),
-        "Matter Two is not on Matter One's view"
-    );
-    assert_eq!(view.nodes.len(), 7);
-
-    let keys = edge_keys(&view);
-    assert!(keys.contains(&format!("WORKS_ON {}->{}", f.lead, f.matter_one)));
-    assert!(keys.contains(&format!("WORKS_ON {}->{}", f.client, f.matter_one)));
-    assert!(keys.contains(&format!("HANDLES {}->{}", f.firm_a, f.matter_one)));
-    assert!(keys.contains(&format!("HANDLES {}->{}", f.firm_b, f.matter_one)));
-    assert!(keys.contains(&format!(
-        "RELATIONSHIP {}->{} (adverse_to)",
-        f.lead, f.client
-    )));
-    assert!(keys.contains(&format!(
-        "RELATIONSHIP {}->{} (related_party)",
-        f.lead, f.opposing
-    )));
-    assert!(keys.contains(&format!("HAS_ROLE {}->{}", f.lead, f.entity)));
-    assert!(keys.contains(&format!("MEMBER_OF {}->{}", f.lead, f.firm_a)));
-    assert!(keys.contains(&format!("MEMBER_OF {}->{}", f.client, f.firm_b)));
-    assert_eq!(
-        view.edges.len(),
-        9,
-        "the opposing lawyer's own membership and matter are one hop further"
-    );
-
-    // The adverse edge carries its provenance.
+    for hidden in [f.counsel, f.opposing, f.entity, f.matter_two] {
+        assert!(!ids.contains(&hidden.to_string()));
+    }
     let adverse = view
         .edges
         .iter()
-        .find(|edge| edge.edge_type == "RELATIONSHIP" && edge.kind.as_deref() == Some("adverse_to"))
+        .find(|e| e.edge_type == "RELATIONSHIP")
         .unwrap();
+    assert_eq!(adverse.kind.as_deref(), Some("adverse_to"));
     assert_eq!(adverse.confidence_pct, Some(80));
     assert_eq!(adverse.source_kind.as_deref(), Some("manual"));
-
-    // The entity role reads as the implicit 100 the conflict check uses.
-    let role = view
-        .edges
-        .iter()
-        .find(|edge| edge.edge_type == "HAS_ROLE")
-        .unwrap();
-    assert_eq!(role.role.as_deref(), Some("manages"));
-    assert_eq!(role.confidence_pct, Some(100));
 
     // Depth 1 stops at the matter's own attachments.
     let shallow = project_view(&pg, f.matter_one, 1).await.unwrap();
@@ -359,17 +318,66 @@ async fn project_view_renders_the_matter_neighborhood() {
     let clamped = project_view(&pg, f.matter_one, 255).await.unwrap();
     assert_eq!(deep, clamped);
 
-    // Depth 3 expands the parties the second hop newly reached: the
-    // opposing lawyer's firm membership comes in. Their other matter does
-    // not — the project expand reader returns no WORKS_ON rows, so a
-    // party's unrelated matters never balloon the matter's view.
-    let deep_keys = edge_keys(&deep);
-    assert!(deep_keys.contains(&format!("MEMBER_OF {}->{}", f.opposing, f.firm_b)));
-    assert!(!deep_keys
-        .iter()
-        .any(|key| key.contains("WORKS_ON") && key.contains(&f.matter_two.to_string())));
-    assert_eq!(deep.nodes.len(), 7);
-    assert_eq!(deep.edges.len(), 10);
+    assert_eq!(node_ids(&deep), ids);
+    assert!(!edge_keys(&deep).contains(&format!("MEMBER_OF {}->{}", f.opposing, f.firm_b)));
+}
+
+#[tokio::test]
+async fn conflict_walk_admits_only_relationships_attributed_to_the_screening_firm() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let f = seed(&pg).await;
+    let anchors = [crate::conflicts::NodeRef::person(f.lead)];
+    let own = crate::postgres_graph::firm_conflict_traversal(&pg, f.firm_a, &anchors)
+        .await
+        .unwrap();
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].kind, "adverse_to");
+    assert_eq!(own[0].confidence_pct, 80);
+    let foreign = crate::postgres_graph::firm_conflict_traversal(&pg, f.firm_b, &anchors)
+        .await
+        .unwrap();
+    assert!(foreign.is_empty());
+}
+
+#[tokio::test]
+async fn intake_blocks_on_unattributed_evidence_without_disclosing_it() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let f = seed(&pg).await;
+    crate::postgres::fixtures::activate_application(&pg).await;
+    PostgresDb::with_test_db(pg.clone(), async {
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        let disclosure = uuid::Uuid::now_v7();
+        sqlx::query("INSERT INTO disclosure (id, entity_id, project_id, kind, summary, inserted_at, updated_at) VALUES ($1,$2,$3,'conflict','Synthetic private finding',now(),now())")
+            .bind(disclosure).bind(f.entity).bind(f.matter_two).execute(pg.pool()).await.unwrap();
+        let screen = || crate::conflicts::check_new_matter(&db, f.firm_a, f.client, f.entity);
+        let report = screen().await.unwrap();
+        assert!(report.is_clear(), "{report:?}");
+        sqlx::query("UPDATE disclosure SET project_id = NULL WHERE id = $1")
+            .bind(disclosure).execute(pg.pool()).await.unwrap();
+        let report = screen().await.unwrap();
+        assert!(report.has_blocking());
+        assert!(!report.is_clear());
+        assert!(report.findings.is_empty());
+        assert_eq!(report.summary_lines(), ["Matter opening requires reviewed attribution."]);
+        sqlx::query("UPDATE disclosure SET project_id = $2 WHERE id = $1")
+            .bind(disclosure).bind(f.matter_one).execute(pg.pool()).await.unwrap();
+        let report = screen().await.unwrap();
+        // The owned disclosure is visible, but a second path through a historical
+        // entity role still requires review before intake can clear.
+        assert!(report.has_blocking());
+        assert!(report.summary_lines().iter().any(|line| line.contains("Synthetic private finding")));
+        sqlx::query("UPDATE entity_role SET firm_id = $1 WHERE person_id = $2 AND entity_id = $3")
+            .bind(f.firm_a).bind(f.lead).bind(f.entity).execute(pg.pool()).await.unwrap();
+        let report = screen().await.unwrap();
+        assert!(!report.has_blocking());
+        assert!(report.summary_lines().iter().any(|line| line.contains("Synthetic private finding")));
+    }).await;
 }
 
 #[tokio::test]
@@ -380,51 +388,24 @@ async fn lawyer_view_renders_the_person_neighborhood() {
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
 
-    let view = lawyer_view(&pg, f.lead, 2).await.unwrap();
+    let view = lawyer_view(&pg, f.lead, &[f.firm_a], 2).await.unwrap();
     let ids = node_ids(&view);
-    for id in [
-        f.lead,
-        f.matter_one,
-        f.entity,
-        f.firm_a,
-        f.client,
-        f.opposing,
-        f.firm_b,
-        f.matter_two,
-    ] {
-        assert!(ids.contains(&id.to_string()), "missing {id} in {ids:?}");
+    for id in [f.lead, f.client, f.matter_one, f.firm_a] {
+        assert!(ids.contains(&id.to_string()));
     }
-    assert_eq!(
-        view.nodes.len(),
-        8,
-        "two expansion rounds reach the opposing lawyer's own matter"
-    );
-
+    for hidden in [f.opposing, f.entity, f.firm_b, f.matter_two] {
+        assert!(!ids.contains(&hidden.to_string()));
+    }
     let keys = edge_keys(&view);
     assert!(keys.contains(&format!("WORKS_ON {}->{}", f.lead, f.matter_one)));
-    assert!(keys.contains(&format!("WORKS_ON {}->{}", f.client, f.matter_one)));
-    assert!(keys.contains(&format!("HAS_ROLE {}->{}", f.lead, f.entity)));
     assert!(keys.contains(&format!("MEMBER_OF {}->{}", f.lead, f.firm_a)));
-    assert!(keys.contains(&format!("MEMBER_OF {}->{}", f.client, f.firm_b)));
-    assert!(
-        view.nodes
-            .iter()
-            .any(|node| node.id == f.client.to_string()
-                && node.name.as_deref() == Some("Client Person")),
-        "expansion-discovered nodes carry the vertex name property"
-    );
-
-    assert!(keys.contains(&format!("MEMBER_OF {}->{}", f.opposing, f.firm_b)));
-    assert!(keys.contains(&format!("WORKS_ON {}->{}", f.opposing, f.matter_two)));
     assert!(keys.contains(&format!(
         "RELATIONSHIP {}->{} (adverse_to)",
         f.lead, f.client
     )));
-    assert!(keys.contains(&format!(
-        "RELATIONSHIP {}->{} (related_party)",
-        f.lead, f.opposing
-    )));
-    assert_eq!(view.edges.len(), 9);
+    assert!(view.nodes.iter().any(
+        |node| node.id == f.client.to_string() && node.name.as_deref() == Some("Client Person")
+    ));
 }
 
 #[tokio::test]
@@ -444,7 +425,7 @@ async fn firm_view_aggregates_person_edges_into_firm_ties() {
         .collect();
     assert_eq!(ids, expected, "the seed firm and its one counterpart");
 
-    // Every tie kind fires exactly once on this fixture, Firm A -> Firm B.
+    // Only ties with an attributed source or a Firm-owned matter contribute.
     let mut by_kind = std::collections::BTreeMap::new();
     for edge in &edges {
         assert_eq!(edge.source, f.firm_a.to_string());
@@ -454,17 +435,11 @@ async fn firm_view_aggregates_person_edges_into_firm_ties() {
     }
     assert_eq!(
         by_kind,
-        [
-            ("adversary", 1),
-            ("client", 1),
-            ("co_counsel", 1),
-            ("of_counsel", 1)
-        ]
-        .into_iter()
-        .map(|(kind, strength)| (kind, i64::from(strength)))
-        .collect(),
-        "adverse_to (lead vs client), client (client person on Matter One), \
-         co_counsel (shared firm-side Matter Two), of_counsel (related_party)"
+        [("adversary", 1), ("client", 1)]
+            .into_iter()
+            .map(|(kind, strength)| (kind, i64::from(strength)))
+            .collect(),
+        "foreign matters and unreviewed historical edges contribute no counts"
     );
 
     // The view is depth-independent: the aggregation is one read regardless
@@ -485,7 +460,7 @@ async fn views_render_an_empty_neighborhood_for_an_unprojected_seed() {
     assert_eq!(project.nodes.len(), 0);
     assert_eq!(project.edges.len(), 0);
 
-    let lawyer = lawyer_view(&pg, missing, 2).await.unwrap();
+    let lawyer = lawyer_view(&pg, missing, &[], 2).await.unwrap();
     assert_eq!(lawyer.nodes.len(), 0);
 
     let firm = firm_view(&pg, missing).await.unwrap();
@@ -497,6 +472,16 @@ async fn views_render_an_empty_neighborhood_for_an_unprojected_seed() {
 /// writes became Project-only.
 async fn legacy_observation(pg: &PostgresDb, scope: &str, f: &Fixture) -> uuid::Uuid {
     let id = uuid::Uuid::now_v7();
+    let mut tx = pg.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT set_config('navigator.observation_firm', $1, true),
+                        set_config('navigator.observation_actor', $2, true)",
+    )
+    .bind(f.firm_a.to_string())
+    .bind(f.lead.to_string())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO relationship_log (id, graph_scope, firm_id, actor_person_id, subject_type, \
          subject_id, action, detail) VALUES ($1, $2, $3, $4, 'person', $5, 'referral_source', 'x')",
@@ -506,9 +491,10 @@ async fn legacy_observation(pg: &PostgresDb, scope: &str, f: &Fixture) -> uuid::
     .bind(f.firm_a)
     .bind(f.lead)
     .bind(f.client)
-    .execute(&pg.0)
+    .execute(&mut *tx)
     .await
     .unwrap();
+    tx.commit().await.unwrap();
     id
 }
 
@@ -541,9 +527,46 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         action: "witness",
         detail: "Observed the signing",
     };
+    let reused = PostgresDb(
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone().database(&database))
+            .await
+            .unwrap(),
+    );
     for _ in 0..2 {
-        assert_eq!(append(&pg, &input).await.unwrap(), AppendResult::Recorded);
+        assert_eq!(
+            append(&reused, &input).await.unwrap(),
+            AppendResult::Recorded
+        );
     }
+    // The next borrower of the same connection has no observation authority.
+    let missing_context = sqlx::query(
+        "INSERT INTO relationship_log(actor_person_id, subject_id, subject_type, action, detail, graph_scope, firm_id)
+         VALUES ($1, $1, 'person', 'witness', '', 'firm', $2)",
+    )
+    .bind(f.lead)
+    .bind(f.firm_a)
+    .execute(reused.pool())
+    .await
+    .unwrap_err();
+    assert_eq!(
+        missing_context
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::code)
+            .as_deref(),
+        Some("42501")
+    );
+    let foreign_subject = Append {
+        subject: Subject::Person,
+        subject_id: f.opposing,
+        request_id: Uuid::now_v7(),
+        ..input
+    };
+    assert_eq!(
+        append(&pg, &foreign_subject).await.unwrap(),
+        AppendResult::ScopeOrSubjectUnavailable
+    );
     let wrong_payload = Append {
         action: "vendor",
         ..input
@@ -611,6 +634,10 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         .execute(&pg.0)
         .await
         .unwrap();
+    assert_eq!(
+        append(&pg, &input).await.unwrap(),
+        AppendResult::ScopeOrSubjectUnavailable
+    );
     assert!(for_graph(&pg, Scope::Project, f.matter_one, f.lead)
         .await
         .unwrap()
@@ -806,6 +833,10 @@ async fn project_rows_derive_the_lawyer_and_firm_graphs() {
         .execute(&pg.0)
         .await
         .unwrap();
+    assert!(for_graph(&pg, Scope::Attorney, f.counsel, f.counsel)
+        .await
+        .unwrap()
+        .is_empty());
     assert_eq!(
         derive(&pg, f.matter_one).await.unwrap(),
         Derivation {

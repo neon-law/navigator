@@ -11,6 +11,24 @@ import runner
 
 
 class MaintenanceTest(unittest.TestCase):
+    @patch("runner.time.time", return_value=1000)
+    @patch("runner.subprocess.run")
+    def test_forgejo_credential_requires_exact_repository_and_short_expiry(self, fill, _now):
+        url = "https://forge.example/example/synthetic"
+        fields = dict(protocol="https", host="forge.example", path="example/synthetic",
+                      password="sample", password_expiry_utc="1600")
+        for change in ({}, {"host": "other.example"}, {"path": "example/other"},
+                       {"protocol": "http"}, {"password_expiry_utc": "1000"},
+                       {"password_expiry_utc": "1601"}, {"password_expiry_utc": ""}):
+            output = "\n".join(f"{k}={v}" for k, v in {**fields, **change}.items())
+            fill.return_value = subprocess.CompletedProcess([], 0, output)
+            if change:
+                with self.subTest(change=change), self.assertRaises(runner.Blocked):
+                    runner.forgejo_credential(url)
+            else:
+                self.assertEqual(runner.forgejo_credential(url), "sample")
+        self.assertIn("path=example/synthetic\n", fill.call_args.kwargs["input"])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

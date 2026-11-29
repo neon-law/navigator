@@ -3908,40 +3908,21 @@ mod tests {
             serde_yaml::from_str(workflow).expect("ci.yml parses as YAML");
         let jobs = parsed["jobs"].as_mapping().expect("ci.yml declares jobs");
 
-        assert!(
-            jobs.contains_key(serde_yaml::Value::String("gate".into())),
-            "ci.yml must keep a gate job so a copy-only PR still runs navigator project gate"
-        );
-        let gate =
-            serde_yaml::to_string(&parsed["jobs"]["gate"]).expect("the gate job re-serialises");
-        assert!(
-            !gate.contains("ops github check-signatures"),
-            "commit-signature enforcement was removed by owner decision (2026-10-30); \
-             it must not creep back into the gate"
-        );
-        assert_eq!(
-            parsed["jobs"]["rust"]["if"].as_str(),
-            Some(
-                "needs.changes.outputs.rust == 'true' && github.event.pull_request.draft == false"
-            ),
-            "the rust job must stay gated on the classify step, not a workflow-level paths filter"
-        );
-        let ci_needs = parsed["jobs"]["ci"]["needs"]
-            .as_sequence()
-            .expect("the ci job needs its gates");
-        let needed: Vec<&str> = ci_needs.iter().filter_map(|value| value.as_str()).collect();
-        for job in ["changes", "gate", "rust"] {
-            assert!(
-                needed.contains(&job),
-                "the required ci job must need `{job}` so a skip or failure is visible; needed {needed:?}"
+        assert_eq!(jobs.len(), 1, "one CI job reports the required check");
+        let steps = parsed["jobs"]["ci"]["steps"].as_sequence().unwrap();
+        for name in ["cargo clippy", "cargo test with coverage"] {
+            let step = steps.iter().find(|s| s["name"] == name).unwrap();
+            assert_eq!(
+                step["if"],
+                "steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false"
             );
         }
-        assert!(
-            workflow.contains(
-                "[ \"${RUST_RESULT}\" != \"success\" ] && [ \"${RUST_RESULT}\" != \"skipped\" ]"
-            ),
-            "the required ci job must accept a skipped rust job when the PR touches no Rust"
-        );
+        let content = steps
+            .iter()
+            .find(|s| s["name"] == "gate the content tree with navigator")
+            .unwrap();
+        assert!(content.get("if").is_none());
+        assert!(!workflow.contains("ops github check-signatures"));
     }
 
     /// A job reports under its `name:` when it sets one, and under its key

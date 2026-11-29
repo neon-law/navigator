@@ -244,12 +244,12 @@ pub async fn sync(host: Option<String>) -> ExitCode {
 pub fn sweep(person: Option<&str>, dry_run: bool) -> Result<()> {
     let runtime = tokio::runtime::Runtime::new().context("start the async runtime")?;
     runtime.block_on(async {
-        let client = ForgejoUserKeys::from_env()?.ok_or_else(|| {
+        let client = ForgejoUserKeys::from_env().await?.ok_or_else(|| {
             anyhow!(
                 "set {}, {} and {} to run the key sync",
                 cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
                 cloud::forgejo_user_keys::NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN_ENV,
-                cloud::forgejo_user_keys::NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN_ENV,
+                cloud::forgejo_organization::FORGEJO_IDENTITY_DIR,
             )
         })?;
         let application_store = crate::application_store()
@@ -530,14 +530,12 @@ mod tests {
 
     #[test]
     fn the_sweep_names_its_settings_when_unconfigured() {
-        if std::env::var_os(cloud::forgejo_user_keys::NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN_ENV)
-            .is_some()
-        {
+        if std::env::var_os(cloud::forgejo_organization::FORGEJO_IDENTITY_DIR).is_some() {
             return;
         }
         let error = sweep(None, true).unwrap_err().to_string();
         assert!(
-            error.contains(cloud::forgejo_user_keys::NAVIGATOR_FORGEJO_KEY_SYNC_TOKEN_ENV),
+            error.contains(cloud::forgejo_organization::FORGEJO_IDENTITY_DIR),
             "{error}"
         );
     }

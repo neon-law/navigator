@@ -234,7 +234,10 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
                 page_size: 0,
             });
         };
-        scope = store::firms::DirectoryScope::VisibleToAdmin(viewer_id);
+        scope = store::firms::DirectoryScope::VisibleTo {
+            role: store::persons::Role::Admin,
+            person_id: Some(viewer_id),
+        };
     }
 
     // One page per request — never the whole directory, and never a

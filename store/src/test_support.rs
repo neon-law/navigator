@@ -168,9 +168,11 @@ pub async fn seed_calendar_project() -> (uuid::Uuid, uuid::Uuid) {
               e AS (INSERT INTO entity (name, entity_type_id, jurisdiction_id)
                     SELECT 'Calendar entity', t.id, j.id FROM t,j RETURNING id),
               f AS (INSERT INTO firm (name, slug, status, entity_id)
-                    SELECT 'Calendar Firm', 'calendar-firm', 'active', id FROM e RETURNING id)
+                    SELECT 'Calendar Firm', 'calendar-firm', 'active', id FROM e RETURNING id),
+              b AS (INSERT INTO brand (name,brand_key) VALUES ('Calendar Brand','calendar-brand') RETURNING brand_key),
+              fb AS (INSERT INTO firm_brand (firm_id,brand_key) SELECT f.id,b.brand_key FROM f,b RETURNING firm_id,brand_key)
          INSERT INTO project (code, name, status, brand, entity_id, firm_id)
-         SELECT 'calendar-test', 'Calendar test', 'open', 'neon', e.id, f.id FROM e,f RETURNING id, firm_id"
+         SELECT 'calendar-test', 'Calendar test', 'open', fb.brand_key, e.id, fb.firm_id FROM e,fb RETURNING id, firm_id"
     ).fetch_one(pg.pool()).await.unwrap()
 }
 
@@ -282,6 +284,40 @@ pub async fn seed_entity_with_parents(db: &crate::application_store::Application
     .await
     .unwrap()
     .id
+}
+
+/// Link a synthetic Brand to its owning Firm before seeding a Project.
+pub async fn seed_project_brand(pg: &crate::postgres::PostgresDb, firm: Uuid, brand: &str) {
+    sqlx::query(
+        "INSERT INTO brand (name, brand_key) VALUES ($1,$1) ON CONFLICT (brand_key) DO NOTHING",
+    )
+    .bind(brand)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO firm_brand (firm_id,brand_key) VALUES ($1,$2) ON CONFLICT (firm_id,brand_key) DO NOTHING")
+        .bind(firm).bind(brand).execute(pg.pool()).await.unwrap();
+}
+
+/// Reuse a fixture Firm's Brand or give it one of its own.
+pub async fn project_brand_for_firm(
+    db: &crate::application_store::ApplicationStore,
+    firm: Uuid,
+) -> String {
+    let pg = db.postgres().await.unwrap();
+    if let Some(key) = sqlx::query_scalar(
+        "SELECT brand_key FROM firm_brand WHERE firm_id=$1 ORDER BY brand_key LIMIT 1",
+    )
+    .bind(firm)
+    .fetch_optional(pg.pool())
+    .await
+    .unwrap()
+    {
+        return key;
+    }
+    let key = format!("synthetic-{firm}");
+    seed_project_brand(&pg, firm, &key).await;
+    key
 }
 
 /// Create a synthetic Firm, administrator, and owned Brand through canonical accessors.
@@ -488,6 +524,10 @@ pub async fn seed_project_on_firm(
             name: name.to_string(),
             status: "open".to_string(),
             entity_id,
+            brand: match firm_id {
+                Some(firm) => project_brand_for_firm(application_store, firm).await,
+                None => crate::projects::NewProject::default().brand,
+            },
             firm_id,
             ..Default::default()
         },

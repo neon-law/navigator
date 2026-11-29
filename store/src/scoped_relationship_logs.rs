@@ -65,15 +65,37 @@ pub enum AppendResult {
 /// returns the original receipt. The Project's current owner is checked at write.
 pub async fn append(pg: &PostgresDb, input: &Append<'_>) -> Result<AppendResult, sqlx::Error> {
     let mut tx = pg.0.begin().await?;
+    sqlx::query(
+        "SELECT set_config('navigator.observation_firm', $1, true),
+                set_config('navigator.observation_actor', $2, true)",
+    )
+    .bind(input.firm_id.to_string())
+    .bind(input.actor_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+    // Authorize retries as well as new observations. A stored receipt no longer
+    // belongs to this caller after membership or Project ownership changes.
+    let permitted: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM project WHERE id = $1 AND firm_id = $2 FOR SHARE)
+            AND EXISTS (SELECT 1 FROM person_firm_role
+                WHERE firm_id = $2 AND person_id = $3 AND membership IN ('lawyer', 'admin') FOR SHARE)
+            AND (($4 = 'person' AND EXISTS (SELECT 1 FROM firm_visible_person WHERE person_id = $5 AND firm_id = $2))
+              OR ($4 = 'entity' AND EXISTS (SELECT 1 FROM firm_visible_entity WHERE entity_id = $5 AND firm_id = $2)))",
+    )
+    .bind(input.project_id)
+    .bind(input.firm_id)
+    .bind(input.actor_id)
+    .bind(input.subject.as_str())
+    .bind(input.subject_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !permitted {
+        return Ok(AppendResult::ScopeOrSubjectUnavailable);
+    }
     let inserted = sqlx::query(
         "INSERT INTO relationship_log \
             (id, graph_scope, firm_id, project_id, actor_person_id, subject_type, subject_id, action, detail) \
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 \
-         WHERE EXISTS (SELECT 1 FROM project WHERE id = $4 AND firm_id = $3) \
-           AND EXISTS (SELECT 1 FROM person_firm_role
-                       WHERE firm_id = $3 AND person_id = $5 AND membership IN ('lawyer', 'admin')) \
-           AND (($6 = 'person' AND EXISTS (SELECT 1 FROM person WHERE id = $7)) \
-                OR ($6 = 'entity' AND EXISTS (SELECT 1 FROM entity WHERE id = $7))) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(input.request_id)
@@ -95,7 +117,7 @@ pub async fn append(pg: &PostgresDb, input: &Append<'_>) -> Result<AppendResult,
             "SELECT graph_scope = $2 AND firm_id = $3 AND project_id IS NOT DISTINCT FROM $4 \
                  AND actor_person_id = $5 AND subject_type = $6 AND subject_id = $7 \
                  AND action = $8 AND detail = $9 \
-             FROM relationship_log WHERE id = $1 AND actor_person_id = $5 AND graph_scope IS NOT NULL",
+             FROM relationship_log WHERE id = $1 AND firm_id = $3 AND actor_person_id = $5 AND graph_scope IS NOT NULL",
         )
         .bind(input.request_id)
         .bind(Scope::Project.as_str())
@@ -157,7 +179,10 @@ pub async fn for_graph(
          LEFT JOIN person ON log.subject_type = 'person' AND person.id = log.subject_id \
          LEFT JOIN entity ON log.subject_type = 'entity' AND entity.id = log.subject_id \
          LEFT JOIN project ON project.id = log.project_id \
-         WHERE COALESCE(person.name, entity.name) IS NOT NULL \
+         WHERE ((person.id IS NOT NULL AND EXISTS (SELECT 1 FROM firm_visible_person
+                       WHERE firm_id = log.firm_id AND person_id = person.id))
+                OR (entity.id IS NOT NULL AND EXISTS (SELECT 1 FROM firm_visible_entity
+                       WHERE firm_id = log.firm_id AND entity_id = entity.id))) \
            AND (log.project_id IS NULL OR project.firm_id = log.firm_id) \
            AND EXISTS (SELECT 1 FROM person_firm_role
                        WHERE person_id = $3 AND firm_id = log.firm_id AND membership IN ('lawyer', 'admin')) \
@@ -167,7 +192,12 @@ pub async fn for_graph(
              OR ($1 <> 'project' AND ($1 = 'firm' OR $2 = $3) AND log.graph_scope = 'project' \
                  AND EXISTS (SELECT 1 FROM derived_relationship_log AS derived \
                              WHERE derived.source_log_id = log.id AND derived.graph_scope = $1 \
-                               AND derived.anchor_id = $2))) \
+                               AND derived.project_id = log.project_id AND derived.anchor_id = $2)
+                 AND (($1 = 'firm' AND $2 = log.firm_id)
+                   OR ($1 = 'attorney' AND (log.actor_person_id = $3 OR EXISTS (
+                       SELECT 1 FROM person_project_role AS role
+                        WHERE role.project_id = log.project_id AND role.person_id = $3
+                          AND (role.is_lawyer_dri OR role.participation NOT IN ('client', 'counterparty')))))))) \
          ORDER BY log.inserted_at DESC, log.id DESC LIMIT 100",
     )
     .bind(scope.as_str())

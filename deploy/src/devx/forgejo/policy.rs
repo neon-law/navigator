@@ -1,12 +1,12 @@
 //! `hudson ops forgejo setup|auto-merge|schedule-open`: the operator's
 //! door onto the shared Forgejo governance in [`cloud::forgejo_governance`].
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 pub(in crate::devx) use cloud::forgejo_governance::Forgejo;
 
 fn client(root: &str) -> Result<(Forgejo, tokio::runtime::Runtime)> {
-    let token = std::env::var("FORGEJO_TOKEN").context("FORGEJO_TOKEN must be configured")?;
-    let forgejo = Forgejo::new(root, token)?;
+    let token = cli::forgejo_release::Credential::operator(root);
+    let forgejo = Forgejo::with_bearer(root, &token.read()?)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

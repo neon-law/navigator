@@ -62,6 +62,47 @@ fn bearer(sub: &str, secret: &str) -> String {
     )
 }
 
+#[test]
+fn signed_bearer_requires_the_configured_issuer_and_audience() {
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    super::bind_issuer_and_audience(
+        &mut validation,
+        Some("https://id.example"),
+        Some("navigator"),
+    )
+    .unwrap();
+    let verifier = AuthConfig::with_hs256_validation(false, Some(SECRET), validation);
+    let key = EncodingKey::from_secret(SECRET.as_bytes()).unwrap();
+    let claims = serde_json::json!({
+        "sub": "synthetic", "iss": "https://id.example", "aud": "navigator",
+        "exp": jsonwebtoken::get_current_timestamp() + 300, "role": "owner"
+    });
+    let sign = |claims: &serde_json::Value| encode(&Header::default(), claims, &key).unwrap();
+    assert_eq!(
+        verifier.verify(&sign(&claims)).unwrap().claims.role,
+        Role::Client
+    );
+    for restricted in [
+        serde_json::json!({"scope": "openid navigator:lawyer"}),
+        serde_json::json!({"scope": "navigator:admin"}),
+        serde_json::json!({"iat": jsonwebtoken::get_current_timestamp() + 3600}),
+    ] {
+        let mut changed = claims.clone();
+        changed
+            .as_object_mut()
+            .unwrap()
+            .extend(restricted.as_object().unwrap().clone());
+        assert!(verifier.verify(&sign(&changed)).is_none());
+    }
+    for (field, other) in [("iss", "https://other.example"), ("aud", "other")] {
+        let mut changed = claims.clone();
+        changed[field] = other.into();
+        assert!(verifier.verify(&sign(&changed)).is_none());
+        changed.as_object_mut().unwrap().remove(field);
+        assert!(verifier.verify(&sign(&changed)).is_none());
+    }
+}
+
 fn cookie(session: &SessionData) -> String {
     format!("{SESSION_COOKIE_NAME}={}", sessions().encode(session))
 }
@@ -173,7 +214,7 @@ async fn an_anonymous_caller_is_refused_in_the_shape_its_client_can_use() {
 }
 
 #[tokio::test]
-async fn a_signed_session_or_a_verified_bearer_is_admitted() {
+async fn signed_sessions_are_admitted_and_a_raw_bearer_requires_identity_storage() {
     let lawyer = SessionData::fresh("lawyer-sub", Role::Lawyer);
     let (status, _, body) = get(
         session_boundary(open()),
@@ -187,13 +228,13 @@ async fn a_signed_session_or_a_verified_bearer_is_admitted() {
     );
 
     let enforced = || session_boundary(AuthConfig::new(false, Some(SECRET)));
-    let (status, _, body) = get(
+    let (status, _, _) = get(
         enforced(),
         "/app/api/projects",
         &[(header::AUTHORIZATION, &bearer("agent", SECRET))],
     )
     .await;
-    assert_eq!((status, body.as_str()), (StatusCode::OK, "claims:agent"));
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (status, _, _) = get(
         enforced(),
         "/app/api/projects",
@@ -209,6 +250,96 @@ async fn a_signed_session_or_a_verified_bearer_is_admitted() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn bearer_identity_requires_an_admitted_person_and_uses_the_stored_role() {
+    store::test_support::with_postgres(async {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let person = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Synthetic Client",
+                "synthetic-client@example.test",
+                Role::Client,
+            ),
+        )
+        .await
+        .unwrap();
+        store::persons::link_oidc_subject(&db, person.id, "synthetic-subject")
+            .await
+            .unwrap();
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+        super::bind_issuer_and_audience(
+            &mut validation,
+            Some("https://id.example"),
+            Some("navigator"),
+        )
+        .unwrap();
+        let verifier = AuthConfig::with_hs256_validation(false, Some(SECRET), validation);
+        let signed = |subject: &str| {
+            let claims = serde_json::json!({
+                "sub": subject, "iss": "https://id.example", "aud": "navigator",
+                "iat": jsonwebtoken::get_current_timestamp(),
+                "exp": jsonwebtoken::get_current_timestamp() + 300, "role": "owner"
+            });
+            let key = EncodingKey::from_secret(SECRET.as_bytes()).unwrap();
+            format!(
+                "Bearer {}",
+                encode(&Header::default(), &claims, &key).unwrap()
+            )
+        };
+        let gate = || {
+            Router::new()
+                .fallback(|Extension(s): Extension<SessionData>| async move {
+                    format!("{}:{}", s.person_id.unwrap(), s.role.as_str())
+                })
+                .layer(from_fn_with_state(
+                    (sessions(), verifier.clone()),
+                    require_session,
+                ))
+                .layer(Extension(db.clone()))
+                .layer(tower_cookies::CookieManagerLayer::new())
+        };
+        let token = signed("synthetic-subject");
+        let (status, _, body) = get(
+            gate(),
+            "/app/api/projects",
+            &[(header::AUTHORIZATION, &token)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, format!("{}:client", person.id));
+        store::persons::set_admitted(&db, person.id, false)
+            .await
+            .unwrap();
+        for refused in [token.clone(), signed("unlinked")] {
+            assert_eq!(
+                get(
+                    gate(),
+                    "/app/api/projects",
+                    &[(header::AUTHORIZATION, &refused)]
+                )
+                .await
+                .0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        store::persons::set_admitted(&db, person.id, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            get(
+                gate(),
+                "/app/api/projects",
+                &[(header::AUTHORIZATION, &token)]
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -344,13 +475,13 @@ async fn the_bearer_gate_admits_only_a_token_its_verifier_signed() {
     };
     let enforced = || gate(AuthConfig::new(false, Some(SECRET)));
 
-    let (status, _, body) = get(
+    let (status, _, _) = get(
         enforced(),
         "/x",
         &[(header::AUTHORIZATION, &bearer("agent", SECRET))],
     )
     .await;
-    assert_eq!((status, body.as_str()), (StatusCode::OK, "claims:agent"));
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     for refused in [
         None,
         Some("Basic dXNlcjpwYXNz".to_owned()),

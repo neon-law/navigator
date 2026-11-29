@@ -96,10 +96,11 @@ async fn seed_tier_bearers(
         if role == Role::Admin {
             let pg = PostgresDb::application().await.unwrap();
             sqlx::query(
-                "INSERT INTO person_firm_role(firm_id,person_id,membership) VALUES ($1,$2,'admin')",
+                "INSERT INTO person_firm_role(firm_id,person_id,membership,is_dri) VALUES ($1,$2,'admin',$3)",
             )
             .bind(firm_id)
             .bind(person.id)
+            .bind(seated)
             .execute(pg.pool())
             .await
             .unwrap();
@@ -212,12 +213,11 @@ async fn build_fixture() -> Fixture {
     let pg = PostgresDb::application().await.unwrap();
     let entity_id = seed_fixture_entity_and_brand(&pg).await;
     let firm_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO firm(name,slug,status)
-         VALUES ('Fixture Firm','fixture-firm','active') RETURNING id",
-    )
-    .fetch_one(pg.pool())
-    .await
-    .unwrap();
+        "INSERT INTO firm(name,slug,status,entity_id) VALUES ('Example Firm','example-firm','active',$1) RETURNING id",
+    ).bind(entity_id).fetch_one(pg.pool()).await.unwrap();
+    store::firms::move_brand(&application_store, Role::Owner, None, "neon", firm_id)
+        .await
+        .unwrap();
     let project = store::projects::create(
         &application_store,
         &store::projects::NewProject {
@@ -343,6 +343,107 @@ async fn json_array_len(resp: axum::http::Response<Body>) -> usize {
 }
 
 #[tokio::test]
+async fn issued_sessions_lose_access_after_role_or_admission_changes() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let actor = store::persons::find_by_email_ci(&fx.application_store, "admin@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        let signed = SessionStore::new(KEY);
+        let mut session = portal::SessionData::fresh("synthetic-subject", Role::Admin);
+        session.person_id = Some(actor.id);
+        session.exp = portal::session::now_unix_secs() + 60;
+        let cookie = format!(
+            "{}={}",
+            portal::session::SESSION_COOKIE_NAME,
+            signed.encode(&session)
+        );
+        session.source = portal::SessionSource::Cli;
+        let bearer = format!("Bearer {}", signed.encode(&session));
+        let request = || {
+            Request::get("/app/api/people")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            get(&fx, "/app/api/people", Some(&bearer)).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            fx.app.clone().oneshot(request()).await.unwrap().status(),
+            StatusCode::OK
+        );
+        store::persons::set_role(&fx.application_store, actor.id, Role::Client)
+            .await
+            .unwrap();
+        assert_eq!(
+            get(&fx, "/app/api/people", Some(&bearer)).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let refused = fx.app.clone().oneshot(request()).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        store::persons::set_role(&fx.application_store, actor.id, Role::Admin)
+            .await
+            .unwrap();
+        assert_eq!(
+            get(&fx, "/app/api/people", Some(&bearer)).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let fresh = bearer_common::bearer(actor.id, Role::Admin);
+        assert_eq!(
+            get(&fx, "/app/api/people", Some(&fresh)).await.status(),
+            StatusCode::OK
+        );
+        store::persons::set_admitted(&fx.application_store, actor.id, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            get(&fx, "/app/api/people", Some(&fresh)).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn directory_reads_apply_firm_visibility_to_lists_and_details() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let other = store::persons::find_by_email_ci(&fx.application_store, "owner@example.com")
+            .await.unwrap().unwrap();
+        let pg = PostgresDb::application().await.unwrap();
+        let other_firm: Uuid = sqlx::query_scalar(
+            "INSERT INTO firm(name,slug,status) VALUES ('Second Firm','second-firm','active') RETURNING id",
+        ).fetch_one(pg.pool()).await.unwrap();
+        sqlx::query("INSERT INTO person_firm_role(firm_id,person_id,membership) VALUES ($1,$2,'admin')")
+            .bind(other_firm).bind(other.id).execute(pg.pool()).await.unwrap();
+        let hidden_entity: Uuid = sqlx::query_scalar(
+            "INSERT INTO entity(name,entity_type_id,jurisdiction_id) SELECT 'Second Entity',entity_type_id,jurisdiction_id FROM entity LIMIT 1 RETURNING id",
+        ).fetch_one(pg.pool()).await.unwrap();
+        sqlx::query("UPDATE firm SET entity_id=$1 WHERE id=$2")
+            .bind(hidden_entity).bind(other_firm).execute(pg.pool()).await.unwrap();
+        let admin = Some(fx.unassigned_admin.as_str());
+        let people = get(&fx, "/app/api/people?filter%5Bemail%5D=owner%40example.com", admin).await;
+        assert_eq!(people.status(), StatusCode::OK);
+        let bytes = people.into_body().collect().await.unwrap().to_bytes();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["data"].as_array().unwrap().len(), 0);
+        for path in [format!("/app/api/people/{}", other.id), format!("/app/api/entities/{hidden_entity}")] {
+            assert_eq!(get(&fx, &path, admin).await.status(), StatusCode::NOT_FOUND);
+        }
+        let entities = get(&fx, "/app/api/entities", admin).await;
+        assert_eq!(entities.status(), StatusCode::OK);
+        let bytes = entities.into_body().collect().await.unwrap().to_bytes();
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "Synthetic Entity");
+        assert!(rows[0].get("metadata").is_none());
+    }).await;
+}
+
+#[tokio::test]
 async fn list_projects_is_scoped_to_the_caller() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;
@@ -420,14 +521,7 @@ async fn seed_sibling_brand(fx: &Fixture) -> (store::projects::Project, store::p
         .await
         .unwrap()
         .unwrap();
-    let firm: Uuid = sqlx::query_scalar(
-        "INSERT INTO firm(name,slug,status,entity_id)
-         VALUES ('Example Firm','example-firm','active',$1) RETURNING id",
-    )
-    .bind(project.entity_id)
-    .fetch_one(pg.pool())
-    .await
-    .unwrap();
+    let firm = project.firm_id.unwrap();
     sqlx::query("INSERT INTO brand(name,brand_key) VALUES ('Sibling Brand','delete-your-data')")
         .execute(pg.pool())
         .await
@@ -495,12 +589,16 @@ async fn legal_plan_configuration_requires_firm_management() {
                     .unwrap(),
             )
         };
+        let outside_admin = bearer_common::bearer_new_person(
+            &fx.application_store,
+            "plan-outsider@example.test",
+            Role::Admin,
+            None,
+        )
+        .await;
         let plan = r#"{"name":"Sample Panel"}"#;
         assert_eq!(
-            apply(&fx.unassigned_admin, &path, plan)
-                .await
-                .unwrap()
-                .status(),
+            apply(&outside_admin, &path, plan).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
@@ -1169,7 +1267,10 @@ async fn a_client_project_payload_redacts_the_firm_private_coordinates() {
         let fx = build_fixture().await;
         // Retain the default Brand host so the connected client can read its Project.
         let db = &fx.application_store;
-        let firm = store::test_support::seed_firm_with_brand(db, "neon").await;
+        let firm = store::firms::firm_id_for_brand_key(db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
         let admin = store::firms::memberships_for_firm(db, firm)
             .await
             .unwrap()
@@ -1177,13 +1278,6 @@ async fn a_client_project_payload_redacts_the_firm_private_coordinates() {
             .find(|membership| membership.is_dri)
             .unwrap()
             .person_id;
-        let pg = PostgresDb::application().await.unwrap();
-        sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
-            .bind(firm)
-            .bind(fx.project_id)
-            .execute(pg.pool())
-            .await
-            .unwrap();
         connect_collaboration_providers(db, firm, admin).await;
 
         let client_view = project_json(&fx, Some(&fx.client)).await;

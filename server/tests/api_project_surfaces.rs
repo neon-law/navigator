@@ -138,19 +138,22 @@ async fn seed(pg: &PostgresDb) -> Projects {
     .fetch_all(pg.pool())
     .await
     .unwrap();
-    sqlx::query("INSERT INTO brand(brand_key, name) VALUES ('neon', 'Synthetic Brand')")
+    sqlx::query("INSERT INTO brand(brand_key, name) VALUES ('neon', 'Synthetic Brand'), ('foreign-brand', 'Synthetic Foreign Brand')")
         .execute(pg.pool())
         .await
         .unwrap();
-    sqlx::query("INSERT INTO firm_brand(firm_id, brand_key) VALUES ($1, 'neon')")
-        .bind(firms[0])
-        .execute(pg.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO firm_brand(firm_id, brand_key) VALUES ($1, 'neon'), ($2, 'foreign-brand')",
+    )
+    .bind(firms[0])
+    .bind(firms[1])
+    .execute(pg.pool())
+    .await
+    .unwrap();
     let projects: Vec<Uuid> = sqlx::query_scalar(
         "INSERT INTO project(code, name, status, entity_id, brand, firm_id)
          VALUES ($2, 'Scope Local', 'open', $1, 'neon', $5),
-                ($3, 'Scope Foreign', 'open', $1, 'neon', $6),
+                ($3, 'Scope Foreign', 'open', $1, 'foreign-brand', $6),
                 ($4, 'Scope Unowned', 'open', $1, 'neon', NULL) RETURNING id",
     )
     .bind(entity)
@@ -320,12 +323,16 @@ async fn walk() {
     let fx = seed(&pg).await;
     let db = ApplicationStore::from(pg.clone());
     let state = portal::test_support::app_state(db.clone()).await;
-    let admin_session = |role| {
-        let mut session = SessionData::fresh("admin@example.test", role);
-        session.person_id = Some(fx.admin);
+    let owner_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO person(name,email,role) VALUES ('Synthetic Owner','owner@example.test','owner') RETURNING id",
+    ).fetch_one(pg.pool()).await.unwrap();
+    let signed_session = |subject, person, role| {
+        let mut session = SessionData::fresh(subject, role);
+        session.person_id = Some(person);
         state.sessions.encode(&session)
     };
-    let (admin, owner) = (admin_session(Role::Admin), admin_session(Role::Owner));
+    let admin = signed_session("admin@example.test", fx.admin, Role::Admin);
+    let owner = signed_session("owner@example.test", owner_id, Role::Owner);
     let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
     assert_scope(&app, &db, fx.admin, &admin, &[LOCAL]).await;
     let all = vec![json!(FOREIGN), json!(LOCAL), json!(UNOWNED)];

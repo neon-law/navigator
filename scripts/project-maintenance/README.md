@@ -23,9 +23,12 @@ Private volume for job checkouts, release assets, diagnostics and receipts.
 
 Navigator site host for verifying the live Project.
 
-## `NAVIGATOR_FORGEJO_ROOT_URL`, `FORGEJO_TOKEN`
+## `NAVIGATOR_FORGEJO_ROOT_URL`
 
-Forgejo service root and the worker's scoped API credential.
+Set the HTTPS Forgejo origin. Configure the dedicated worker's Git credential helper with `credential.useHttpPath=true`
+and a Forgejo workload grant for each enrolled repository. The helper supplies a rotating password with
+`password_expiry_utc` within ten minutes. The worker requests a fresh credential for the exact origin and repository on
+every API check.
 
 ## `NAVIGATOR_MAINTENANCE_GITHUB_MIRRORS`
 

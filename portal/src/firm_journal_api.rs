@@ -805,6 +805,7 @@ mod tests {
                 csrf_token: "synthetic-csrf".into(),
                 source: SessionSource::Cli,
                 provider: None,
+                authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
                 viewing_as_dri: None,
                 email_verified: false,
                 scope: None,
@@ -915,6 +916,7 @@ mod tests {
                 code: format!("journal-door-{}", Uuid::now_v7().simple()),
                 name: "Synthetic journal matter".into(),
                 status: "open".into(),
+                brand: store::test_support::project_brand_for_firm(application_store, firm).await,
                 firm_id: Some(firm),
                 entity_id: door_entity().await,
                 ..Default::default()

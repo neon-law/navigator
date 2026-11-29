@@ -294,11 +294,11 @@ fn plan_row(row: &PlanRowView, csrf: &str) -> Element {
             ul { class: "plan-intake__findings",
                 {row.conflict_findings.iter().map(|finding| rsx! { li { "{finding}" } })}
             }
-            if row.review == ReferralReview::ConfirmMember {
+            if row.review == ReferralReview::ConfirmMember || row.conflict_blocking {
                 FormCard {
                     title: "Confirm the member".to_string(),
                     action: row.resolve_action.clone(),
-                    submit_label: "Confirm member and check conflicts".to_string(),
+                    submit_label: if row.conflict_blocking { "Recheck conflicts".to_string() } else { "Confirm member and check conflicts".to_string() },
                     heading: Heading::Hidden,
                     csrf_token: Some(csrf.to_string()),
                     fields: member_fields(row),

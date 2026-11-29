@@ -47,6 +47,25 @@ thereafter (Owner-only, one transaction, from `/app/admin/firms/{id}/edit`), and
 not overload `person.role`. Owner remains the one system-wide super-owner tier; clients do not get a firm-membership
 row. `/app/owner` is Owner only. An Admin's people directory lists only rows in firms they belong to.
 
+## Conflict screening
+
+Intake screens each known Firm independently. Its conflict report uses that Firm’s current matters, attributed
+relationships, and disclosures. If relevant historical evidence lacks reviewed ownership, intake places the matter on
+hold. The tenant sees the hold without party names, paths, or disclosure text. Once an authorized reviewer records
+ownership, intake evaluates the matter again under the owning Firm.
+
+## Firm member offboarding
+
+An authorized administrator starts from the approved private offboarding record. Record the effective time, the Person,
+the services in scope, and the administrator responsible for verifying removal there. Suspend sign-in and revoke active
+sessions and credentials at Navigator and the identity provider. Transfer sole accountable roles before removing Firm
+and Project memberships. Preserve the Person row, authorship, conflict history, and audit records.
+
+Check direct grants, group grants, and synchronization rules for repositories, shared documents, calendars, and
+collaboration tools. Remove the entitlement at its source. After the next synchronization, verify that the account
+cannot sign in, an existing session cannot read a protected resource, and inherited access has not returned. Record the
+result and any outstanding service owner in the private record.
+
 ## Route admission versus Firm data authorization
 
 Rego cannot query `person_firm_role`, and making it the data-authorization engine would split the source of truth from

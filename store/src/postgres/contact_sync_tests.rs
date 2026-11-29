@@ -46,6 +46,7 @@ async fn contact_sync_uses_open_project_participants_and_removes_closed_people()
         .execute(pg.pool())
         .await
         .unwrap();
+    crate::test_support::seed_project_brand(&pg, firm, "neon").await;
     let project = projects::create_on(
         &pg,
         &NewProject {

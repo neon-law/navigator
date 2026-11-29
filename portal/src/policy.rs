@@ -184,6 +184,7 @@ pub async fn require_policy(
                 csrf_token: String::new(),
                 source: crate::session::SessionSource::Browser,
                 provider: None,
+                authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
                 viewing_as_dri: None,
                 email_verified: false,
                 scope: None,

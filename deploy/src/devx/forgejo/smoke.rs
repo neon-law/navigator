@@ -839,7 +839,7 @@ async fn merge_policy_proofs(
     sha: &str,
 ) -> Result<()> {
     use super::policy::Forgejo;
-    let client = Forgejo::new(forge, token.to_owned())?;
+    let client = Forgejo::new(forge, token)?;
     let repository = format!("{OWNER}/{REPOSITORY}");
     // This proof uses a distinct pending context; the Project Actions port
     // must independently prove the context its gate actually emits.
@@ -1081,7 +1081,7 @@ async fn squash_merge_proofs(
         "the gate posted {context:?}"
     );
     eprintln!("    the gate posts {context:?}");
-    let client = Forgejo::new(forge, token.to_owned())?;
+    let client = Forgejo::new(forge, token)?;
     ensure!(
         client
             .schedule(&repository, &context, green.number)
@@ -1517,6 +1517,14 @@ async fn seed_firm_project(
             firm_id: Some(firm.id),
             ..Default::default()
         },
+    )
+    .await?;
+    store::firms::attach_brand(
+        application_store,
+        store::persons::Role::Owner,
+        None,
+        firm.id,
+        &brand.key,
     )
     .await?;
     let project = store::projects::create(

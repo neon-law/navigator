@@ -82,7 +82,8 @@ async fn json<T: DeserializeOwned>(
     url: String,
     limit: usize,
 ) -> Result<T, ForgeError> {
-    let mut response = ForgejoForge::checked(forge.request(http.get(url)).send().await, ACTION)?;
+    let mut response =
+        ForgejoForge::checked(forge.request(http.get(url)).await?.send().await, ACTION)?;
     if response.content_length().is_some_and(|n| n > limit as u64) {
         return Err(INVALID);
     }

@@ -691,9 +691,11 @@ OIDC supplies *identity* — who the caller is, stamped into the session at call
 *authorization*. Navigator compiles and evaluates its Rego policy in process from `portal/policy/navigator.rego`. For
 decision semantics (admin bypass, lawyer-tier writes, project-scoped reads), see
 [`docs/access-model.md`](access-model.md#how-embedded-rego-decides); for runtime and Rego authoring, see
-[`docs/rego-policy.md`](rego-policy.md). The one identity fact that matters here: `input.session.role` is whatever
-`persons.role` was at callback time, so a user demoted to `client` in the database is denied at their next login — no
-IdP coordination required.
+[`docs/rego-policy.md`](rego-policy.md). Browser and CLI requests check the signed session against the current Person
+before route admission or renewal. A role or admission change invalidates existing sessions, including after the earlier
+role is restored. The browser signs in again to establish a new session. A configured OIDC bearer verifier requires
+`OIDC_ISSUER` and `OIDC_AUDIENCE`. Its verified subject must match an admitted Person whose stored role supplies the
+policy input.
 
 ## Read-only client-DRI view
 

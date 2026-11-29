@@ -149,14 +149,23 @@ pub fn repository_target(repository: &str) -> Result<&str> {
 pub struct Forgejo {
     http: Client,
     root: String,
-    token: String,
+    authorization: String,
 }
 
 impl Forgejo {
     /// # Errors
     /// When the origin is not HTTPS (or loopback HTTP), carries a path,
     /// credentials, query, or fragment, or the token is blank.
-    pub fn new(root: &str, token: String) -> Result<Self> {
+    pub fn new(root: &str, token: &str) -> Result<Self> {
+        Self::with_scheme(root, token, "token")
+    }
+
+    /// Bind an OAuth bearer credential to the validated Forgejo origin.
+    pub fn with_bearer(root: &str, token: &str) -> Result<Self> {
+        Self::with_scheme(root, token, "Bearer")
+    }
+
+    fn with_scheme(root: &str, token: &str, scheme: &str) -> Result<Self> {
         let url = url::Url::parse(root).context("parse Forgejo origin")?;
         let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         ensure!(
@@ -171,7 +180,7 @@ impl Forgejo {
                 && url.path() == "/",
             "Forgejo origin must not contain credentials, a path, query, or fragment"
         );
-        ensure!(!token.trim().is_empty(), "FORGEJO_TOKEN must be configured");
+        ensure!(!token.trim().is_empty(), "Forgejo requires a credential");
         Ok(Self {
             http: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -179,7 +188,7 @@ impl Forgejo {
                 .build()
                 .context("build Forgejo client")?,
             root: root.trim_end_matches('/').to_owned(),
-            token,
+            authorization: format!("{scheme} {token}"),
         })
     }
 
@@ -192,7 +201,7 @@ impl Forgejo {
         let mut request = self
             .http
             .request(method, format!("{}/api/v1/{path}", self.root))
-            .header("Authorization", format!("token {}", self.token));
+            .header("Authorization", &self.authorization);
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -850,7 +859,7 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         Server {
-            client: Forgejo::new(&origin, "synthetic-token".into()).unwrap(),
+            client: Forgejo::new(&origin, "synthetic-token").unwrap(),
             state,
             task,
         }
@@ -1454,10 +1463,10 @@ mod tests {
             "https://example.test/?query=token",
             "https://example.test/#token",
         ] {
-            assert!(Forgejo::new(origin, "synthetic-token".into()).is_err());
+            assert!(Forgejo::new(origin, "synthetic-token").is_err());
         }
-        assert!(Forgejo::new("https://example.test/", String::new()).is_err());
-        assert!(Forgejo::new("https://example.test/", "synthetic-token".into()).is_ok());
+        assert!(Forgejo::new("https://example.test/", "").is_err());
+        assert!(Forgejo::new("https://example.test/", "synthetic-token").is_ok());
     }
 
     #[test]

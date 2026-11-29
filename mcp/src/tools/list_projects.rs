@@ -92,7 +92,39 @@ pub async fn call(
             .await
             .map_err(|error| ToolError::Database(error.to_string()))?,
     };
-    let entities = store::entities::all(application_store).await?;
+    project_list(application_store, scope, &rows).await
+}
+
+pub(super) async fn for_firm(
+    db: &store::application_store::ApplicationStore,
+    actor: super::Identity,
+    firm: uuid::Uuid,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    super::decode_args::<Option<Args>>(arguments)?;
+    let mut projects =
+        store::access::visible_projects_as_lawyer(db, Some(actor.person_id), actor.role)
+            .await
+            .map_err(ToolError::Database)?;
+    projects.retain(|row| row.firm_id == Some(firm));
+    project_list(
+        db,
+        &ReadScope::Membership {
+            person_id: actor.person_id,
+            role: actor.role,
+        },
+        &projects,
+    )
+    .await
+}
+
+async fn project_list(
+    application_store: &store::application_store::ApplicationStore,
+    scope: &ReadScope,
+    rows: &[store::projects::Project],
+) -> Result<Value, ToolError> {
+    let entity_ids: Vec<_> = rows.iter().map(|project| project.entity_id).collect();
+    let entities = store::entities::find_by_ids(application_store, &entity_ids).await?;
 
     let entity_name = |id: uuid::Uuid| {
         entities

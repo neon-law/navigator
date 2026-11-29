@@ -323,7 +323,9 @@ pub(crate) async fn open_intake_matter(
         }
         return Err(OpenIntakeError::Internal);
     };
-    match store::conflicts::check_new_matter(application_store, rows.person_id, entity_id).await {
+    match store::conflicts::check_new_matter(application_store, firm_id, rows.person_id, entity_id)
+        .await
+    {
         Ok(report) if report.has_blocking() => {
             tracing::warn!(%project_id, "open_intake_matter: conflict refused");
             if let Err(error) =

@@ -100,7 +100,7 @@ pub async fn post_reconcile(base: &str, token: &str, project_id: Uuid) -> Result
 pub enum ReconcileDoorError {
     /// The deployment's Forgejo is missing a coordinate for the Project's
     /// Firm; the message names every missing piece (the Forgejo root URL,
-    /// the Firm's `forgejo_access_token` integration secret).
+    /// the Firm's projected Forgejo identity).
     Unavailable(String),
     /// Any other fault — the transport, the tier, the store.
     Failed(String),

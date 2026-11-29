@@ -260,6 +260,20 @@ pub async fn all(_db: &ApplicationStore) -> Result<Vec<EntityRole>, EntityRoleEr
     }
 }
 
+/// Structural ties attributed to one of the caller's Firms.
+pub async fn for_firms(firms: &[Uuid]) -> Result<Vec<EntityRole>, EntityRoleError> {
+    let pg = authority().await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {PG_SELECT} FROM entity_role WHERE firm_id = ANY($1) ORDER BY inserted_at, id"
+    )))
+    .bind(firms)
+    .fetch_all(pg.pool())
+    .await?
+    .iter()
+    .map(|row| from_pg(row).map_err(EntityRoleError::from))
+    .collect()
+}
+
 /// Every tie held by one Person.
 ///
 /// # Errors

@@ -909,7 +909,8 @@ async fn testimonial_consent_requires_client_dri_and_publication_requires_matter
     let pg = connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     let (client, notation, _) = workflow_fixture(&pg).await;
-    let (_, project) = firm_for_notation(&pg, notation).await;
+    let (firm, project) = firm_for_notation(&pg, notation).await;
+    crate::test_support::seed_project_brand(&pg, firm, "synthetic-brand").await;
     let (lawyer, _, _) = workflow_fixture(&pg).await;
     sqlx::query("UPDATE person SET role = 'lawyer' WHERE id = $1")
         .bind(lawyer)

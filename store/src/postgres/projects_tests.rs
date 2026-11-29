@@ -31,7 +31,8 @@ pub(super) async fn fixture() -> Option<Fixture> {
         .bind(entity).bind(entity_type).bind(jurisdiction).execute(pg.pool()).await.unwrap();
     sqlx::query("INSERT INTO firm (id,name,slug,status,entity_id) VALUES ($1,'Synthetic Firm','synthetic-firm','active',$2)")
         .bind(firm).bind(entity).execute(pg.pool()).await.unwrap();
-    sqlx::query("INSERT INTO brand (name,brand_key) VALUES ('Synthetic Brand','synthetic-brand')")
+    sqlx::query("WITH added AS (INSERT INTO brand (name,brand_key) VALUES ('Synthetic Brand','synthetic-brand') RETURNING brand_key) INSERT INTO firm_brand (firm_id,brand_key) SELECT $1,brand_key FROM added")
+        .bind(firm)
         .execute(pg.pool())
         .await
         .unwrap();
@@ -187,10 +188,18 @@ async fn preview_candidates_resolve_primary_and_alias_within_the_review_scope() 
         .bind(other_entity).bind(input.entity_id).execute(pg.pool()).await.unwrap();
     sqlx::query("INSERT INTO firm (id, name, slug, status, entity_id) VALUES ($1,'Other Firm','other-firm','active',$2)")
         .bind(other_firm).bind(other_entity).execute(pg.pool()).await.unwrap();
-    sqlx::query("INSERT INTO brand (name, brand_key) VALUES ('Other Brand','other-brand')")
+    sqlx::query("INSERT INTO brand (name, brand_key) VALUES ('Other Brand','other-brand'),('Foreign Brand','foreign-brand')")
         .execute(pg.pool())
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO firm_brand (firm_id,brand_key) VALUES ($1,'other-brand'),($2,'foreign-brand')",
+    )
+    .bind(firm_id)
+    .bind(other_firm)
+    .execute(pg.pool())
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO person (id, name, email, role) VALUES ($1,'Inbox Contact','contact@example.test','client')")
         .bind(contact).execute(pg.pool()).await.unwrap();
 
@@ -203,7 +212,7 @@ async fn preview_candidates_resolve_primary_and_alias_within_the_review_scope() 
     for (code, firm, brand, status) in [
         ("candidate-match", firm_id, input.brand.as_str(), "open"),
         ("other-brand", firm_id, "other-brand", "open"),
-        ("other-firm", other_firm, input.brand.as_str(), "open"),
+        ("other-firm", other_firm, "foreign-brand", "open"),
         ("closed-project", firm_id, input.brand.as_str(), "closed"),
     ] {
         let project = records::create_on(
@@ -242,7 +251,8 @@ async fn preview_candidates_resolve_primary_and_alias_within_the_review_scope() 
                     assert!(candidate.open_projects.is_empty());
                     continue;
                 }
-                (false, _) => vec![ids["other-firm"]],
+                (false, _) if interactive => vec![ids["other-firm"]],
+                (false, _) => Vec::new(),
                 (true, _) if interactive => vec![ids["candidate-match"], ids["other-brand"]],
                 (true, _) => vec![ids["candidate-match"]],
             };

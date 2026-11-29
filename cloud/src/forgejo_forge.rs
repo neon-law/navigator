@@ -4,8 +4,7 @@
 //! API. One client serves one Firm: its namespace is the Firm's immutable slug,
 //! so a Project's repository is `<firm-slug>/<project-code>` and a client
 //! built for one Firm can never create, adopt, read, or delete a repository in
-//! another's. Its credential is the Firm's own access token, resolved from the
-//! Firm's encrypted integration secrets rather than an ambient process token.
+//! another's. Each authenticated request reads the Firm's rotating workload credential.
 //!
 //! Adoption is verified, never assumed: an existing repository is adopted only
 //! when the forge reports it private, owned by the Firm's namespace, and named
@@ -26,6 +25,7 @@ use base64::Engine as _;
 use crate::forgejo_governance::{
     FileUpdate, Forgejo, RepositoryGovernance, UpdateProposal, REQUIRED_CHECK_CONTEXT,
 };
+use crate::forgejo_organization::ForgejoCredential;
 
 use crate::forge::{
     message_binds_tree, ForgeError, ForgeRepository, ForgeService, SOURCE_TREE_TRAILER,
@@ -45,7 +45,7 @@ pub struct ForgejoForge {
     root: String,
     api_base: String,
     owner: String,
-    token: String,
+    credential: ForgejoCredential,
     http: reqwest::Client,
 }
 
@@ -182,6 +182,39 @@ impl ForgejoForge {
     /// `http` on a loopback or cluster-internal test host), the namespace
     /// is not a valid slug, or the token is blank.
     pub fn new(root_url: &str, firm_slug: &str, token: &str) -> Result<Self, ForgeError> {
+        if token.trim().is_empty() {
+            return Err(ForgeError::MissingConfig("Firm Forgejo access token"));
+        }
+        Self::with_credential(
+            root_url,
+            firm_slug,
+            ForgejoCredential::Supplied(token.trim().into()),
+        )
+    }
+
+    /// Read the Firm's rotating identity from its operator-controlled directory.
+    pub async fn projected(
+        root: &str,
+        firm: &str,
+        directory: std::path::PathBuf,
+    ) -> Result<Self, ForgeError> {
+        let client = Self::with_credential(
+            root,
+            firm,
+            ForgejoCredential::Projected {
+                directory,
+                origin: root.to_owned(),
+            },
+        )?;
+        client.credential.read().await?;
+        Ok(client)
+    }
+
+    fn with_credential(
+        root_url: &str,
+        firm_slug: &str,
+        credential: ForgejoCredential,
+    ) -> Result<Self, ForgeError> {
         let root = root_url.trim().trim_end_matches('/');
         let parsed = url::Url::parse(root)
             .map_err(|_| ForgeError::InvalidConfig(NAVIGATOR_FORGEJO_ROOT_URL_ENV))?;
@@ -199,14 +232,11 @@ impl ForgejoForge {
         if !crate::workspace::is_valid_slug(firm_slug) {
             return Err(ForgeError::InvalidConfig("Firm slug"));
         }
-        if token.trim().is_empty() {
-            return Err(ForgeError::MissingConfig("Firm Forgejo access token"));
-        }
         Ok(Self {
             root: format!("{root}/"),
             api_base: format!("{root}/api/v1"),
             owner: firm_slug.to_string(),
-            token: token.trim().to_string(),
+            credential,
             http: reqwest::Client::new(),
         })
     }
@@ -218,10 +248,10 @@ impl ForgejoForge {
     }
 
     #[cfg(feature = "forge-sync")]
-    pub(crate) fn git_access(&self, code: &str) -> Result<(String, String), ForgeError> {
+    pub(crate) async fn git_access(&self, code: &str) -> Result<(String, String), ForgeError> {
         self.repo_url(code)?;
         let url = format!("{}{}/{code}.git", self.root, self.owner);
-        Ok((url, self.token.clone()))
+        Ok((url, self.credential.read().await?))
     }
 
     /// Read a file at a specific revision, or use the existing default when omitted.
@@ -243,6 +273,7 @@ impl ForgejoForge {
                     .get(url)
                     .query(&[("ref", revision.unwrap_or(DEFAULT_BRANCH))]),
             )
+            .await?
             .send()
             .await;
         let response = match response {
@@ -284,14 +315,17 @@ impl ForgejoForge {
         ))
     }
 
-    fn request(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        builder
+    async fn request(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, ForgeError> {
+        Ok(builder
             .header(
                 reqwest::header::AUTHORIZATION,
-                format!("token {}", self.token),
+                format!("token {}", self.credential.read().await?),
             )
             .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT))
     }
 
     fn checked(
@@ -323,6 +357,7 @@ impl ForgejoForge {
         let action = "reading the Forgejo token identity";
         let account = Self::checked(
             self.request(self.http.get(format!("{}/user", self.api_base)))
+                .await?
                 .send()
                 .await,
             action,
@@ -336,7 +371,7 @@ impl ForgejoForge {
         url.path_segments_mut()
             .map_err(|()| ForgeError::InvalidConfig(NAVIGATOR_FORGEJO_ROOT_URL_ENV))?
             .extend(["users", &account.login, "orgs", &self.owner, "permissions"]);
-        let response = self.request(self.http.get(url)).send().await;
+        let response = self.request(self.http.get(url)).await?.send().await;
         if response.as_ref().is_ok_and(|r| r.status().as_u16() == 404) {
             return Ok(false);
         }
@@ -384,6 +419,7 @@ impl ForgejoForge {
         let action = "finding repository";
         let response = self
             .request(self.http.get(self.repo_url(project_code)?))
+            .await?
             .send()
             .await;
         let response = match response {
@@ -426,7 +462,7 @@ impl ForgejoForge {
     async fn branch(&self, project_code: &str) -> Result<Option<BranchCommit>, ForgeError> {
         let action = "reading the default branch";
         let url = format!("{}/branches/{DEFAULT_BRANCH}", self.repo_url(project_code)?);
-        let response = self.request(self.http.get(url)).send().await;
+        let response = self.request(self.http.get(url)).await?.send().await;
         let response = match response {
             // A missing repository and an empty one both have no branch.
             Ok(response) if response.status().as_u16() == 404 => return Ok(None),
@@ -452,7 +488,7 @@ impl ForgejoForge {
     ) -> Result<bool, ForgeError> {
         let action = "reading the head commit";
         let url = format!("{}/git/commits/{sha}", self.repo_url(project_code)?);
-        let response = Self::checked(self.request(self.http.get(url)).send().await, action)?;
+        let response = Self::checked(self.request(self.http.get(url)).await?.send().await, action)?;
         let body = response
             .json::<GitCommitBody>()
             .await
@@ -521,6 +557,7 @@ impl ForgejoForge {
         let action = "reading a pushed commit";
         let response = Self::checked(
             self.request(self.http.get(self.commit_url(project_code, sha, "")?))
+                .await?
                 .send()
                 .await,
             action,
@@ -557,6 +594,7 @@ impl ForgejoForge {
         let action = "reading a pushed commit's diff";
         let response = Self::checked(
             self.request(self.http.get(self.commit_url(project_code, sha, ".diff")?))
+                .await?
                 .send()
                 .await,
             action,
@@ -598,6 +636,7 @@ impl ForgeService for ForgejoForge {
                         default_branch: DEFAULT_BRANCH,
                     }),
             )
+            .await?
             .send()
             .await;
         if created
@@ -643,6 +682,7 @@ impl ForgeService for ForgejoForge {
     async fn delete_repository(&self, project_code: &str) -> Result<(), ForgeError> {
         let response = self
             .request(self.http.delete(self.repo_url(project_code)?))
+            .await?
             .send()
             .await;
         Self::checked(response, "deleting repository")?;
@@ -681,7 +721,11 @@ impl ForgeService for ForgejoForge {
                 .collect(),
         };
         let url = format!("{}/contents", self.repo_url(project_code)?);
-        let written = self.request(self.http.post(url).json(&body)).send().await;
+        let written = self
+            .request(self.http.post(url).json(&body))
+            .await?
+            .send()
+            .await;
         let outcome = match Self::checked(written, action) {
             Ok(response) => response
                 .json::<ChangeFilesReply>()
@@ -713,13 +757,13 @@ impl ForgeService for ForgejoForge {
 }
 
 impl ForgejoForge {
-    fn governance(&self, project_code: &str) -> anyhow::Result<(Forgejo, String)> {
+    async fn governance(&self, project_code: &str) -> anyhow::Result<(Forgejo, String)> {
         anyhow::ensure!(
             crate::workspace::is_valid_slug(project_code),
             "Project code must be a slug"
         );
         Ok((
-            Forgejo::new(&self.root, self.token.clone())?,
+            Forgejo::new(&self.root, &self.credential.read().await?)?,
             format!("{}/{project_code}", self.owner),
         ))
     }
@@ -728,7 +772,7 @@ impl ForgejoForge {
 #[async_trait]
 impl RepositoryGovernance for ForgejoForge {
     async fn reconcile_governance(&self, project_code: &str) -> anyhow::Result<Vec<String>> {
-        let (forgejo, repository) = self.governance(project_code)?;
+        let (forgejo, repository) = self.governance(project_code).await?;
         forgejo
             .reconcile(&repository, REQUIRED_CHECK_CONTEXT, false)
             .await
@@ -739,7 +783,7 @@ impl RepositoryGovernance for ForgejoForge {
         project_code: &str,
         update: &FileUpdate<'_>,
     ) -> anyhow::Result<UpdateProposal> {
-        let (forgejo, repository) = self.governance(project_code)?;
+        let (forgejo, repository) = self.governance(project_code).await?;
         forgejo
             .propose_file_update(&repository, REQUIRED_CHECK_CONTEXT, update)
             .await
@@ -810,13 +854,13 @@ mod tests {
     async fn scoped_git_access_is_bound_to_the_project_without_an_account_lookup() {
         let server = MockServer::start().await;
         let source = forge(&server, "sample-firm");
-        let (url, token) = source.git_access("sample-project").unwrap();
+        let (url, token) = source.git_access("sample-project").await.unwrap();
         assert_eq!(
             url,
             format!("{}/sample-firm/sample-project.git", server.uri())
         );
         assert_eq!(token, "synthetic-token");
-        assert!(source.git_access("../elsewhere").is_err());
+        assert!(source.git_access("../elsewhere").await.is_err());
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 

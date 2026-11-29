@@ -113,7 +113,7 @@ impl PushCredentials for FirmPushCredentials {
             project_id,
             store::firm_secrets::IntegrationProvider::Forgejo,
             store::firm_secrets::IntegrationSecretKind::ForgejoAccessToken,
-            "forgejo_access_token secret",
+            "projected Forgejo identity",
         )
         .await
     }

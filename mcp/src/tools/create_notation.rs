@@ -121,7 +121,9 @@ pub async fn call(
         .map_err(|error| ToolError::Database(error.to_string()))?
         .ok_or_else(|| ToolError::NotFound(format!("project_id={}", args.project_id)))?;
     if let Some(principal) = principal {
-        let actor = resolve_person(application_store, &principal.email).await?;
+        let actor = principal.person(application_store).await?.ok_or_else(|| {
+            ToolError::NotFound(format!("person with email `{}`", principal.email))
+        })?;
         if !store::projects::can_access_as_lawyer(
             application_store,
             Some(actor.id),
@@ -212,15 +214,6 @@ pub async fn call(
 }
 
 /// Look up the unique person matching `email` case-insensitively.
-async fn resolve_person(
-    application_store: &store::application_store::ApplicationStore,
-    email: &str,
-) -> Result<store::persons::Person, ToolError> {
-    store::persons::find_by_email_ci(application_store, email)
-        .await?
-        .ok_or_else(|| ToolError::NotFound(format!("person with email `{email}`")))
-}
-
 fn map_notation_err(err: NotationSessionError) -> ToolError {
     match err {
         NotationSessionError::TemplateNotFound(c) => ToolError::NotFound(format!("template `{c}`")),

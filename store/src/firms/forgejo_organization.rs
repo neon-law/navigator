@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use cloud::forge::ForgeError;
 use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
 use cloud::forgejo_organization::{
-    token_login, ForgejoOrganizations, OrganizationError, NAVIGATOR_FORGEJO_PROVISIONER_TOKEN_ENV,
+    token_login, ForgejoOrganizations, OrganizationError, FORGEJO_IDENTITY_DIR,
 };
 use serde::Serialize;
 use sqlx::Row;
@@ -26,7 +26,6 @@ use uuid::Uuid;
 
 use super::Firm;
 use crate::application_store::ApplicationStore;
-use crate::firm_secrets::{IntegrationProvider, IntegrationSecretKind};
 use crate::postgres::PostgresDb;
 
 /// A Firm's organization as Navigator last reconciled it: one
@@ -107,8 +106,8 @@ pub async fn provision(
 /// identity, and keep the Firm's own Forgejo account in its owners team.
 ///
 /// `lookup` reads [`NAVIGATOR_FORGEJO_ROOT_URL_ENV`] and
-/// [`NAVIGATOR_FORGEJO_PROVISIONER_TOKEN_ENV`]. The Firm's account comes from
-/// the Firm's own `forgejo_access_token` integration secret; nothing falls
+/// [`FORGEJO_IDENTITY_DIR`]. The Firm's account comes from
+/// the Firm's own projected Forgejo identity; nothing falls
 /// back to another Firm's token. Every missing piece is named together before
 /// any request is made.
 ///
@@ -119,7 +118,7 @@ pub async fn provision(
 pub async fn reconcile(
     application_store: &ApplicationStore,
     firm_id: Uuid,
-    kms: &dyn cloud::RuntimeKms,
+    _kms: &dyn cloud::RuntimeKms,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<Reconciled, ProvisionError> {
     let firm: Firm = super::find_by_id(application_store, firm_id)
@@ -128,31 +127,25 @@ pub async fn reconcile(
         .ok_or(ProvisionError::NotFound)?;
     let setting = |key: &str| lookup(key).filter(|value| !value.trim().is_empty());
     let root = setting(NAVIGATOR_FORGEJO_ROOT_URL_ENV);
-    let provisioner = setting(NAVIGATOR_FORGEJO_PROVISIONER_TOKEN_ENV);
-    let firm_token = crate::firm_secrets::resolve_firm_credential(
-        application_store,
-        firm.id,
-        IntegrationProvider::Forgejo,
-        IntegrationSecretKind::ForgejoAccessToken,
-        kms,
-    )
-    .await
-    .ok();
+    let provisioner = setting(FORGEJO_IDENTITY_DIR);
     let mut missing = Vec::new();
     if root.is_none() {
         missing.push(NAVIGATOR_FORGEJO_ROOT_URL_ENV);
     }
     if provisioner.is_none() {
-        missing.push(NAVIGATOR_FORGEJO_PROVISIONER_TOKEN_ENV);
+        missing.push(FORGEJO_IDENTITY_DIR);
     }
-    if firm_token.is_none() {
-        missing.push("the Firm's forgejo_access_token integration secret");
-    }
-    let (Some(root), Some(provisioner), Some(firm_token)) = (root, provisioner, firm_token) else {
+    let (Some(root), Some(directory)) = (root, provisioner) else {
         return Err(ProvisionError::Unavailable(missing.join(", ")));
     };
-    let organizations = ForgejoOrganizations::new(&root, &provisioner)?;
-    let owner_login = token_login(&root, firm_token.expose_for_provider_call()).await?;
+    let directory = std::path::PathBuf::from(directory);
+    let firm_token = cloud::forgejo_organization::projected_credential(
+        &directory.join(firm.id.to_string()),
+        &root,
+    )
+    .await?;
+    let organizations = ForgejoOrganizations::projected(&root, directory.join("provisioner"))?;
+    let owner_login = token_login(&root, &firm_token).await?;
     let organization = organizations.ensure(&firm.slug).await?;
     let owner_added = organizations
         .ensure_owner(&organization.name, &owner_login)

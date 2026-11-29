@@ -228,6 +228,10 @@ pub enum FirmError {
     UnknownBrand(String),
     #[error("that brand is already attached to a firm")]
     DuplicateBrand,
+    #[error(
+        "Reassign the Projects to another Brand in their Firm before transferring this Brand."
+    )]
+    BrandHasProjects,
     /// The proposed Admin DRI carries neither `person.role = admin` nor
     /// `person.role = owner`. Refused for Lawyer, Clerk, and Client alike
     /// (ENG-499).
@@ -326,7 +330,8 @@ impl FirmError {
             Self::ThemeBrandNotOwned(_, _) => {
                 "The portal theme must be one of this firm's own brands.".to_string()
             }
-            Self::CalendarSettingsUnavailable
+            Self::BrandHasProjects
+            | Self::CalendarSettingsUnavailable
             | Self::DriveSettingsUnavailable
             | Self::InvalidDeadlineSchedulingPolicy
             | Self::InvalidDeadlineEffortDefaults
@@ -784,7 +789,39 @@ pub enum DirectoryScope {
     /// Every Person — the Owner's view.
     Everyone,
     /// Only the people [`visible_person_ids`] admits for this Admin.
-    VisibleToAdmin(Uuid),
+    VisibleTo { role: Role, person_id: Option<Uuid> },
+}
+
+impl DirectoryScope {
+    #[must_use]
+    pub fn for_actor(role: Role, person_id: Option<Uuid>) -> Self {
+        if role == Role::Owner {
+            Self::Everyone
+        } else {
+            Self::VisibleTo { role, person_id }
+        }
+    }
+
+    /// Firms in scope, or every record for the deployment Owner.
+    ///
+    /// # Errors
+    /// Returns a storage error when membership cannot be determined.
+    pub async fn firm_ids(
+        self,
+        application_store: &ApplicationStore,
+    ) -> Result<Option<Vec<Uuid>>, FirmError> {
+        match self {
+            Self::Everyone => Ok(None),
+            Self::VisibleTo { role, person_id } => crate::firm_capability::allowed_firm_ids(
+                application_store,
+                role,
+                person_id,
+                crate::firm_capability::FirmCapability::ViewDirectory,
+            )
+            .await
+            .map(Some),
+        }
+    }
 }
 
 /// One people-directory row: the Person and the names of the Firms they hold
@@ -822,18 +859,7 @@ pub async fn people_directory(
     scope: DirectoryScope,
 ) -> Result<crate::listing::Page<DirectoryEntry>, FirmError> {
     let pg = crate::persons::postgres_authority().await?;
-    let firm_ids = match scope {
-        DirectoryScope::Everyone => None,
-        DirectoryScope::VisibleToAdmin(admin) => Some(
-            crate::firm_capability::allowed_firm_ids(
-                application_store,
-                Role::Admin,
-                Some(admin),
-                crate::firm_capability::FirmCapability::ViewDirectory,
-            )
-            .await?,
-        ),
-    };
+    let firm_ids = scope.firm_ids(application_store).await?;
     let page = Box::pin(crate::postgres::people::directory_page(
         &pg,
         params,

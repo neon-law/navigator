@@ -18,6 +18,8 @@
 //! Navigator hosts only, a deadline and a TTL. The operator token stays in
 //! this process; a job pod only ever holds its own one-job credential.
 
+use cli::forgejo_release::Credential;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
@@ -80,11 +82,11 @@ pub(in crate::devx) struct Run {
 pub(in crate::devx) struct Forgejo {
     client: reqwest::Client,
     origin: String,
-    token: String,
+    token: Credential,
 }
 
 impl Forgejo {
-    pub(in crate::devx) fn new(origin: &str, token: String) -> Result<Self> {
+    pub(in crate::devx) fn new(origin: &str, token: Credential) -> Result<Self> {
         Ok(Self {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
@@ -99,7 +101,7 @@ impl Forgejo {
         let response = self
             .client
             .get(format!("{}/api/v1{path}", self.origin))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .send()
             .await
             .context("reach the Forgejo API")?;
@@ -196,7 +198,7 @@ impl Forgejo {
                 "{}/api/v1/repos/{repository}/raw/navigator.yaml?ref={sha}",
                 self.origin
             ))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .send()
             .await?;
         if !response.status().is_success() {
@@ -224,7 +226,7 @@ impl Forgejo {
         let response = self
             .client
             .delete(format!("{}/api/v1{runners}/{id}", self.origin))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.read()?)
             .send()
             .await?;
         ensure!(
@@ -315,7 +317,7 @@ pub(in crate::devx) struct Controller {
     forgejo: Forgejo,
     registry: Registry,
     origin: String,
-    token: String,
+    token: Credential,
     egress_host: Vec<String>,
     egress_ip: Vec<String>,
     dns: Ipv4Addr,
@@ -827,7 +829,7 @@ fn launch_one(
     name: &str,
     repository: &str,
     origin: &str,
-    token: String,
+    token: Credential,
     ips: &[Ipv4Addr],
     dns: Ipv4Addr,
 ) -> Result<()> {
@@ -871,8 +873,12 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
         !options.egress_host.is_empty() || !options.egress_ip.is_empty(),
         "name the Forgejo and Navigator hosts with --egress-host"
     );
-    let token = std::env::var("FORGEJO_TOKEN")
-        .context("FORGEJO_TOKEN must authorize the selected Forgejo runner scope")?;
+    ensure!(
+        options.repository.is_some(),
+        "select one private repository with --repository"
+    );
+    let token = Credential::workload();
+    drop(token.read()?);
     let cluster: Arc<dyn Cluster> = if let Some(context) = &options.context {
         runner::validate_namespace(context, &options.runner_namespace)?;
         Arc::new(super::cluster::Kube::selected(
@@ -907,7 +913,7 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
     let mut controller = Controller {
         cluster,
         forgejo,
-        registry: Registry::new(&options.url, token.clone())?,
+        registry: Registry::with_credential(&options.url, token.clone())?,
         origin: options.url.clone(),
         token,
         egress_host: options.egress_host.clone(),

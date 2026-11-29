@@ -2816,6 +2816,7 @@ mod tests {
                 name: name.into(),
                 status: "open".into(),
                 entity_id: seed_entity(db).await,
+                brand: crate::test_support::project_brand_for_firm(db, firm_id).await,
                 firm_id: Some(firm_id),
                 ..NewProject::default()
             },

@@ -15,8 +15,11 @@ const SELECT: &str = concat!(
     "member_email, member_person_id, member_entity_id, plan_member_id, benefit_code, plan_number, ",
     "plan_matter_type, plan_state, assigned_at, legal_plan_id, legal_plan_name, plan_portal_only, ",
     "fee_covered_benefit, fee_plan_fee_cents, fee_supplemental_flat_cents, ",
-    "fee_supplemental_hourly_cents, fee_effective_on, conflict_summary, conflict_blocking, ",
-    "conflict_checked, status, project_id, accepted_by, decided_at, decline_reason, inserted_at, updated_at"
+    "fee_supplemental_hourly_cents, fee_effective_on, ",
+    "CASE WHEN conflict_firm_id = firm_id THEN conflict_summary ELSE '' END AS conflict_summary, ",
+    "COALESCE(conflict_firm_id = firm_id AND conflict_blocking, false) AS conflict_blocking, ",
+    "COALESCE(conflict_firm_id = firm_id AND conflict_checked, false) AS conflict_checked, ",
+    "status, project_id, accepted_by, decided_at, decline_reason, inserted_at, updated_at"
 );
 
 fn staged(row: &PgRow) -> Result<StagedAssignment, sqlx::Error> {
@@ -79,9 +82,9 @@ async fn insert(
          fee_supplemental_flat_cents, fee_supplemental_hourly_cents, fee_effective_on, \
          conflict_summary, conflict_blocking, conflict_checked, status, project_id, \
          accepted_by, decided_at, decline_reason, inserted_at, updated_at, \
-         plan_case_number, notice_matter_type) \
+         plan_case_number, notice_matter_type, conflict_firm_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-         $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35) \
+         $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $2) \
          ON CONFLICT DO NOTHING RETURNING {SELECT}"
     )))
     .bind(row.id)
@@ -165,7 +168,7 @@ pub(super) async fn save_member(
 ) -> Result<(), PlanIntakeError> {
     sqlx::query(
         "UPDATE plan_intake SET member_name=$2, member_email=$3, member_person_id=$4,
-         member_entity_id=$5, conflict_summary=$6, conflict_blocking=$7, conflict_checked=$8,
+         member_entity_id=$5, conflict_summary=$6, conflict_blocking=$7, conflict_checked=$8, conflict_firm_id=firm_id,
          updated_at=now() WHERE id=$1 AND status='staged'",
     )
     .bind(row.id)

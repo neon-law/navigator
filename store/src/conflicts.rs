@@ -78,7 +78,7 @@ use crate::relationships::{Endpoint, KIND_ADVERSE_TO};
 /// How many relationship hops out from the proposed matter the check
 /// explores. Three reaches "my counterparty's affiliate's owner" — deep
 /// enough for imputation without drowning lawyer in distant noise.
-const MAX_HOPS: usize = 3;
+pub(crate) const MAX_HOPS: usize = 3;
 
 /// A path weaker than this (after multiplying edge confidences) is
 /// dropped — a chain of low-confidence guesses should not raise a
@@ -171,6 +171,7 @@ pub struct ConflictFinding {
 /// The result of a pre-matter conflict check.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConflictReport {
+    attribution_required: bool,
     pub findings: Vec<ConflictFinding>,
 }
 
@@ -178,14 +179,14 @@ impl ConflictReport {
     /// No conflicts at all — the matter may open without lawyer review.
     #[must_use]
     pub fn is_clear(&self) -> bool {
-        self.findings.is_empty()
+        !self.attribution_required && self.findings.is_empty()
     }
 
     /// At least one `Block`-severity finding — the automated open is
     /// hard-stopped and cannot be overridden from the create form.
     #[must_use]
     pub fn has_blocking(&self) -> bool {
-        self.findings.iter().any(|f| f.severity == Severity::Block)
+        self.attribution_required || self.findings.iter().any(|f| f.severity == Severity::Block)
     }
 
     /// One human-readable line per finding, for the create form and for
@@ -204,6 +205,10 @@ impl ConflictReport {
                     f.explanation, f.confidence_pct
                 )
             })
+            .chain(
+                self.attribution_required
+                    .then(|| "Matter opening requires reviewed attribution.".to_owned()),
+            )
             .collect()
     }
 }
@@ -244,6 +249,7 @@ type Labels = HashMap<NodeRef, String>;
 /// serve" side of the question, which is a matter of participations and
 /// disclosures rather than of edges.
 pub struct ConflictGraph {
+    firm_id: Uuid,
     /// The Surreal store: every lookup here is a matter/participation/
     /// disclosure read, and the `surreal` engine's traversal runs on it
     /// too.
@@ -292,6 +298,7 @@ pub struct ConflictGraph {
 /// Returns a message if the participation or matter lookups fail.
 pub async fn is_screened_client(
     application_store: &ApplicationStore,
+    firm_id: Uuid,
     person_id: Uuid,
 ) -> Result<bool, String> {
     for role in crate::projects::participations_for_person(application_store, person_id)
@@ -303,7 +310,9 @@ pub async fn is_screened_client(
         let matter = crate::projects::find_by_id(application_store, role.project_id)
             .await
             .map_err(|error| format!("load conflict-screen matter: {error}"))?;
-        if matter.is_some_and(|matter| matter.status != "archived") {
+        if matter
+            .is_some_and(|matter| matter.status != "archived" && matter.firm_id == Some(firm_id))
+        {
             return Ok(true);
         }
     }
@@ -321,41 +330,44 @@ pub async fn is_screened_client(
 ///
 /// Returns a [`String::Custom`] if any of the matter, participation, or
 /// disclosure lookups fail, or PostgreSQL is configured but unreachable.
-pub async fn build_graph(application_store: &ApplicationStore) -> Result<ConflictGraph, String> {
+async fn build_graph(
+    application_store: &ApplicationStore,
+    firm_id: Uuid,
+) -> Result<ConflictGraph, String> {
     let postgres = graph_authority().await?;
     // Who the firm currently acts for, keyed by entity. An under-inclusive
     // set here is a missed conflict, so this stays one bulk join over the
     // client-DRI markers rather than a per-project lookup.
     let mut entity_clients: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
     let mut client_persons: HashSet<Uuid> = HashSet::new();
-    let live_project_entities: HashMap<Uuid, Uuid> = crate::projects::all(application_store)
-        .await
-        .map_err(|error| format!("load conflict-check matters: {error}"))?
-        .into_iter()
-        .filter(|project| project.status != "archived")
-        .map(|proj| (proj.id, proj.entity_id))
-        .collect();
-    for row in crate::projects::all_participations(application_store)
-        .await
-        .map_err(|error| format!("load conflict-check participations: {error}"))?
-        .into_iter()
-        .filter(|role| role.is_client_dri)
-    {
-        let Some(entity_id) = live_project_entities.get(&row.project_id) else {
-            continue;
-        };
+    let live_project_entities: HashMap<Uuid, Uuid> = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT id, entity_id FROM project WHERE firm_id = $1 AND status <> 'archived'",
+    )
+    .bind(firm_id)
+    .fetch_all(postgres.pool())
+    .await
+    .map_err(|e| graph_engine_error("load conflict-screen matters", &e))?
+    .into_iter()
+    .collect();
+    let clients: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT p.entity_id, r.person_id FROM project p JOIN person_project_role r ON r.project_id = p.id
+         WHERE p.firm_id = $1 AND p.status <> 'archived' AND r.is_client_dri"
+    ).bind(firm_id).fetch_all(postgres.pool()).await
+        .map_err(|e| graph_engine_error("load conflict-screen clients", &e))?;
+    for (entity_id, person_id) in clients {
         entity_clients
-            .entry(*entity_id)
+            .entry(entity_id)
             .or_default()
-            .insert(row.person_id);
-        client_persons.insert(row.person_id);
+            .insert(person_id);
+        client_persons.insert(person_id);
     }
 
-    let entity_disclosures = crate::disclosures::conflict_summaries_by_entity(&postgres)
+    let entity_disclosures = crate::disclosures::conflict_summaries_by_entity(&postgres, firm_id)
         .await
         .map_err(|error| format!("load conflict-check disclosures: {error}"))?;
 
     Ok(ConflictGraph {
+        firm_id,
         graph: application_store.clone(),
         postgres,
         entity_clients,
@@ -443,7 +455,7 @@ impl ConflictGraph {
         anchors: &[NodeRef],
     ) -> Result<(HashMap<NodeRef, Vec<Adjacent>>, Labels), String> {
         let mut edges: Vec<TraversedEdge> =
-            postgres_graph::conflict_traversal(&self.postgres, anchors)
+            postgres_graph::firm_conflict_traversal(&self.postgres, self.firm_id, anchors)
                 .await
                 .map_err(|err| graph_engine_error("traverse the conflict-check graph", &err))?
                 .into_iter()
@@ -696,7 +708,20 @@ impl ConflictGraph {
                 .then(b.confidence_pct.cmp(&a.confidence_pct))
                 .then(a.counterparty.cmp(&b.counterparty))
         });
-        Ok(ConflictReport { findings })
+        let attribution_required = sqlx::query_scalar(include_str!("conflict_attribution.sql"))
+            .bind(self.firm_id)
+            .bind(client_person_id)
+            .bind(entity_id)
+            .bind(i32::try_from(MAX_HOPS).expect("bounded conflict traversal"))
+            .bind(REVIEW_FLOOR_PCT)
+            .bind(crate::disclosures::CONFLICT_KINDS)
+            .fetch_one(self.postgres.pool())
+            .await
+            .map_err(|e| graph_engine_error("check historical conflict attribution", &e))?;
+        Ok(ConflictReport {
+            attribution_required,
+            findings,
+        })
     }
 
     /// Ranked conflict findings across the firm-wide graph, anchored on the
@@ -725,7 +750,11 @@ impl ConflictGraph {
         &self,
         project_ids: &[Uuid],
     ) -> Result<Vec<ConflictFinding>, String> {
-        let anchor_projects: HashSet<Uuid> = project_ids.iter().copied().collect();
+        let anchor_projects: HashSet<Uuid> = project_ids
+            .iter()
+            .copied()
+            .filter(|id| self.project_entities.contains_key(id))
+            .collect();
         if anchor_projects.is_empty() {
             return Ok(Vec::new());
         }
@@ -735,13 +764,11 @@ impl ConflictGraph {
             .filter_map(|id| self.project_entities.get(id))
             .copied()
             .collect();
-        let anchor_clients: HashSet<Uuid> = crate::projects::all_participations(&self.graph)
-            .await
-            .map_err(|error| format!("load conflict-dashboard participations: {error}"))?
-            .into_iter()
-            .filter(|role| role.is_client_dri && anchor_projects.contains(&role.project_id))
-            .map(|role| role.person_id)
-            .collect();
+        let anchor_clients: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
+            "SELECT DISTINCT r.person_id FROM person_project_role r JOIN project p ON p.id = r.project_id
+             WHERE r.is_client_dri AND r.project_id = ANY($1) AND p.firm_id = $2 AND p.status <> 'archived'"
+        ).bind(project_ids).bind(self.firm_id).fetch_all(self.postgres.pool()).await
+            .map_err(|e| graph_engine_error("load dashboard clients", &e))?.into_iter().collect();
 
         let anchors: Vec<NodeRef> = anchor_entities
             .iter()
@@ -840,10 +867,11 @@ impl ConflictGraph {
 /// traversal.
 pub async fn check_new_matter(
     application_store: &ApplicationStore,
+    firm_id: Uuid,
     client_person_id: Uuid,
     entity_id: Uuid,
 ) -> Result<ConflictReport, String> {
-    build_graph(application_store)
+    build_graph(application_store, firm_id)
         .await?
         .check(client_person_id, entity_id)
         .await
@@ -862,10 +890,20 @@ pub async fn findings_for_matters(
     application_store: &ApplicationStore,
     project_ids: &[Uuid],
 ) -> Result<Vec<ConflictFinding>, String> {
-    build_graph(application_store)
-        .await?
-        .findings_for_projects(project_ids)
-        .await
+    let pg = graph_authority().await?;
+    let firms: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT firm_id FROM project WHERE id = ANY($1) AND firm_id IS NOT NULL ORDER BY firm_id"
+    ).bind(project_ids).fetch_all(pg.pool()).await.map_err(|e| graph_engine_error("load conflict-screen Firms", &e))?;
+    let mut findings = Vec::new();
+    for firm_id in firms {
+        findings.extend(
+            build_graph(application_store, firm_id)
+                .await?
+                .findings_for_projects(project_ids)
+                .await?,
+        );
+    }
+    Ok(findings)
 }
 
 /// One edge of the conflict-check graph between two given nodes: a
@@ -893,13 +931,14 @@ pub struct Edge {
 /// Returns a message if the query fails.
 pub async fn edges_among(
     _application_store: &ApplicationStore,
+    project_id: Uuid,
     nodes: &[NodeRef],
 ) -> Result<Vec<Edge>, String> {
     if nodes.is_empty() {
         return Ok(Vec::new());
     }
     let postgres = graph_authority().await?;
-    let rows = postgres_graph::conflict_frontier_edges(&postgres, nodes)
+    let rows = postgres_graph::project_frontier_edges(&postgres, project_id, nodes)
         .await
         .map_err(|err| graph_engine_error("read the relationship graph", &err))?
         .into_iter()

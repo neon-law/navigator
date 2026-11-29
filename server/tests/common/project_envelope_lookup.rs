@@ -101,12 +101,7 @@ async fn reads_an_unregistered_demo_draft_only_on_the_signers_project() {
     .execute(pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
-        .bind(firm)
-        .bind(fx.project)
-        .execute(pool)
-        .await
-        .unwrap();
+    fx.assign_project_firm(firm).await;
     sqlx::query("INSERT INTO person(id,name,email,role) VALUES($1,'Test Signer','client@example.com','client')").bind(signer).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO person_project_role(person_id,project_id,participation,is_client_dri) VALUES($1,$2,'client',true)").bind(signer).bind(fx.project).execute(pool).await.unwrap();
 
@@ -200,12 +195,7 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
     .execute(pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
-        .bind(firm)
-        .bind(fx.project)
-        .execute(pool)
-        .await
-        .unwrap();
+    fx.assign_project_firm(firm).await;
     sqlx::query(
         "INSERT INTO person_firm_role(person_id,firm_id,membership) VALUES($1,$2,'lawyer')",
     )

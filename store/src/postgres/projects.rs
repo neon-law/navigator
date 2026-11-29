@@ -31,6 +31,8 @@ pub enum ProjectError {
     NoSuchJurisdiction,
     #[error("the Firm no longer wears the Project Brand")]
     FirmBrandChanged,
+    #[error("the selected Firm no longer authorizes this matter")]
+    FirmScopeChanged,
     #[error("the concurrent Project could not be found")]
     WriteReturnedNothing,
     #[error("PostgreSQL Project operation failed")]
@@ -44,6 +46,7 @@ fn write_error(error: sqlx::Error) -> ProjectError {
             Some("project_code_reserved") => return ProjectError::ReservedCode,
             Some("project_entity_id_fkey") => return ProjectError::NoSuchEntity,
             Some("project_firm_id_fkey") => return ProjectError::NoSuchFirm,
+            Some("project_firm_brand_fk") => return ProjectError::FirmBrandChanged,
             Some("project_jurisdiction_id_fkey") => return ProjectError::NoSuchJurisdiction,
             _ if database.is_unique_violation() => return ProjectError::CodeTaken,
             _ => {}
@@ -555,6 +558,7 @@ pub(crate) struct OpenMatter<'a> {
     pub lawyer: Uuid,
     pub lawyer_participation: &'a str,
     pub client: Uuid,
+    pub connector_firm: Option<Uuid>,
 }
 
 /// Open a matter in one transaction: the Project, the attesting lawyer's
@@ -574,6 +578,25 @@ pub(crate) async fn open_on(
             .await?;
     if wearer.is_none() || wearer != input.firm_id {
         return Err(ProjectError::FirmBrandChanged);
+    }
+    if let Some(firm) = open.connector_firm {
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM person_firm_role m JOIN person a ON a.id=m.person_id
+                WHERE m.firm_id=$1 AND m.person_id=$2 AND m.membership IN ('admin','lawyer')
+                  AND a.role IN ('owner','admin','lawyer') AND a.is_admitted FOR SHARE OF m,a)
+               AND EXISTS (SELECT 1 FROM firm_visible_entity WHERE firm_id=$1 AND entity_id=$3)
+               AND EXISTS (SELECT 1 FROM firm_visible_person v JOIN person c ON c.id=v.person_id
+                  WHERE v.firm_id=$1 AND v.person_id=$4 AND c.role='client' FOR SHARE OF c)",
+        )
+        .bind(firm)
+        .bind(open.lawyer)
+        .bind(input.entity_id)
+        .bind(open.client)
+        .fetch_one(&mut *tx)
+        .await?;
+        if Some(firm) != wearer || !allowed {
+            return Err(ProjectError::FirmScopeChanged);
+        }
     }
     let project = sqlx::query(
         "INSERT INTO project (id,code,name,status,brand,entity_id,firm_id,jurisdiction_id,description,closed_at) \

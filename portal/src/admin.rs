@@ -2531,6 +2531,7 @@ async fn project_view_as_client(
             .unwrap_or_else(|| format!("person:{}", target.id)),
         store::persons::Role::Client,
     );
+    effective.authenticated_at_micros = session.authenticated_at_micros;
     effective.email = Some(target.email.clone());
     effective.person_id = Some(target.id);
     effective.source = session.source;
@@ -2599,6 +2600,7 @@ async fn stop_viewing_as_dri(
     };
     let mut restored = SessionData::fresh(viewing_as_dri.actor_sub, role);
     restored.email = email;
+    restored.authenticated_at_micros = session.authenticated_at_micros;
     restored.person_id = person_id;
     restored.source = session.source;
     cookies.add(crate::oauth::session_cookie(
