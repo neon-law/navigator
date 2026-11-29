@@ -497,6 +497,24 @@ async fn replacement_preview(
     }))
 }
 
+fn draft_composition(
+    input: &DraftInput,
+    line_items: &[InvoiceLine],
+    replacement: Option<&ReplacementPreview>,
+) -> serde_json::Value {
+    let mut composition = serde_json::json!({
+        "line_items": line_items, "coupon": input.coupon, "advance": input.advance,
+    });
+    if let Some(credit) = &input.credit {
+        composition["credit"] = serde_json::json!(credit);
+    }
+    if let Some(preview) = replacement {
+        composition["replaces_invoice_id"] = serde_json::json!(preview.original_invoice_id);
+        composition["carried_cents"] = serde_json::json!(preview.carried_cents);
+    }
+    composition
+}
+
 async fn draft(
     state: &ApiState,
     kms: &dyn cloud::RuntimeKms,
@@ -540,16 +558,7 @@ async fn draft(
     let party = billing_api::billed_party(store, project_id)
         .await?
         .ok_or(InvoiceGenerationError::NoBilledParty)?;
-    let mut composition = serde_json::json!({
-        "line_items": line_items, "coupon": input.coupon, "advance": input.advance,
-    });
-    if let Some(credit) = &input.credit {
-        composition["credit"] = serde_json::json!(credit);
-    }
-    if let Some(preview) = &replacement {
-        composition["replaces_invoice_id"] = serde_json::json!(preview.original_invoice_id);
-        composition["carried_cents"] = serde_json::json!(preview.carried_cents);
-    }
+    let composition = draft_composition(input, &line_items, replacement.as_ref());
     let plan = matter_invoices::DraftPlan {
         project_id,
         request_id: input.request_id,
