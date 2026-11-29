@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use store::matter_invoices::{self, MatterInvoice, NewPayment, Source, Status};
 
-use crate::AppState;
+use crate::{matter_invoice_api::InvoiceError, AppState};
 
 const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
 
@@ -150,10 +150,22 @@ pub(crate) async fn refresh(
         crate::matter_invoice_api::client_for(store, kms, &mut key, invoice.project_id, invoice)
             .await?;
     let snapshot = stripe.invoice_snapshot(id).await?;
-    anyhow::ensure!(
-        snapshot.total == invoice.amount_cents,
-        "Stripe total differs from ledger"
-    );
+    apply_snapshot(&stripe, invoice, &snapshot, confirmed_sent).await?;
+    Ok(())
+}
+
+pub(crate) async fn apply_snapshot(
+    stripe: &billing::stripe::StripeInvoiceClient<'_>,
+    invoice: &MatterInvoice,
+    snapshot: &billing::stripe::SentInvoice,
+    confirmed_sent: bool,
+) -> Result<(), InvoiceError> {
+    if snapshot.total != invoice.amount_cents {
+        return Err(matter_invoices::MatterInvoiceError::Conflict(
+            "Stripe total differs from ledger",
+        )
+        .into());
+    }
     let status = match snapshot.status.as_str() {
         "draft" => return Ok(()),
         "open"
@@ -165,16 +177,22 @@ pub(crate) async fn refresh(
         "paid" => Status::Paid,
         "void" => Status::Void,
         "uncollectible" => Status::Uncollectible,
-        _ => anyhow::bail!("unknown Stripe invoice status"),
+        _ => {
+            return Err(
+                billing::BillingError::Provider("unknown Stripe invoice status".into()).into(),
+            )
+        }
     };
     if snapshot.amount_paid > 0 && invoice.status != Status::Void {
-        for payment in stripe.invoice_payments(id).await? {
+        for payment in stripe.invoice_payments(&snapshot.id).await? {
             // Out-of-band funds are recorded by the lawyer in the ledger.
             let Some(reference) = payment.payment.payment_intent.or(payment.payment.charge) else {
                 continue;
             };
             let received_on = DateTime::from_timestamp(payment.status_transitions.paid_at, 0)
-                .ok_or_else(|| anyhow::anyhow!("invalid Stripe payment date"))?
+                .ok_or_else(|| {
+                    billing::BillingError::Provider("invalid Stripe payment date".into())
+                })?
                 .date_naive();
             let external_id = if matter_invoices::payments(invoice.id)
                 .await?

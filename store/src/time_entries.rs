@@ -30,7 +30,7 @@ pub enum TimeEntryError {
     Invalid(&'static str),
     #[error("the attorney must be a participant on the Project")]
     NotParticipant,
-    #[error("the entries are already invoiced under a different Xero invoice")]
+    #[error("the entries are already invoiced under a different Matter Invoice")]
     Conflict,
     #[error("Time Entry was not found")]
     NotFound,
@@ -60,7 +60,7 @@ impl TimeEntrySource {
     }
 }
 
-/// What an entry owes: nothing yet, a Xero invoice, or a deliberate write-off
+/// What an entry owes: nothing yet, a Matter Invoice, or a deliberate write-off
 /// that keeps its reason. The database enforces the evidence columns agree
 /// with the status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,7 +163,7 @@ fn parse_billing_status(
     match status {
         "unbilled" => Ok(BillingStatus::Unbilled),
         "reserved" => {
-            // Reserved rows carry no Xero id and no write-off reason — the
+            // Reserved rows carry no external ID and no write-off reason — the
             // status-evidence constraint holds the same line.
             if invoice_id.is_some() || written_off_reason.is_some() {
                 return Err(TimeEntryError::Invalid("billing status"));
@@ -330,6 +330,9 @@ pub async fn mark_invoiced(
     if invoice_status == "void" {
         return Err(TimeEntryError::Invalid("the invoice is void"));
     }
+    if !allow_reserved && !matches!(invoice_status.as_str(), "sent" | "paid") {
+        return Err(TimeEntryError::Invalid("select an issued invoice"));
+    }
     let before = sqlx::query(
         "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
@@ -350,6 +353,9 @@ pub async fn mark_invoiced(
         ));
     }
     for entry in &rows {
+        if !entry.billable {
+            return Err(TimeEntryError::Invalid("entry is not billable"));
+        }
         match &entry.billing_status {
             // Unbilled: nothing to check yet.
             BillingStatus::Unbilled => {}
@@ -910,7 +916,7 @@ mod tests {
     mod database {
         use super::super::{
             create, list_events, list_for_project, mark_invoiced, set_stage, unbilled_billable,
-            write_off, BillingStatus, NewTimeEntry, TimeEntryError, TimeEntrySource,
+            wip_billable, write_off, BillingStatus, NewTimeEntry, TimeEntryError, TimeEntrySource,
         };
         use crate::postgres::fixtures::{connect, fresh_schema};
         use crate::postgres::PostgresDb;
@@ -1236,6 +1242,21 @@ mod tests {
                 .unwrap();
 
             let invoice_42 = ledger_invoice(&pg, seed.project_id).await;
+            let no_charge = create(
+                &pg,
+                seed.project_id,
+                actor,
+                &entry(seed.attorney, 15, false),
+            )
+            .await
+            .unwrap();
+            assert!(
+                mark_invoiced(&pg, &[first.id, no_charge.id], actor, invoice_42, false)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(wip_billable(&pg, seed.project_id).await.unwrap().len(), 2);
+
             let marked = mark_invoiced(&pg, &[first.id, second.id], actor, invoice_42, false)
                 .await
                 .unwrap();
@@ -1249,6 +1270,11 @@ mod tests {
                 );
             }
 
+            assert!(wip_billable(&pg, seed.project_id).await.unwrap().is_empty());
+            assert!(unbilled_billable(&pg, seed.project_id)
+                .await
+                .unwrap()
+                .is_empty());
             // A replay under the same invoice id changes nothing.
             let events_after_first_pass = list_events(&pg, first.id).await.unwrap().len();
             let replayed = mark_invoiced(&pg, &[first.id, second.id], actor, invoice_42, false)

@@ -1,7 +1,7 @@
 //! Receipt-backed Project costs stored relationally in PostgreSQL.
 //!
 //! A cost records a third-party charge and its receipt. It never changes a
-//! Xero invoice; a later invoice is linked by its existing Xero identifier.
+//! Matter Invoice; a later invoice is linked by its existing external IDentifier.
 use chrono::{NaiveDate, Utc};
 use model::documents::ExpenseCategory;
 use serde::{Deserialize, Serialize};
@@ -451,29 +451,26 @@ pub async fn link_invoice(
     let mut tx = pg.0.begin().await?;
     let before = sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await?.as_ref().map(from_row).transpose()?.ok_or(ProjectCostError::NotFound)?;
-    let invoice = crate::matter_invoices::find(before.project_id, invoice_id)
-        .await
-        .map_err(Box::new)?
-        .ok_or(ProjectCostError::Invalid(
-            "no such Matter Invoice on this Project",
-        ))?;
-    if invoice.project_id != before.project_id {
-        return Err(ProjectCostError::Invalid(
-            "invoice belongs to another Project",
-        ));
-    }
-    if invoice.currency != before.currency {
+    let (currency, status, issued_on): (String, String, Option<NaiveDate>) = sqlx::query_as(
+        "SELECT currency,status,issued_on FROM matter_invoice WHERE id=$1 AND project_id=$2 FOR SHARE",
+    )
+    .bind(invoice_id)
+    .bind(before.project_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ProjectCostError::Invalid("no such Matter Invoice on this Project"))?;
+    if currency != before.currency {
         return Err(ProjectCostError::Invalid(
             "invoice currency does not match the cost currency",
         ));
     }
-    if invoice.status == crate::matter_invoices::Status::Void {
+    if status == "void" {
         return Err(ProjectCostError::Invalid("invoice is voided"));
     }
-    if invoice
-        .issued_on
-        .is_some_and(|issued| issued < before.occurred_on)
-    {
+    if !allow_reserved && !matches!(status.as_str(), "sent" | "paid") {
+        return Err(ProjectCostError::Invalid("select an issued invoice"));
+    }
+    if issued_on.is_some_and(|issued| issued < before.occurred_on) {
         return Err(ProjectCostError::Invalid(
             "cost cannot be linked to an earlier invoice",
         ));
@@ -489,6 +486,9 @@ pub async fn link_invoice(
             return Ok(before);
         }
         return Err(ProjectCostError::Invalid("cost is already resolved"));
+    }
+    if before.amount_status != "confirmed" {
+        return Err(ProjectCostError::Invalid("cost amount is not confirmed"));
     }
     if before.billing_status == "reserved" && !allow_reserved {
         // Reserved rows belong to their billing batch: a manual link must
@@ -508,7 +508,7 @@ pub async fn link_invoice(
     fetch(pg, id).await
 }
 
-/// Resolve an unbilled cost without attaching it to a Xero invoice, retaining the reason.
+/// Resolve an unbilled cost without attaching it to a Matter Invoice, retaining the reason.
 pub async fn resolve(
     pg: &PostgresDb,
     id: Uuid,
@@ -828,7 +828,7 @@ mod tests {
             Err(ProjectCostError::Invalid("source reference"))
         ));
         let mut value = input();
-        value.source_reference = "xero::not-a-uuid".into();
+        value.source_reference = "bank::not-a-uuid".into();
         assert!(matches!(
             validate(&value),
             Err(ProjectCostError::Invalid("source reference"))
@@ -1051,5 +1051,24 @@ mod tests {
                 .len(),
             5
         );
+        let invoice = Uuid::new_v4();
+        sqlx::query("INSERT INTO matter_invoice (id,project_id,source,external_id,reference,status,amount_cents,currency)
+                     VALUES ($1,$2,'stripe','in_synthetic','Synthetic expense','sent',1200,'USD')")
+            .bind(invoice).bind(matter.project_id).execute(pg.pool()).await.unwrap();
+        let app = crate::application_store::ApplicationStore::from(pg.clone());
+        for _ in 0..2 {
+            let linked = super::link_invoice(&app, &pg, live.id, matter.lawyer, invoice, false)
+                .await
+                .unwrap();
+            assert_eq!(linked.matter_invoice_id, Some(invoice));
+        }
+        assert!(super::for_expense_review(&pg, &[matter.project_id], true)
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.id != live.id));
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_cost_events WHERE project_cost_id=$1 AND event_kind='invoice_linked'")
+            .bind(live.id).fetch_one(pg.pool()).await.unwrap();
+        assert_eq!(count, 1);
     }
 }

@@ -21,4 +21,10 @@ A lawyer reviewing staged work can select a [Legal Plan Claim](legal-plan-claim.
 and links the Time Entry in the same transaction. The link replaces an equal attestation for the same service date and
 keeps the work out of direct invoices.
 
+For work billed directly in Stripe, import the issued invoice with `navigator project invoice import-stripe`. On the
+matter’s Finances tab, select that invoice beside each unbilled entry or confirmed expense it covers. The CLI accepts
+the same links with `navigator project invoice link-time <invoice-uuid> <entry-uuid>` and `link-cost <invoice-uuid>
+<cost-uuid>`. Linked work leaves the next invoice preview. Linking records the existing charge without sending an
+invoice or collecting payment.
+
 The table is `time_entry`.

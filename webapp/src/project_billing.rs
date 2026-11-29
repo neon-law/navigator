@@ -177,6 +177,8 @@ pub struct InvoiceRow {
 /// (`store::project_costs`), the same rows the project-costs JSON API serves.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ExpenseRow {
+    #[serde(default)]
+    pub id: Option<uuid::Uuid>,
     /// ISO `yyyy-mm-dd` — the date the charge occurred.
     pub occurred_on: String,
     pub payee: String,
@@ -962,6 +964,22 @@ pub fn BillingTab(
                                                 tone: expense_billing_tone(&row.billing_status),
                                                 "{expense_billing_label(&row.billing_status)}"
                                             }
+                                            if let Some(id) = row.id {
+                                                if row.amount_status == "confirmed" && row.billing_status == "unbilled" && !linkable_invoices.is_empty() {
+                                                    form { method: "post", action: "/app/projects/{code}/costs/{id}/invoice",
+                                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                        label { "Issued invoice"
+                                                            select { class: "nav-input", name: "invoice", required: true,
+                                                                option { value: "", "Choose invoice" }
+                                                                for invoice in &linkable_invoices {
+                                                                    option { value: "{invoice.ledger_id}", "{invoice.reference}" }
+                                                                }
+                                                            }
+                                                        }
+                                                        button { class: "nav-btn", "Link expense" }
+                                                    }
+                                                }
+                                            }
                                         }
                                         td {
                                             if let Some(id) = row.receipt_id {
@@ -1168,6 +1186,7 @@ pub(crate) async fn read_billing(
     let expense_rows = costs
         .iter()
         .map(|row| ExpenseRow {
+            id: Some(row.id),
             occurred_on: row.occurred_on.to_string(),
             payee: row.payee.clone(),
             description: row.description.clone(),
@@ -1615,6 +1634,40 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_unbilled_expenses_offer_only_issued_stripe_invoices() {
+        let eligible = uuid::Uuid::from_u128(41);
+        let estimated = uuid::Uuid::from_u128(42);
+        let expenses = [(eligible, "confirmed"), (estimated, "estimated")]
+            .map(|(id, status)| ExpenseRow {
+                id: Some(id),
+                amount_status: status.into(),
+                billing_status: "unbilled".into(),
+                ..Default::default()
+            })
+            .to_vec();
+        let invoices = [("issued", "sent"), ("draft", "draft")]
+            .map(|(id, status)| InvoiceRow {
+                ledger_id: id.into(),
+                source: "stripe".into(),
+                status: status.into(),
+                ..Default::default()
+            })
+            .to_vec();
+        let html = dioxus_ssr::render_element(rsx! {
+            BillingTab {
+                code: "acme".to_owned(), csrf: "token".to_owned(), timer: None,
+                entries: Vec::new(), fees: FeeStructureView::default(), invoices, expenses,
+                trust: TrustView::default(), generate: GenerateInvoiceView::default(),
+                today: "2026-11-04".to_owned(),
+            }
+        });
+        assert!(html.contains(&format!("/costs/{eligible}/invoice")));
+        assert!(!html.contains(&format!("/costs/{estimated}/invoice")));
+        assert!(html.contains("value=\"issued\""));
+        assert!(!html.contains("value=\"draft\""));
+    }
+
+    #[test]
     fn elapsed_renders_as_a_stopwatch() {
         assert_eq!(format_elapsed(0), "0:00:00");
         assert_eq!(format_elapsed(59), "0:00:59");
@@ -1900,7 +1953,7 @@ mod tests {
         let html = ssr_billing(Vec::new(), invoices);
         assert!(html.contains("$400.00"), "missing [$400.00]");
         assert!(html.contains("https://dashboard.stripe.com/invoices/in_test"));
-        assert!(html.contains("Check 1001") && !html.contains("go.xero.com"));
+        assert!(html.contains("Check 1001"));
         assert_eq!(html.matches("INV-123").count(), 1);
     }
 

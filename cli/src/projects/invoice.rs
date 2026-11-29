@@ -49,6 +49,10 @@ pub enum InvoiceCmd {
         #[arg(long)]
         reason: String,
     },
+    /// Associate an approved time entry with an existing matter invoice.
+    LinkTime { invoice: Uuid, entry: Uuid },
+    /// Associate a confirmed expense with an existing matter invoice.
+    LinkCost { invoice: Uuid, cost: Uuid },
     /// Register an invoice issued directly in Stripe for matter reconciliation.
     ImportStripe {
         external_id: String,
@@ -307,6 +311,16 @@ impl InvoiceCmd {
                     "source": method.as_str(), "external_id": reference, "reason": reason,
                 })),
             ),
+            Self::LinkTime { invoice, entry } => (
+                Http::POST,
+                format!("time-entries/{entry}/invoice"),
+                Some(json!({ "matter_invoice_id": invoice })),
+            ),
+            Self::LinkCost { invoice, cost } => (
+                Http::POST,
+                format!("costs/{cost}/invoice"),
+                Some(json!({ "matter_invoice_id": invoice })),
+            ),
             Self::ImportStripe {
                 external_id,
                 account,
@@ -350,6 +364,14 @@ pub async fn run(
         let value = send(&route, &token, &action).await?;
         Ok(if json {
             serde_json::to_string_pretty(&value)?
+        } else if matches!(
+            action,
+            InvoiceCmd::LinkTime { .. } | InvoiceCmd::LinkCost { .. }
+        ) {
+            format!(
+                "Linked {} to the invoice.",
+                value["id"].as_str().context("missing linked item id")?
+            )
         } else {
             render(&value)?
         })
@@ -456,6 +478,22 @@ mod tests {
                 .unwrap()
                 .action;
         Ok(action.request()?.2.unwrap())
+    }
+
+    #[test]
+    fn link_work_to_existing_invoice() {
+        let invoice = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        for (verb, collection) in [("link-time", "time-entries"), ("link-cost", "costs")] {
+            let action =
+                Invoice::try_parse_from(["invoice", verb, &invoice.to_string(), &item.to_string()])
+                    .unwrap()
+                    .action;
+            let (method, path, body) = action.request().unwrap();
+            assert_eq!(method, reqwest::Method::POST);
+            assert_eq!(path, format!("{collection}/{item}/invoice"));
+            assert_eq!(body, Some(json!({"matter_invoice_id": invoice})));
+        }
     }
 
     #[test]

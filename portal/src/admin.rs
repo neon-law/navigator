@@ -985,6 +985,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             post(crate::project_billing_forms::reconcile_invoice),
         )
         .route(
+            &format!("{prefix}/{{project_code}}/costs/{{cost}}/invoice"),
+            post(crate::project_billing_forms::link_cost_invoice),
+        )
+        .route(
             &format!("{prefix}/{{project_code}}/time-entries/{{entry}}/invoice"),
             post(crate::project_billing_forms::link_time_invoice),
         )
