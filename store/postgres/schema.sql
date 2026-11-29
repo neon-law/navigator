@@ -7126,3 +7126,8 @@ ALTER TABLE person ADD COLUMN mcp_access BOOLEAN;
 
 -- Migration: 20261129121800_mcp_consent_session.sql
 ALTER TABLE mcp_authorization_code ADD COLUMN authenticated_at_micros BIGINT;
+
+-- Migration: 20261129121900_project_firm_brand.sql
+-- Existing historical rows retain their recorded ownership until reviewed.
+ALTER TABLE project ADD CONSTRAINT project_firm_brand_fk
+    FOREIGN KEY (firm_id, brand) REFERENCES firm_brand (firm_id, brand_key) NOT VALID;

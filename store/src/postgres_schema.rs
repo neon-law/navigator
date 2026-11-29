@@ -1539,6 +1539,7 @@ mod tests {
             ("20261129121600_matter_invoice_replacement.sql", include_str!("../postgres/migrations/20261129121600_matter_invoice_replacement.sql")),
             ("20261129121700_mcp_authorization_code.sql", include_str!("../postgres/migrations/20261129121700_mcp_authorization_code.sql")),
             ("20261129121800_mcp_consent_session.sql", include_str!("../postgres/migrations/20261129121800_mcp_consent_session.sql")),
+            ("20261129121900_project_firm_brand.sql", include_str!("../postgres/migrations/20261129121900_project_firm_brand.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

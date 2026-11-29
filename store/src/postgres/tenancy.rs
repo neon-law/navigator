@@ -718,10 +718,11 @@ pub async fn detach_brand(firm_id: Uuid, brand_key: &str) -> Result<(), firms::F
 pub async fn move_brand(brand_key: &str, target_firm_id: Uuid) -> Result<(), firms::FirmError> {
     let pg = db().await?;
     let mut tx = pg.pool().begin().await?;
-    let brand_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM brand WHERE brand_key=$1")
-        .bind(brand_key)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let brand_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM brand WHERE brand_key=$1 FOR UPDATE")
+            .bind(brand_key)
+            .fetch_optional(&mut *tx)
+            .await?;
     let Some(brand_id) = brand_id else {
         return Err(firms::FirmError::UnknownBrand(brand_key.to_string()));
     };
@@ -744,10 +745,32 @@ pub async fn move_brand(brand_key: &str, target_firm_id: Uuid) -> Result<(), fir
     if worn_by == Some(target_firm_id) && owned_by == Some(target_firm_id) {
         return Ok(());
     }
+    // Historical Projects can predate the Firm/Brand foreign key and its registration.
+    let needs_reassignment: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project WHERE brand=$1 AND firm_id IS DISTINCT FROM $2)",
+    )
+    .bind(brand_key)
+    .bind(target_firm_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if needs_reassignment {
+        return Err(firms::FirmError::BrandHasProjects);
+    }
     sqlx::query("DELETE FROM firm_brand WHERE brand_key=$1")
         .bind(brand_key)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::constraint)
+                == Some("project_firm_brand_fk")
+            {
+                firms::FirmError::BrandHasProjects
+            } else {
+                firms::FirmError::PostgresSql(error)
+            }
+        })?;
     sqlx::query("UPDATE brand SET firm_id=$2, updated_at=now() WHERE id=$1")
         .bind(brand_id)
         .bind(target_firm_id)

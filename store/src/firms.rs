@@ -228,6 +228,10 @@ pub enum FirmError {
     UnknownBrand(String),
     #[error("that brand is already attached to a firm")]
     DuplicateBrand,
+    #[error(
+        "Reassign the Projects to another Brand in their Firm before transferring this Brand."
+    )]
+    BrandHasProjects,
     /// The proposed Admin DRI carries neither `person.role = admin` nor
     /// `person.role = owner`. Refused for Lawyer, Clerk, and Client alike
     /// (ENG-499).
@@ -304,6 +308,7 @@ impl FirmError {
                 "That person is already a member of this firm.".to_string()
             }
             Self::UnknownBrand(_) => "That brand key is not registered.".to_string(),
+            Self::BrandHasProjects => self.to_string(),
             Self::DuplicateBrand => "That brand is already attached to a firm.".to_string(),
             Self::WrongAdminDriMembership(_, _) => {
                 "That person's membership on this firm is not admin.".to_string()

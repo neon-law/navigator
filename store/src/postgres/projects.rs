@@ -44,6 +44,7 @@ fn write_error(error: sqlx::Error) -> ProjectError {
             Some("project_code_reserved") => return ProjectError::ReservedCode,
             Some("project_entity_id_fkey") => return ProjectError::NoSuchEntity,
             Some("project_firm_id_fkey") => return ProjectError::NoSuchFirm,
+            Some("project_firm_brand_fk") => return ProjectError::FirmBrandChanged,
             Some("project_jurisdiction_id_fkey") => return ProjectError::NoSuchJurisdiction,
             _ if database.is_unique_violation() => return ProjectError::CodeTaken,
             _ => {}
