@@ -92,7 +92,8 @@ impl ChartCalculator {
             let loaded = manifest()
                 .map_err(|error| error.to_string())
                 .and_then(|manifest| {
-                    let store = ephemeris::FilesystemStore::from_env().map_err(|e| e.to_string())?;
+                    let store =
+                        ephemeris::FilesystemStore::from_env().map_err(|e| e.to_string())?;
                     AstrologyChartProvider::load(&store, &manifest, NonZeroUsize::MIN)
                         .map_err(|e| e.to_string())
                 });
@@ -547,8 +548,8 @@ mod tests {
             let _ = chart.0.set(calculator);
         }
         calculate_personal(AuthedSession(session), Some(Extension(chart)), Ok(body))
-        .await
-        .status()
+            .await
+            .status()
     }
 
     fn person() -> SessionData {
@@ -664,10 +665,15 @@ mod tests {
     #[tokio::test]
     async fn kernels_load_from_private_storage_only_when_every_pin_verifies() {
         let root = tempfile::tempdir().expect("temporary storage");
-        let storage = cloud::fs::FsStorage::new(root.path()).await.expect("storage");
+        let storage = cloud::fs::FsStorage::new(root.path())
+            .await
+            .expect("storage");
         let calculator = ChartCalculator::default();
         calculator.load_from_storage(&storage).await;
-        assert!(calculator.get().is_none(), "missing kernels keep the door closed");
+        assert!(
+            calculator.get().is_none(),
+            "missing kernels keep the door closed"
+        );
         for file in manifest().expect("pinned manifest").files {
             cloud::StorageService::put(
                 &storage,
@@ -679,7 +685,10 @@ mod tests {
             .expect("stored");
         }
         calculator.load_from_storage(&storage).await;
-        assert!(calculator.get().is_none(), "unverified bytes keep the door closed");
+        assert!(
+            calculator.get().is_none(),
+            "unverified bytes keep the door closed"
+        );
         let Some(dir) = std::env::var_os(ephemeris::DATA_DIR_ENV) else {
             eprintln!("skipping verified load: pinned reference kernels are unavailable");
             return;
@@ -696,6 +705,9 @@ mod tests {
             .expect("stored");
         }
         calculator.load_from_storage(&storage).await;
-        assert!(calculator.get().is_some(), "verified kernels load from storage");
+        assert!(
+            calculator.get().is_some(),
+            "verified kernels load from storage"
+        );
     }
 }
