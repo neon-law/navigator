@@ -1,12 +1,14 @@
 //! The list contract every collection read shares: JSON:API `filter[...]` and
-//! `sort`, and keyset pages through the JSON:API cursor pagination profile
-//! (`page[size]`, `page[after]`, `page[before]`).
+//! `sort`, keyset pages through the cursor profile (`page[size]`, `page[after]`,
+//! `page[before]`), and a positioned page through `page[offset]`.
 //!
-//! Keyset, never `OFFSET`: a page seeks to the last row it showed through the
-//! sort's index, so page 200 costs what page 1 does and a row inserted mid-read
-//! never shifts the next page. Every sort ends on `id`, which makes the order
-//! total. A cursor is opaque to the caller; it names the sort it was cut for,
-//! so it is refused under any other sort.
+//! A cursor seeks to the last row it showed through the sort's index, so a deep
+//! page costs what the first page does and a row inserted mid-read never shifts
+//! the next page. Every sort ends on `id`, which makes the order total. A
+//! cursor is opaque to the caller; it names the sort it was cut for, so it is
+//! refused under any other sort. `page[offset]` is the number of rows to skip.
+//! It cannot be combined with a cursor, and the read answers it with `OFFSET`
+//! so a table can say which page it is on.
 
 use std::collections::BTreeMap;
 
@@ -51,6 +53,8 @@ pub struct ListParams {
     pub sort: Vec<(String, bool)>,
     pub size: u32,
     pub cursor: Option<Cursor>,
+    /// Rows to skip when the caller sent `page[offset]`. Absent on a cursor read.
+    pub offset: Option<u64>,
 }
 
 /// Why a list request was refused. Each is a client error (HTTP 400).
@@ -68,6 +72,10 @@ pub enum ListError {
     Cursor,
     #[error("page[after] and page[before] cannot be combined")]
     BothCursors,
+    #[error("page[offset] must be a whole number")]
+    PageOffset,
+    #[error("page[offset] cannot be combined with a page cursor")]
+    OffsetAndCursor,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +99,7 @@ impl ListParams {
         let mut sort_raw = None;
         let mut size = DEFAULT_PAGE_SIZE;
         let (mut after, mut before) = (None, None);
+        let mut offset = None;
         for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
             if key == "sort" {
                 sort_raw = Some(value.into_owned());
@@ -113,9 +122,15 @@ impl ListParams {
                     }
                     "after" => after = Some(value.into_owned()),
                     "before" => before = Some(value.into_owned()),
+                    "offset" => {
+                        offset = Some(value.parse::<u64>().map_err(|_| ListError::PageOffset)?);
+                    }
                     other => return Err(ListError::UnknownPage(other.to_string())),
                 }
             }
+        }
+        if offset.is_some() && (after.is_some() || before.is_some()) {
+            return Err(ListError::OffsetAndCursor);
         }
         let sort = parse_sort(sort_raw.as_deref().unwrap_or(""), spec)?;
         let cursor = match (after, before) {
@@ -129,6 +144,7 @@ impl ListParams {
             sort,
             size,
             cursor,
+            offset,
         })
     }
 
@@ -237,10 +253,28 @@ fn encode_cursor(sort: &[(String, bool)], values: Vec<String>) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page<T> {
     pub items: Vec<T>,
-    /// `page[after]` for the next page; `None` on the last page.
+    /// `page[after]` for the next page; `None` on the last page or an offset read.
     pub next: Option<String>,
-    /// `page[before]` for the previous page; `None` on the first page.
+    /// `page[before]` for the previous page; `None` on the first page or an offset read.
     pub prev: Option<String>,
+    /// Matching rows when the read counted them. Set for a `page[offset]` read.
+    pub total: Option<u64>,
+}
+
+/// Where `page[offset]` lands. `offset` is snapped down to a multiple of
+/// `page_size` and clamped to the last page. `page` is 1-indexed. An empty
+/// list is page 1 of 1 at offset 0.
+#[must_use]
+pub fn position(requested_offset: u64, page_size: u64, total_rows: u64) -> (u64, u64, u64) {
+    let page_size = page_size.max(1);
+    let total_pages = total_rows.div_ceil(page_size).max(1);
+    let max_offset = total_pages.saturating_sub(1).saturating_mul(page_size);
+    let offset = requested_offset
+        .saturating_div(page_size)
+        .saturating_mul(page_size)
+        .min(max_offset);
+    let page = offset / page_size + 1;
+    (offset, page, total_pages)
 }
 
 impl<T> Page<T> {
@@ -280,6 +314,7 @@ impl<T> Page<T> {
             next: has_next.then(|| rows.last().map(&cursor_for)).flatten(),
             prev: has_prev.then(|| rows.first().map(&cursor_for)).flatten(),
             items: rows,
+            total: None,
         }
     }
 
@@ -288,6 +323,7 @@ impl<T> Page<T> {
             items: self.items.into_iter().map(f).collect(),
             next: self.next,
             prev: self.prev,
+            total: self.total,
         }
     }
 }
@@ -402,7 +438,35 @@ mod tests {
         let params = parse("").unwrap();
         assert_eq!(params.sort, vec![("name".to_string(), false)]);
         assert_eq!(params.size, DEFAULT_PAGE_SIZE);
-        assert!(params.filters.is_empty() && params.cursor.is_none());
+        assert!(params.filters.is_empty() && params.cursor.is_none() && params.offset.is_none());
+    }
+
+    #[test]
+    fn page_offset_is_a_whole_number_and_excludes_a_cursor() {
+        let params = parse("page[offset]=20&page[size]=10").unwrap();
+        assert_eq!(params.offset, Some(20));
+        assert_eq!(params.size, 10);
+        assert!(params.cursor.is_none());
+        assert_eq!(parse("page[offset]=nope"), Err(ListError::PageOffset));
+        assert_eq!(position(25, 10, 40), (20, 3, 4));
+        assert_eq!(position(0, 10, 0), (0, 1, 1));
+        let nil = uuid::Uuid::nil().to_string();
+        let page = Page::from_rows(
+            vec!["a", "b"],
+            &parse("page[size]=1").unwrap(),
+            |row, field| {
+                if field == "id" {
+                    nil.clone()
+                } else {
+                    (*row).to_string()
+                }
+            },
+        );
+        let next = page.next.expect("a short page has a next cursor");
+        assert_eq!(
+            parse(&format!("page[offset]=0&page[after]={next}")),
+            Err(ListError::OffsetAndCursor)
+        );
     }
 
     #[test]

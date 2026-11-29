@@ -735,17 +735,11 @@ pub struct IntakeFilters<'a> {
     pub trash_only: bool,
 }
 
-/// The final row's ordering key. IDs make equal activity times deterministic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IntakeCursor {
-    pub activity_at: DateTime<Utc>,
-    pub id: Uuid,
-}
-
 #[derive(Debug)]
 pub struct IntakePage {
     pub rows: Vec<IntakeRow>,
-    pub next: Option<IntakeCursor>,
+    /// Conversations matching the filters, including rows on other pages.
+    pub total: u64,
 }
 
 /// The Person a text's number belongs to. Display only: a recorded phone is
@@ -1887,16 +1881,17 @@ pub async fn list_intake_in_brand(
     intake_rows(db, actor_id, Some(brand_key)).await
 }
 
-/// One Firm Inbox page in descending activity order.
+/// One Firm Inbox page in descending activity order. `offset` is the number
+/// of matching conversations to skip (`page[offset]`).
 pub async fn intake_page(
     db: &ApplicationStore,
     actor_id: Uuid,
     filters: IntakeFilters<'_>,
-    after: Option<IntakeCursor>,
+    offset: u64,
     page_size: u16,
 ) -> Result<IntakePage, InboxError> {
     let pg = inbox_authority().await?;
-    crate::postgres::inbox::intake_page_on(&pg, db, actor_id, filters, after, page_size).await
+    crate::postgres::inbox::intake_page_on(&pg, db, actor_id, filters, offset, page_size).await
 }
 
 /// The Brand keys across the conversations this actor may see, sorted and
@@ -4274,15 +4269,21 @@ let world = world(&db).await;
                 unread_only: true,
                 ..Default::default()
             };
-            let mut after = None;
-            for expected_id in tied {
-                let page = intake_page(&db, world.lawyer, filters, after, 1).await.unwrap();
-                assert_eq!(page.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [expected_id]);
-                after = page.next;
+            for (index, expected_id) in tied.into_iter().enumerate() {
+                let page = intake_page(&db, world.lawyer, filters, index as u64, 1)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    page.rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+                    [expected_id]
+                );
+                assert_eq!(page.total, 4);
             }
-            assert!(after.is_none());
+            let past = intake_page(&db, world.lawyer, filters, 4, 1).await.unwrap();
+            assert!(past.rows.is_empty());
+            assert_eq!(past.total, 4);
             assert!(matches!(
-                intake_page(&db, world.client, filters, None, 1).await,
+                intake_page(&db, world.client, filters, 0, 1).await,
                 Err(InboxError::Denied)
             ));
         });

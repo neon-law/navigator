@@ -25,8 +25,8 @@ use uuid::Uuid;
 use crate::application_store::ApplicationStore;
 use crate::inbox::{
     self, channel, delivery, direction, purpose, Assignment, ContactLink, Conversation,
-    DispatchReport, InboxError, IngestInbound, IngestedInbound, IntakeCursor, IntakeDetail,
-    IntakeFilters, IntakePage, IntakeRow, Message, ThreadView,
+    DispatchReport, InboxError, IngestInbound, IngestedInbound, IntakeDetail, IntakeFilters,
+    IntakePage, IntakeRow, Message, ThreadView,
 };
 use crate::persons::Role;
 use crate::postgres::PostgresDb;
@@ -2082,16 +2082,18 @@ WITH ranked AS (
           SELECT 1 FROM message m WHERE m.conversation_id = c.id
             AND m.direction = 'outbound' AND m.author_person_id IS NOT NULL
       ))
-), page AS (
-    SELECT id, activity_at FROM ranked
-    WHERE ($9::bigint IS NULL OR (activity_at, id) <
-        ($9::bigint + $10::integer::numeric / 1000000000, $11::uuid))
-    ORDER BY activity_at DESC, id DESC LIMIT $12
 )
 SELECT c.*, floor(page.activity_at)::bigint AS activity_seconds,
-       ((page.activity_at - floor(page.activity_at)) * 1000000000)::integer AS activity_nanos
-FROM page JOIN inbox_conversation c ON c.id = page.id
-ORDER BY page.activity_at DESC, page.id DESC
+       ((page.activity_at - floor(page.activity_at)) * 1000000000)::integer AS activity_nanos,
+       stats.total
+FROM (SELECT count(*)::bigint AS total FROM ranked) stats
+LEFT JOIN LATERAL (
+    SELECT id, activity_at FROM ranked
+    ORDER BY activity_at DESC, id DESC
+    LIMIT $9 OFFSET $10
+) page ON true
+LEFT JOIN inbox_conversation c ON c.id = page.id
+ORDER BY page.activity_at DESC NULLS LAST, page.id DESC NULLS LAST
 ";
 
 pub(crate) async fn intake_page_on(
@@ -2099,13 +2101,13 @@ pub(crate) async fn intake_page_on(
     db: &ApplicationStore,
     actor_id: Uuid,
     filters: IntakeFilters<'_>,
-    after: Option<IntakeCursor>,
+    offset: u64,
     page_size: u16,
 ) -> Result<IntakePage, InboxError> {
     use sqlx::Row;
     let (role, firms) = intake_scope(db, actor_id).await?;
     let limit = page_size.clamp(1, 100);
-    let mut page = sqlx::query(INTAKE_PAGE_SQL)
+    let page = sqlx::query(INTAKE_PAGE_SQL)
         .bind(firms)
         .bind(filters.trash_only)
         .bind(filters.brand)
@@ -2114,34 +2116,27 @@ pub(crate) async fn intake_page_on(
         .bind(filters.direction)
         .bind(filters.attachments_only)
         .bind(filters.sent_only)
-        .bind(after.map(|cursor| cursor.activity_at.timestamp()))
-        .bind(after.map(|cursor| cursor.activity_at.timestamp_subsec_nanos().cast_signed()))
-        .bind(after.map(|cursor| cursor.id))
-        .bind(i64::from(limit) + 1)
+        .bind(i64::from(limit))
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
         .fetch_all(&pg.0)
         .await
         .map_err(db_error)?;
-    let next = if page.len() > usize::from(limit) {
-        page.truncate(usize::from(limit));
-        let last = &page[usize::from(limit) - 1];
-        let seconds = last.try_get("activity_seconds").map_err(db_error)?;
-        let nanos: i32 = last.try_get("activity_nanos").map_err(db_error)?;
-        let activity_at = chrono::DateTime::from_timestamp(seconds, nanos.cast_unsigned())
-            .ok_or_else(|| InboxError::Db("invalid Inbox activity timestamp".into()))?;
-        Some(IntakeCursor {
-            activity_at,
-            id: last.try_get("id").map_err(db_error)?,
-        })
-    } else {
-        None
-    };
-    let conversations = page
-        .iter()
-        .map(conversation)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db_error)?;
+    let total = page
+        .first()
+        .map(|row| row.try_get::<i64, _>("total"))
+        .transpose()
+        .map_err(db_error)?
+        .and_then(|total| u64::try_from(total).ok())
+        .unwrap_or(0);
+    let mut conversations = Vec::new();
+    for row in &page {
+        let id: Option<Uuid> = row.try_get("id").map_err(db_error)?;
+        if id.is_some() {
+            conversations.push(conversation(row).map_err(db_error)?);
+        }
+    }
     let rows = intake_rows(pg, db, role, conversations, false).await?;
-    Ok(IntakePage { rows, next })
+    Ok(IntakePage { rows, total })
 }
 
 pub(crate) async fn intake_detail_on(

@@ -146,6 +146,14 @@ pub struct ProjectOption {
     pub label: String,
 }
 
+fn default_page_size() -> u32 {
+    50
+}
+
+/// Conversations on one inbox page. The read runs in a server function.
+#[cfg(feature = "server")]
+const PAGE_SIZE: u16 = 50;
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent URL filters, one per rail group.
 pub struct InboxPage {
@@ -153,8 +161,15 @@ pub struct InboxPage {
     pub title: String,
     pub rows: Vec<InboxRowView>,
     pub base_href: String,
+    /// Rows skipped (`page[offset]`).
     #[serde(default)]
-    pub next_page_href: Option<String>,
+    pub offset: u64,
+    /// Conversations matching the filters, including other pages.
+    #[serde(default)]
+    pub total_rows: u64,
+    /// Rows on one page. The offset links step by this.
+    #[serde(default = "default_page_size")]
+    pub page_size: u32,
     pub channel_filter: Option<String>,
     #[serde(default)]
     pub unread_only: bool,
@@ -1003,30 +1018,21 @@ async fn compose_action(role: ViewerRole) -> Option<String> {
 }
 
 #[cfg(feature = "server")]
-async fn intake_cursor() -> Result<Option<store::inbox::IntakeCursor>, ServerFnError> {
-    #[derive(serde::Deserialize)]
+async fn page_offset() -> u64 {
+    #[derive(serde::Deserialize, Default)]
     struct PageQuery {
-        after: Option<String>,
+        #[serde(
+            default,
+            rename = "page[offset]",
+            deserialize_with = "crate::components::pagination::deserialize_lenient_u64"
+        )]
+        offset: Option<u64>,
     }
-    let after =
-        dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Query<PageQuery>, _>()
-            .await
-            .map_err(|_| ServerFnError::new("invalid inbox page"))?
-            .0
-            .after;
-    after.as_deref().map(parse_intake_cursor).transpose()
-}
-
-#[cfg(feature = "server")]
-fn parse_intake_cursor(raw: &str) -> Result<store::inbox::IntakeCursor, ServerFnError> {
-    let invalid = || ServerFnError::new("invalid inbox page cursor");
-    let (date, id) = raw.split_once(',').ok_or_else(invalid)?;
-    Ok(store::inbox::IntakeCursor {
-        activity_at: chrono::DateTime::parse_from_rfc3339(date)
-            .map_err(|_| invalid())?
-            .to_utc(),
-        id: id.parse().map_err(|_| invalid())?,
-    })
+    dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Query<PageQuery>, _>()
+        .await
+        .ok()
+        .and_then(|axum::extract::Query(query)| query.offset)
+        .unwrap_or(0)
 }
 
 /// Owner list.
@@ -1049,46 +1055,37 @@ pub async fn owner_inbox_page() -> Result<InboxPage, ServerFnError> {
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     let brand_filter = brand_filter.filter(|brand| brands.contains(brand));
     let brands = brand_options(&application_store, brands).await;
-    let page = store::inbox::intake_page(
-        &application_store,
-        actor,
-        store::inbox::IntakeFilters {
-            brand: brand_filter.as_deref(),
-            channel: channel_filter.as_deref(),
-            direction: direction_filter.as_deref(),
-            unread_only,
-            attachments_only,
-            sent_only,
-            trash_only,
-        },
-        intake_cursor().await?,
-        50,
-    )
-    .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
-    let next_page_href = page.next.map(|next| {
-        let href = Filters {
-            channel: channel_filter.as_deref(),
-            brand: brand_filter.as_deref(),
-            direction: direction_filter.as_deref(),
-            unread: unread_only,
-            attachments: attachments_only,
-            sent: sent_only,
-            trash: trash_only,
-        }
-        .href(INBOX_PATH);
-        let cursor = format!("{},{}", next.activity_at.to_rfc3339(), next.id);
-        let cursor =
-            percent_encoding::utf8_percent_encode(&cursor, percent_encoding::NON_ALPHANUMERIC);
-        let separator = if href.contains('?') { '&' } else { '?' };
-        format!("{href}{separator}after={cursor}")
-    });
+    let filters = store::inbox::IntakeFilters {
+        brand: brand_filter.as_deref(),
+        channel: channel_filter.as_deref(),
+        direction: direction_filter.as_deref(),
+        unread_only,
+        attachments_only,
+        sent_only,
+        trash_only,
+    };
+    let requested = page_offset().await;
+    let aligned = requested / u64::from(PAGE_SIZE) * u64::from(PAGE_SIZE);
+    let page = store::inbox::intake_page(&application_store, actor, filters, aligned, PAGE_SIZE)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    let (offset, _, _) =
+        crate::components::pagination::position(aligned, u64::from(PAGE_SIZE), page.total);
+    let page = if offset == aligned {
+        page
+    } else {
+        store::inbox::intake_page(&application_store, actor, filters, offset, PAGE_SIZE)
+            .await
+            .map_err(|error| ServerFnError::new(error.to_string()))?
+    };
     let (logo, tokens_href, firm_name) = chrome().await;
     Ok(InboxPage {
         role,
         title: "Inbox".into(),
         base_href: INBOX_PATH.into(),
-        next_page_href,
+        offset,
+        total_rows: page.total,
+        page_size: u32::from(PAGE_SIZE),
         channel_filter,
         unread_only,
         brand_filter,
@@ -1372,12 +1369,26 @@ pub async fn project_inbox_page() -> Result<InboxPage, ServerFnError> {
         })
         .collect::<Vec<_>>();
     rows.sort_by_key(|row| std::cmp::Reverse(row.email_sent_at.unwrap_or(row.updated_at)));
+    let total_rows = u64::try_from(rows.len()).unwrap_or(0);
+    let (offset, _, _) = crate::components::pagination::position(
+        page_offset().await,
+        u64::from(PAGE_SIZE),
+        total_rows,
+    );
+    let start = usize::try_from(offset).unwrap_or(0);
+    let rows = rows
+        .into_iter()
+        .skip(start)
+        .take(usize::from(PAGE_SIZE))
+        .collect::<Vec<_>>();
     let (logo, tokens_href, firm_name) = chrome().await;
     Ok(InboxPage {
         role,
         title: format!("{} inbox", project.name),
         base_href: format!("/app/projects/{project_code}/inbox"),
-        next_page_href: None,
+        offset,
+        total_rows,
+        page_size: u32::from(PAGE_SIZE),
         channel_filter,
         unread_only,
         brand_filter,
@@ -1842,9 +1853,49 @@ fn inbox_list(
                     }
                 }
             }
-            if let Some(href) = page.next_page_href.as_ref() {
-                a { class: "nav-link", rel: "next", href: "{href}", "Next page" }
+            if page.total_rows > 0 {
+                {inbox_pagination(page)}
             }
+        }
+    }
+}
+
+/// Page X of Y and the row offset, in `page[offset]`, keeping the active filters.
+fn inbox_pagination(page: &InboxPage) -> Element {
+    let mut extra = Vec::new();
+    if let Some(channel) = page.channel_filter.clone() {
+        extra.push(("channel".to_string(), channel));
+    }
+    if let Some(brand) = page.brand_filter.clone() {
+        extra.push(("brand".to_string(), brand));
+    }
+    if let Some(direction) = page.direction_filter.clone() {
+        extra.push(("direction".to_string(), direction));
+    }
+    if page.unread_only {
+        extra.push(("unread".to_string(), "true".to_string()));
+    }
+    if page.attachments_only {
+        extra.push(("attachments".to_string(), "true".to_string()));
+    }
+    if page.sent_only {
+        extra.push(("sent".to_string(), "true".to_string()));
+    }
+    if page.trash_only {
+        extra.push(("trash".to_string(), "true".to_string()));
+    }
+    let (_, current, total_pages) = crate::components::pagination::position(
+        page.offset,
+        u64::from(page.page_size.max(1)),
+        page.total_rows,
+    );
+    rsx! {
+        crate::components::Pagination {
+            current: u32::try_from(current).unwrap_or(u32::MAX),
+            total: u32::try_from(total_pages).unwrap_or(u32::MAX),
+            page_size: page.page_size.max(1),
+            base_path: page.base_href.clone(),
+            extra_query: extra,
         }
     }
 }
@@ -2857,12 +2908,15 @@ mod tests {
                 key,
             })
             .collect();
+        let total_rows = u64::try_from(rows.len()).unwrap_or(0);
         InboxPage {
             role,
             title: "Inbox".into(),
             rows,
             base_href: "/app/inbox".into(),
-            next_page_href: None,
+            offset: 0,
+            total_rows,
+            page_size: 50,
             channel_filter: None,
             unread_only: false,
             brand_filter: None,

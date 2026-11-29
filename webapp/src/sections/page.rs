@@ -540,11 +540,17 @@ async fn load_whatsapp_timeline(
     if !crate::whatsapp_export::supported(text) {
         return None;
     }
-    let page_number = query
+    let offset = query
         .split('&')
-        .find_map(|field| field.strip_prefix("page="))
+        .find_map(|field| {
+            let field = field.trim_start_matches('?');
+            field
+                .strip_prefix("page[offset]=")
+                .or_else(|| field.strip_prefix("page%5Boffset%5D="))
+                .or_else(|| field.strip_prefix("page%5boffset%5d="))
+        })
         .and_then(|value| value.parse().ok())
-        .unwrap_or(1);
+        .unwrap_or(0);
     let base = format!("/app/projects/{}/{}", project.code, page.slug);
     let document_url = format!("/app/projects/{}/documents/{id}", project.code);
     let images: Vec<_> =
@@ -572,7 +578,7 @@ async fn load_whatsapp_timeline(
         crate::html_escape::escape_attr(&page.slug),
         crate::whatsapp_export::timeline_with_images(
             text,
-            page_number,
+            offset,
             &base,
             &format!("{document_url}/download"),
             &images,
