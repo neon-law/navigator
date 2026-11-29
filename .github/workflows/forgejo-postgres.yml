@@ -95,17 +95,6 @@ jobs:
         if: always()
         run: kind delete cluster --name forgejo-smoke
 'on':
-  pull_request:
-    paths:
-      - k8s/forgejo/**
-      - k8s/postgres/**
-      - k8s/overlays/kind/forgejo/**
-      - k8s/overlays/kind/rauthy/**
-      - k8s/overlays/kind-postgres-persistence/**
-      - k8s/kind-forgejo-config.yaml
-      - examples/deploy/k8s/gke/forgejo/**
-      - deploy/src/devx/forgejo/**
-      - .github/workflows/forgejo-postgres.yml
   push:
     branches: [main]
     paths:

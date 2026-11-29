@@ -795,7 +795,7 @@ mod tests {
     fn the_always_run_ci_gate_runs_the_same_command() {
         let workflow: serde_yaml::Value =
             serde_yaml::from_str(&read(".github/workflows/ci.yml")).expect("ci.yml parses as YAML");
-        let gate = &workflow["jobs"]["gate"];
+        let gate = &workflow["jobs"]["ci"];
 
         assert!(
             gate.get("if").is_none(),
@@ -807,9 +807,11 @@ mod tests {
             .expect("the gate job has steps")
             .iter()
             .any(|step| {
-                step.get("run")
-                    .and_then(serde_yaml::Value::as_str)
-                    .is_some_and(|run| run.contains(COMMAND))
+                step.get("if").is_none()
+                    && step
+                        .get("run")
+                        .and_then(serde_yaml::Value::as_str)
+                        .is_some_and(|run| run.contains(COMMAND))
             });
         assert!(
             runs_it,
