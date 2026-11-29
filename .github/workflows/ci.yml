@@ -11,6 +11,7 @@ concurrency:
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
   ci:
@@ -26,6 +27,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          persist-credentials: false
+      - name: Initialize security analysis
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: actions,javascript-typescript,python,rust
+          build-mode: none
+          queries: security-extended
+          config-file: ./.github/codeql/codeql-config.yml
+      - name: Analyze source
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       - name: does this PR touch Rust
         id: scope
         run: |
