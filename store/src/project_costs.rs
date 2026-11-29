@@ -470,9 +470,7 @@ pub async fn link_invoice(
     if !allow_reserved && !matches!(status.as_str(), "sent" | "paid") {
         return Err(ProjectCostError::Invalid("select an issued invoice"));
     }
-    if issued_on
-        .is_some_and(|issued| issued < before.occurred_on)
-    {
+    if issued_on.is_some_and(|issued| issued < before.occurred_on) {
         return Err(ProjectCostError::Invalid(
             "cost cannot be linked to an earlier invoice",
         ));
@@ -1059,13 +1057,18 @@ mod tests {
             .bind(invoice).bind(matter.project_id).execute(pg.pool()).await.unwrap();
         let app = crate::application_store::ApplicationStore::from(pg.clone());
         for _ in 0..2 {
-            let linked = super::link_invoice(&app, &pg, live.id, matter.lawyer, invoice, false).await.unwrap();
+            let linked = super::link_invoice(&app, &pg, live.id, matter.lawyer, invoice, false)
+                .await
+                .unwrap();
             assert_eq!(linked.matter_invoice_id, Some(invoice));
         }
-        assert!(super::for_expense_review(&pg, &[matter.project_id], true).await.unwrap().iter().all(|row| row.id != live.id));
+        assert!(super::for_expense_review(&pg, &[matter.project_id], true)
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.id != live.id));
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_cost_events WHERE project_cost_id=$1 AND event_kind='invoice_linked'")
             .bind(live.id).fetch_one(pg.pool()).await.unwrap();
         assert_eq!(count, 1);
-
     }
 }

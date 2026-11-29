@@ -1634,6 +1634,40 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_unbilled_expenses_offer_only_issued_stripe_invoices() {
+        let eligible = uuid::Uuid::from_u128(41);
+        let estimated = uuid::Uuid::from_u128(42);
+        let expenses = [(eligible, "confirmed"), (estimated, "estimated")]
+            .map(|(id, status)| ExpenseRow {
+                id: Some(id),
+                amount_status: status.into(),
+                billing_status: "unbilled".into(),
+                ..Default::default()
+            })
+            .to_vec();
+        let invoices = [("issued", "sent"), ("draft", "draft")]
+            .map(|(id, status)| InvoiceRow {
+                ledger_id: id.into(),
+                source: "stripe".into(),
+                status: status.into(),
+                ..Default::default()
+            })
+            .to_vec();
+        let html = dioxus_ssr::render_element(rsx! {
+            BillingTab {
+                code: "acme".to_owned(), csrf: "token".to_owned(), timer: None,
+                entries: Vec::new(), fees: FeeStructureView::default(), invoices, expenses,
+                trust: TrustView::default(), generate: GenerateInvoiceView::default(),
+                today: "2026-11-04".to_owned(),
+            }
+        });
+        assert!(html.contains(&format!("/costs/{eligible}/invoice")));
+        assert!(!html.contains(&format!("/costs/{estimated}/invoice")));
+        assert!(html.contains("value=\"issued\""));
+        assert!(!html.contains("value=\"draft\""));
+    }
+
+    #[test]
     fn elapsed_renders_as_a_stopwatch() {
         assert_eq!(format_elapsed(0), "0:00:00");
         assert_eq!(format_elapsed(59), "0:00:59");
