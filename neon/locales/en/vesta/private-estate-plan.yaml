@@ -1,0 +1,20 @@
+head_title: "{site_name} | Your estate plan"
+meta_description: Prepare a basic estate plan with an attorney.
+title: Your estate plan
+tagline: Your basic estate plan
+hero_lines:
+  - text: Put your wishes in writing
+hero_lead: >-
+  plus any applicable filing fees covers a basic estate plan for one person.
+  It includes a will, a financial power of attorney, a health-care directive and a
+  health-care power of attorney. An attorney meets with you, prepares your documents,
+  reviews one round of revisions and guides you through signing.
+skin: practice
+bands:
+  - kind: cta
+    heading: Start your estate plan
+    body: >-
+      Leave your contact details. Guieb & Shook PC will contact you to confirm
+      your state, discuss your wishes and put the scope and fees in writing.
+      Trusts and property transfers require a separate quote.
+    email: "{firm_email}"

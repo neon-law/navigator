@@ -1510,6 +1510,18 @@ pub fn legal_services(branding: &views::brand::Branding) -> PageContent {
     )
 }
 
+/// Resolve the private invitation's audience and price after parsing the catalog.
+pub(crate) fn private_estate_plan(audience: &str, fee: u32) -> PageContent {
+    let branding = &views::brand::VESTA_BRANDING;
+    let mut copy: MarketingPageCopy = load(
+        include_str!("../locales/en/vesta/private-estate-plan.yaml"),
+        branding,
+    );
+    audience.clone_into(&mut copy.title);
+    copy.hero_lead = format!("${fee} {}", copy.hero_lead);
+    marketing_page(copy, None, branding)
+}
+
 /// A catalogued explainer; callers choose stems from `BrandKey::explainer_pages`.
 pub fn explainer(branding: &views::brand::Branding, stem: &str) -> PageContent {
     let mut content = marketing_page(load_page(branding, stem), None, branding);

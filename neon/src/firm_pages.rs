@@ -1487,6 +1487,13 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         dioxus_app::world_router("/world", resolve_world_content(branding)),
         world_copy,
     ));
+    routers.push(portal::lead_capture::private_estate_plan_router(
+        state,
+        std::env::var("NAVIGATOR_VESTA_PLAN_INVITATION")
+            .ok()
+            .as_deref(),
+        locales::private_estate_plan,
+    ));
     let deployment_host = state.canonical_host.host();
     let home = resolve_firm_home_content(branding, deployment_host);
     // The home page (`/`): static copy plus the store's approved testimonials.
@@ -2837,5 +2844,101 @@ mod catalog_projection_tests {
         assert_eq!(card.category, "");
         assert_eq!(card.category_slug, "");
         assert_eq!(card.href, "/notations/estate-signing-preparation");
+    }
+}
+
+#[cfg(test)]
+mod private_plan_tests {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{header, Method, Request, StatusCode},
+    };
+    use tower::ServiceExt;
+    use views::brand::VESTA_PLAN_PATH;
+
+    #[tokio::test]
+    async fn private_estate_intake_checks_brand_and_credentials_on_both_methods() {
+        let state = portal::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        let offer = r#"{"audience":"Example alumni","fee_dollars":450,"password":"fixture"}"#;
+        let mount = |invitation| {
+            let router = portal::lead_capture::private_estate_plan_router(
+                &state,
+                invitation,
+                crate::locales::private_estate_plan,
+            );
+            portal::bootstrap(
+                state.clone(),
+                std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
+                crate::public_routes(),
+                crate::PUBLIC_PATHS,
+                vec![router],
+            )
+            .unwrap()
+        };
+        let app = mount(Some(offer));
+        let host = "www.vestaestateplanning.com";
+        let request = |method, host: &'static str, credential: Option<&str>| {
+            let mut req = Request::builder()
+                .method(method)
+                .uri(VESTA_PLAN_PATH)
+                .header(header::HOST, host);
+            if let Some(credential) = credential {
+                req = req.header(header::AUTHORIZATION, credential);
+            }
+            req.body(Body::empty()).unwrap()
+        };
+        let valid = Some("Basic dmVzdGE6Zml4dHVyZQ==");
+        for method in [Method::GET, Method::POST] {
+            for auth in [None, Some("Basic invalid")] {
+                let denied = app
+                    .clone()
+                    .oneshot(request(method.clone(), host, auth))
+                    .await
+                    .unwrap();
+                assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+                assert!(denied.headers().contains_key(header::WWW_AUTHENTICATE));
+            }
+            let off_brand = app
+                .clone()
+                .oneshot(request(method.clone(), "www.neonlaw.com", valid))
+                .await
+                .unwrap();
+            assert_eq!(off_brand.status(), StatusCode::NOT_FOUND);
+        }
+        let mut expired = request(Method::POST, host, valid);
+        expired.headers_mut().insert(
+            header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded".parse().unwrap(),
+        );
+        *expired.body_mut() = Body::from("csrf_token=expired");
+        let rejected = app.clone().oneshot(expired).await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let page = app
+            .oneshot(request(Method::GET, host, valid))
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(page.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert!(page.headers().contains_key(header::SET_COOKIE));
+        assert!(page.headers().contains_key("x-robots-tag"));
+        let html =
+            String::from_utf8(to_bytes(page.into_body(), 300_000).await.unwrap().to_vec()).unwrap();
+        for expected in [
+            "Example alumni",
+            "$450 plus any applicable filing fees",
+            "Start your estate plan",
+            "name=\"_csrf\"",
+            "action=\"/private/estate-plan/start\"",
+        ] {
+            assert!(html.contains(expected), "missing {expected}");
+        }
+        let disabled = mount(None)
+            .oneshot(request(Method::GET, host, valid))
+            .await
+            .unwrap();
+        assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
     }
 }

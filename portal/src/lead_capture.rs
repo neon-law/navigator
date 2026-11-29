@@ -111,6 +111,9 @@ pub fn routes(rate_limit: RateLimit) -> Router<AppState> {
         .route_layer(from_fn_with_state(rate_limit, crate::rate_limit::enforce))
 }
 
+mod private_estate_plan;
+pub use private_estate_plan::private_estate_plan_router;
+
 /// Mint the page's double-submit token and carry the token plus source path
 /// into the server function that renders the form.
 pub async fn inject_page_context(
@@ -131,6 +134,8 @@ pub async fn inject_page_context(
     req.extensions_mut()
         .insert(webapp::lead_capture::LeadCaptureContext {
             csrf_token,
+            submit_path: (source_path == views::brand::VESTA_PLAN_PATH)
+                .then(|| source_path.clone()),
             source_path,
             hcaptcha_sitekey: crate::hcaptcha::CONFIGURED
                 .as_ref()
@@ -142,6 +147,7 @@ pub async fn inject_page_context(
 async fn submit(
     State(state): State<AppState>,
     Extension(brand): Extension<BrandKey>,
+    uri: axum::http::Uri,
     cookies: Cookies,
     headers: axum::http::HeaderMap,
     form: Result<Form<LeadForm>, axum::extract::rejection::FormRejection>,
@@ -151,7 +157,7 @@ async fn submit(
         return neutral_redirect();
     };
 
-    let source_path = safe_source_path(brand, &form.source_path);
+    let source_path = submission_source(brand, uri.path(), &form.source_path);
     let iep_intake = brand == BrandKey::IepDefenders && source_path == "/contact";
     let contact_intake = brand == BrandKey::GuiebShook && source_path == "/contact";
     if let Some(response) = reject_invalid_submission(
@@ -161,7 +167,7 @@ async fn submit(
         &headers,
         &form,
         &source_path,
-        iep_intake || contact_intake,
+        iep_intake || contact_intake || source_path == views::brand::VESTA_PLAN_PATH,
     )
     .await
     {
@@ -367,8 +373,11 @@ fn valid_phone(phone: &str) -> bool {
             .all(|c| c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '(' | ')'))
 }
 
-fn safe_source_path(brand: BrandKey, path: &str) -> String {
-    let path = path.trim();
+fn submission_source(brand: BrandKey, endpoint: &str, reported_path: &str) -> String {
+    if endpoint == views::brand::VESTA_PLAN_PATH {
+        return endpoint.to_owned();
+    }
+    let path = reported_path.trim();
     if matches!(
         path,
         "/" | "/contact" | "/navigator" | "/lawyers" | "/services"
@@ -495,14 +504,18 @@ mod tests {
     #[test]
     fn source_path_accepts_only_routes_that_mount_the_lead_form() {
         for path in ["/", "/contact", "/navigator", "/lawyers", "/services"] {
-            assert_eq!(safe_source_path(BrandKey::Neon, path), path);
+            assert_eq!(submission_source(BrandKey::Neon, "/leads", path), path);
         }
 
         assert_eq!(
-            safe_source_path(BrandKey::SameDayLegal, SAME_DAY_LEGAL_APP_PATH),
+            submission_source(BrandKey::SameDayLegal, "/leads", SAME_DAY_LEGAL_APP_PATH),
             SAME_DAY_LEGAL_APP_PATH
         );
 
+        assert_eq!(
+            submission_source(BrandKey::Vesta, "/leads", views::brand::VESTA_PLAN_PATH),
+            "/leads"
+        );
         for path in [
             SAME_DAY_LEGAL_APP_PATH,
             "/client-name",
@@ -510,7 +523,7 @@ mod tests {
             "/services/client@example.com",
         ] {
             assert_eq!(
-                safe_source_path(BrandKey::Neon, path),
+                submission_source(BrandKey::Neon, "/leads", path),
                 "/leads",
                 "browser-selected source path must not enter a lead or telemetry record: {path}"
             );

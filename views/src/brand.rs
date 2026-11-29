@@ -1123,6 +1123,9 @@ pub enum BrandKey {
     SameDayLegal,
 }
 
+/// The private basic estate-plan intake on the Vesta host.
+pub const VESTA_PLAN_PATH: &str = "/private/estate-plan/start";
+
 impl BrandKey {
     /// Every key the registry serves, in registry order.
     pub const ALL: &'static [Self] = &[
@@ -1335,7 +1338,7 @@ impl BrandKey {
         if path == SAME_DAY_LEGAL_APP_PATH {
             return self == Self::SameDayLegal;
         }
-        if path == "/probate" {
+        if path == "/probate" || path == VESTA_PLAN_PATH {
             return self == Self::Vesta;
         }
         // A brand's own practice-area page is admitted only on the brand
