@@ -20,6 +20,8 @@ struct Fixture {
     pg: PostgresDb,
     project: Uuid,
     lawyer: Uuid,
+    owner: Uuid,
+    client: Uuid,
 }
 
 async fn enroll_fixture_history(pg: &PostgresDb, with_notation: bool) {
@@ -75,6 +77,8 @@ impl Fixture {
         let entity = Uuid::now_v7();
         let project = Uuid::now_v7();
         let lawyer = Uuid::now_v7();
+        let owner = Uuid::now_v7();
+        let client = Uuid::now_v7();
         sqlx::query("INSERT INTO jurisdiction(id,name) VALUES ($1,'Synthetic Jurisdiction')")
             .bind(jurisdiction)
             .execute(pg.pool())
@@ -96,8 +100,8 @@ impl Fixture {
         .unwrap();
         sqlx::query("INSERT INTO project(id,code,name,status,entity_id,brand) VALUES ($1,'synthetic-onboarding','Synthetic Project','open',$2,'synthetic')")
             .bind(project).bind(entity).execute(pg.pool()).await.unwrap();
-        sqlx::query("INSERT INTO person(id,name,email,role) VALUES ($1,'Synthetic Lawyer','lawyer@example.com','lawyer')")
-            .bind(lawyer).execute(pg.pool()).await.unwrap();
+        sqlx::query("INSERT INTO person(id,name,email,role) VALUES ($1,'Synthetic Lawyer','lawyer@example.com','lawyer'),($2,'Synthetic Owner','owner@example.test','owner'),($3,'Synthetic Client','fixture-client@example.test','client')")
+            .bind(lawyer).bind(owner).bind(client).execute(pg.pool()).await.unwrap();
         let state = AppState {
             sessions: SessionStore::new(portal::test_support::TEST_SESSION_KEY),
             signature_provider: provider.unwrap_or_else(|| {
@@ -113,7 +117,23 @@ impl Fixture {
             pg,
             project,
             lawyer,
+            owner,
+            client,
         })
+    }
+
+    async fn assign_project_firm(&self, firm: Uuid) {
+        sqlx::query(
+            "WITH assigned AS (
+                INSERT INTO firm_brand(firm_id,brand_key)
+                SELECT $2,brand FROM project WHERE id=$1 RETURNING firm_id
+             ) UPDATE project SET firm_id=assigned.firm_id FROM assigned WHERE project.id=$1",
+        )
+        .bind(self.project)
+        .bind(firm)
+        .execute(self.pg.pool())
+        .await
+        .unwrap();
     }
 
     async fn get(&self, path: &str, role: Option<Role>, person: Option<Uuid>) -> Response {
@@ -197,10 +217,14 @@ async fn postgres_lifecycle_refuses_unenrolled_notation_history() {
         return;
     };
     assert_eq!(
-        fx.get("/app/api/project-lifecycle", Some(Role::Owner), None)
-            .await
-            .status(),
-        StatusCode::INTERNAL_SERVER_ERROR
+        fx.get(
+            "/app/api/project-lifecycle",
+            Some(Role::Owner),
+            Some(fx.owner)
+        )
+        .await
+        .status(),
+        StatusCode::SERVICE_UNAVAILABLE
     );
 }
 
@@ -214,13 +238,13 @@ async fn postgres_lifecycle_read_retains_owner_inventory_and_source_state() {
         fx.get(path, None, None).await.status(),
         StatusCode::UNAUTHORIZED
     );
-    for role in [Role::Lawyer, Role::Client] {
+    for (role, person) in [(Role::Lawyer, fx.lawyer), (Role::Client, fx.client)] {
         assert_eq!(
-            fx.get(path, Some(role), None).await.status(),
+            fx.get(path, Some(role), Some(person)).await.status(),
             StatusCode::FORBIDDEN
         );
     }
-    let rows = json(fx.get(path, Some(Role::Owner), None).await).await;
+    let rows = json(fx.get(path, Some(Role::Owner), Some(fx.owner)).await).await;
     assert_eq!(rows[0]["status"], "open");
     assert_eq!(rows[0]["lifecycle"], "pitch");
     assert_eq!(rows[0]["source_state"], "not_enabled");
@@ -231,7 +255,7 @@ async fn postgres_lifecycle_read_retains_owner_inventory_and_source_state() {
     .execute(fx.pg.pool())
     .await
     .unwrap();
-    let rows = json(fx.get(path, Some(Role::Owner), None).await).await;
+    let rows = json(fx.get(path, Some(Role::Owner), Some(fx.owner)).await).await;
     assert_eq!(rows[0]["source_state"], "unknown");
 }
 
@@ -313,8 +337,12 @@ async fn postgres_status_requires_participation_and_verified_execution() {
     assert_eq!(status["status"], "active");
     assert_eq!(status["onboarding"]["execution_verified"], true);
     let rows = json(
-        fx.get("/app/api/project-lifecycle", Some(Role::Owner), None)
-            .await,
+        fx.get(
+            "/app/api/project-lifecycle",
+            Some(Role::Owner),
+            Some(fx.owner),
+        )
+        .await,
     )
     .await;
     assert_eq!(rows[0]["lifecycle"], "active");
@@ -339,12 +367,7 @@ async fn lawyer_verifies_the_exported_dropbox_retainer_on_its_project() {
     let client = Uuid::now_v7();
     sqlx::query("INSERT INTO firm(id,name,status,slug) VALUES ($1,'Synthetic Firm','active','synthetic-firm')")
         .bind(firm).execute(fx.pg.pool()).await.unwrap();
-    sqlx::query("UPDATE project SET firm_id=$2 WHERE id=$1")
-        .bind(fx.project)
-        .bind(firm)
-        .execute(fx.pg.pool())
-        .await
-        .unwrap();
+    fx.assign_project_firm(firm).await;
     sqlx::query("INSERT INTO person(id,name,email,role) VALUES ($1,'Synthetic Client','client@example.test','client')")
         .bind(client).execute(fx.pg.pool()).await.unwrap();
     sqlx::query(
@@ -380,8 +403,11 @@ async fn lawyer_verifies_the_exported_dropbox_retainer_on_its_project() {
         "sha256": revision["sha256"],
     });
 
+    let outside_lawyer: Uuid = sqlx::query_scalar(
+        "INSERT INTO person(name,email,role) VALUES ('Outside Lawyer','outside@example.test','lawyer') RETURNING id",
+    ).fetch_one(fx.pg.pool()).await.unwrap();
     assert_eq!(
-        fx.post(&path, Uuid::now_v7(), body.clone()).await.status(),
+        fx.post(&path, outside_lawyer, body.clone()).await.status(),
         StatusCode::NOT_FOUND
     );
     let mut wrong_client = body.clone();
@@ -411,8 +437,12 @@ async fn lawyer_verifies_the_exported_dropbox_retainer_on_its_project() {
     assert_eq!(status["onboarding"]["status"], "official");
     assert_eq!(status["onboarding"]["execution_verified"], true);
     let rows = json(
-        fx.get("/app/api/project-lifecycle", Some(Role::Owner), None)
-            .await,
+        fx.get(
+            "/app/api/project-lifecycle",
+            Some(Role::Owner),
+            Some(fx.owner),
+        )
+        .await,
     )
     .await;
     assert_eq!(rows[0]["lifecycle"], "active");
@@ -443,12 +473,7 @@ async fn status_reports_the_projects_own_firm_integrations() {
     .unwrap();
     sqlx::query("INSERT INTO firm_calendar_settings(firm_id,google_workspace_owner) VALUES ($1,NULL),($2,'calendar@example.com')")
         .bind(firm).bind(other).execute(fx.pg.pool()).await.unwrap();
-    sqlx::query("UPDATE project SET firm_id=$2 WHERE id=$1")
-        .bind(fx.project)
-        .bind(firm)
-        .execute(fx.pg.pool())
-        .await
-        .unwrap();
+    fx.assign_project_firm(firm).await;
     let status = fx.status().await;
     assert_eq!(
         status["firm_integrations"],
@@ -649,7 +674,7 @@ async fn agreements_list_existing_runs_and_filings_only_on_participating_project
         .bind(serde_json::json!({"docusign_envelope_id":envelope,"verified_onboarding_envelope_id":envelope}))
         .bind(serde_json::json!({"docusign_envelope_id":envelope}))
         .execute(pool).await.unwrap();
-    let rows = json(fx.get(path, Some(Role::Owner), Some(fx.lawyer)).await).await;
+    let rows = json(fx.get(path, Some(Role::Owner), Some(fx.owner)).await).await;
     assert_eq!(rows, serde_json::json!([]));
     fx.participate().await;
     let rows = json(fx.get(path, Some(Role::Lawyer), Some(fx.lawyer)).await).await;
@@ -859,6 +884,16 @@ async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
     .await;
     assert_eq!(batch["deadlines"].as_array().unwrap().len(), 2);
 
+    sqlx::query("INSERT INTO firm_brand(firm_id,brand_key) VALUES ($1,'synthetic')")
+        .bind(current_firm)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE project SET brand='synthetic' WHERE firm_id=$1 AND brand='neon'")
+        .bind(current_firm)
+        .execute(pool)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM firm_brand WHERE firm_id=$1 AND brand_key='neon'")
         .bind(current_firm)
         .execute(pool)
