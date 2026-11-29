@@ -360,13 +360,11 @@ async fn deadline_lifecycle() {
     // brand needs a Firm; the matter itself stays a legacy `firm_id IS NULL`
     // row retained through the brand match. The fixture already seeds the
     // `neon` brand, so only the Firm binding may be missing.
-    if sqlx::query_scalar::<_, Uuid>(
-        "SELECT firm_id FROM firm_brand WHERE brand_key = 'neon'",
-    )
-    .fetch_optional(pg.pool())
-    .await
-    .unwrap()
-    .is_none()
+    if sqlx::query_scalar::<_, Uuid>("SELECT firm_id FROM firm_brand WHERE brand_key = 'neon'")
+        .fetch_optional(pg.pool())
+        .await
+        .unwrap()
+        .is_none()
     {
         let firm_id = Uuid::now_v7();
         sqlx::query("INSERT INTO firm(id,name,status) VALUES ($1,'Synthetic List Firm','active')")
