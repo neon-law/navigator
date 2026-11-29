@@ -3193,7 +3193,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
             "/app/contacts",
             "/app/documents",
             "/app/portal",
-            "/app/lawyer",
+            webapp::lawyer_dashboard::reports::PATH,
             "/notations",
             "/purchases",
             "/app/profile"
