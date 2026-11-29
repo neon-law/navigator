@@ -47,25 +47,23 @@ pub(super) async fn record_relationship_observation(
             "Supply a lower snake_case type and a detail of up to 8 KiB.",
         ));
     }
-    let firm_id = match (input.scope, input.project_id, input.firm_id) {
-        (graph_logs::Scope::Project, Some(project_id), None) => {
-            if !participates_as_firm(&state, &lawyer, project_id).await {
-                return Err(ApiError::NotFound);
-            }
-            store::projects::find_by_id(&state.application_store, project_id)
-                .await
-                .map_err(|e| ApiError::Db(e.to_string()))?
-                .and_then(|project| project.firm_id)
-                .ok_or(ApiError::NotFound)?
-        }
-        (graph_logs::Scope::Attorney | graph_logs::Scope::Firm, None, Some(firm_id)) => firm_id,
-        _ => {
-            return Ok(bad_request(
-                "invalid_relationship_scope",
-                "Supply a Project for project scope or a Firm for attorney and firm scope.",
-            ))
-        }
+    // Lawyers write on a Project only; the lawyer and Firm graphs derive from it.
+    let (graph_logs::Scope::Project, Some(project_id), None) =
+        (input.scope, input.project_id, input.firm_id)
+    else {
+        return Ok(bad_request(
+            "invalid_relationship_scope",
+            "Record the observation on a Project; the lawyer and Firm graphs derive from it.",
+        ));
     };
+    if !participates_as_firm(&state, &lawyer, project_id).await {
+        return Err(ApiError::NotFound);
+    }
+    let firm_id = store::projects::find_by_id(&state.application_store, project_id)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?
+        .and_then(|project| project.firm_id)
+        .ok_or(ApiError::NotFound)?;
     if !has_relationship_log_membership(&state, &lawyer, firm_id).await {
         return Err(ApiError::NotFound);
     }
@@ -77,9 +75,8 @@ pub(super) async fn record_relationship_observation(
         &pg,
         &graph_logs::Append {
             request_id: input.request_id,
-            scope: input.scope,
             firm_id,
-            project_id: input.project_id,
+            project_id,
             actor_id,
             subject: input.subject,
             subject_id: input.subject_id,
