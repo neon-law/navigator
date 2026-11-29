@@ -53,10 +53,15 @@ workflow:
   END: {}
 ---
 
-This Nevada entity formation engagement (the "Engagement") forms `{{entity__company.name}}`, a Nevada limited-liability
-company, for `{{person__client.name}}` (the "Organizer"). The Engagement covers the Articles of Organization, the
-Initial List of Managers or Managing Members, and the State Business License application filed with the Nevada Secretary
-of State, together with the company's registered agent of record, `{{person__registered_agent.name}}`.
+You may prepare and download your own draft Articles of Organization. You decide when to sign and file. Self-service
+provides document preparation. Legal advice from Neon Law requires an active retainer for this matter.
+
+If you request lawyer review, Neon Law will present the scope and fee for your final approval before charging you. The
+following terms apply if you and Neon Law enter a Nevada entity formation engagement (the "Engagement") to form
+`{{entity__company.name}}`, a Nevada limited-liability company, for `{{person__client.name}}` (the "Organizer"). The
+Engagement covers the Articles of Organization, the Initial List of Managers or Managing Members, and the State Business
+License application filed with the Nevada Secretary of State, together with the company's registered agent of record,
+`{{person__registered_agent.name}}`.
 
 Fees for this Engagement are set in the separate signed fee agreement between you and the Firm, which controls the fee;
 Nevada Secretary of State filing fees and the State Business License fee are passed through at cost.
@@ -69,10 +74,9 @@ The first person listed signs the Articles of Organization as the Organizer. The
 organized effective `{{custom_datetime__formation_date}}`. Confirmations and the official records returned by the
 Secretary of State are sent to the Organizer at `{{person__client.email}}`.
 
-Your answers above are placed onto the Secretary of State's own formation packet — the same official form the state
-publishes — and a licensed Neon Law attorney reviews the **filled packet** before anything is signed or filed. Nothing
-reaches a government office unreviewed. The Organizer signs below and the firm countersigns; Neon Law then files the
-packet with the Nevada Secretary of State and returns the stamped formation record.
+Within an active Engagement that covers filing, a licensed Neon Law attorney reviews the filled packet before the
+Organizer signs. After the Firm countersigns, Neon Law files the packet with the Nevada Secretary of State and returns
+the stamped formation record.
 
 {{client.signature}}
 

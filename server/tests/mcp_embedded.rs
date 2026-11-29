@@ -47,107 +47,25 @@ async fn body_json(resp: axum::response::Response) -> Value {
 }
 
 #[tokio::test]
-async fn mcp_initialize_round_trips_when_auth_disabled() {
-    // disabled=true, so the require_auth layer passes through.
-    let state = state_with(AuthConfig::new(true, None)).await;
-    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
-
-    let resp = app
-        .oneshot(mcp_request(
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {}
-            }),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-    assert_eq!(body["result"]["serverInfo"]["name"], "navigator-mcp");
-    let instructions = body["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("/lawyers"));
-    assert!(instructions.contains("representing themselves"));
-}
-
-#[tokio::test]
-async fn public_mcp_exposes_page_and_template_discovery_without_bearer() {
-    let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
-    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
-    let mut browser_request = mcp_request_at(
-        "/app/mcp",
-        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
-        None,
-    );
-    browser_request.headers_mut().insert(
-        axum::http::header::ORIGIN,
-        axum::http::HeaderValue::from_static("https://example.com"),
-    );
-    let response = app.clone().oneshot(browser_request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-
-    for (method, params) in [
-        ("initialize", json!({ "protocolVersion": "2025-06-18" })),
-        ("notifications/initialized", json!({})),
-        ("tools/list", json!({})),
-        (
-            "tools/call",
-            json!({
-                "name": "list_templates",
-                "arguments": { "intent": "create a work in progress" }
-            }),
-        ),
-        (
-            "tools/call",
-            json!({ "name": "list_public_pages", "arguments": {} }),
-        ),
-        ("tools/call", json!({ "name": "list_projects" })),
-        ("tools/call", json!({ "name": "create_notation" })),
-    ] {
-        let mut request = json!({ "jsonrpc": "2.0", "method": method, "params": params });
-        if method != "notifications/initialized" {
-            request["id"] = json!(1);
-        }
-        let response = app
-            .clone()
-            .oneshot(mcp_request_at("/app/mcp", &request, None))
-            .await
-            .unwrap();
-        if method == "notifications/initialized" {
-            assert_eq!(response.status(), StatusCode::ACCEPTED);
-            assert!(response
-                .into_body()
-                .collect()
+async fn every_mcp_request_requires_a_bearer() {
+    for disabled in [true, false] {
+        let state = state_with(AuthConfig::new(disabled, Some("test-secret"))).await;
+        let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+        for request in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_templates"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(mcp_request(&request, None))
                 .await
-                .unwrap()
-                .to_bytes()
-                .is_empty());
-            continue;
-        }
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = body_json(response).await;
-        match method {
-            "initialize" => assert_eq!(body["result"]["protocolVersion"], "2025-06-18"),
-            "tools/list" => {
-                let tools = body["result"]["tools"].as_array().unwrap();
-                let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-                assert_eq!(names, ["list_public_pages", "list_templates"]);
-            }
-            _ if params["name"] == "list_templates" => assert_eq!(
-                body["result"]["structuredContent"]["clarification"],
-                "Do you want a Work In Progress summary for a matter, or do you want to record time or a cost?"
-            ),
-            _ if params["name"] == "list_public_pages" => {
-                let pages = body["result"]["structuredContent"]["pages"]
-                    .as_array()
-                    .expect("public pages");
-                assert!(pages.iter().any(|page| page["path"] == "/"));
-                assert!(pages.iter().any(|page| page["path"] == "/lawyers"));
-                assert!(pages.iter().all(|page| page["path"] != "/navigator"));
-            }
-            _ => assert_eq!(body["result"]["isError"], true),
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert!(response
+                .headers()
+                .contains_key(axum::http::header::WWW_AUTHENTICATE));
         }
     }
 }
@@ -170,46 +88,59 @@ async fn app_mcp_rejects_invalid_bearer_instead_of_falling_back_to_discovery() {
 
 #[tokio::test]
 async fn signed_session_discovers_tools_and_initializes_over_http() {
-    let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
-    let mut session =
-        portal::SessionData::fresh("lawyer@example.test", store::persons::Role::Lawyer);
-    session.email = Some("lawyer@example.test".into());
-    session.source = portal::SessionSource::Cli;
-    let token = state.sessions.encode(&session);
-    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
-    let response = app
-        .clone()
-        .oneshot(mcp_request(
-            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-            Some(&token),
-        ))
+    store::test_support::with_postgres(async {
+        let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
+        store::persons::create(
+            &state.application_store,
+            &store::persons::NewPerson::with_role(
+                "Example Lawyer",
+                "lawyer@example.test",
+                store::persons::Role::Lawyer,
+            ),
+        )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    assert!(response
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .is_empty());
-    let response = app
-        .oneshot(mcp_request(
-            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            Some(&token),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = body_json(response).await;
-    let names: Vec<_> = body["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert!(names.contains(&"create_person"));
-    assert!(!names.contains(&"create_notation"));
+        let mut session =
+            portal::SessionData::fresh("lawyer@example.test", store::persons::Role::Lawyer);
+        session.email = Some("lawyer@example.test".into());
+        session.source = portal::SessionSource::Cli;
+        let token = state.sessions.encode(&session);
+        let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+        let response = app
+            .clone()
+            .oneshot(mcp_request(
+                &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+                Some(&token),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert!(response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty());
+        let response = app
+            .oneshot(mcp_request(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+                Some(&token),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let names: Vec<_> = body["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names.contains(&"create_person"));
+        assert!(!names.contains(&"create_notation"));
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -254,6 +185,7 @@ async fn signed_http_writes_record_the_person_and_decision() {
             let email = format!("{}-{tool}@example.test", role.as_str());
             let actor = store::persons::create(&state.application_store, &NewPerson::with_role(&email, &email, role))
                 .await.unwrap();
+            store::mcp_authorization_codes::set_access(actor.id,true).await.unwrap();
             let mut session = portal::SessionData::fresh(&email, role);
             session.email = Some(email.clone());
             session.source = portal::SessionSource::Cli;
@@ -302,4 +234,370 @@ async fn app_mcp_is_the_only_mcp_transport_route() {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+async fn connect_chatgpt(
+    app: &axum::Router,
+    session: &portal::SessionData,
+    cookie: &str,
+    project: Option<uuid::Uuid>,
+) -> String {
+    let get = |path: &str| Request::builder().uri(path).body(Body::empty()).unwrap();
+    let metadata = app
+        .clone()
+        .oneshot(get("/.well-known/oauth-protected-resource/app/mcp"))
+        .await
+        .unwrap();
+    assert_eq!(metadata.status(), StatusCode::OK);
+    let resource_metadata = body_json(metadata).await;
+    let resource = resource_metadata["resource"].as_str().unwrap();
+    let issuer = resource_metadata["authorization_servers"][0]
+        .as_str()
+        .unwrap();
+    let metadata = body_json(
+        app.clone()
+            .oneshot(get("/.well-known/oauth-authorization-server"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(metadata["issuer"], issuer);
+    let verifier = portal::oauth::pkce_verifier();
+    let callback = "https://chatgpt.com/connector_platform_oauth_redirect";
+    let mut authorize =
+        url::Url::parse(metadata["authorization_endpoint"].as_str().unwrap()).unwrap();
+    authorize.query_pairs_mut().extend_pairs([
+        ("client_id", "navigator-chatgpt"),
+        ("redirect_uri", callback),
+        ("state", "sample"),
+        ("resource", resource),
+        ("response_type", "code"),
+        ("code_challenge_method", "S256"),
+        (
+            "code_challenge",
+            portal::oauth::pkce_challenge(&verifier).as_str(),
+        ),
+    ]);
+    let path = &authorize[url::Position::BeforePath..];
+    let login = app.clone().oneshot(get(path)).await.unwrap();
+    assert!(login.headers()["location"]
+        .to_str()
+        .unwrap()
+        .starts_with("/auth/login?return_to="));
+    let consent = app
+        .clone()
+        .oneshot(
+            Request::get(path)
+                .header("cookie", format!("navigator_session={cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(consent.status(), StatusCode::OK);
+    let html = consent.into_body().collect().await.unwrap().to_bytes();
+    assert!(std::str::from_utf8(&html).unwrap().contains("Allow access"));
+    let post = |path: &str, body: String| {
+        Request::post(path)
+            .header("cookie", format!("navigator_session={cookie}"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone()
+            .oneshot(post(path, "csrf=invalid".into()))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = app
+        .clone()
+        .oneshot(post(
+            path,
+            format!(
+                "csrf={}&project={}",
+                session.csrf_token,
+                project.map(|id| id.to_string()).unwrap_or_default()
+            ),
+        ))
+        .await
+        .unwrap();
+    let redirect = url::Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
+    let pairs: std::collections::HashMap<_, _> = redirect.query_pairs().collect();
+    assert_eq!(pairs["iss"], issuer);
+    assert_eq!(pairs["state"], "sample");
+    let exchange = |v: &str| {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("client_id", "navigator-chatgpt"),
+                ("redirect_uri", callback),
+                ("grant_type", "authorization_code"),
+                ("code", pairs["code"].as_ref()),
+                ("resource", resource),
+                ("code_verifier", v),
+            ])
+            .finish();
+        Request::post("/auth/mcp/token")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone()
+            .oneshot(exchange(&portal::oauth::pkce_verifier()))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let response = app.clone().oneshot(exchange(&verifier)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let token = body_json(response).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        app.clone()
+            .oneshot(exchange(&verifier))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let other_api = app
+        .clone()
+        .oneshot(
+            Request::get("/auth/cli/whoami")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(other_api.status(), StatusCode::UNAUTHORIZED);
+    token
+}
+
+/// Walk the hosted transport, the persisted questionnaire and the private PDF route together.
+#[tokio::test]
+async fn personal_formation_answers_resume_and_download_for_the_owner() {
+    store::test_support::with_postgres(formation_journey()).await;
+}
+
+async fn formation_journey() {
+    let mut state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
+    state.policy = portal::policy::PolicyClient::embedded().unwrap();
+    let db = state.application_store.clone();
+    store::seed::seed_canonical(&db, &state.storage)
+        .await
+        .unwrap();
+    state.forms_registry =
+        portal::test_support::stage_blank_forms(state.assets_storage.as_ref()).await;
+    let app = server::neon_router(
+        state.clone(),
+        std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
+    );
+    let mut tokens = Vec::new();
+    let mut cookies = Vec::new();
+    let mut people = Vec::new();
+    for email in ["founder@example.test", "other@example.test"] {
+        let person = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Example founder",
+                email,
+                store::persons::Role::Client,
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!store::mcp_authorization_codes::allowed(person.id)
+            .await
+            .unwrap());
+        store::mcp_authorization_codes::set_access(person.id, true)
+            .await
+            .unwrap();
+        let mut session = portal::SessionData::fresh(email, person.role);
+        session.email = Some(email.into());
+        session.person_id = Some(person.id);
+        let cookie = state.sessions.encode(&session);
+        tokens.push(connect_chatgpt(&app, &session, &cookie, None).await);
+        cookies.push(cookie);
+        people.push(person.id);
+    }
+    let call = |token: String, name: &'static str, arguments: Value| {
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(mcp_request(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),Some(&token))).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            body_json(response).await["result"].clone()
+        }
+    };
+    let mut result = call(tokens[0].clone(), "start_formation", json!({})).await;
+    let id = result["structuredContent"]["notation_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a draft: {result}"))
+        .to_owned();
+    assert_eq!(
+        call(
+            tokens[1].clone(),
+            "resume_formation",
+            json!({"notation_id":id})
+        )
+        .await["isError"],
+        true
+    );
+    assert_eq!(
+        call(tokens[0].clone(), "start_formation", json!({})).await["structuredContent"]
+            ["notation_id"],
+        id
+    );
+    for (code, value) in [
+        ("person__client", "Example Organizer"),
+        ("entity__company", "Example Formation LLC"),
+        ("person__registered_agent", "Example Agent"),
+        ("custom_single_choice__management_structure", "members"),
+        (
+            "people__managing_members",
+            r#"[{"name":"Example Organizer","title":"Member"}]"#,
+        ),
+        ("custom_datetime__formation_date", "2026-11-29"),
+    ] {
+        let resumed = call(
+            tokens[0].clone(),
+            "resume_formation",
+            json!({"notation_id":id}),
+        )
+        .await;
+        assert_eq!(
+            resumed["structuredContent"]["question_code"], code,
+            "{resumed}"
+        );
+        result = call(
+            tokens[0].clone(),
+            "answer_formation",
+            json!({"notation_id":id,"question_code":code,"value":value}),
+        )
+        .await;
+        assert_ne!(result["isError"], true, "{result}");
+    }
+    let replay = call(
+        tokens[0].clone(),
+        "answer_formation",
+        json!({"notation_id":id,"question_code":"entity__company","value":"Duplicate LLC"}),
+    )
+    .await;
+    assert_eq!(replay["isError"], true);
+    assert_eq!(
+        result["structuredContent"]["answers"]["entity__company"],
+        "Example Formation LLC"
+    );
+    let uri = result["structuredContent"]["draft_pdf"]
+        .as_str()
+        .expect("private draft URL")
+        .parse::<axum::http::Uri>()
+        .unwrap();
+    for (index, status) in [(0, StatusCode::OK), (1, StatusCode::NOT_FOUND)] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri.path())
+                    .header("cookie", format!("navigator_session={}", cookies[index]))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        if index == 0 {
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(
+                pdf::acroform::read_field_value(&bytes, "entity__company.name").as_deref(),
+                Some("Example Formation LLC")
+            );
+        }
+    }
+    let lawyer = store::persons::create(
+        &db,
+        &store::persons::NewPerson::with_role(
+            "Example Counsel",
+            "counsel@example.test",
+            store::persons::Role::Lawyer,
+        ),
+    )
+    .await
+    .unwrap();
+    let project = store::projects::create(
+        &db,
+        &store::projects::NewProject {
+            code: "example-company".into(),
+            name: "Example Company".into(),
+            entity_id: store::test_support::seed_entity_with_parents(&db).await,
+            firm_id: store::firms::firm_id_for_brand_key(&db, "neon")
+                .await
+                .unwrap(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    use store::participation::{AddParticipantCommand, DriActor, DriRequest};
+    use store::projects::DriSide;
+    for (person, side) in [(lawyer.id, DriSide::Lawyer), (people[0], DriSide::Client)] {
+        store::participation::add_participant(
+            &db,
+            &AddParticipantCommand {
+                project_id: project.id,
+                person_id: person,
+                dri: DriRequest::Designate(side),
+                actor: DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    store::projects::set_client_dri_person_id(&db, project.id, Some(people[0]))
+        .await
+        .unwrap();
+    store::test_support::seed_signed_onboarding(&db, project.id, people[0]).await;
+    let mut session = portal::SessionData::fresh(&lawyer.email, lawyer.role);
+    session.email = Some(lawyer.email.clone());
+    session.person_id = Some(lawyer.id);
+    let token = connect_chatgpt(
+        &app,
+        &session,
+        &state.sessions.encode(&session),
+        Some(project.id),
+    )
+    .await;
+    let selected = json!({"project_id":project.id});
+    let draft = call(token.clone(), "start_formation", selected).await;
+    let notation = draft["structuredContent"]["notation_id"]
+        .as_str()
+        .expect("client Project draft");
+    let args = json!({"project_id":project.id,"notation_id":notation,"question_code":"person__client","value":"Example Organizer"});
+    assert_eq!(
+        call(tokens[1].clone(), "answer_formation", args.clone()).await["isError"],
+        true
+    );
+    let saved = call(token, "answer_formation", args).await;
+    assert_eq!(
+        saved["structuredContent"]["question_code"], "entity__company",
+        "{saved}"
+    );
+    store::mcp_authorization_codes::set_access(people[0], false)
+        .await
+        .unwrap();
+    let revoked = app
+        .oneshot(mcp_request(
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            Some(&tokens[0]),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
 }

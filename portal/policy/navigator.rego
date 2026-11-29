@@ -1358,11 +1358,11 @@ route_allow if {
     is_clerk(input.session)
 }
 
-# MCP (LibreChat-driven tool calls) requires a Lawyer or admin —
-# the tools mutate the same CRM tables.
+# The admitted account's role and Project participation scope each MCP tool.
 route_allow if {
-    input.path[0] == "mcp"
-    is_lawyer(input.session)
+    input.path == ["mcp"]
+    input.method == "POST"
+    is_authenticated(input.session)
 }
 
 # A2A JSON-RPC dispatches to the same MCP tool registry — same

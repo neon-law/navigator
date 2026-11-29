@@ -72,7 +72,9 @@ pub struct IntakeStepData {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub enum IntakeState {
     NeedsAnswer(Box<IntakeStepData>),
-    SelfServeComplete,
+    SelfServeComplete {
+        draft_url: String,
+    },
     Complete {
         project_code: String,
         flow_label: String,
@@ -189,10 +191,14 @@ pub fn ClientIntake() -> Element {
 fn intake_body(view: &ClientIntakeView) -> Element {
     match &view.state {
         IntakeState::NeedsAnswer(step) => step_body(step, view),
-        IntakeState::SelfServeComplete => rsx! {
+        IntakeState::SelfServeComplete { draft_url } => rsx! {
             main { class: "nav-theme nav-card",
-                h1 { "Your formation questionnaire is saved" }
-                p { "You can return to this business in Navigator. You file your formation paperwork with Nevada." }
+                h1 { "Your Nevada LLC draft" }
+                p { "Review the draft, complete any remaining fields, and file it with Nevada when you are ready." }
+                a { class: "nav-btn", href: "{draft_url}", "Download draft PDF" }
+                p { "Self-service provides document preparation. Legal advice requires an active retainer with Neon Law for this matter." }
+                a { href: "/contact", "Ask Neon Law about lawyer review" }
+                p { "Requesting review is optional and free. You pay for review only after you approve the fee." }
                 a { href: "/notations/nevada-llc-formation/start", "My Nevada LLC formations" }
             }
         },

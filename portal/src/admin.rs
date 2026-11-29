@@ -209,6 +209,7 @@ pub fn routes(
         // native-form actions post here: update, welcome-email send, delete.
         // axum merges the Dioxus GET and these POSTs on each path.
         .route("/app/admin/people/{id}", post(admin_person_update))
+        .route("/app/admin/people/{id}/mcp-access", post(person_mcp_access))
         .route(
             "/app/admin/people/{id}/avatar",
             // Axum's own default body limit (~2 MB) sits in front of this
@@ -941,9 +942,17 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             &format!("{prefix}/{{project_code}}/intake/{{notation_id}}"),
             post(crate::intake::intake_save),
         )
+        .route(
+            &format!("{prefix}/{{project_code}}/intake/{{notation_id}}/draft.pdf"),
+            get(crate::intake::formation_draft),
+        )
         // The matter dashboard's Tasks tab — native-form doors for the same
         // commands the JSON API in `project_tasks_api` serves (LAW-186). The
         // handlers redirect (303) back to the workbench's Tasks tab.
+        .route(
+            "/app/lawyer/notations/{id}/formation-draft.pdf",
+            get(crate::intake::lawyer_formation_draft),
+        )
         .route(
             &format!("{prefix}/{{project_code}}/tasks"),
             post(crate::project_tasks_forms::create),
@@ -1598,6 +1607,29 @@ async fn admin_person_update(
             encode_query_value(&e.user_message())
         ))
         .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct McpAccessForm {
+    allowed: bool,
+}
+
+async fn person_mcp_access(
+    session: Option<Extension<SessionData>>,
+    Path(id): Path<Uuid>,
+    Form(form): Form<McpAccessForm>,
+) -> Response {
+    let Some(Extension(actor)) = session.filter(|s| s.role == store::persons::Role::Owner) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    match store::mcp_authorization_codes::set_access(id, form.allowed).await {
+        Ok(true) => {
+            tracing::info!(target:"audit",event="mcp.access.changed",actor=?actor.person_id,person=%id,allowed=form.allowed);
+            Redirect::to(&format!("/app/admin/people/{id}")).into_response()
+        }
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 

@@ -1,0 +1,314 @@
+//! The authenticated founder's self-service Nevada LLC draft.
+use super::ToolError;
+use crate::McpState;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use store::personal_projects::{self, FORMATION};
+use uuid::Uuid;
+use workflows::notation_session::{self, ClientIntakeStep};
+
+pub const START: &str = "start_formation";
+pub const STEP: &str = "resume_formation";
+pub const ANSWER: &str = "answer_formation";
+
+#[must_use]
+pub fn descriptors() -> [Value; 3] {
+    let project = json!({"type":"string","format":"uuid","description":"Client Project selected in chat and authorized during sign-in. Omit for personal drafts."});
+    let id = json!({"type":"string","format":"uuid"});
+    [
+        descriptor(START,"Start or resume a Nevada LLC draft in the chosen personal or authorized client Project.",json!({"project_id":project}),json!([]),false),
+        descriptor(STEP,"Return the current question or draft PDF link for one of the user's Nevada LLC formations.",json!({"project_id":project,"notation_id":id}),json!(["notation_id"]),true),
+        descriptor(ANSWER,"Save the user's answer to the current question in their selected Nevada LLC draft. Show the next question.",json!({"project_id":project,"notation_id":id,"question_code":{"type":"string"},"value":{"type":"string"}}),json!(["notation_id","question_code","value"]),false),
+    ]
+}
+
+fn descriptor(
+    name: &str,
+    description: &str,
+    properties: Value,
+    required: Value,
+    read_only: bool,
+) -> Value {
+    json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+        "annotations":{"readOnlyHint":read_only,"openWorldHint":false,"destructiveHint":false}})
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    project_id: Option<Uuid>,
+    notation_id: Uuid,
+    question_code: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Resume {
+    project_id: Option<Uuid>,
+    notation_id: Uuid,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    project_id: Option<Uuid>,
+}
+
+fn unavailable(_: impl std::fmt::Display) -> ToolError {
+    ToolError::Internal("The formation could not be loaded or saved.".into())
+}
+
+pub async fn call(
+    state: &McpState,
+    owner: Uuid,
+    permitted_project: Option<Uuid>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    let db = &state.application_store;
+    if !store::persons::is_admitted(db, owner).await? {
+        return Err(ToolError::Forbidden("Contact Neon Law for access.".into()));
+    }
+    let brand = views::brand::brand_key().as_str();
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(unavailable)?;
+    let storage = state.storage.as_ref();
+    let (requested, selected, answer) = match name {
+        START => (
+            super::decode_args::<Option<Start>>(arguments)?
+                .unwrap_or_default()
+                .project_id,
+            None,
+            None,
+        ),
+        STEP => {
+            let input = super::decode_args::<Resume>(arguments)?;
+            (input.project_id, Some(input.notation_id), None)
+        }
+        ANSWER => {
+            let input = super::decode_args::<Answer>(arguments)?;
+            (input.project_id, Some(input.notation_id), Some(input))
+        }
+        _ => return Err(ToolError::Unknown(name.into())),
+    };
+    let draft = if let Some(id) = requested {
+        if permitted_project != Some(id) {
+            return Err(ToolError::Forbidden(
+                "Reconnect Navigator and approve drafting for this client Project.".into(),
+            ));
+        }
+        client_draft(state, owner, id, selected).await?
+    } else {
+        if name == START {
+            let template = store::templates::resolve(db, None, FORMATION)
+                .await
+                .map_err(unavailable)?
+                .ok_or_else(|| ToolError::NotFound("Nevada LLC Formation".into()))?;
+            let snapshot =
+                notation_session::questionnaire_snapshot_for_template(db, storage, &template)
+                    .await
+                    .map_err(unavailable)?;
+            personal_projects::start_formation(&pg, owner, brand, template.id, snapshot, None)
+                .await
+                .map_err(unavailable)?;
+        }
+        let mut drafts = personal_projects::formations(&pg, owner, brand)
+            .await
+            .map_err(unavailable)?;
+        match selected {
+            Some(id) => drafts.into_iter().find(|row| row.id == id),
+            None if drafts.len() == 1 => drafts.pop(),
+            None => {
+                let choices: Vec<_> = drafts
+                    .iter()
+                    .map(|row| json!({"notation_id":row.id,"name":row.label}))
+                    .collect();
+                return Ok(payload(
+                    json!({"status":"choose_formation","formations":choices}),
+                ));
+            }
+        }
+        .ok_or_else(|| ToolError::NotFound("formation".into()))?
+    };
+    let _lane = store::notation_machine_state::acquire_lane(&pg, draft.id)
+        .await
+        .map_err(unavailable)?;
+    let step = || notation_session::formation_step(db, storage, draft.id, requested.is_some());
+    let mut current = step().await.map_err(unavailable)?;
+    if let Some(input) = answer {
+        let row = store::notations::find_by_id(db, draft.id)
+            .await
+            .map_err(unavailable)?
+            .ok_or_else(|| ToolError::NotFound("formation".into()))?;
+        if row.state != "BEGIN"
+            || !matches!(&current, ClientIntakeStep::NeedsAnswer { question, .. } if question.code == input.question_code)
+        {
+            return Err(ToolError::Conflict(
+                "Resume the formation to see its current question.".into(),
+            ));
+        }
+        let ClientIntakeStep::NeedsAnswer { question, .. } = &current else {
+            return Err(ToolError::Conflict("This draft is complete.".into()));
+        };
+        validate_answer(question, &input.value)?;
+        notation_session::record_intake_answer(
+            db,
+            storage,
+            draft.id,
+            &input.question_code,
+            &input.value,
+            None,
+            if requested.is_some() {
+                notation_session::AnswerAuthor::lawyer(Some(owner))
+            } else {
+                notation_session::AnswerAuthor::client(Some(owner))
+            },
+        )
+        .await
+        .map_err(unavailable)?;
+        current = step().await.map_err(unavailable)?;
+    }
+    formation_response(state, &draft, current, requested).await
+}
+
+async fn formation_response(
+    state: &McpState,
+    draft: &personal_projects::Formation,
+    current: ClientIntakeStep,
+    requested: Option<Uuid>,
+) -> Result<Value, ToolError> {
+    let db = &state.application_store;
+    let storage = state.storage.as_ref();
+    let value = match current {
+        ClientIntakeStep::NeedsAnswer {
+            question,
+            position,
+            total,
+            ..
+        } => {
+            let mut next = json!({"notation_id":draft.id,"project_id":requested,"position":position,"total":total,"question_code":question.code,"prompt":question.prompt,"answer_type":question.answer_type,"choices":question.choices,"help":question.help_text});
+            if store::question_registry::answer_type_is_aggregate(&question.answer_type) {
+                next["value_format"] = json!({"type":"JSON array encoded as a string","required":["name"],"fields":store::question_registry::PERSON_ROW_PARTS});
+            }
+            next
+        }
+        ClientIntakeStep::Complete { .. } => {
+            let projection = notation_session::render_answer_projection(db, storage, draft.id)
+                .await
+                .map_err(unavailable)?;
+            let answers: std::collections::BTreeMap<_, _> = projection
+                .answers
+                .into_iter()
+                .filter_map(|a| Some((a.state_name?, store::answers::display_value(&a.value))))
+                .collect();
+            let site = &state.site_origin;
+            let path = if requested.is_some() {
+                format!("/app/lawyer/notations/{}/formation-draft.pdf", draft.id)
+            } else {
+                format!("{}/draft.pdf", draft.intake_path())
+            };
+            json!({"status":"draft","notation_id":draft.id,"answers":answers,"draft_pdf":format!("{site}{path}"), "review_url":format!("{site}/contact"),"notice":"Download the draft for self-filing. Legal advice requires an active retainer for this matter. Lawyer review is optional and you pay only after final fee approval."})
+        }
+    };
+    Ok(payload(value))
+}
+
+async fn client_draft(
+    state: &McpState,
+    owner: Uuid,
+    id: Uuid,
+    selected: Option<Uuid>,
+) -> Result<personal_projects::Formation, ToolError> {
+    let db = &state.application_store;
+    let storage = state.storage.as_ref();
+    let brand = views::brand::brand_key().as_str();
+    let actor = store::persons::find_by_id(db, owner)
+        .await?
+        .ok_or_else(|| ToolError::NotFound("Person".into()))?;
+    let project =
+        store::access::visible_lawyer_projects_for_brand(db, Some(owner), actor.role, brand)
+            .await
+            .map_err(unavailable)?
+            .into_iter()
+            .find(|p| p.id == id && p.status == "open")
+            .ok_or_else(|| ToolError::NotFound("Project".into()))?;
+    let respondent = project
+        .client_dri_person_id
+        .ok_or_else(|| ToolError::NotFound("Project respondent".into()))?;
+    let notation_id = match selected {
+        None => notation_session::open_client_formation(
+            db,
+            state.questionnaire_runtime.as_ref(),
+            storage,
+            &project,
+            respondent,
+        )
+        .await
+        .map_err(unavailable)?,
+        Some(id) => {
+            let notation = store::notations::find_by_id(db, id)
+                .await
+                .map_err(unavailable)?
+                .filter(|n| {
+                    n.project_id == project.id && n.person_id == respondent && n.state == "BEGIN"
+                })
+                .ok_or_else(|| ToolError::NotFound("formation".into()))?;
+            let template = store::templates::find_by_id(db, notation.template_id)
+                .await
+                .map_err(unavailable)?;
+            if template.is_none_or(|t| t.code != FORMATION) {
+                return Err(ToolError::NotFound("formation".into()));
+            }
+            id
+        }
+    };
+    Ok(personal_projects::Formation {
+        id: notation_id,
+        project_code: project.code,
+        label: project.name,
+    })
+}
+
+fn validate_answer(
+    question: &notation_session::QuestionDescriptor,
+    value: &str,
+) -> Result<(), ToolError> {
+    if value.trim().is_empty() {
+        return Err(ToolError::InvalidArguments("An answer is required.".into()));
+    }
+    if !question.choices.is_empty() && !question.choices.iter().any(|c| c.value == value) {
+        return Err(ToolError::InvalidArguments(
+            "Choose one of the listed values.".into(),
+        ));
+    }
+    if question.answer_type == "datetime"
+        && chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_err()
+        && chrono::DateTime::parse_from_rfc3339(value).is_err()
+    {
+        return Err(ToolError::InvalidArguments(
+            "Supply the formation date as YYYY-MM-DD or an ISO timestamp.".into(),
+        ));
+    }
+    if store::question_registry::answer_type_is_aggregate(&question.answer_type) {
+        let rows =
+            serde_json::from_str::<Vec<std::collections::BTreeMap<String, String>>>(value).ok();
+        if !rows.is_some_and(|rows| {
+            !rows.is_empty()
+                && rows.iter().all(|r| {
+                    r.get("name").is_some_and(|s| !s.trim().is_empty())
+                        && r.keys().all(|k| {
+                            store::question_registry::PERSON_ROW_PARTS.contains(&k.as_str())
+                        })
+                })
+        }) {
+            return Err(ToolError::InvalidArguments("Supply a JSON array of people, each with a name and optional title, address, phone or email fields.".into()));
+        }
+    }
+    Ok(())
+}
+
+fn payload(value: Value) -> Value {
+    json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value})
+}

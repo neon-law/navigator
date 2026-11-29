@@ -20,6 +20,12 @@ pub struct ExistingIntake {
     pub href: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct FormationProjectChoice {
+    pub id: String,
+    pub name: String,
+}
+
 /// The service-specific decision and copy resolved by the portal route.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct StartDoorContent {
@@ -34,6 +40,8 @@ pub struct StartDoorContent {
     pub can_start: bool,
     #[serde(default)]
     pub existing: Vec<ExistingIntake>,
+    #[serde(default)]
+    pub formation_projects: Vec<FormationProjectChoice>,
     #[serde(default)]
     pub resume_label: String,
     #[serde(default)]
@@ -128,11 +136,24 @@ pub fn StartDoorPage(
                             input { type: "hidden", name: "seen_notation", value: "{latest.notation_id}" }
                         }
                         button { class: "nav-btn nav-btn--primary", r#type: "submit",
-                            if content.existing.is_empty() { "{content.start_label}" } else { "{content.separate_label}" }
+                            if !content.formation_projects.is_empty() && content.existing.is_empty() { "Start in my personal Project" } else if content.existing.is_empty() { "{content.start_label}" } else { "{content.separate_label}" }
                         }
                     }
-                } else {
+                } else if content.formation_projects.is_empty() {
                     p { class: "start-door__refusal", role: "alert", "{content.refusal}" }
+                }
+                if !content.formation_projects.is_empty() {
+                    form { method: "post", action: "{content.action}",
+                        input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
+                        label { r#for: "formation-project", "Client Project" }
+                        select { id: "formation-project", name: "formation_project", required: true,
+                            option { value: "", "Choose a Project" }
+                            for project in &content.formation_projects {
+                                option { value: "{project.id}", "{project.name}" }
+                            }
+                        }
+                        button { class: "nav-btn nav-btn--primary", r#type: "submit", "Start Nevada LLC questionnaire" }
+                    }
                 }
             }
         }
@@ -216,5 +237,20 @@ mod tests {
         });
         assert!(html.contains("Refusal copy"), "{html}");
         assert!(!html.contains("<form"), "{html}");
+    }
+
+    #[test]
+    fn formation_project_picker_posts_to_the_selected_template_door() {
+        let html = render(StartDoorContent {
+            action: "/notations/nevada-llc-formation/start".into(),
+            formation_projects: vec![FormationProjectChoice {
+                id: "project-id".into(),
+                name: "Example Project".into(),
+            }],
+            ..Default::default()
+        });
+        assert!(html.contains("action=\"/notations/nevada-llc-formation/start\""));
+        assert!(html.contains("name=\"formation_project\""));
+        assert!(html.contains("value=\"project-id\">Example Project"));
     }
 }

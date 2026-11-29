@@ -425,7 +425,6 @@ test_anonymous_denied_on_the_workshops_catalog if {
 test_the_reading_grant_does_not_reach_the_application if {
 	not authz.allow with input as {"path": ["lawyer"], "method": "GET", "session": client_session}
 	not authz.allow with input as {"path": ["clerk"], "method": "GET", "session": client_session}
-	not authz.allow with input as {"path": ["mcp"], "method": "POST", "session": client_session}
 }
 
 # ---------- /workshops/* certificate claim ----------
@@ -462,18 +461,18 @@ test_lawyer_denied_old_portal_admin if {
 	not authz.allow with input as {"path": ["portal", "admin", "people"], "method": "GET", "session": lawyer_session}
 }
 
-# ---------- /mcp (lawyer tier only) ----------
+# ---------- /mcp (admitted bearer required by the portal) ----------
 
 test_lawyer_reaches_mcp if {
 	authz.allow with input as {"path": ["mcp"], "method": "POST", "session": lawyer_session}
 }
 
-test_client_denied_on_mcp if {
-	not authz.allow with input as {"path": ["mcp"], "method": "POST", "session": client_session}
+test_client_reaches_personal_mcp if {
+	authz.allow with input as {"path": ["mcp"], "method": "POST", "session": client_session}
 }
 
-test_clerk_denied_on_mcp if {
-	not authz.allow with input as {"path": ["mcp"], "method": "POST", "session": clerk_session}
+test_clerk_reaches_personal_mcp if {
+	authz.allow with input as {"path": ["mcp"], "method": "POST", "session": clerk_session}
 }
 
 # ---------- /app/api/mcp/rpc (lawyer tier only) ----------

@@ -1312,6 +1312,14 @@ erDiagram
         datetime synced_at
         string title
     }
+    mcp_authorization_code {
+        string challenge
+        string code_hash
+        datetime expires_at
+        uuid person_id
+        uuid project_id
+        string resource
+    }
     message {
         string alert_channel_id
         string alert_state
@@ -1585,6 +1593,7 @@ erDiagram
         datetime inserted_at
         boolean is_admitted
         string linkedin_url
+        boolean mcp_access
         string microsoft_subject
         string middle_name
         string name
@@ -2589,6 +2598,8 @@ erDiagram
     project }o--|| matter_outcome : references
     firm }o--|| matter_page : references
     project }o--|| matter_page : references
+    person }o--|| mcp_authorization_code : references
+    project }o--|| mcp_authorization_code : references
     asset }o--|| message : references
     communication }o--|| message : references
     inbox_conversation }o--|| message : references

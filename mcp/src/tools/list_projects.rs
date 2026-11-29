@@ -38,36 +38,56 @@ pub fn descriptor() -> Value {
                         directory instead: code, name, status, and lawyer DRIs, \
                         for the deployment (Owner) or the Firms they administer (Admin). It omits the id \
                         and includes only oversight fields. The \
-                        `lens` field on the response says which one you received. Takes no \
-                        arguments.",
+                        `lens` field on the response says which one you received. Set \
+                        `participating_only` when offering a signed-in user a choice of Projects.",
         "inputSchema": {
             "type": "object",
-            "properties": {},
+            "properties": {
+                "participating_only": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Return only the Projects available through the caller's participation, including for an Owner or Admin."
+                }
+            },
             "additionalProperties": false
         }
     })
 }
 
+#[derive(Default, serde::Deserialize)]
+struct Args {
+    #[serde(default)]
+    participating_only: bool,
+}
+
 pub async fn call(
     application_store: &store::application_store::ApplicationStore,
     scope: &ReadScope,
-    _arguments: &Value,
+    arguments: &Value,
 ) -> Result<Value, ToolError> {
+    let args = super::decode_args::<Option<Args>>(arguments)?.unwrap_or_default();
     let rows = match scope {
         // Oversight is a different question with a different answer, so it
         // returns before the membership projection below rather than
         // filtering it.
-        ReadScope::Directory { role, person_id } => {
+        ReadScope::Directory { role, person_id } if !args.participating_only => {
             return directory(application_store, *role, *person_id).await;
         }
         // An authenticated email with no `persons` row is scoped to nothing.
         // `visible_projects` would answer the same way for a `None`
         // `person_id`, but there is no role to ask it with.
         ReadScope::Unlinked => Vec::new(),
-        ReadScope::Membership { person_id, role } => super::portal_access()
-            .visible_projects(application_store, Some(*person_id), *role)
-            .await
-            .map_err(ToolError::Database)?,
+        ReadScope::Directory { person_id, role } | ReadScope::Membership { person_id, role } => {
+            super::portal_access()
+                .visible_projects(application_store, Some(*person_id), *role)
+                .await
+                .map_err(ToolError::Database)?
+        }
+        ReadScope::Deployment if args.participating_only => {
+            return Err(ToolError::Forbidden(
+                "Project selection requires a signed-in Navigator person".into(),
+            ));
+        }
         ReadScope::Deployment => store::projects::all(application_store)
             .await
             .map_err(|error| ToolError::Database(error.to_string()))?,

@@ -1530,6 +1530,7 @@ mod tests {
             ("20261128180000_add_docusign_connect_health.sql", include_str!("../postgres/migrations/20261128180000_add_docusign_connect_health.sql")),
             ("20261128181000_stripe_invoice_account_identity.sql", include_str!("../postgres/migrations/20261128181000_stripe_invoice_account_identity.sql")),
             ("20261129001500_accounting_source_identifiers.sql", include_str!("../postgres/migrations/20261129001500_accounting_source_identifiers.sql")),
+            ("20261129070000_mcp_authorization_code.sql", include_str!("../postgres/migrations/20261129070000_mcp_authorization_code.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

@@ -423,8 +423,10 @@ services:
 
 start:
   formation_disclosure: >-
-    Prepare your Nevada LLC paperwork yourself. Each business has its own saved questionnaire in your personal
-    Navigator Project. You decide when to file with Nevada. You can request attorney help separately.
+    Prepare a Nevada LLC draft in your Project. You can download it and file it yourself.
+    Self-service provides document preparation. Legal advice from Neon Law requires an active retainer for
+    this matter. You can request lawyer review separately and see the fee before you decide.
+    You pay for review only when you give final approval.
   resume_formation: Resume Nevada LLC formation
   separate_formation: Start a separate Nevada LLC
   confirmation: >-

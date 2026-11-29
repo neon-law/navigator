@@ -126,7 +126,7 @@ pub async fn start_formation(
 ) -> Result<Start, NotationError> {
     let mut tx = pg.pool().begin().await?;
     let owner_name: String =
-        sqlx::query_scalar("SELECT name FROM person WHERE id=$1 AND role='client' FOR UPDATE")
+        sqlx::query_scalar("SELECT name FROM person WHERE id=$1 AND is_admitted FOR UPDATE")
             .bind(owner)
             .fetch_one(&mut *tx)
             .await?;
@@ -211,7 +211,7 @@ pub async fn separate_formation(
     id: Uuid,
 ) -> Result<Option<String>, sqlx::Error> {
     let mut tx = pg.pool().begin().await?;
-    sqlx::query("SELECT id FROM person WHERE id=$1 AND role='client' FOR UPDATE")
+    sqlx::query("SELECT id FROM person WHERE id=$1 AND is_admitted FOR UPDATE")
         .bind(owner)
         .fetch_one(&mut *tx)
         .await?;

@@ -936,6 +936,16 @@
       "HTTP actor authorization, including cross-Firm refusal, and production recovery acceptance remain separate from native manifest and captured ownership checks."
     ]
   },
+  "mcp_authorization_code": {
+    "scenario": "An admitted browser actor exchanges a single-use code for the selected deployment using PKCE.",
+    "runtime_tests": [
+      {
+        "file": "server/tests/mcp_embedded.rs",
+        "function": "personal_formation_answers_resume_and_download_for_the_owner",
+        "proves": "The signed-in founder grants access, redeems the code once, prepares a private PDF, and loses access after admission is withdrawn."
+      }
+    ]
+  },
   "message": {
     "remaining": [
       "Equivalent application visibility, assignment/reassignment history, participation revocation and tenant refusal require separate acceptance."

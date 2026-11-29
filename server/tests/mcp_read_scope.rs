@@ -64,6 +64,9 @@ async fn cli_bearer(
     )
     .await
     .unwrap();
+    store::mcp_authorization_codes::set_access(person.id, true)
+        .await
+        .unwrap();
     let mut session = SessionData::fresh(email, role);
     session.email = Some(email.to_string());
     session.source = portal::SessionSource::Cli;
@@ -114,11 +117,15 @@ async fn put_on_matter(
 
 /// Call `list_projects` over `/app/mcp` and return `structuredContent`.
 async fn list_projects(app: &axum::Router, bearer: &str) -> Value {
+    list_projects_with_args(app, bearer, json!({})).await
+}
+
+async fn list_projects_with_args(app: &axum::Router, bearer: &str, arguments: Value) -> Value {
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": { "name": "list_projects", "arguments": {} }
+        "params": { "name": "list_projects", "arguments": arguments }
     });
     let builder = Request::builder()
         .method("POST")
@@ -248,6 +255,21 @@ async fn directory_lists_all_projects_for_owners_and_only_their_firm_for_admins(
                 let b = rows.iter().find(|p| p["name"] == "Matter B").unwrap();
                 assert_eq!(b["lawyer_dris"].as_array().unwrap().len(), 0, "{role:?}");
             }
+
+            let args = json!({ "participating_only": true });
+            let empty = list_projects_with_args(&app, &bearer, args.clone()).await;
+            assert_eq!(empty["lens"], "membership");
+            assert!(names(&empty).is_empty());
+            put_on_matter(
+                &application_store,
+                overseer,
+                assigned,
+                store::participation::DriRequest::Unchanged,
+            )
+            .await;
+            let choices = list_projects_with_args(&app, &bearer, args).await;
+            assert_eq!(names(&choices), vec!["Matter A"]);
+            assert_eq!(choices["projects"][0]["id"], assigned.to_string());
         })
         .await;
     }
@@ -285,7 +307,7 @@ async fn a_client_lists_only_their_own_matter() {
 }
 
 #[tokio::test]
-async fn an_authenticated_stranger_with_no_persons_row_lists_nothing() {
+async fn an_authenticated_stranger_is_refused_before_project_lookup() {
     store::test_support::with_postgres(async {
         // Sign-in does not create a Person. A signed session whose email has
         // no row is the caller who must reach no matter — fail-closed, with
@@ -297,8 +319,19 @@ async fn an_authenticated_stranger_with_no_persons_row_lists_nothing() {
         session.source = portal::SessionSource::Cli;
         let bearer = format!("Bearer {}", SessionStore::new(KEY).encode(&session));
 
-        let content = list_projects(&app, &bearer).await;
-        assert_eq!(content["count"], 0, "got: {content}");
+        let response = app
+            .oneshot(
+                Request::post("/app/mcp")
+                    .header("authorization", bearer)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     })
     .await;
 }
