@@ -169,11 +169,9 @@ pub async fn call(
     // always injects — the same reasoning `create_notation` documents.
     let lawyer_dri = match principal {
         Some(principal) => {
-            let actor = store::persons::find_by_email_ci(application_store, &principal.email)
-                .await?
-                .ok_or_else(|| {
-                    ToolError::NotFound(format!("person with email `{}`", principal.email))
-                })?;
+            let actor = principal.person(application_store).await?.ok_or_else(|| {
+                ToolError::NotFound(format!("person with email `{}`", principal.email))
+            })?;
             if !actor.role.is_lawyer_tier() {
                 return Err(ToolError::Forbidden(format!(
                     "{} is not lawyer or admin and cannot be a matter's lawyer DRI",

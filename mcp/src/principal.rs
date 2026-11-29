@@ -30,4 +30,15 @@ impl Principal {
             person_id: None,
         }
     }
+    /// Use the immutable Person identifier on Navigator sessions. The external
+    /// verified-email transport resolves its address through the directory.
+    pub(crate) async fn person(
+        &self,
+        db: &store::application_store::ApplicationStore,
+    ) -> Result<Option<store::persons::Person>, store::persons::PersonError> {
+        match self.person_id {
+            Some(id) => store::persons::find_by_id(db, id).await,
+            None => store::persons::find_by_email_ci(db, self.email.trim()).await,
+        }
+    }
 }

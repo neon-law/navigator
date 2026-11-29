@@ -477,9 +477,17 @@ pub async fn directory(
     .fetch_all(pg.pool())
     .await
     .map_err(pg_error)?;
-    Ok(rows.into_iter().map(|(id, name, entity_type_id, jurisdiction_id)| DirectoryEntity {
-        id, name, entity_type_id, jurisdiction_id,
-    }).collect())
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, name, entity_type_id, jurisdiction_id)| DirectoryEntity {
+                id,
+                name,
+                entity_type_id,
+                jurisdiction_id,
+            },
+        )
+        .collect())
 }
 
 /// Every entity, ordered by name so a listing is stably ordered before

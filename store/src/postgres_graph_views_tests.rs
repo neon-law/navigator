@@ -526,6 +526,34 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
     for _ in 0..2 {
         assert_eq!(append(&pg, &input).await.unwrap(), AppendResult::Recorded);
     }
+    // The append transaction returned its connection. Reusing that connection
+    // (or acquiring a clean one) never authorizes a context-free writer.
+    let missing_context = sqlx::query(
+        "INSERT INTO relationship_log(actor_person_id, subject_id, subject_type, action, detail, graph_scope, firm_id)
+         VALUES ($1, $1, 'person', 'witness', '', 'firm', $2)",
+    )
+    .bind(f.lead)
+    .bind(f.firm_a)
+    .execute(pg.pool())
+    .await
+    .unwrap_err();
+    assert_eq!(
+        missing_context
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
+        Some("42501")
+    );
+    let foreign_subject = Append {
+        subject: Subject::Person,
+        subject_id: f.opposing,
+        request_id: Uuid::now_v7(),
+        ..input
+    };
+    assert_eq!(
+        append(&pg, &foreign_subject).await.unwrap(),
+        AppendResult::ScopeOrSubjectUnavailable
+    );
     let wrong_payload = Append {
         action: "vendor",
         ..input

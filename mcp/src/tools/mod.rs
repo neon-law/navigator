@@ -450,16 +450,11 @@ async fn resolve_caller(
     application_store: &store::application_store::ApplicationStore,
     principal: Option<&Principal>,
 ) -> Result<Caller, ToolError> {
-    let Some(email) = principal.map(|p| p.email.trim()).filter(|e| !e.is_empty()) else {
+    let Some(principal) = principal.filter(|p| !p.email.trim().is_empty()) else {
         return Ok(Caller::Anonymous);
     };
-    // Case-insensitive, like every other email lookup: a row stored as
-    // `Attorney@Example.com` must still answer for a caller whose IdP
-    // presents `attorney@example.com`.
-    let person = match principal.and_then(|p| p.person_id) {
-        Some(id) => store::persons::find_by_id(application_store, id).await?,
-        None => store::persons::find_by_email_ci(application_store, email).await?,
-    };
+    let email = principal.email.trim();
+    let person = principal.person(application_store).await?;
     if let Some(person) = &person {
         if !store::persons::is_admitted(application_store, person.id).await? {
             return Err(ToolError::Forbidden(
@@ -577,12 +572,7 @@ impl Caller {
 /// Which lens a read tool answers through — the store-level identity a
 /// [`Principal`]'s email resolves to.
 ///
-/// `Principal` deliberately stays an email: it is the transport's trusted
-/// identity, and the Google-OAuth path has nothing else to offer. The
-/// person row and tier that participation scoping needs are resolved
-/// here instead, once per dispatch, so both protocol surfaces get the
-/// same answer and neither middleware has to carry fields it cannot fill.
-///
+/// The dispatcher reads the role from the stored Person for every call.
 /// These are not degrees of one query. `Membership` reads the
 /// participation ledger, `Directory` reads oversight, and `Deployment` is
 /// the local path with no identity to read at all — see
