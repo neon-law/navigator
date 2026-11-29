@@ -77,6 +77,8 @@ pub struct ProjectRow {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct ProjectListView {
     #[serde(default)]
+    pub person_id: Option<uuid::Uuid>,
+    #[serde(default)]
     pub board: Option<std::collections::BTreeMap<String, String>>,
     pub rows: Vec<ProjectRow>,
     pub sort: String,
@@ -469,6 +471,7 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
         .collect();
 
     Ok(ProjectListView {
+        person_id,
         board,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         rows,
@@ -753,6 +756,18 @@ pub fn LawyerProjects() -> Element {
             nav { aria_label: "Matter views",
                 a { class: "nav-link", href: list_url, aria_current: view.board.is_none().then_some("page"), "List" }
                 a { class: "nav-link", href: board_url, aria_current: view.board.is_some().then_some("page"), "Case Stage board" }
+            }
+            if let Some(person) = view.person_id {
+                document::Script { src: "/public/js/matter-views.js", defer: true }
+                details { id: "saved-matter-views", hidden:true, "data-person": "{person}",
+                    summary { "Saved views" }
+                    form { id: "save-matter-view",
+                        label { "View name" input { class: "nav-input", name:"name", maxlength: 80, required:true } }
+                        button { class: "nav-btn nav-btn--secondary", "Save current view" }
+                    }
+                    ul { class:"saved-matter-views__list" }
+                    p { role:"status" }
+                }
             }
             { filter_row("Project status", &status_chips) }
             if !brand_chips.is_empty() {

@@ -4,6 +4,17 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[cfg(feature = "server")]
+pub type CalendarProvider = std::sync::Arc<
+    dyn Fn(
+            Uuid,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Option<std::sync::Arc<dyn cloud::CalendarService>>,
+        > + Send
+        + Sync,
+>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Surface {
     Home,
@@ -43,6 +54,7 @@ struct Entry {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Filters {
+    calendar: Option<String>,
     page: Option<usize>,
     range: Option<u64>,
     assignee: Option<String>,
@@ -62,6 +74,7 @@ pub struct Agenda {
     today: NaiveDate,
     entries: Vec<Entry>,
     unread: usize,
+    calendar_unavailable: bool,
     review: Vec<(String, String, String)>,
     filters: Filters,
     matters: Vec<(String, String)>,
@@ -222,6 +235,30 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
             state: "scheduled".into(),
         });
     }
+    let mut calendar_unavailable = false;
+    if let Some(code) = filters.calendar.as_deref().filter(|code| !code.is_empty()) {
+        let matter_path = format!("/app/projects/{code}");
+        entries.retain(|entry| {
+            entry.href == matter_path
+                || entry
+                    .href
+                    .strip_prefix(&matter_path)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        });
+        if let Some(project) = projects
+            .iter()
+            .find(|p| p.code == code && p.calendar_id.is_some())
+        {
+            let day = filters
+                .day
+                .unwrap_or_else(|| chrono::Utc::now().date_naive());
+            let read = project_calendar_entries(project, day);
+            match tokio::time::timeout(std::time::Duration::from_secs(8), read).await {
+                Ok(Some(events)) => entries.extend(events),
+                _ => calendar_unavailable = true,
+            }
+        }
+    }
     entries.sort_by(|a, b| {
         (a.date.is_none(), a.date, &a.project, &a.title).cmp(&(
             b.date.is_none(),
@@ -231,6 +268,7 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
         ))
     });
     Ok(Agenda {
+        calendar_unavailable,
         person: actor,
         role,
         logo: crate::app_chrome::app_logo_from_context().await,
@@ -244,6 +282,83 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
         review,
         filters,
         matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
+    })
+}
+
+#[cfg(feature = "server")]
+async fn project_calendar_entries(
+    project: &store::projects::Project,
+    day: NaiveDate,
+) -> Option<Vec<Entry>> {
+    use dioxus_fullstack_core::FullstackContext;
+    let axum::Extension(provider) =
+        FullstackContext::extract::<axum::Extension<CalendarProvider>, _>()
+            .await
+            .ok()?;
+    let first = day.with_day(1)?;
+    let from =
+        first.checked_sub_days(Days::new(u64::from(first.weekday().num_days_from_monday())))?;
+    let until = from.checked_add_days(Days::new(42))?;
+    let utc = |date: NaiveDate| {
+        date.and_time(chrono::NaiveTime::MIN)
+            .and_utc()
+            .fixed_offset()
+    };
+    let reader = provider(project.id).await?;
+    let events = reader
+        .project_events(
+            &project.code,
+            project.calendar_id.as_deref()?,
+            utc(from),
+            utc(until),
+        )
+        .await
+        .ok()??;
+    Some(
+        events
+            .into_iter()
+            .filter_map(|event| calendar_entry(&project.code, &project.name, event))
+            .collect(),
+    )
+}
+
+#[cfg(feature = "server")]
+fn calendar_entry(
+    code: &str,
+    name: &str,
+    event: cloud::calendar::ProjectCalendarEvent,
+) -> Option<Entry> {
+    if event.private_property(store::deadline_calendar::MARKER_KEY)
+        == Some(store::deadline_calendar::MARKER_VALUE)
+    {
+        return None;
+    }
+    let date = event
+        .start
+        .date
+        .as_deref()
+        .and_then(|d| d.parse().ok())
+        .or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(event.start.date_time.as_deref()?)
+                .ok()
+                .map(|d| d.date_naive())
+        })?;
+    let title = if matches!(
+        event.visibility.as_deref(),
+        Some("private" | "confidential")
+    ) {
+        "Busy".to_string()
+    } else {
+        event.summary.unwrap_or_else(|| "Calendar event".into())
+    };
+    Some(Entry {
+        mine: false,
+        date: Some(date),
+        kind: "Project Calendar".into(),
+        title,
+        project: name.into(),
+        href: format!("/app/projects/{code}"),
+        state: "scheduled".into(),
     })
 }
 
@@ -411,6 +526,12 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                         for days in [7, 14, 30] { option { value: "{days}", selected: range==days, "{days} days" } }
                     } }
                 }
+                if surface==Surface::Calendar {
+                    label { "Project Calendar" select { class: "nav-select", name:"calendar",
+                        option { value:"", "All matter dates" }
+                        for (code,name) in &view.matters { option { value:"{code}", selected:view.filters.calendar.as_ref()==Some(code), "{name}" } }
+                    }}
+                }
                 if surface==Surface::Calendar { label { "Date" input {class: "nav-input", r#type: "date",name:"day",value:"{day}"} } }
                 if surface==Surface::Deadlines {
                     label {"Status" select {class: "nav-input",name:"status",
@@ -421,6 +542,9 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 }
                 if surface!=Surface::Home { label {"Search" input {class: "nav-input",name:"term",value:"{term}"} } }
                 button { class: "nav-btn nav-btn--secondary", "Apply" }
+            }
+            if surface == Surface::Calendar && view.calendar_unavailable {
+                p { role: "status", "The Project Calendar could not be read. Recorded matter dates are shown." }
             }
             if matches!(surface, Surface::Home | Surface::Deadlines) && !view.review.is_empty() {
                 section { h2 { "Deadline Proposals awaiting review" }
@@ -542,6 +666,27 @@ pub fn WorkspaceTasks() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "server")]
+    #[test]
+    fn live_calendar_rows_preserve_the_civil_day_mask_private_titles_and_skip_mirrored_deadlines() {
+        let mut event = serde_json::json!({"id":"synthetic","summary":"Synthetic preparation","start":{"dateTime":"2026-12-04T23:30:00-08:00"},"end":{"dateTime":"2026-12-05T00:30:00-08:00"}});
+        let read = |json: &serde_json::Value| {
+            calendar_entry(
+                "sample-estate",
+                "Sample estate",
+                serde_json::from_value(json.clone()).unwrap(),
+            )
+        };
+        let entry = read(&event).unwrap();
+        assert_eq!(entry.title, "Synthetic preparation");
+        assert_eq!(entry.date, NaiveDate::from_ymd_opt(2026, 12, 4));
+        event["visibility"] = "private".into();
+        assert_eq!(read(&event).unwrap().title, "Busy");
+        event["extendedProperties"] =
+            serde_json::json!({"private":{"navigator_mirror":"deadline"}});
+        assert!(read(&event).is_none());
+    }
+
     #[test]
     fn the_week_calendar_names_each_day_across_month_boundaries() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
@@ -577,6 +722,7 @@ mod tests {
             today,
             entries: vec![pending, finished],
             unread: 0,
+            calendar_unavailable: false,
             review: Vec::new(),
             matters: Vec::new(),
             filters: Filters {

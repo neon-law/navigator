@@ -53,7 +53,17 @@ fn main() {
             .and_then(|window| inbox_root(&window.location().pathname().unwrap_or_default()));
         // Every SSR route already supplies its head. Preserve it during
         // hydration: dynamic document scripts are rejected by the nonce CSP.
-        let root = if is_design {
+        let workspace = web_sys::window().and_then(|window| {
+            let path = window.location().pathname().ok()?;
+            let rendered = window
+                .document()?
+                .get_element_by_id("workspace-main")
+                .is_some();
+            workspace_root(&path, rendered)
+        });
+        let root = if let Some(root) = workspace {
+            root
+        } else if is_design {
             webapp::design::DesignGallery
         } else if is_cyber_home {
             webapp::home::HomePageEntry
@@ -85,6 +95,25 @@ fn main() {
             })
             .launch(root);
     }
+}
+
+/// Resume the same Dioxus component that rendered the authenticated workspace.
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude::Element> {
+    use webapp::{billing_dashboard, workspace_agenda, workspace_directory};
+    if !rendered {
+        return None;
+    }
+    Some(match path {
+        "/app/home" => workspace_agenda::WorkspaceHome,
+        "/app/calendar" => workspace_agenda::WorkspaceCalendar,
+        "/app/deadlines" => workspace_agenda::WorkspaceDeadlines,
+        "/app/tasks" => workspace_agenda::WorkspaceTasks,
+        workspace_directory::DOCUMENTS => workspace_directory::Documents,
+        workspace_directory::CONTACTS => workspace_directory::Contacts,
+        billing_dashboard::PATH => billing_dashboard::BillingDashboard,
+        _ => return None,
+    })
 }
 
 /// Hydrate a notation review only where its server-rendered root is present.
@@ -148,6 +177,24 @@ fn private_matter_page_root(path: &str, has_root: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{inbox_root, intake_review_root, private_matter_page_root, InboxRoot};
+
+    #[test]
+    fn workspace_hydration_requires_the_authenticated_page_root() {
+        for page in [
+            "home",
+            "calendar",
+            "deadlines",
+            "tasks",
+            "contacts",
+            "documents",
+            "portal",
+        ] {
+            let path = format!("/app/{page}");
+            assert!(super::workspace_root(&path, true).is_some());
+            assert!(super::workspace_root(&path, false).is_none());
+        }
+        assert!(super::workspace_root("/app/projects/sample-estate", true).is_none());
+    }
 
     #[test]
     fn inbox_lists_and_conversations_hydrate_as_their_server_roots() {

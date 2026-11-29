@@ -1208,6 +1208,79 @@ async fn project_show_opens_and_exits_the_client_preview() {
 }
 
 #[tokio::test]
+async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&c).await;
+    c.goto(&format!(
+        "{}/app/projects?view=board&status=open",
+        base_url()
+    ))
+    .await
+    .unwrap();
+    let disclosure = "#saved-matter-views:not([hidden]) > summary";
+    c.wait()
+        .for_element(Locator::Css(disclosure))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    fill_text_field(&c, "#save-matter-view input", "Open matters").await;
+    c.find(Locator::Css("#save-matter-view button"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    c.goto(&format!("{}/app/projects", base_url()))
+        .await
+        .unwrap();
+    c.wait()
+        .for_element(Locator::Css(disclosure))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    let saved = c
+        .find(Locator::Css("#saved-matter-views li a"))
+        .await
+        .unwrap();
+    assert_eq!(saved.text().await.unwrap(), "Open matters");
+    saved.click().await.unwrap();
+    c.wait()
+        .for_element(Locator::Css(".workspace-stage-board"))
+        .await
+        .unwrap();
+    assert!(c
+        .current_url()
+        .await
+        .unwrap()
+        .query_pairs()
+        .any(|(key, value)| key == "status" && value == "open"));
+    c.wait()
+        .for_element(Locator::Css(disclosure))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    c.find(Locator::Css("#saved-matter-views li button"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    assert!(c
+        .find(Locator::Css("#saved-matter-views li"))
+        .await
+        .is_err());
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
     let Some(c) = new_client_or_skip().await else {
         return;

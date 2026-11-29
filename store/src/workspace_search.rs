@@ -42,9 +42,10 @@ mod tests {
     async fn a_lawyers_workspace_spans_participating_firms_and_excludes_unassigned_matters() {
         use crate::{access, persons, projects, test_support};
         test_support::with_native_application_fixture(|db, pg| async move {
-            test_support::seed_compiled_brands_postgres(&db).await;
-            let first_firm = test_support::seed_firm_with_brand(&db, "neon").await;
-            let second_firm = test_support::seed_firm_with_brand(&db, "guieb-shook").await;
+            let (first_firm, _) =
+                test_support::seed_firm_with_new_brand(&db, "synthetic-first").await;
+            let (second_firm, _) =
+                test_support::seed_firm_with_new_brand(&db, "synthetic-second").await;
             let first =
                 test_support::seed_project_on_firm(&db, Some(first_firm), "Synthetic first").await;
             let second =

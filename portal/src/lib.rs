@@ -1882,6 +1882,13 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let calendar_providers = state.integration_providers.clone();
+    let calendar_store = state.application_store.clone();
+    let calendar_reader: webapp::workspace_agenda::CalendarProvider = Arc::new(move |project_id| {
+        let providers = calendar_providers.clone();
+        let db = calendar_store.clone();
+        Box::pin(async move { providers.calendar(&db, project_id).await.ok() })
+    });
     let workspace_calendar = dioxus_app::csrf_page_router(
         webapp::workspace_agenda::Surface::Calendar.path(),
         webapp::workspace_agenda::WorkspaceCalendar,
@@ -1889,7 +1896,8 @@ pub fn bootstrap_with_forgejo_oidc(
         state.sessions.clone(),
         state.policy.clone(),
         state.auth.clone(),
-    );
+    )
+    .layer(axum::Extension(calendar_reader));
     let workspace_deadlines = dioxus_app::csrf_page_router(
         webapp::workspace_agenda::Surface::Deadlines.path(),
         webapp::workspace_agenda::WorkspaceDeadlines,
