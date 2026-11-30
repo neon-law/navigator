@@ -111,7 +111,7 @@ fn matter_fact_grid(view: &LawyerDetailView) -> Element {
                             span { "{overdue_tasks} overdue" }
                         }
                         if let Some((date, task)) = earliest_task {
-                            span {
+                            div {
                                 "Earliest due "
                                 time { datetime: "{date}", "{date}" }
                                 " · {task.title}"
@@ -1784,6 +1784,7 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("1 overdue"), "{html}");
+        assert!(html.contains("<div>Earliest due "), "{html}");
         assert!(html.contains("Review the exhibit index"), "{html}");
         assert!(html.contains(r#"datetime="2026-11-15""#), "{html}");
         assert!(!html.contains("Next deadline"), "{html}");
