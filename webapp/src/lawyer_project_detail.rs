@@ -77,7 +77,11 @@ pub use crate::sections::page::MatterTab;
 /// render from the projections the server fn derives through
 /// `store::matter_financials`.
 fn matter_fact_grid(view: &LawyerDetailView) -> Element {
-    let open_tasks = view.tasks.iter().filter(|row| row.state != "done").count();
+    let open = view.tasks.iter().filter(|row| row.state != "done");
+    let open_tasks = open.clone().count();
+    let earliest_task = open
+        .filter_map(|row| row.due_on.as_deref().map(|date| (date, row)))
+        .min_by_key(|(date, _)| *date);
     let overdue_tasks = view
         .tasks
         .iter()
@@ -105,6 +109,13 @@ fn matter_fact_grid(view: &LawyerDetailView) -> Element {
                         }
                         if overdue_tasks > 0 {
                             span { "{overdue_tasks} overdue" }
+                        }
+                        if let Some((date, task)) = earliest_task {
+                            span {
+                                "Earliest due "
+                                time { datetime: "{date}", "{date}" }
+                                " · {task.title}"
+                            }
                         }
                     }
                 }
@@ -1401,6 +1412,7 @@ pub fn LawyerProjectDetail() -> Element {
                                 project_id: view.id.clone(), project_code: view.code.clone(), csrf: csrf.clone(),
                             }
                         } else {
+                            p { class: "nav-muted", "Timed appearances invite eligible Firm-side participants. All-day filing dates appear on the Project Calendar without guest invitations." }
                             a { class: "nav-link", href: "{current_page}?review=court-dates", "Review proposed court dates" }
                             if let DeadlineTabView::Timeline { sort, dir } = &view.deadline_view {
                                 a { class: "nav-link", href: "{current_page}", "View deadline details" }
@@ -1747,6 +1759,7 @@ mod tests {
             code: "synthetic".into(),
             today: "2026-11-16".into(),
             tasks: vec![TaskRow {
+                title: "Review the exhibit index".into(),
                 state: "in_progress".into(),
                 due_on: Some("2026-11-15".into()),
                 ..TaskRow::default()
@@ -1771,6 +1784,8 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("1 overdue"), "{html}");
+        assert!(html.contains("Review the exhibit index"), "{html}");
+        assert!(html.contains(r#"datetime="2026-11-15""#), "{html}");
         assert!(!html.contains("Next deadline"), "{html}");
         assert!(!html.contains("$5,000"), "{html}");
     }

@@ -20,6 +20,9 @@ table with no Surreal source. The Project must already be mirrored to PostgreSQL
 
 The table is `project_task`.
 
+The Project's Tasks tab and workspace Tasks list show the due date. The Project Overview shows the earliest due date
+among open Tasks. Tasks appear in the agenda and work lists, while Calendar shows scheduled events and docket dates.
+
 A handoff is an internal Task with a responsible role and optional references to an internal Communication, a Deadline,
 or a bare engineering issue identifier. Review and save one note on the Project's Tasks tab. Pending handoffs appear at
 the top of the firm workbench and in the firm-side agent's `project_status` result. A release trigger becomes ready to

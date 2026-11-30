@@ -73,6 +73,10 @@ struct DeadlineDetails {
 }
 
 impl Entry {
+    fn appears_on_calendar(&self) -> bool {
+        self.kind != "Task" && self.date.is_some() && self.state != "cancelled"
+    }
+
     fn link_title(&self) -> std::borrow::Cow<'_, str> {
         match self
             .category
@@ -774,7 +778,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                     && e.date
                         .is_some_and(|d| d <= view.today + chrono::Days::new(range))
             }
-            Surface::Calendar => e.date.is_some() && e.state != "cancelled",
+            Surface::Calendar => e.appears_on_calendar(),
             Surface::Deadlines => {
                 e.kind == "Deadline"
                     && view
@@ -941,7 +945,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 }
                 if mode=="detailed" {
                     {activity_receipts(&view.receipts)}
-                    {calendar_grid(day, false, scoped.collect())}
+                    {calendar_grid(day, false, scoped.filter(|entry| entry.appears_on_calendar()).collect())}
                     section { class: "workspace-card", h2 { "Court dates in the next 14 days" } {agenda_list(&court_dates, None)} }
                 }
             } else if surface==Surface::Calendar && mode!="agenda" {
@@ -1338,6 +1342,28 @@ mod tests {
             assert!(
                 html.contains("Discovery · Completed fixture filing"),
                 "{surface:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dated_task_appears_in_tasks_and_stays_off_calendar() {
+        let mut view = sample_agenda();
+        view.entries.push(Entry {
+            kind: "Task".into(),
+            title: "Review the synthetic exhibit index".into(),
+            state: "todo".into(),
+            date: Some(view.today),
+            ..view.entries[0].clone()
+        });
+        let tasks = dioxus_ssr::render_element(agenda_body(&view, Surface::Tasks));
+        assert!(tasks.contains("Review the synthetic exhibit index"));
+        for mode in ["week", "month", "agenda"] {
+            view.filters.mode = Some(mode.into());
+            let calendar = dioxus_ssr::render_element(agenda_body(&view, Surface::Calendar));
+            assert!(
+                !calendar.contains("Review the synthetic exhibit index"),
+                "{mode}"
             );
         }
     }

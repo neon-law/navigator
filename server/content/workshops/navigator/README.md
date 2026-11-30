@@ -131,13 +131,91 @@ Have each attendee sign in with the role relevant to their work. Keep the browse
 
 ## Work the litigation matter
 
+### Use the workspace sidebar
+
+The left sidebar moves between workspace views. The links depend on the signed-in role. **Projects** opens the matters
+you can access, and the links inside a matter open views for that one Project.
+
+| Link | What to open it for |
+| --- | --- |
+| Home | Start with the agenda, recent activity, and your matters. |
+| Calendar | Check scheduled events and docket dates. Switch between month, week, and agenda. |
+| Deadlines | Review docket dates and court-date proposals. Mark finished Deadlines complete. |
+| Tasks | Find assignable work across your matters and filter by Project or assignee. |
+| Projects | Open a Project and move to its matter-specific pages. |
+| Inbox | Triage correspondence and open the conversations available to the Firm. |
+| Contacts | Look up People and Entities. |
+| Documents | Find filed documents across the matters you can access. |
+
+---
+
+Start on Home as the Lawyer. Open Deadlines and Tasks from the left sidebar, then open Cruller v. Prine from Projects. On
+a narrow screen, use the **More** menu to find the other destinations.
+
+### Find practice and Firm tools
+
+| Link | What to open it for |
+| --- | --- |
+| Billing | Review time entries, billing proposals, and invoices. |
+| Reports | Read reports on the Firm's work. |
+| Notations | Browse template-backed work and its workflow. |
+| Content | Manage Brand content as an authorized administrator. |
+| Firm | Open the Firm directory as an Owner, then select a Firm for its settings and resources. |
+| Admin | Manage the administration surfaces your role and Firm membership allow. |
+
+The account menu holds **Profile** and **Sign out**. The links shown to an Owner, Admin, Lawyer, Clerk, and Client
+reflect their roles. Opening a bookmarked matter still requires the appropriate access to that Project.
+
+---
+
+Compare the Lawyer's sidebar with the Client's. In the Lawyer view, open Billing and return to the matter from Projects.
+Point out the separate links on the Project page.
+
+### Navigate a single matter
+
+**Overview** shows the Project's status and open work. Its Open tasks card shows the earliest due date among open dated
+Tasks. The Project can also have custom Matter Pages.
+
+| Matter links | What they hold |
+| --- | --- |
+| Onboarding, Participants, Contacts | Engagement status, Project participants, and contact details. |
+| Deadlines, Matter calendar | The docket and court-date review, plus the calendar's scheduled events. |
+| Tasks | The work to complete, with assignee, due date, and state. |
+| Communications, Documents, Matter notes | The Project's correspondence, files, and notes. |
+| Matter timeline, Court docket, Custom fields | Project history, court entries, and configured fields. |
+| Finances, Time & expenses, Invoices & transactions | The matter's billing activity and balances. |
+
+---
+
+Open Tasks and Deadlines on Cruller v. Prine. Return to Overview and find the task count without leaving the matter.
+
+### Decide whether to record a Task or a Deadline
+
+| Record | Example | Where it appears |
+| --- | --- | --- |
+| Task | Review the exhibit index by Friday. | Project Tasks, Overview, and the workspace Tasks list. |
+| All-day Deadline | File the response by Friday. | Project Deadlines and the Project Calendar. |
+| Timed Deadline | Attend the hearing at 10 a.m. | Project Deadlines, Project Calendar, invited work calendars. |
+
+A Task captures work to complete, with an optional due date and a state. A Deadline records a scheduled appearance or a
+date that binds the matter. Calendar reserves Busy time for timed appearances with the Firm's buffer. Eligible lawyers,
+clerks, admins, and owners receive the invitation on their individual work calendars. Only the confirmed Firm-side
+Project roster receives automated invitations. Rescheduling updates the original event. All-day Deadline entries send no
+invitations and leave time free.
+
+---
+
+Create a Task with a due date in the synthetic Project and find it on Tasks and Overview. Open Calendar and confirm the
+Task has no calendar entry. Compare a filing date with a timed hearing and find which one carries Busy time.
+
 ### Shared Project Calendars
 
 The matter has one private, shared Project Calendar. When you check a proposed time, use your own calendar and the
 shared calendar for this matter.
 
 Project members receive access to the shared calendar. Create each event once, with the Project code first in the title.
-Use Busy to block scheduling. Invite each person whose attendance or RSVP you need.
+The Deadline mirror manages the Firm-side invitations for timed appearances. A lawyer reviews invitations to clients and
+other external guests. Use Busy for an event that needs to block scheduling.
 
 At 03:33 UTC each day, the DBOS Nightly Project Update syncs open Projects’ shared calendars and posts the daily update
 in each Project’s internal Slack channel.
