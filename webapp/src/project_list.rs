@@ -57,7 +57,6 @@ pub struct LabelFacet {
 /// to the client build).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct ProjectRow {
-    pub id: uuid::Uuid,
     pub code: String,
     pub name: String,
     /// The Brand's display name, or the raw key when no `brand` row matches.
@@ -79,8 +78,6 @@ pub struct ProjectRow {
 pub struct ProjectListView {
     #[serde(default)]
     pub firm: Option<uuid::Uuid>,
-    #[serde(default)]
-    pub person_id: Option<uuid::Uuid>,
     #[serde(default)]
     pub board: Option<std::collections::BTreeMap<String, String>>,
     pub rows: Vec<ProjectRow>,
@@ -302,7 +299,6 @@ fn project_row(
         missing_offboarding_letter,
     );
     ProjectRow {
-        id: m.id,
         brand_name,
         labels,
         code: m.code,
@@ -451,7 +447,6 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
 
     Ok(ProjectListView {
         firm: query.firm,
-        person_id,
         board,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         rows,
@@ -588,12 +583,6 @@ fn view_href(view: &ProjectListView, sort: &str, filters: &[(String, String)]) -
     list_href(sort, &pairs)
 }
 
-fn star_button(row: &ProjectRow) -> Element {
-    rsx! { button { class: "nav-btn nav-btn--secondary", r#type:"button", hidden:true,
-        "data-star-project":"{row.id}", aria_label:"Star {row.name}", aria_pressed:"false", "Star"
-    } }
-}
-
 fn stage_board(
     rows: &[ProjectRow],
     stages: &std::collections::BTreeMap<String, String>,
@@ -610,8 +599,7 @@ fn stage_board(
             for (stage, matters) in columns {
                 section {
                     h2 { "{stage}" }
-                    ul { for project in matters { li { "data-project-row":"{project.id}",
-                        {star_button(project)}
+                    ul { for project in matters { li {
                         a { href: "/app/projects/{project.code}", "{project.name}" }
                         p { "{project.code} · {project.lifecycle_label}" }
                     } } }
@@ -804,20 +792,6 @@ pub fn LawyerProjects() -> Element {
                     crate::components::Tab::new("Case Stage board", board_url, view.board.is_some()),
                 ],
             }
-            if let Some(person) = view.person_id {
-                document::Script { src: "/public/js/project-views.js", defer: true }
-                label { id:"starred-filter",hidden:true,input { class: "nav-checkbox", r#type:"checkbox" } "Starred projects only" }
-                p {id:"starred-empty",hidden:true,role:"status","No starred projects match these filters."}
-                details { id: "saved-project-views", hidden:true, "data-person": "{person}",
-                    summary { "Saved views" }
-                    form { id: "save-project-view",
-                        label { "View name" input { class: "nav-input", name:"name", maxlength: 80, required:true } }
-                        button { class: "nav-btn nav-btn--secondary", "Save current view" }
-                    }
-                    ul { class:"saved-project-views__list" }
-                    p { role:"status" }
-                }
-            }
             { filter_row("Project status", &status_chips) }
             if !brand_chips.is_empty() {
                 { filter_row("Project brand", &brand_chips) }
@@ -842,7 +816,7 @@ pub fn LawyerProjects() -> Element {
                     base_path: "/app/projects".to_string(),
                     extra_query,
                     for row in view.rows.iter() {
-                        tr { class: "project-row", "data-project-row":"{row.id}",
+                        tr { class: "project-row",
                             td { class: "project-code",
                                 a {
                                     class: "nav-link",
@@ -852,7 +826,7 @@ pub fn LawyerProjects() -> Element {
                                     "{row.code}"
                                 }
                             }
-                            td { class: "project-name", "{row.name}" {star_button(row)} }
+                            td { class: "project-name", "{row.name}" }
                             td { class: "project-brand", "{row.brand_name}" }
                             td { class: "project-status",
                                 span {

@@ -1191,116 +1191,41 @@ async fn project_show_opens_and_exits_the_client_preview() {
     browser.close().await.unwrap();
 }
 
-async fn star_first_matter_and_filter(c: &Client) -> String {
-    let star = c
-        .wait()
-        .for_element(Locator::Css("[data-star-project]:not([hidden])"))
-        .await
-        .unwrap();
-    let matter_id = star.attr("data-star-project").await.unwrap().unwrap();
-    star.click().await.unwrap();
-    assert_eq!(
-        star.attr("aria-pressed").await.unwrap().as_deref(),
-        Some("true")
-    );
-    c.find(Locator::Css("#starred-filter input"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
-    matter_id
-}
-
 #[tokio::test]
-async fn a_lawyer_can_reopen_and_remove_a_saved_matter_board() {
+async fn project_stage_board_preserves_the_list_status_filter() {
     let Some(c) = new_client_or_skip().await else {
         return;
     };
     login_as_lawyer(&c).await;
     c.goto(&format!(
-        "{}/app/projects?view=board&status=open,pitch,active",
+        "{}/app/projects?status=open,pitch,active,closed",
         base_url()
     ))
     .await
     .unwrap();
-    let matter_id = star_first_matter_and_filter(&c).await;
-    let disclosure = "#saved-project-views:not([hidden]) > summary";
-    c.wait()
-        .for_element(Locator::Css(disclosure))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
-    fill_text_field(&c, "#save-project-view input", "Open matters").await;
-    c.find(Locator::Css("#save-project-view button"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
-    c.goto(&format!("{}/app/projects", base_url()))
-        .await
-        .unwrap();
-    c.wait()
-        .for_element(Locator::Css(disclosure))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
-    let saved = c
-        .find(Locator::Css("#saved-project-views li a"))
-        .await
-        .unwrap();
-    assert_eq!(saved.text().await.unwrap(), "Open matters");
-    saved.click().await.unwrap();
     c.wait()
         .for_element(Locator::Css(
-            r#"nav[aria-label="Project views"] [aria-current="page"][href*="view=board"]"#,
+            r#"nav[aria-label="Project views"] a[href*="view=board"]"#,
         ))
         .await
+        .unwrap()
+        .click()
+        .await
         .unwrap();
-    let matching =
-        format!(r#"[data-project-row="{matter_id}"]:not([hidden]) [aria-pressed="true"]"#);
     c.wait()
-        .for_element(Locator::Css(&matching))
+        .for_element(Locator::Css(".workspace-stage-board a"))
         .await
-        .expect("the saved view restores the starred matter");
-    assert!(c
-        .find(Locator::Css("#starred-filter input"))
+        .expect("the board shows matching projects");
+    c.find(Locator::Css(r#"a[aria-label="closed, remove filter"]"#))
         .await
-        .unwrap()
-        .is_selected()
-        .await
-        .unwrap());
-    c.find(Locator::Css(r#"a[aria-label="open, remove filter"]"#))
-        .await
-        .expect("the saved status filter is active");
-    assert!(c
-        .current_url()
-        .await
-        .unwrap()
+        .expect("the list status filter is active on the board");
+    let url = c.current_url().await.unwrap();
+    assert!(url
         .query_pairs()
-        .any(|(key, value)| key == "status" && value == "open,pitch,active"));
-    c.wait()
-        .for_element(Locator::Css(disclosure))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
-    c.find(Locator::Css("#saved-project-views li button"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
-    assert!(c
-        .find(Locator::Css("#saved-project-views li"))
-        .await
-        .is_err());
+        .any(|(key, value)| key == "view" && value == "board"));
+    assert!(url
+        .query_pairs()
+        .any(|(key, value)| key == "status" && value == "open,pitch,active,closed"));
     c.close().await.unwrap();
 }
 
