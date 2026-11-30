@@ -606,6 +606,7 @@ impl Writer<'_> {
 /// A Firm and its library on one host, as `GET /app/api/firm-libraries` lists it.
 #[derive(Debug, Deserialize)]
 struct FirmLibrary {
+    firm_id: Option<uuid::Uuid>,
     slug: String,
     repository_url: Option<String>,
 }
@@ -669,7 +670,15 @@ pub async fn sync(root: &Path, default_host: &str, dry_run: bool) -> Result<Repo
                 .push(format!("Firm `{slug}` library {url}: {error:#}"));
         }
     }
-    if every_host_read {
+    // An unresolved UUID cannot identify its existing slug-named library for cleanup.
+    let unresolved_id = all.iter().any(|checkout| {
+        unresolved.contains(&checkout.code)
+            && checkout
+                .firm
+                .as_deref()
+                .is_some_and(|s| uuid::Uuid::try_parse(s).is_ok())
+    });
+    if every_host_read && !unresolved_id {
         remove_unused_libraries(&firm_root, &libraries, &named_firms, dry_run, &mut report).await;
     }
 
@@ -728,9 +737,15 @@ async fn resolve_host_firms(
         }
     };
     for checkout in members {
-        let firm = match (&checkout.firm, listed.as_slice()) {
-            (Some(slug), _) if listed.iter().any(|firm| &firm.slug == slug) => slug.clone(),
-            (Some(slug), []) => {
+        let matched = checkout.firm.as_deref().and_then(|reference| {
+            let id = uuid::Uuid::try_parse(reference).ok();
+            listed.iter().find(|firm| {
+                firm.slug == reference || id.is_some_and(|id| firm.firm_id == Some(id))
+            })
+        });
+        let library = match (matched, &checkout.firm, listed.as_slice()) {
+            (Some(library), _, _) => library,
+            (None, Some(slug), []) => {
                 unresolved.insert(checkout.code.clone());
                 report.missing.push(format!(
                     "{}: {host} lists no Firms for your session; run \
@@ -740,7 +755,7 @@ async fn resolve_host_firms(
                 ));
                 continue;
             }
-            (Some(slug), _) => {
+            (None, Some(slug), _) => {
                 unresolved.insert(checkout.code.clone());
                 report.missing.push(format!(
                     "{}: you are not a member of Firm `{slug}` on {host}; a Firm admin \
@@ -750,8 +765,8 @@ async fn resolve_host_firms(
                 ));
                 continue;
             }
-            (None, [only]) => only.slug.clone(),
-            (None, _) => {
+            (None, None, [only]) => only,
+            (None, None, _) => {
                 unresolved.insert(checkout.code.clone());
                 report.missing.push(format!(
                     "{}: navigator.yaml names no `firm` and {host} lists {} Firms for you",
@@ -761,12 +776,8 @@ async fn resolve_host_firms(
                 continue;
             }
         };
-        let url = listed
-            .iter()
-            .find(|library| library.slug == firm)
-            .and_then(|library| library.repository_url.clone());
-        libraries.push((firm.clone(), url));
-        project_firms.insert(checkout.code.clone(), firm);
+        libraries.push((library.slug.clone(), library.repository_url.clone()));
+        project_firms.insert(checkout.code.clone(), library.slug.clone());
     }
     (project_firms, libraries, unresolved)
 }
@@ -1090,20 +1101,34 @@ mod tests {
         let (server, _login) = site(serde_json::json!([])).await;
         let host = server.uri();
         let root = temp.path().join("checkouts");
-        hosted(&root, "alpha", None);
+        hosted(&root, "alpha", Some((&host, Some("sample-firm"))));
+        let firm_id = uuid::Uuid::now_v7().to_string();
+        hosted(&root, "beta", Some((&host, Some(&firm_id))));
+        hosted(&root, "other", Some((&host, Some("other-firm"))));
         let library = root.join(FIRM_DIRECTORY).join("sample-firm");
         let linked = root.join("alpha").join(CLAUDE_SKILLS).join("intake");
         {
-            let listed = serde_json::json!([{"slug": "sample-firm", "repository_url": url}]);
+            let listed = serde_json::json!([{"firm_id": firm_id, "slug": "sample-firm", "repository_url": url}]);
             let _libraries = wiremock::Mock::given(method("GET"))
                 .and(path("/app/api/firm-libraries"))
                 .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(listed))
                 .mount_as_scoped(&server)
                 .await;
             let report = sync(&root, &host, false).await.unwrap();
-            assert!(report.missing.is_empty(), "{:?}", report.missing);
+            assert_eq!(report.missing.len(), 1, "{:?}", report.missing);
+            assert!(report.missing[0].contains("other-firm"));
+            assert!(!root
+                .join("other")
+                .join(CLAUDE_SKILLS)
+                .join("intake")
+                .exists());
             assert!(skill_text(&linked).ends_with("First.\n"));
+            assert_eq!(
+                skill_text(&root.join("beta").join(CLAUDE_SKILLS).join("intake")),
+                skill_text(&linked)
+            );
 
+            std::fs::remove_dir_all(root.join("other")).unwrap();
             publish("---\nname: intake\n---\nSecond.\n");
             sync(&root, &host, false).await.unwrap();
             assert!(skill_text(&linked).ends_with("Second.\n"));
@@ -1119,6 +1144,8 @@ mod tests {
             );
         }
 
+        std::fs::remove_dir_all(root.join("beta")).unwrap();
+        std::fs::write(root.join("alpha/navigator.yaml"), "project: alpha\n").unwrap();
         // The host lists no Firm now, so the library backs no checkout.
         let none = serde_json::json!([]);
         crate::projects::test_login::answer(&server, "GET", "/app/api/firm-libraries", 200, none)

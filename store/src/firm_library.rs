@@ -280,6 +280,7 @@ pub async fn persist_draft(
 /// `<organization>/library` on this deployment's Forgejo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Location {
+    pub firm_id: Uuid,
     pub slug: String,
     /// `None` when the Firm has no recorded Forgejo organization or the
     /// deployment has no Forgejo.
@@ -303,8 +304,8 @@ pub async fn locations_for_person(
     person_id: Uuid,
     forgejo_root: Option<&str>,
 ) -> Result<Vec<Location>, sqlx::Error> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT f.slug, o.organization FROM firm f \
+    let rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+        "SELECT f.id, f.slug, o.organization FROM firm f \
          LEFT JOIN firm_forgejo_organization o ON o.firm_id = f.id \
          WHERE f.slug IS NOT NULL AND ( \
            EXISTS (SELECT 1 FROM person_firm_role r WHERE r.firm_id = f.id AND r.person_id = $1) \
@@ -321,7 +322,8 @@ pub async fn locations_for_person(
         .filter(|root| !root.is_empty());
     Ok(rows
         .into_iter()
-        .map(|(slug, organization)| Location {
+        .map(|(firm_id, slug, organization)| Location {
+            firm_id,
             slug,
             repository_url: root
                 .zip(organization)
@@ -423,6 +425,7 @@ mod tests {
         assert_eq!(
             locations_for_person(&pg, member, root).await.unwrap(),
             vec![Location {
+                firm_id: firm_a,
                 slug: "example-a".into(),
                 repository_url: Some("https://forge.example.test/example-a/library.git".into()),
             }],
@@ -431,6 +434,7 @@ mod tests {
         assert_eq!(
             locations_for_person(&pg, participant, root).await.unwrap(),
             vec![Location {
+                firm_id: firm_c,
                 slug: "example-c".into(),
                 repository_url: None,
             }],
@@ -444,18 +448,22 @@ mod tests {
             locations_for_person(&pg, owner, root).await.unwrap(),
             vec![
                 Location {
+                    firm_id: firm_a,
                     slug: "example-a".into(),
                     repository_url: Some("https://forge.example.test/example-a/library.git".into()),
                 },
                 Location {
+                    firm_id: firm_b,
                     slug: "example-b".into(),
                     repository_url: Some("https://forge.example.test/example-b/library.git".into()),
                 },
                 Location {
+                    firm_id: firm_c,
                     slug: "example-c".into(),
                     repository_url: None,
                 },
                 Location {
+                    firm_id: firm_d,
                     slug: "example-d".into(),
                     repository_url: None,
                 },
