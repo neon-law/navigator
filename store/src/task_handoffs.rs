@@ -73,8 +73,13 @@ pub async fn create(
 
 fn validate(handoff: &Handoff) -> Result<(), ProjectTaskError> {
     if !matches!(
-        handoff.responsible_role.as_str(),
-        "owner" | "admin" | "lawyer" | "clerk"
+        crate::persons::Role::parse(&handoff.responsible_role),
+        Some(
+            crate::persons::Role::Owner
+                | crate::persons::Role::Admin
+                | crate::persons::Role::Lawyer
+                | crate::persons::Role::Clerk
+        )
     ) {
         return Err(ProjectTaskError::Invalid("responsible role"));
     }
@@ -205,7 +210,28 @@ pub async fn for_project(
 
 #[cfg(test)]
 mod tests {
-    use super::state;
+    use super::{release_date, state, validate, Handoff};
+    use crate::tasks::{NewProjectTask, ProjectTaskError};
+    use chrono::NaiveDate;
+
+    fn handoff() -> Handoff {
+        Handoff {
+            responsible_role: "lawyer".into(),
+            retry_on_release: None,
+            communication_id: None,
+            deadline_id: None,
+            issue: None,
+        }
+    }
+
+    fn task() -> NewProjectTask {
+        NewProjectTask {
+            title: "Retry synthetic Calendar provisioning".into(),
+            body: Some("Confirm the Calendar ID belongs to this Project.".into()),
+            assignee_id: None,
+            due_on: None,
+        }
+    }
 
     #[test]
     fn only_an_installed_release_meeting_the_trigger_makes_a_handoff_ready() {
@@ -219,6 +245,246 @@ mod tests {
             state("todo", Some("26.11.17"), "26.11.18"),
             "ready_to_retry"
         );
+        assert_eq!(
+            state("todo", Some("26.11.17"), "26.11.17-hotfix.1"),
+            "ready_to_retry"
+        );
+        assert_eq!(state("todo", None, "26.11.17"), "pending");
+        assert_eq!(state("todo", Some("not-a-release"), "26.11.17"), "pending");
         assert_eq!(state("done", Some("26.11.17"), "26.11.18"), "resolved");
+    }
+
+    #[test]
+    fn a_handoff_names_a_firm_role_a_release_date_and_an_issue_id() {
+        for role in ["owner", "admin", "lawyer", "clerk"] {
+            let mut row = handoff();
+            row.responsible_role = role.into();
+            assert!(validate(&row).is_ok(), "{role}");
+        }
+        let mut row = handoff();
+        row.responsible_role = "client".into();
+        assert!(matches!(
+            validate(&row),
+            Err(ProjectTaskError::Invalid("responsible role"))
+        ));
+        row.responsible_role = "paralegal".into();
+        assert!(matches!(
+            validate(&row),
+            Err(ProjectTaskError::Invalid("responsible role"))
+        ));
+
+        row = handoff();
+        row.retry_on_release = Some("26.8.22".into());
+        assert!(validate(&row).is_ok());
+        row.retry_on_release = Some("2026.11.17".into());
+        assert!(matches!(
+            validate(&row),
+            Err(ProjectTaskError::Invalid("release must be YY.M.D"))
+        ));
+
+        row = handoff();
+        row.issue = Some("ENG-12".into());
+        assert!(validate(&row).is_ok());
+        row.issue = Some("eng-12".into());
+        assert!(matches!(
+            validate(&row),
+            Err(ProjectTaskError::Invalid("engineering issue identifier"))
+        ));
+        row.issue = Some("ENG".into());
+        assert!(matches!(
+            validate(&row),
+            Err(ProjectTaskError::Invalid("engineering issue identifier"))
+        ));
+    }
+
+    #[test]
+    fn a_release_date_is_two_digit_year_unpadded_month_and_day() {
+        assert_eq!(
+            release_date("26.8.22"),
+            NaiveDate::from_ymd_opt(2026, 8, 22)
+        );
+        assert_eq!(
+            release_date("26.11.17"),
+            NaiveDate::from_ymd_opt(2026, 11, 17)
+        );
+        assert_eq!(release_date("26.11.17.1"), None);
+        assert_eq!(release_date("26.11.17-rc.1"), None);
+        assert_eq!(release_date("ab.1.1"), None);
+        assert_eq!(release_date(""), None);
+    }
+
+    mod database {
+        use super::super::{create, for_project};
+        use super::{handoff, task};
+        use crate::access::MatterViewer;
+        use crate::application_store::ApplicationStore;
+        use crate::postgres::fixtures::{connect, fresh_schema};
+        use crate::postgres::PostgresDb;
+        use crate::tasks::ProjectTaskError;
+        use sqlx::Row;
+        use uuid::Uuid;
+
+        struct Seed {
+            project_id: Uuid,
+            code: String,
+            actor: Uuid,
+        }
+
+        async fn seed(pg: &PostgresDb) -> Seed {
+            let unique = Uuid::new_v4().simple().to_string();
+            let jurisdiction: Uuid = sqlx::query(
+                "INSERT INTO jurisdiction (id,name,code) VALUES ($1,'Synthetic Handoff Jurisdiction','HOF') RETURNING id",
+            )
+            .bind(Uuid::new_v4())
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+            .get(0);
+            let entity_type: Uuid = sqlx::query(
+                "INSERT INTO entity_type (id,name) VALUES ($1,'Synthetic Handoff Entity Type') RETURNING id",
+            )
+            .bind(Uuid::new_v4())
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+            .get(0);
+            let entity: Uuid = sqlx::query(
+                "INSERT INTO entity (id,name,entity_type_id,jurisdiction_id) VALUES ($1,'Synthetic Handoff Entity',$2,$3) RETURNING id",
+            )
+            .bind(Uuid::new_v4())
+            .bind(entity_type)
+            .bind(jurisdiction)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+            .get(0);
+            let code = format!("handoff-{unique}");
+            let project_id: Uuid = sqlx::query(
+                "INSERT INTO project (id,code,name,status,entity_id) VALUES ($1,$2,'Synthetic Handoff Matter','open',$3) RETURNING id",
+            )
+            .bind(Uuid::new_v4())
+            .bind(&code)
+            .bind(entity)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+            .get(0);
+            let actor: Uuid = sqlx::query(
+                "INSERT INTO person (id,name,email,role) VALUES ($1,$2,$3,'lawyer') RETURNING id",
+            )
+            .bind(Uuid::new_v4())
+            .bind("Synthetic Handoff Actor")
+            .bind(format!("{unique}@example.com"))
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+            .get(0);
+            Seed {
+                project_id,
+                code,
+                actor,
+            }
+        }
+
+        #[tokio::test]
+        async fn create_persists_a_reviewed_handoff_the_workbench_can_list() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let store = ApplicationStore::uninitialized();
+            let mut row = handoff();
+            row.issue = Some("ENG-12".into());
+            row.retry_on_release = Some("26.11.17".into());
+
+            create(&store, &pg, seed.project_id, seed.actor, &task(), &row)
+                .await
+                .unwrap();
+
+            let pending = for_project(
+                Some(&pg),
+                MatterViewer::Lawyer,
+                seed.project_id,
+                &seed.code,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].title, "Retry synthetic Calendar provisioning");
+            assert_eq!(pending[0].state, "pending");
+            assert_eq!(pending[0].responsible_role, "lawyer");
+            assert_eq!(pending[0].retry_on_release.as_deref(), Some("26.11.17"));
+            assert!(pending[0]
+                .sources
+                .iter()
+                .any(|source| source.label == "ENG-12"
+                    && source.href == "https://linear.app/neon-law/issue/ENG-12"));
+            assert!(pending[0].sources.iter().any(|source| source
+                .href
+                .starts_with(&format!("/app/projects/{}/tasks#task-", seed.code))));
+
+            let hidden = for_project(
+                Some(&pg),
+                MatterViewer::Client,
+                seed.project_id,
+                &seed.code,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(hidden.is_empty());
+            assert!(for_project(
+                None,
+                MatterViewer::Lawyer,
+                seed.project_id,
+                &seed.code,
+                false
+            )
+            .await
+            .unwrap()
+            .is_empty());
+        }
+
+        #[tokio::test]
+        async fn create_refuses_a_missing_communication_or_deadline_source() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let store = ApplicationStore::uninitialized();
+
+            let mut missing_note = handoff();
+            missing_note.communication_id = Some(Uuid::new_v4());
+            assert!(matches!(
+                create(
+                    &store,
+                    &pg,
+                    seed.project_id,
+                    seed.actor,
+                    &task(),
+                    &missing_note
+                )
+                .await,
+                Err(ProjectTaskError::Invalid("internal Communication source"))
+            ));
+
+            let mut missing_deadline = handoff();
+            missing_deadline.deadline_id = Some(Uuid::new_v4());
+            assert!(matches!(
+                create(
+                    &store,
+                    &pg,
+                    seed.project_id,
+                    seed.actor,
+                    &task(),
+                    &missing_deadline
+                )
+                .await,
+                Err(ProjectTaskError::Invalid("Deadline source"))
+            ));
+        }
     }
 }
