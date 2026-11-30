@@ -136,7 +136,13 @@ pub fn StartDoorPage(
                             input { type: "hidden", name: "seen_notation", value: "{latest.notation_id}" }
                         }
                         button { class: "nav-btn nav-btn--primary", r#type: "submit",
-                            if !content.formation_projects.is_empty() && content.existing.is_empty() { "Start in my personal Project" } else if content.existing.is_empty() { "{content.start_label}" } else { "{content.separate_label}" }
+                            if !content.existing.is_empty() {
+                                "{content.separate_label}"
+                            } else if !content.formation_projects.is_empty() {
+                                "Start in my personal Project"
+                            } else {
+                                "{content.start_label}"
+                            }
                         }
                     }
                 } else if content.formation_projects.is_empty() {
@@ -215,12 +221,17 @@ mod tests {
                 project_name: "First LLC".into(),
                 href: "/app/projects/abc/intake/one".into(),
             }],
+            formation_projects: vec![FormationProjectChoice {
+                id: "project-id".into(),
+                name: "Example Project".into(),
+            }],
             ..Default::default()
         });
         assert!(html.contains("href=\"/app/projects/abc/intake/one\""));
         assert!(html.contains("First LLC"));
         assert!(html.contains("name=\"seen_notation\""));
         assert!(html.contains("Start another LLC"));
+        assert!(!html.contains("Start in my personal Project"));
     }
 
     #[test]
@@ -243,6 +254,7 @@ mod tests {
     fn formation_project_picker_posts_to_the_selected_template_door() {
         let html = render(StartDoorContent {
             action: "/notations/nevada-llc-formation/start".into(),
+            can_start: true,
             formation_projects: vec![FormationProjectChoice {
                 id: "project-id".into(),
                 name: "Example Project".into(),
@@ -252,5 +264,6 @@ mod tests {
         assert!(html.contains("action=\"/notations/nevada-llc-formation/start\""));
         assert!(html.contains("name=\"formation_project\""));
         assert!(html.contains("value=\"project-id\">Example Project"));
+        assert!(html.contains("Start in my personal Project"));
     }
 }
