@@ -1,0 +1,26 @@
+---
+name: client-update-email
+description: Draft client status emails with verified progress, next steps and the lawyer’s booking invitation.
+---
+
+# Client update email
+
+Read the current thread and the Project record. Use the client's preferred name and the Firm's voice. Choose an opening
+that fits the occasion and the client's circumstances. A simple wish for a good week works when no occasion is known.
+
+Hey {client_name},
+
+I hope you {contextual opening}.
+
+So far, {one short paragraph on what happened and what the Firm completed. Attribute facts still awaiting verification}.
+
+Next, {one short paragraph on who acts next, what decision or document is needed, and any verified date and time zone}.
+
+Please contact us if you have any questions. You can also book a time with me here: {booking_calendar}.
+
+Resolve the booking link from the lawyer's or Firm's configured booking instructions. If the link is unavailable, flag
+it for the lawyer. Keep substantive terms and specific questions when revising an existing draft. Preserve the
+recipients, thread, signature, attachments and quoted history. Read the draft back before reporting it ready for review.
+
+The Gmail MCP connector is the only way agents touch Gmail. Use the owning Firm's Outlook draft workflow for Microsoft
+365 matters. Every message remains an unsent draft for the lawyer to review and send personally.
