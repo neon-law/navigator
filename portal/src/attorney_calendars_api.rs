@@ -274,6 +274,7 @@ pub(crate) async fn events_door(
                 "email": email,
                 "role": session.role.as_str(),
                 "calendar_id": primary.calendar_id,
+                "required_scope": (gap == cloud::CalendarGap::Scope).then_some(cloud::CALENDAR_EVENTS_SCOPE),
                 "missing": gap_word(gap)
             }]
         }))
@@ -843,7 +844,7 @@ async fn firm_member(
     state: &ApiState,
     session: &crate::session::SessionData,
 ) -> Result<bool, ApiError> {
-    Ok(!google_firms(state, session).await?.is_empty())
+    Ok(!member_firms(state, session).await?.is_empty())
 }
 
 /// The caller's Firms that chose Google Workspace as the main email. A Firm
@@ -852,20 +853,27 @@ async fn google_firms(
     state: &ApiState,
     session: &crate::session::SessionData,
 ) -> Result<Vec<Uuid>, ApiError> {
-    let firms = store::firm_capability::allowed_firm_ids(
+    let firms = member_firms(state, session).await?;
+    store::firms::with_google_calendar(firms)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))
+}
+
+async fn member_firms(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+) -> Result<Vec<Uuid>, ApiError> {
+    store::firm_capability::allowed_firm_ids(
         &state.application_store,
         session.role,
         session.person_id,
         store::firm_capability::FirmCapability::ReadAttorneyCalendars,
     )
     .await
-    .map_err(|error| ApiError::Db(error.to_string()))?;
-    store::firms::with_google_calendar(firms)
-        .await
-        .map_err(|error| ApiError::Db(error.to_string()))
+    .map_err(|error| ApiError::Db(error.to_string()))
 }
 
-async fn authorized_project(
+pub(crate) async fn authorized_project(
     state: &ApiState,
     session: &crate::session::SessionData,
     code: &str,
@@ -891,12 +899,7 @@ async fn authorized_project(
     )
     .await
     .map_err(|error| ApiError::Db(error.to_string()))?;
-    if !allowed.is_allowed()
-        || store::firms::calendar_owner(firm_id)
-            .await
-            .map_err(|error| ApiError::Db(error.to_string()))?
-            .is_none()
-    {
+    if !allowed.is_allowed() {
         return Err(ApiError::NotFound);
     }
     let participates = store::projects::can_access_as_lawyer(
@@ -919,6 +922,16 @@ async fn project_attorneys(
     code: &str,
 ) -> Result<(store::projects::Project, Vec<Attorney>), ApiError> {
     let project = authorized_project(state, session, code).await?;
+    let firm = project.firm_id.ok_or(ApiError::NotFound)?;
+    if store::firms::calendar_owner(firm)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?
+        .is_none()
+    {
+        return Err(ApiError::MalformedBody(
+            "Missing Firm owner for the shared Project Calendar".into(),
+        ));
+    }
     let rows = store::projects::participations_for_project(&state.application_store, project.id)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;

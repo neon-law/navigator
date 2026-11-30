@@ -7,8 +7,8 @@ On the [Firm](firm.md) overview, an Owner or the Firm's Admin selects Google Wor
 Dropbox Sign. Notion and Slack show whether the Firm has stored credentials. A Firm's Admin DRI manages those
 credentials.
 
-Google Workspace is the default suite. Selecting Microsoft 365 pauses Google Calendar and Drive for the Firm's
-[Projects](project.md) and retains their Google settings. Microsoft calendar and file sync are unavailable.
+Google Workspace is the default suite. The mail suite controls Drive and the default shared Calendar setting. A Firm
+Owner can select Google Calendar independently through [Firm Calendar Settings](firm-calendar-settings.md).
 
 With Google Workspace selected, an Owner can configure the following on the Firm edit page.
 

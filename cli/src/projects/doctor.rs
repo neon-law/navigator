@@ -2,7 +2,7 @@
 //!
 //! Verify a machine and a Project workspace *before* Navigator is allowed to
 //! create anything. Every check here reads: no folder is created, no file is
-//! written, no repository is provisioned, and no network call is made. The
+//! written and no repository is provisioned. A signed-in session also checks Calendar access. The
 //! command exists so that provisioning (`projects surfaces reconcile`) can
 //! assume a verified deployment instead of discovering a misconfiguration
 //! halfway through a partially created Drive tree.
@@ -382,11 +382,9 @@ fn report(diagnosis: &Diagnosis) -> ExitCode {
 
 /// `navigator project doctor [--host h] [--project code]`.
 ///
-/// Reads the live environment and the stored credentials. Writes nothing, and makes no network or database call: the
-/// diagnosis is now a pure function of its [`Probe`] all the way out to the
-/// command, because there is no registry left to read.
+/// Check local configuration and probe the signed-in session for live Calendar access.
 #[must_use]
-pub fn run(host: Option<&str>, project_code: Option<&str>) -> ExitCode {
+pub async fn run(host: Option<&str>, project_code: Option<&str>) -> ExitCode {
     let creds = match credentials::load(&credentials::default_credentials_path()) {
         Ok(creds) => creds,
         Err(e) => {
@@ -409,6 +407,66 @@ pub fn run(host: Option<&str>, project_code: Option<&str>) -> ExitCode {
         project_code
             .and_then(|code| firm_link_check(code, local.as_ref(), std::path::Path::new("."))),
     );
+    let host = host.or_else(|| local.as_ref().and_then(|m| m.host.as_deref()));
+    if let Ok((base, token)) = crate::remote::resolve(host) {
+        diagnosis
+            .checks
+            .retain(|check| check.name != "calendar delegation");
+        let project = project_code.or_else(|| local.as_ref().and_then(|m| m.project.as_deref()));
+        if let Some(code) = project {
+            let status = super::status::read(host, Some(code)).await;
+            diagnosis.checks.push(match status {
+                Ok(status) if status["firm_integrations"]["calendar"] == true => Check::ok("shared calendar owner","configured"),
+                Ok(status) if status["firm_integrations"]["calendar"] == false => Check::warn("shared calendar owner","missing; a Firm Owner can run navigator site firm calendar-owner <slug> --owner <mailbox>"),
+                _ => Check::fail("shared calendar owner","could not verify Firm Calendar Settings"),
+            });
+            let mirror = super::calendar::post(
+                &base,
+                &token,
+                "/app/api/integrations/calendar/deadline-mirror",
+                serde_json::json!({"project_code":code,"dry_run":true}),
+            )
+            .await;
+            let check = match mirror {
+                Ok(report) => match report["results"].as_array().map(Vec::as_slice) {
+                    Some([row]) if row["project_code"] == code && row["outcome"] == "mirrored" => Check::ok("calendar write delegation","read-only sync plan succeeded"),
+                    Some([row]) => Check::fail("calendar write delegation",format!("{}: {}. Verify the delegated https://www.googleapis.com/auth/calendar grant.",row["outcome"],row["detail"])),
+                    _ => Check::fail("calendar write delegation","sync plan returned no verifiable result"),
+                },
+                Err(error) => Check::fail("calendar write delegation",error.to_string()),
+            };
+            diagnosis.checks.push(check);
+        }
+        let start = chrono::Utc::now();
+        let window = serde_json::json!({"start":start,"end":start+chrono::TimeDelta::minutes(1)});
+        let mut personal = window.clone();
+        personal["personal"] = true.into();
+        let (events, busy) = tokio::join!(
+            super::calendar::post(&base, &token, "/app/api/calendars/events", window),
+            super::calendar::post(&base, &token, "/app/api/calendars/freebusy", personal)
+        );
+        diagnosis.checks.push(match busy {
+            Ok(value)
+                if value["busy"].is_array()
+                    && value["unreadable"].as_array().is_some_and(Vec::is_empty) =>
+            {
+                Check::ok("personal calendar free/busy", "readable")
+            }
+            Ok(value) => Check::fail(
+                "personal calendar free/busy",
+                format!(
+                    "Verify sharing and https://www.googleapis.com/auth/calendar.freebusy: {}",
+                    value["unreadable"]
+                ),
+            ),
+            Err(error) => Check::fail("personal calendar free/busy", error.to_string()),
+        });
+        diagnosis.checks.push(match events {
+            Ok(value) if value.is_array() => Check::ok("personal calendar events", "readable"),
+            Ok(value) => Check::fail("personal calendar events", format!("unreadable: {value}")),
+            Err(error) => Check::fail("personal calendar events", error.to_string()),
+        });
+    }
     report(&diagnosis)
 }
 

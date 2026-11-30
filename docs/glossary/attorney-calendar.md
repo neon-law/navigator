@@ -4,12 +4,11 @@ description: "An Attorney Calendar is a Google Calendar id recorded on a Person 
 ---
 
 One Google Calendar id on a [Person](person.md). A lawyer-tier sign-in records the Person's Workspace address as the
-`primary` calendar when none is recorded; a consumer Gmail address is never recorded. Attorney Calendars exist only for
-a Firm whose [Firm Calendar Settings](firm-calendar-settings.md) name a Google Workspace mailbox. A Person can record
-extra calendars as `freebusy`. Navigator also checks shared calendars from eligible open Project assignments in the
-authorized Firm. Those calendars contribute busy intervals or access gaps without disclosing another Project's calendar
-ID or titles. The Google OIDC subject on [Person External Identity](person-external-identity.md) identifies the Person
-and is not a calendar id.
+`primary` calendar when none is recorded; a consumer Gmail address is never recorded. Personal event reads require a
+lawyer-tier session with calendar access in a Firm. A Person can record extra calendars as `freebusy`. Navigator also
+checks shared calendars from eligible open Project assignments in the authorized Firm. Those calendars contribute busy
+intervals or access gaps without disclosing another Project's calendar ID or titles. The Google OIDC subject on [Person
+External Identity](person-external-identity.md) identifies the Person and is not a calendar id.
 
 Navigator verifies the recorded calendar ID and Project code in the owning Firm's Workspace before checking shared
 availability. A missing or mismatched Project Calendar makes the affected participant's availability unknown.
@@ -22,6 +21,12 @@ cannot read is a gap that names the Person, the role, and the missing share or s
 access` checks that attorney's recorded calendars, and `navigator calendar freebusy` lists their busy blocks. `navigator
 calendar check` exits non-zero when a calendar is unreadable, busy time overlaps, or primary events repeat a title.
 `navigator calendar register` records an extra free/busy calendar or replaces the primary one.
+
+`navigator calendar search --start <RFC3339> --end <RFC3339>` returns the signed-in attorney's events and open Deadlines
+from the host's matter inventory. Add `--project <code>` to include that shared Project Calendar and limit the Deadline
+list to the matter. The end is exclusive and the window can span up to 31 days. A civil Deadline without a filing cutoff
+appears in every window that touches its date in its governing time zone. An incomplete search prints the sources it
+could read and exits nonzero.
 
 Calendar coordinates stay off the Project participant list. A caller outside the Firm that owns the Workspace cannot
 read them. The shared [Project Calendar](project-calendar.md) remains the matter calendar.

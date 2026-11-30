@@ -349,6 +349,13 @@ pub trait CalendarService: Send + Sync {
         end: DateTime<FixedOffset>,
     ) -> Result<Vec<ProjectCalendarEvent>, CalendarError>;
 
+    /// Find a writable, unclaimed event for this Project and exact calendar slot.
+    async fn deadline_slot_match(
+        &self,
+        calendar_id: &str,
+        event: &CalendarEvent,
+    ) -> Result<Option<StoredEvent>, CalendarError>;
+
     /// Insert the event and read back its stored identity.
     async fn insert_event(
         &self,
@@ -1359,6 +1366,33 @@ impl CalendarService for GoogleCalendar {
         Ok(())
     }
 
+    async fn deadline_slot_match(
+        &self,
+        calendar_id: &str,
+        event: &CalendarEvent,
+    ) -> Result<Option<StoredEvent>, CalendarError> {
+        // Civil dates can start on a different UTC day in the calendar's zone.
+        let padding = if matches!(event.timing, EventTiming::AllDay(_)) {
+            chrono::TimeDelta::days(2)
+        } else {
+            chrono::TimeDelta::seconds(1)
+        };
+        let start = (event.start - padding).to_rfc3339();
+        let end = (event.start + padding).to_rfc3339();
+        let rows = self
+            .list_events::<serde_json::Value>(
+                calendar_id,
+                "checking existing events",
+                &[
+                    ("timeMin", &start),
+                    ("timeMax", &end),
+                    ("singleEvents", "true"),
+                ],
+            )
+            .await?;
+        deadline_slot_match(rows, event, calendar_id == "primary")
+    }
+
     async fn insert_event(
         &self,
         calendar_id: &str,
@@ -1522,7 +1556,6 @@ struct AclScope {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", bound(deserialize = "T: Deserialize<'de>"))]
 struct EventPage<T> {
-    #[serde(default)]
     items: Vec<T>,
     next_page_token: Option<String>,
 }
@@ -1718,33 +1751,70 @@ struct EventReminder {
     minutes: i64,
 }
 
+/// Calendar identity within one Project. Timed slots compare instants across UTC offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CalendarSlot {
+    Timed(DateTime<FixedOffset>, DateTime<FixedOffset>),
+    AllDay(chrono::NaiveDate),
+}
+
+impl CalendarEvent {
+    #[must_use]
+    pub fn slot(&self) -> CalendarSlot {
+        match self.timing {
+            EventTiming::AllDay(day) => CalendarSlot::AllDay(day),
+            EventTiming::BusyUntil(end) => CalendarSlot::Timed(self.start, end),
+            timing => {
+                let minutes = if let EventTiming::Hearing(minutes) = timing {
+                    i64::from(minutes)
+                } else {
+                    1
+                };
+                CalendarSlot::Timed(self.start, self.start + chrono::Duration::minutes(minutes))
+            }
+        }
+    }
+}
+
+impl CalendarSlot {
+    fn matches(self, row: &serde_json::Value) -> bool {
+        match self {
+            Self::Timed(start, end) => {
+                let instant = |key: &str| {
+                    row[key]["dateTime"]
+                        .as_str()
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                };
+                instant("start") == Some(start) && instant("end") == Some(end)
+            }
+            Self::AllDay(day) => {
+                let date = |key: &str| {
+                    row[key]["date"]
+                        .as_str()
+                        .and_then(|s| s.parse::<chrono::NaiveDate>().ok())
+                };
+                date("start") == Some(day) && date("end") == day.succ_opt()
+            }
+        }
+    }
+}
+
 fn event_body(event: &CalendarEvent) -> EventBody<'_> {
-    let (start, end) = match event.timing {
-        EventTiming::AllDay(day) => (
+    let (start, end) = match event.slot() {
+        CalendarSlot::AllDay(day) => (
             EventTime::Date(day),
             EventTime::Date(day.succ_opt().unwrap_or(day)),
         ),
-        EventTiming::BusyUntil(end) => (
-            EventTime::DateTime(event.start.to_rfc3339()),
+        CalendarSlot::Timed(start, end) => (
+            EventTime::DateTime(start.to_rfc3339()),
             EventTime::DateTime(end.to_rfc3339()),
         ),
-        timing => {
-            let minutes = if let EventTiming::Hearing(minutes) = timing {
-                i64::from(minutes)
-            } else {
-                1
-            };
-            (
-                EventTime::DateTime(event.start.to_rfc3339()),
-                EventTime::DateTime(
-                    (event.start + chrono::Duration::minutes(minutes)).to_rfc3339(),
-                ),
-            )
-        }
     };
     EventBody {
         summary: &event.summary,
-        visibility: matches!(event.timing, EventTiming::BusyUntil(_)).then_some("private"),
+        visibility: (matches!(event.timing, EventTiming::BusyUntil(_))
+            || event.private_properties.contains_key("personal_project_id"))
+        .then_some("private"),
         description: event.description.as_deref(),
         location: event.location.as_deref(),
         color_id: event.color_id.as_deref(),
@@ -1911,6 +1981,61 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
     })
 }
 
+fn deadline_slot_match(
+    rows: Vec<serde_json::Value>,
+    event: &CalendarEvent,
+    personal: bool,
+) -> Result<Option<StoredEvent>, CalendarError> {
+    let mut candidate = None;
+    let slot = event.slot();
+    for row in rows {
+        let summary = row["summary"].as_str();
+        if !slot.matches(&row)
+            || (personal
+                && !summary.is_some_and(|s| {
+                    s == event.summary
+                        || event
+                            .summary
+                            .split_once(": ")
+                            .is_some_and(|(_, title)| title == s)
+                }))
+            || row["status"] == "cancelled"
+            || row
+                .pointer("/extendedProperties/private/deadline_id")
+                .is_some()
+        {
+            continue;
+        }
+        if candidate.is_some()
+            || row["organizer"]["self"] != true
+            || row["locked"] == true
+            || contains_meeting_material(&row)
+            || [
+                "recurringEventId",
+                "recurrence",
+                "extendedProperties",
+                "description",
+                "location",
+            ]
+            .iter()
+            .any(|key| !row[*key].is_null())
+            || row["eventType"]
+                .as_str()
+                .is_some_and(|kind| kind != "default")
+        {
+            return Err(CalendarError::UnverifiedEvent);
+        }
+        let mut previous = stored_event(&row)?;
+        previous.writable_etag = Some(
+            event_etag(&row)
+                .ok_or(CalendarError::UnverifiedEvent)?
+                .to_owned(),
+        );
+        candidate = Some(previous);
+    }
+    Ok(candidate)
+}
+
 fn fake_event_resource(id: &str, event: &CalendarEvent) -> serde_json::Value {
     let mut resource = serde_json::json!(event_body(event));
     resource["id"] = id.into();
@@ -2061,8 +2186,12 @@ impl FakeCalendar {
     /// Overwrite an event outside Navigator, as a person could in Google.
     pub fn put_event(&self, calendar_id: &str, event_id: &str, event: CalendarEvent) {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
-        if let Some(events) = state.events.get_mut(calendar_id) {
-            events.insert(event_id.to_string(), event);
+        if calendar_id == "primary" || state.calendars.contains_key(calendar_id) {
+            state
+                .events
+                .entry(calendar_id.to_string())
+                .or_default()
+                .insert(event_id.to_string(), event);
         }
     }
 }
@@ -2321,13 +2450,36 @@ impl CalendarService for FakeCalendar {
         }
     }
 
+    async fn deadline_slot_match(
+        &self,
+        calendar_id: &str,
+        event: &CalendarEvent,
+    ) -> Result<Option<StoredEvent>, CalendarError> {
+        let state = self.state.lock().expect("fake calendar mutex poisoned");
+        let rows = state
+            .events
+            .get(calendar_id)
+            .into_iter()
+            .flatten()
+            .map(|(id, e)| {
+                let mut row = fake_event_resource(id, e);
+                row["organizer"] = serde_json::json!({"self":true});
+                if e.private_properties.is_empty() {
+                    row.as_object_mut().unwrap().remove("extendedProperties");
+                }
+                row
+            })
+            .collect();
+        deadline_slot_match(rows, event, calendar_id == "primary")
+    }
+
     async fn insert_event(
         &self,
         calendar_id: &str,
         event: &CalendarEvent,
     ) -> Result<StoredEvent, CalendarError> {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
-        if !state.calendars.contains_key(calendar_id) {
+        if calendar_id != "primary" && !state.calendars.contains_key(calendar_id) {
             return Err(CalendarError::Api {
                 action: "inserting an event",
                 status: 404,
@@ -2468,18 +2620,15 @@ impl GoogleAttorneyCalendars {
     /// # Errors
     /// [`CalendarError::MissingConfig`] when a key is absent.
     pub fn from_env() -> Result<Self, CalendarError> {
-        match crate::delegation::WorkspaceDelegation::from_lookup(|key| std::env::var(key).ok()) {
-            Ok(delegation) => Ok(Self {
-                service_account: delegation.service_account,
-                base_url: CALENDAR_BASE_URL.to_string(),
-            }),
-            Err(crate::delegation::DelegationError::MissingConfig(missing)) => {
-                Err(CalendarError::MissingConfig(missing))
-            }
-            Err(crate::delegation::DelegationError::Authentication) => {
-                Err(CalendarError::Authentication)
-            }
-        }
+        let account_key = CALENDAR_CONFIGURATION_KEYS[1];
+        let service_account = std::env::var(account_key)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| CalendarError::MissingConfig(account_key.to_owned()))?;
+        Ok(Self {
+            service_account,
+            base_url: CALENDAR_BASE_URL.to_owned(),
+        })
     }
 
     async fn token(&self, attorney_email: &str, scope: &str) -> Result<String, CalendarError> {
@@ -2910,6 +3059,49 @@ mod tests {
 
     fn google(server: &MockServer) -> GoogleCalendar {
         GoogleCalendar::from_parts(Arc::new(StaticToken), &server.uri(), "owner@calendar.test")
+    }
+
+    #[tokio::test]
+    async fn google_slot_lookup_compares_both_instants_and_protects_guests() {
+        let server = MockServer::start().await;
+        let mut hearing = event();
+        hearing.summary = model::projects::calendar_event_title("sample", "Hearing");
+        hearing.timing = super::EventTiming::Hearing(60);
+        let row = serde_json::json!({
+            "id":"original","etag":"v1","summary":"Hearing","organizer":{"self":true},
+            "start":{"dateTime":"2026-11-03T01:00:00Z"},"end":{"dateTime":"2026-11-03T02:00:00Z"}
+        });
+        let mut shorter = row.clone();
+        shorter["end"]["dateTime"] = "2026-11-03T01:30:00Z".into();
+        let mut invited = row.clone();
+        invited["attendees"] = serde_json::json!([{"email":"guest@example.test"}]);
+        for (calendar_id, items) in [("shared", vec![shorter, row]), ("invited", vec![invited])] {
+            Mock::given(method("GET"))
+                .and(path(format!("/calendars/{calendar_id}/events")))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"items":items})),
+                )
+                .mount(&server)
+                .await;
+        }
+        let google = google(&server);
+        assert_eq!(
+            google
+                .deadline_slot_match("shared", &hearing)
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            "original"
+        );
+        assert!(matches!(
+            google.deadline_slot_match("invited", &hearing).await,
+            Err(CalendarError::UnverifiedEvent)
+        ));
+        assert_eq!(
+            model::projects::calendar_event_title("sample", "sample: Call"),
+            "sample: Call"
+        );
     }
 
     #[tokio::test]

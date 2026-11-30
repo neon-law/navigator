@@ -34,3 +34,13 @@ Edits made here are overwritten by the next `navigator sync`.
 - Legal documents, notes, and mail never enter Git. A Project repository commits pointers, not bytes.
 - Do not name one matter inside another matter's repository, or in a commit, branch, or pull request.
 - Linear issues carry no personal information: no client, matter, Project code, email, phone, or address.
+
+## Project calendar events
+
+Start every event title with the exact Project code and a colon and space, as in `<code>: Hearing`. Apply this rule to
+every connector and CLI command. Before creating an event, list that day's events and reuse the one for the same
+Project, start, and end. Rename an unprefixed match in place.
+
+When tidying duplicates, keep the prefixed event. Read the other event's full guest list before deleting it. Preserve
+every event with guests or an unknown guest list. Move events through a connector with both read and write access. If a
+permission is missing, report it and use an authorized connector.

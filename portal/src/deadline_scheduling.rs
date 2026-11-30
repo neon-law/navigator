@@ -22,7 +22,7 @@ pub(crate) struct Plan {
     pub working_hours: Vec<Window>,
     pub booked: bool,
     #[serde(skip)]
-    urls: BTreeMap<Uuid, String>,
+    project_codes: BTreeMap<Uuid, String>,
 }
 
 type PlanResult<T> = Result<T, String>;
@@ -107,7 +107,7 @@ pub(crate) async fn plan(
         busy,
         working_hours,
         booked: false,
-        urls: inputs.urls,
+        project_codes: inputs.project_codes,
     })
 }
 
@@ -116,7 +116,7 @@ struct ProjectInputs {
     busy: Vec<Window>,
     work: Vec<Work>,
     close: NaiveTime,
-    urls: BTreeMap<Uuid, String>,
+    project_codes: BTreeMap<Uuid, String>,
 }
 
 async fn project_schedule_inputs(
@@ -141,7 +141,7 @@ async fn project_schedule_inputs(
     let mut work = Vec::new();
     let mut project_busy = Vec::new();
     let mut close = None;
-    let mut urls = BTreeMap::new();
+    let mut project_codes = BTreeMap::new();
     for (firm, projects) in calendars {
         let policy = store::project_deadlines::scheduling_policy(Some(firm))
             .await
@@ -191,13 +191,7 @@ async fn project_schedule_inputs(
                         .iter()
                         .find(|project| project.project_id == row.project_id)
                     {
-                        urls.insert(
-                            row.id,
-                            format!(
-                                "/app/projects/{}/deadlines#deadline-{}",
-                                project.code, row.id
-                            ),
-                        );
+                        project_codes.insert(row.id, project.code.clone());
                     }
                 }
             }
@@ -210,7 +204,7 @@ async fn project_schedule_inputs(
         busy: project_busy,
         work,
         close,
-        urls,
+        project_codes,
     })
 }
 
@@ -268,17 +262,24 @@ pub(crate) async fn sync(
                 keep.insert(row.id.as_str());
                 continue;
             }
+            let code = plan
+                .project_codes
+                .get(id)
+                .ok_or_else(|| "Deadline Project code is missing".to_owned())?;
             writer
                 .insert_event(
                     &target,
                     &CalendarEvent {
-                        summary: "Deadline work".into(),
-                        description: Some(match (base_url, plan.urls.get(id)) {
-                            (Some(base), Some(path)) => {
-                                format!("{}{path}", base.trim_end_matches('/'))
-                            }
-                            _ => format!("Deadline {id}"),
-                        }),
+                        summary: model::projects::calendar_event_title(code, "Deadline work"),
+                        description: Some(base_url.map_or_else(
+                            || format!("Deadline {id}"),
+                            |base| {
+                                format!(
+                                    "{}/app/projects/{code}/deadlines#deadline-{id}",
+                                    base.trim_end_matches('/')
+                                )
+                            },
+                        )),
                         location: None,
                         color_id: None,
                         start: block.start.fixed_offset(),

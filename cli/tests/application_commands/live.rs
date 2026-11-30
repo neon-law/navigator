@@ -16,14 +16,37 @@ pub struct LiveSite {
     pub pg: store::postgres::PostgresDb,
     pub storage: std::sync::Arc<dyn cloud::StorageService>,
     pub root: TempDir,
-    credentials: std::path::PathBuf,
+    pub credentials: std::path::PathBuf,
     server: tokio::task::JoinHandle<()>,
+}
+
+fn write_credentials(root: &std::path::Path, host: &str) -> std::path::PathBuf {
+    let credentials = root.join("credentials.json");
+    std::fs::write(
+        &credentials,
+        json!({"hosts": {host: {
+            "token": "test-token", "person_email": "lawyer@example.com", "role": "lawyer",
+            "expires_at": i64::MAX
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    credentials
 }
 
 impl LiveSite {
     /// Serve the API for a fresh Project on `firm`, with `lawyer` signed in
     /// and participating firm-side, as the lawyer DRI when `responsible`.
     pub async fn start(firm: Option<Uuid>, lawyer: Option<Uuid>, responsible: bool) -> Self {
+        Self::start_with_providers(firm, lawyer, responsible, None).await
+    }
+
+    pub async fn start_with_providers(
+        firm: Option<Uuid>,
+        lawyer: Option<Uuid>,
+        responsible: bool,
+        providers: Option<std::sync::Arc<dyn portal::integrations::IntegrationProviders>>,
+    ) -> Self {
         let pg = store::postgres::PostgresDb::application().await.unwrap();
         let application_store = store::application_store::ApplicationStore::uninitialized();
         let project =
@@ -63,6 +86,11 @@ impl LiveSite {
         let state = portal::test_support::app_state(application_store.clone()).await;
         let storage = state.storage.clone();
         let request_pg = pg.clone();
+        let email = store::persons::find_by_id(&application_store, lawyer)
+            .await
+            .unwrap()
+            .unwrap()
+            .email;
         let app = portal::api::routes()
             .with_state(portal::api::ApiState {
                 application_store: state.application_store,
@@ -76,7 +104,7 @@ impl LiveSite {
                 forms_registry: state.forms_registry,
                 signature_provider: state.signature_provider,
                 contract_reviewer: state.contract_reviewer,
-                integration_providers: state.integration_providers,
+                integration_providers: providers.unwrap_or(state.integration_providers),
                 billing_provider: state.billing_provider.clone(),
                 canonical_base_url: None,
                 jev: None,
@@ -92,6 +120,8 @@ impl LiveSite {
             ))
             .layer(axum::Extension(portal::SessionData {
                 person_id: Some(lawyer),
+                email: Some(email),
+                email_verified: true,
                 ..portal::SessionData::fresh("lawyer@example.com", store::persons::Role::Lawyer)
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -100,16 +130,7 @@ impl LiveSite {
             axum::serve(listener, app).await.unwrap();
         });
         let root = TempDir::new().unwrap();
-        let credentials = root.path().join("credentials.json");
-        std::fs::write(
-            &credentials,
-            json!({"hosts": {host.clone(): {
-                "token": "test-token", "person_email": "lawyer@example.com", "role": "lawyer",
-                "expires_at": i64::MAX
-            }}})
-            .to_string(),
-        )
-        .unwrap();
+        let credentials = write_credentials(root.path(), &host);
         Self {
             host,
             project,

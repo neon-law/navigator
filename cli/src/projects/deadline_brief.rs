@@ -840,6 +840,37 @@ async fn read_host(
     Ok((projects, Vec::new(), schedule))
 }
 
+pub(super) async fn window_rows(
+    base: &str,
+    token: &str,
+    project: Option<&str>,
+    start: DateTime<chrono::FixedOffset>,
+    end: DateTime<chrono::FixedOffset>,
+) -> Result<Value> {
+    let zone = chrono_tz::UTC;
+    let (projects, _, _) = read_host(base, token, project, zone, "open").await?;
+    let last = end - chrono::TimeDelta::nanoseconds(1);
+    let mut matches = Vec::new();
+    for (project, rows) in projects {
+        for row in rows.into_iter().filter(|row| row.status == "open") {
+            let due = DateTime::parse_from_rfc3339(&row.due_at)?;
+            let within = match row.due_on.as_ref().filter(|on| on.cutoff.is_none()) {
+                Some(on) => (start.with_timezone(&on.timezone).date_naive()
+                    ..=last.with_timezone(&on.timezone).date_naive())
+                    .contains(&on.date),
+                None => (start..end).contains(&due),
+            };
+            if within {
+                matches.push((due, deadline_value(base, &project, &row, zone)));
+            }
+        }
+    }
+    matches.sort_by_key(|(due, _)| *due);
+    Ok(Value::Array(
+        matches.into_iter().map(|(_, row)| row).collect(),
+    ))
+}
+
 pub(super) async fn agenda_rows(
     base: &str,
     token: &str,

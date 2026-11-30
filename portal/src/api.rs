@@ -221,6 +221,8 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(firm_journal_api::solana),
         ),
         ("GET", "/app/api/entities", get(list_entities)),
+        ("GET", "/app/api/firms/{id}/calendar-owner", get(crate::firm_admin_api::calendar_owner)),
+        ("PUT", "/app/api/firms/{id}/calendar-owner", put(crate::firm_admin_api::set_calendar_owner)),
         ("GET", "/app/api/firms/{id}/secrets", get(crate::firm_secret_api::list)),
         ("PUT", "/app/api/firms/{id}/secrets/stripe/{account}/{kind}/{mode}", put(crate::firm_secret_api::set).layer(DefaultBodyLimit::max(4096))),
         ("DELETE", "/app/api/firms/{id}/secrets/stripe/{account}/{kind}/{mode}", delete(crate::firm_secret_api::delete)),

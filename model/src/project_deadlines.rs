@@ -456,7 +456,14 @@ pub fn calendar_summary(
     category: Option<Category>,
     status: &str,
 ) -> String {
-    let summary = classified_summary(code, title, role, authority_kind, category);
+    let summary = if title.trim().is_empty() {
+        crate::projects::calendar_event_title(
+            code,
+            &default_calendar_title(role, authority_kind, category),
+        )
+    } else {
+        crate::projects::calendar_event_title(code, title)
+    };
     if status == "complete" {
         format!("{summary} (complete)")
     } else {
@@ -464,21 +471,28 @@ pub fn calendar_summary(
     }
 }
 
-fn classified_summary(
-    code: &str,
-    title: &str,
-    role: &str,
-    authority_kind: &str,
-    category: Option<Category>,
-) -> String {
-    let summary = action_summary(code, title, role, authority_kind);
+fn default_calendar_title(role: &str, authority_kind: &str, category: Option<Category>) -> String {
+    let kind = match (role, authority_kind) {
+        ("hearing", _) => "Hearing",
+        (_, "statute") => "Statutory deadline",
+        (_, "court_rule") => "Court rule deadline",
+        (_, "case_law") => "Case law deadline",
+        (_, "court_order") => "Court order deadline",
+        (_, "contract") => "Contract deadline",
+        _ => "Internal deadline",
+    };
+    let action = if role == "opponent" {
+        format!("{kind} (opponent)")
+    } else {
+        kind.to_owned()
+    };
     let category = if role == "hearing" && !category.is_some_and(Category::is_appearance) {
         Some(Category::Hearing)
     } else {
         category
     };
     let Some(category) = category else {
-        return summary;
+        return action;
     };
     let label = match category {
         Category::Court => "DEADLINE",
@@ -492,33 +506,7 @@ fn classified_summary(
         Category::Consult => "CONSULT",
         Category::Call => "CALL",
     };
-    let prefix = format!("{code}: ");
-    let action = summary.strip_prefix(&prefix).unwrap_or(&summary);
-    if action.starts_with(&format!("{label} – ")) {
-        return summary;
-    }
-    format!("{prefix}{label} – {action}")
-}
-
-fn action_summary(code: &str, title: &str, role: &str, authority_kind: &str) -> String {
-    let title = title.trim();
-    if !title.is_empty() {
-        return crate::projects::calendar_event_title(code, title);
-    }
-    let kind = match (role, authority_kind) {
-        ("hearing", _) => "Hearing",
-        (_, "statute") => "Statutory deadline",
-        (_, "court_rule") => "Court rule deadline",
-        (_, "case_law") => "Case law deadline",
-        (_, "court_order") => "Court order deadline",
-        (_, "contract") => "Contract deadline",
-        _ => "Internal deadline",
-    };
-    if role == "opponent" {
-        crate::projects::calendar_event_title(code, &format!("{kind} (opponent)"))
-    } else {
-        crate::projects::calendar_event_title(code, kind)
-    }
+    format!("{label} – {action}")
 }
 
 /// Popup lead times for a Deadline, expressed in whole days.

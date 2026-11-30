@@ -29,6 +29,10 @@ struct Firm {
 
 /// One administrative action against a deployment.
 pub enum Action<'a> {
+    CalendarOwner {
+        slug: &'a str,
+        owner: Option<&'a str>,
+    },
     List,
     QuarantineProjectResource {
         project: &'a str,
@@ -65,6 +69,28 @@ struct Site {
 }
 
 impl Site {
+    async fn calendar_owner(&self, slug: &str, owner: Option<&str>) -> Result<String> {
+        let firm = self.firm(slug).await?;
+        let path = format!("/app/api/firms/{}/calendar-owner", firm.id);
+        if let Some(owner) = owner {
+            self.send(
+                reqwest::Method::PUT,
+                &path,
+                &serde_json::json!({"owner":owner}),
+                "set Firm calendar owner",
+            )
+            .await?;
+        }
+        let response = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(response.text().await?)
+    }
+
     async fn firms(&self) -> Result<Vec<Firm>> {
         let response = self
             .http
@@ -148,6 +174,7 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
     };
     let empty = serde_json::json!({});
     match action {
+        Action::CalendarOwner { slug, owner } => site.calendar_owner(slug, owner).await,
         Action::List => Ok(listing(&site.firms().await?)),
         Action::QuarantineProjectResource { project, provider } => {
             let body = serde_json::json!({ "project_code": project, "provider": provider });
@@ -297,6 +324,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn calendar_owner_writes_the_visible_firm_then_reads_the_effective_mailbox() {
+        let server = directory().await;
+        let path_name = format!("/app/api/firms/{SOURCE}/calendar-owner");
+        let owner = "calendar@example.test";
+        Mock::given(method("PUT"))
+            .and(path(&*path_name))
+            .and(body_json(json!({"owner":owner})))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(&*path_name))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"owner":owner})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        for input in [Some(owner), None] {
+            let result = run_at(
+                &server.uri(),
+                "t",
+                Action::CalendarOwner {
+                    slug: "example-duplicate",
+                    owner: input,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&result).unwrap()["owner"],
+                owner
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn the_directory_lists_each_firm_with_its_brands() {
         let server = directory().await;
         let report = run_at(&server.uri(), "t", Action::List).await.unwrap();
@@ -441,6 +504,16 @@ pub enum CollaborationProvider {
 
 #[derive(Subcommand)]
 pub enum SiteFirmCmd {
+    /// Read or set the Firm's shared Google Calendar owner (Owner only).
+    CalendarOwner {
+        slug: String,
+        #[arg(long, conflicts_with = "clear")]
+        owner: Option<String>,
+        #[arg(long)]
+        clear: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Manage Firm integration credentials.
     #[command(subcommand)]
     Secret(secret::Command),
@@ -543,6 +616,21 @@ pub enum SiteBrandCmd {
 
 pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
     match action {
+        SiteFirmCmd::CalendarOwner {
+            slug,
+            owner,
+            clear,
+            host,
+        } => {
+            run(
+                host.host.as_deref(),
+                Action::CalendarOwner {
+                    slug: &slug,
+                    owner: if clear { Some("") } else { owner.as_deref() },
+                },
+            )
+            .await
+        }
         SiteFirmCmd::Secret(command) => command.run().await,
         SiteFirmCmd::QuarantineProjectResource {
             project,

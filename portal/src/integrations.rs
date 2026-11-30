@@ -217,6 +217,13 @@ pub trait IntegrationProviders: Send + Sync {
         calendar_from_resolution(cloud::GoogleCalendar::for_owner(&owner).await.map(Some))
     }
 
+    async fn personal_calendar(
+        &self,
+        email: &str,
+    ) -> Result<Arc<dyn cloud::CalendarService>, IntegrationError> {
+        calendar_from_resolution(cloud::GoogleCalendar::for_owner(email).await.map(Some))
+    }
+
     /// The firm members' own Google Contacts, opened through the same
     /// Workspace delegation as the calendar.
     async fn contacts(&self) -> Result<Arc<dyn cloud::ContactBooks>, IntegrationError> {
@@ -240,13 +247,8 @@ pub trait IntegrationProviders: Send + Sync {
     async fn attorney_calendars(
         &self,
     ) -> Result<Arc<dyn cloud::AttorneyCalendars>, IntegrationError> {
-        let declared =
-            cloud::delegation::WorkspaceDelegation::declared(|key| std::env::var(key).ok());
         match cloud::calendar::GoogleAttorneyCalendars::from_env() {
             Ok(calendars) => Ok(Arc::new(calendars)),
-            Err(_) if !declared => Err(IntegrationError::NotConfigured(
-                "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER and NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT unset; attorney calendars use the deployment Workspace delegation and need https://www.googleapis.com/auth/calendar.freebusy plus https://www.googleapis.com/auth/calendar.readonly".into(),
-            )),
             Err(cloud::CalendarError::MissingConfig(missing)) => Err(IntegrationError::NotConfigured(format!(
                 "{missing} unset; attorney calendars use the deployment Workspace delegation and need https://www.googleapis.com/auth/calendar.freebusy plus https://www.googleapis.com/auth/calendar.readonly"
             ))),
@@ -537,6 +539,13 @@ impl IntegrationProviders for FakeIntegrations {
 
     async fn contacts(&self) -> Result<Arc<dyn cloud::ContactBooks>, IntegrationError> {
         Ok(Arc::new(self.contacts.clone()))
+    }
+
+    async fn personal_calendar(
+        &self,
+        _email: &str,
+    ) -> Result<Arc<dyn cloud::CalendarService>, IntegrationError> {
+        Ok(Arc::new(self.calendar.clone()))
     }
 
     async fn attorney_calendars(

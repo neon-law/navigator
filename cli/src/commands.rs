@@ -1439,7 +1439,7 @@ pub enum ProjectsCmd {
     /// one repository coordinate.
     ///
     /// Strictly read-only: it creates no folder, writes no file, provisions
-    /// no repository, and makes no network call. A Workspace, Drive, folder,
+    /// no repository, and checks live Calendar access when signed in. A Workspace, Drive, folder,
     /// or identity mismatch exits nonzero.
     ///
     /// Distinct from `ops doctor`, which diagnoses Kubernetes scheduled-job
@@ -3762,7 +3762,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             .await
         }
         ProjectsCmd::Doctor { host, project } => {
-            projects::doctor::run(host.host.as_deref(), project.as_deref())
+            projects::doctor::run(host.host.as_deref(), project.as_deref()).await
         }
         ProjectsCmd::Drift {
             host,

@@ -1836,6 +1836,14 @@ route_allow if {
 	is_admin(input.session)
 }
 
+# One assigned Project can be reconciled by its participating lawyer.
+route_allow if {
+    input.path == ["app", "api", "integrations", "calendar", "deadline-mirror"]
+    input.method == "POST"
+    not input.session.source == "ci"
+    is_lawyer(input.session)
+}
+
 # Attorney Calendar reads and registration. Lawyer tier, on their own noun so
 # the projects rule cannot admit a client. The handler enforces Firm
 # membership before any Workspace delegation is spent. Four segments, POST.

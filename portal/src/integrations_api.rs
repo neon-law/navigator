@@ -110,6 +110,8 @@ pub(crate) struct ProjectOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     calendar_recorded: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    calendar_target: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pending_changes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider_reason: Option<&'static str>,
@@ -124,6 +126,7 @@ impl ProjectOutcome {
             outcome,
             detail: None,
             calendar_recorded: None,
+            calendar_target: None,
             pending_changes: None,
             provider_reason: None,
             provider_action: None,
@@ -1131,7 +1134,7 @@ pub(crate) struct DeadlineMirrorRequest {
 /// making them. See [`store::deadline_calendar`].
 pub(crate) async fn calendar_deadline_mirror_door(
     State(state): State<ApiState>,
-    authed: AdminSession,
+    crate::api::LawyerSession(session): crate::api::LawyerSession,
     Json(request): Json<DeadlineMirrorRequest>,
 ) -> Result<Response, ApiError> {
     let selector = ProjectSelector {
@@ -1139,15 +1142,36 @@ pub(crate) async fn calendar_deadline_mirror_door(
         all: request.all,
     };
     let start = std::time::Instant::now();
-    let selected = targets(&state, &authed, &selector).await;
+    if session.scope.is_some()
+        || session.source == crate::session::SessionSource::Ci
+        || session.viewing_as_dri.is_some()
+    {
+        return Err(ApiError::Forbidden);
+    }
+    let selected = if session.role.is_admin_tier() {
+        targets(&state, &AdminSession(session.clone()), &selector).await?
+    } else {
+        if selector.all {
+            return Err(ApiError::Forbidden);
+        }
+        let code = selector
+            .project_code
+            .as_deref()
+            .ok_or_else(selector_error)?;
+        vec![crate::attorney_calendars_api::authorized_project(&state, &session, code).await?]
+    };
     tracing::debug!(
         elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
         "Deadline mirror Project lookup"
     );
     let mut results = Vec::new();
-    for project in selected? {
+    for project in selected {
         let start = std::time::Instant::now();
-        let result = mirror_one(&state, &project, request.dry_run).await;
+        let result = if request.all {
+            mirror_one(&state, &project, request.dry_run).await
+        } else {
+            interactive_mirror(&state, &project, &session, request.dry_run).await
+        };
         tracing::debug!(
             project_id = %project.id,
             elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
@@ -1157,6 +1181,71 @@ pub(crate) async fn calendar_deadline_mirror_door(
         results.push(result);
     }
     Ok((StatusCode::OK, Json(IntegrationReport { results })).into_response())
+}
+
+async fn interactive_mirror(
+    state: &ApiState,
+    project: &store::projects::Project,
+    session: &crate::session::SessionData,
+    dry_run: bool,
+) -> ProjectOutcome {
+    let Some(firm) = project.firm_id else {
+        return unavailable(project, &IntegrationError::NoFirm);
+    };
+    match store::firms::calendar_owner(firm).await {
+        Ok(None) if project.calendar_id.is_none() => {}
+        Ok(_) => return mirror_one(state, project, dry_run).await,
+        Err(_) => {
+            return ProjectOutcome::with_detail(
+                project.code.clone(),
+                "provider_unavailable",
+                "Could not read Firm Calendar Settings".into(),
+            )
+        }
+    }
+    let Some(email) = session.email.as_deref().filter(|email| {
+        session.email_verified && !email.is_empty() && !store::firms::is_consumer_gmail(email)
+    }) else {
+        return ProjectOutcome::with_detail(
+            project.code.clone(),
+            "runtime_not_configured",
+            "Missing shared calendar owner and signed-in Workspace mailbox".into(),
+        );
+    };
+    let Ok(_guard) = calendar_lock(project.id).await else {
+        return ProjectOutcome::plain(project.code.clone(), "provider_unavailable");
+    };
+    if project.status != "open" {
+        return ProjectOutcome::plain(project.code.clone(), "skipped_closed");
+    }
+    let calendar = match state.integration_providers.personal_calendar(email).await {
+        Ok(calendar) => calendar,
+        Err(error) => return unavailable(project, &error),
+    };
+    match store::deadline_calendar::reconcile_personal(
+        &state.application_store,
+        calendar.as_ref(),
+        project,
+        state.canonical_base_url.as_deref(),
+        dry_run,
+    )
+    .await
+    {
+        Ok(report) => {
+            let mut result = mirror_outcome(project.code.clone(), &report);
+            result.calendar_recorded = Some(false);
+            result.calendar_target = Some("personal");
+            result.detail = Some(format!(
+                "Signed-in attorney's primary calendar: {}",
+                result.detail.unwrap_or_default()
+            ));
+            result
+        }
+        Err(store::deadline_calendar::MirrorError::Calendar(error)) => {
+            mirror_failure(project.code.clone(), None, &error)
+        }
+        Err(_) => ProjectOutcome::plain(project.code.clone(), "provider_unavailable"),
+    }
 }
 
 pub(crate) async fn mirror_one(

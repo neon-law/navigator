@@ -416,7 +416,7 @@ mod tests {
         .unwrap();
         assert!(result.contains("DTSTART;VALUE=DATE:20280712\r\n"));
         assert!(result.contains("Cutoff: 23:59:00 America/Los_Angeles"));
-        assert!(result.contains("SUMMARY:sample: DEADLINE – File response"));
+        assert!(result.contains("SUMMARY:sample: File response"));
         assert!(result.contains("TRIGGER;VALUE=DATE-TIME:20280713T064400Z"));
         for lead in [7, 3, 1] {
             assert!(result.contains(&format!("TRIGGER:-P{lead}D")));
@@ -477,13 +477,13 @@ mod tests {
     }
 
     #[test]
-    fn a_tickler_uses_its_classified_title_and_an_unknown_legacy_category_keeps_its_title() {
+    fn explicit_titles_survive_known_and_legacy_categories() {
         let mut tickler = row();
         tickler["category"] = json!("tickler");
         tickler["title"] = json!("Review response");
         assert!(render(&calendar(), &[tickler])
             .unwrap()
-            .contains("SUMMARY:acme: TICKLER – Review response\r\n"));
+            .contains("SUMMARY:acme: Review response\r\n"));
 
         let mut legacy = row();
         legacy["category"] = json!("filing");

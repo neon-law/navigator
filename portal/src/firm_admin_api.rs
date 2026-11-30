@@ -35,6 +35,9 @@ fn firm_refusal(error: &FirmError) -> Response {
         | FirmError::NoSuchFirm(_)
         | FirmError::UnknownBrand(_)
         | FirmError::BrandHasNoFirm(_) => ApiError::NotFound.into_response(),
+        FirmError::InvalidCalendarOwner | FirmError::GmailCalendarOwner => {
+            ApiError::MalformedBody(error.user_message()).into_response()
+        }
         FirmError::BrandHasProjects
         | FirmError::FirmOwnsProjects(_)
         | FirmError::FirmOwnsBrands(_)
@@ -56,6 +59,55 @@ fn brand_refusal(error: &BrandError) -> Response {
             tracing::error!(%error, "api: brand administration failed");
             ApiError::Db(error.to_string()).into_response()
         }
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CalendarOwner {
+    owner: String,
+}
+
+pub(crate) async fn calendar_owner(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if session.role != store::persons::Role::Owner
+        || session.scope.is_some()
+        || session.viewing_as_dri.is_some()
+    {
+        return Err(ApiError::Forbidden);
+    }
+    store::firms::find_by_id(&state.application_store, id)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let owner = store::firms::calendar_owner(id)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?;
+    Ok(Json(serde_json::json!({"owner":owner})))
+}
+
+pub(crate) async fn set_calendar_owner(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(id): Path<Uuid>,
+    Json(body): Json<CalendarOwner>,
+) -> Response {
+    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+        return ApiError::Forbidden.into_response();
+    }
+    match store::firms::select_google_calendar(
+        &state.application_store,
+        session.role,
+        session.person_id,
+        id,
+        &body.owner,
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => firm_refusal(&e),
     }
 }
 
