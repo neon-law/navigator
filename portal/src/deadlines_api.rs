@@ -5,8 +5,8 @@
 //! Court days are never computed here.
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
 use serde::Deserialize;
 use store::persons::Role;
@@ -339,13 +339,31 @@ pub(crate) async fn complete_deadline(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Path((id, deadline_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let from_form = crate::csrf::content_type(&headers) == "application/x-www-form-urlencoded";
+    if from_form && session.viewing_as_dri.is_some() {
+        return Err(ApiError::Forbidden);
+    }
     require_participant(&state, session.person_id, session.role, id).await?;
     let policy = policy(&state, id).await?;
     let row = store::project_deadlines::complete(&state.application_store, id, deadline_id)
         .await
         .map_err(map_deadline)?;
     let result = saved_deadline(&state, &row, policy, session.person_id).await;
+    if from_form {
+        let path = webapp::workspace_agenda::Surface::Deadlines.path();
+        let referer = headers
+            .get(header::REFERER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<Uri>().ok());
+        let destination = referer
+            .as_ref()
+            .and_then(Uri::path_and_query)
+            .filter(|value| value.path() == path)
+            .map_or(path, axum::http::uri::PathAndQuery::as_str);
+        return Ok(Redirect::to(destination).into_response());
+    }
     Ok(Json(result).into_response())
 }
 

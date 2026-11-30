@@ -22,6 +22,8 @@ pub enum IconName {
     ShieldLock,
     Eyeglasses,
     PencilSquare,
+    Folder,
+    JournalText,
     Trash3Fill,
     Eye,
     Github,
@@ -79,6 +81,8 @@ impl IconName {
             Self::ShieldLock => "shield-lock",
             Self::Eyeglasses => "eyeglasses",
             Self::PencilSquare => "pencil-square",
+            Self::Folder => "folder",
+            Self::JournalText => "journal-text",
             Self::Trash3Fill => "trash3-fill",
             Self::Eye => "eye",
             Self::Github => "github",
@@ -119,6 +123,8 @@ impl IconName {
             "shield-lock" => Some(Self::ShieldLock),
             "eyeglasses" => Some(Self::Eyeglasses),
             "pencil-square" => Some(Self::PencilSquare),
+            "folder" => Some(Self::Folder),
+            "journal-text" => Some(Self::JournalText),
             "trash3-fill" => Some(Self::Trash3Fill),
             "eye" => Some(Self::Eye),
             "github" => Some(Self::Github),
@@ -177,6 +183,13 @@ pub fn Icon(name: IconName, #[props(default)] label: Option<String>) -> Element 
 /// carried over from the `product_icon`.
 fn icon_body(name: IconName) -> Element {
     match name {
+        IconName::Folder => rsx! {
+            path { d: "M.54 3.87.5 3a2 2 0 0 1 2-2h3.764a1.5 1.5 0 0 1 1.06.44l.866.853a.5.5 0 0 0 .353.146H13.5a2 2 0 0 1 2 2v.342a2 2 0 0 1 .472 1.16l-.365 6.18A2 2 0 0 1 13.61 14H2.39a2 2 0 0 1-1.996-1.88l-.365-6.18a2 2 0 0 1 .51-1.46ZM1.5 3v.5h13v-.06a1 1 0 0 0-1-1H8.543a1.5 1.5 0 0 1-1.06-.439l-.866-.855A.5.5 0 0 0 6.264 2H2.5a1 1 0 0 0-1 1Zm.392 1.5a1 1 0 0 0-.998 1.06l.365 6.5a1 1 0 0 0 .998.94h11.486a1 1 0 0 0 .998-.94l.365-6.5a1 1 0 0 0-.998-1.06Z" }
+        },
+        IconName::JournalText => rsx! {
+            path { d: "M3 1a2 2 0 0 1 2-1h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1H2a.5.5 0 0 1 0-1h1V9H2a.5.5 0 0 1 0-1h1V5H2a.5.5 0 0 1 0-1h1V1Zm1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v2h1a.5.5 0 0 1 0 1H4v3h1a.5.5 0 0 1 0 1H4v3h1a.5.5 0 0 1 0 1H4v1Z" }
+            path { d: "M6 4.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5Zm0 3a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5Zm0 3a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3a.5.5 0 0 1-.5-.5Z" }
+        },
         IconName::StarFill => rsx! {
             path { d: "M3.612 15.443c-.386.198-.824-.149-.746-.592l.83-4.73L.173 6.765c-.329-.314-.158-.888.283-.95l4.898-.696L7.538.792c.197-.39.73-.39.927 0l2.184 4.327 4.898.696c.441.062.612.636.282.95l-3.522 3.356.83 4.73c.078.443-.36.79-.746.592L8 13.187l-4.389 2.256z" }
         },
@@ -252,22 +265,7 @@ fn icon_body(name: IconName) -> Element {
         IconName::Incognito => rsx! {
             path { "fill-rule": "evenodd", d: "m4.736 1.968-.892 3.269-.014.058C2.113 5.568 1 6.006 1 6.5 1 7.328 4.134 8 8 8s7-.672 7-1.5c0-.494-1.113-.932-2.83-1.205l-.014-.058-.892-3.27c-.146-.533-.698-.849-1.239-.734C9.411 1.363 8.62 1.5 8 1.5s-1.411-.136-2.025-.267c-.541-.115-1.093.2-1.239.735m.015 3.867a.25.25 0 0 1 .274-.224c.9.092 1.91.143 2.975.143a30 30 0 0 0 2.975-.143.25.25 0 0 1 .05.498c-.918.093-1.944.145-3.025.145s-2.107-.052-3.025-.145a.25.25 0 0 1-.224-.274M3.5 10h2a.5.5 0 0 1 .5.5v1a1.5 1.5 0 0 1-3 0v-1a.5.5 0 0 1 .5-.5m-1.5.5q.001-.264.085-.5H2a.5.5 0 0 1 0-1h3.5a1.5 1.5 0 0 1 1.488 1.312 3.5 3.5 0 0 1 2.024 0A1.5 1.5 0 0 1 10.5 9H14a.5.5 0 0 1 0 1h-.085q.084.236.085.5v1a2.5 2.5 0 0 1-5 0v-.14l-.21-.07a2.5 2.5 0 0 0-1.58 0l-.21.07v.14a2.5 2.5 0 0 1-5 0zm8.5-.5h2a.5.5 0 0 1 .5.5v1a1.5 1.5 0 0 1-3 0v-1a.5.5 0 0 1 .5-.5" }
         },
-        IconName::LibraScales => rsx! {
-            circle { cx: "8", cy: "1.9", r: "0.95" }
-            rect { x: "7.55", y: "2.4", width: "0.9", height: "10.4" }
-            rect { x: "6.7", y: "12.5", width: "2.6", height: "0.9" }
-            rect { x: "5.3", y: "13.4", width: "5.4", height: "1", rx: "0.5" }
-            rect { x: "2", y: "3.45", width: "12", height: "0.95", rx: "0.47" }
-            path {
-                d: "M2.5 4.2 0.9 7.4M2.5 4.2 4.1 7.4M13.5 4.2 11.9 7.4M13.5 4.2 15.1 7.4",
-                stroke: "currentColor",
-                "stroke-width": "0.5",
-                fill: "none",
-                "stroke-linecap": "round",
-            }
-            path { d: "M0.6 7.3a1.9 1.9 0 0 0 3.8 0z" }
-            path { d: "M11.6 7.3a1.9 1.9 0 0 0 3.8 0z" }
-        },
+        IconName::LibraScales => libra_scales(),
         IconName::EnvelopeFill | IconName::TelephoneFill | IconName::ChatDotsFill => {
             contact_mark(name)
         }
@@ -275,6 +273,25 @@ fn icon_body(name: IconName) -> Element {
         IconName::CheckCircleFill | IconName::Circle | IconName::CaretRightFill => {
             status_mark(name)
         }
+    }
+}
+
+fn libra_scales() -> Element {
+    rsx! {
+        circle { cx: "8", cy: "1.9", r: "0.95" }
+        rect { x: "7.55", y: "2.4", width: "0.9", height: "10.4" }
+        rect { x: "6.7", y: "12.5", width: "2.6", height: "0.9" }
+        rect { x: "5.3", y: "13.4", width: "5.4", height: "1", rx: "0.5" }
+        rect { x: "2", y: "3.45", width: "12", height: "0.95", rx: "0.47" }
+        path {
+            d: "M2.5 4.2 0.9 7.4M2.5 4.2 4.1 7.4M13.5 4.2 11.9 7.4M13.5 4.2 15.1 7.4",
+            stroke: "currentColor",
+            "stroke-width": "0.5",
+            fill: "none",
+            "stroke-linecap": "round",
+        }
+        path { d: "M0.6 7.3a1.9 1.9 0 0 0 3.8 0z" }
+        path { d: "M11.6 7.3a1.9 1.9 0 0 0 3.8 0z" }
     }
 }
 

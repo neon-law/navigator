@@ -7173,6 +7173,7 @@ a.nav-steps__step:focus-visible {
   color: light-dark(#243b39, var(--nav-color-text));
 }
 .workspace-agenda__list li > span { font-size: .875rem; }
+.workspace-agenda__list li > form { margin-block: 0; }
 .billing-proposal-row { grid-template-columns: repeat(auto-fit,minmax(min(12rem,100%),1fr)); }
 .billing-proposal-row label { min-width: 0; }
 .billing-proposal-row input, .billing-proposal-row select { width: 100%; }

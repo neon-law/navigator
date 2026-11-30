@@ -68,6 +68,8 @@ struct DeadlineDetails {
     source_href: Option<String>,
     cutoff: String,
     awaiting_review: bool,
+    #[serde(default)]
+    complete_href: Option<String>,
 }
 
 impl Entry {
@@ -488,6 +490,10 @@ async fn recorded_agenda_entries(
                     None => format!("{} · {}", day.display_date(), day.timezone),
                 }),
                 awaiting_review: d.calendar_review_pending,
+                complete_href: Some(format!(
+                    "/app/api/projects/{}/deadlines/{}/complete",
+                    p.id, d.id
+                )),
             }),
             category: d.category,
             title: d.title.unwrap_or_else(|| "Deadline".into()),
@@ -921,7 +927,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                     }
                 }
                 div { class: "workspace-hub",
-                    section { class: "workspace-card", h2 { "Agenda" } {agenda_list(&rows)} }
+                    section { class: "workspace-card", h2 { "Agenda" } {agenda_list(&rows, None)} }
                     section { class: "workspace-card",
                         h2 { "My matters" }
                         ul { class: "workspace-matters", for (code, name) in &view.matters {
@@ -936,7 +942,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 if mode=="detailed" {
                     {activity_receipts(&view.receipts)}
                     {calendar_grid(day, false, scoped.collect())}
-                    section { class: "workspace-card", h2 { "Court dates in the next 14 days" } {agenda_list(&court_dates)} }
+                    section { class: "workspace-card", h2 { "Court dates in the next 14 days" } {agenda_list(&court_dates, None)} }
                 }
             } else if surface==Surface::Calendar && mode!="agenda" {
                 {calendar_grid(day,mode=="week",rows)}
@@ -944,7 +950,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 if surface == Surface::Tasks {
                     {task_entry_form(view)}
                     {task_groups(&rows[(page-1)*25..(page*25).min(rows.len())], view.today)}
-                } else { {agenda_list(&rows[(page-1)*25..(page*25).min(rows.len())])} }
+                } else { {agenda_list(&rows[(page-1)*25..(page*25).min(rows.len())], Some(&view.csrf))} }
                 if pages > 1 {
                     nav { aria_label: "Results pages",
                         if page > 1 { button { class: "nav-btn nav-btn--secondary", form: "workspace-filters", name: "page", value: "{page-1}", "Previous page" } }
@@ -953,7 +959,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                     }
                 }
             } else {
-                {agenda_list(&rows)}
+                {agenda_list(&rows, None)}
             }
         }
     }
@@ -992,7 +998,7 @@ fn task_entry_form(view: &Agenda) -> Element {
 
 fn task_groups(rows: &[&Entry], today: NaiveDate) -> Element {
     if rows.is_empty() {
-        return agenda_list(rows);
+        return agenda_list(rows, None);
     }
     let mut groups: [Vec<&Entry>; 6] = Default::default();
     for &row in rows {
@@ -1015,11 +1021,11 @@ fn task_groups(rows: &[&Entry], today: NaiveDate) -> Element {
         "Completed",
     ];
     rsx! { for (heading, group) in headings.into_iter().zip(groups) {
-        if !group.is_empty() { section { h2 { "{heading}" } {agenda_list(&group)} } }
+        if !group.is_empty() { section { h2 { "{heading}" } {agenda_list(&group, None)} } }
     } }
 }
 
-fn agenda_list(rows: &[&Entry]) -> Element {
+fn agenda_list(rows: &[&Entry], deadline_csrf: Option<&str>) -> Element {
     rsx! {
         if rows.is_empty() { p { "No matching items." } }
         ul { class: "workspace-agenda__list",
@@ -1035,6 +1041,18 @@ fn agenda_list(rows: &[&Entry]) -> Element {
                         if deadline.awaiting_review { p { "Awaiting lawyer review" } }
                         if !deadline.authority.is_empty() { p { "{deadline.authority}" } }
                         if let Some(href) = &deadline.source_href { a { href, "Open source document" } }
+                    }
+                    if row.state == "open" {
+                        if let (Some(action), Some(csrf)) = (&deadline.complete_href, deadline_csrf) {
+                            form { method: "post", action,
+                                input { r#type: "hidden", name: "_csrf", value: csrf }
+                                button {
+                                    r#type: "submit", class: "nav-btn nav-btn--secondary",
+                                    aria_label: "Mark complete: {row.title} · {row.project}",
+                                    "Mark complete"
+                                }
+                            }
+                        }
                     }
                 }
             } }
@@ -1259,6 +1277,9 @@ mod tests {
             source_href: Some("/app/projects/sample-litigation/documents/example/download".into()),
             cutoff: "2026-11-28T16:30:00-08:00".into(),
             awaiting_review: true,
+            complete_href: Some(
+                "/app/api/projects/project-id/deadlines/deadline-id/complete".into(),
+            ),
         });
         let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
         for expected in [
@@ -1271,6 +1292,39 @@ mod tests {
         ] {
             assert!(html.contains(expected), "{expected}");
         }
+    }
+
+    #[test]
+    fn only_open_deadlines_in_the_deadline_list_offer_completion() {
+        let mut view = sample_agenda();
+        view.entries[0].deadline = Some(DeadlineDetails {
+            owner: "Example Lawyer".into(),
+            effort_minutes: 0,
+            authority: String::new(),
+            authority_kind: "Internal".into(),
+            source_href: None,
+            cutoff: "2026-11-28".into(),
+            awaiting_review: false,
+            complete_href: Some(
+                "/app/api/projects/project-id/deadlines/deadline-id/complete".into(),
+            ),
+        });
+        view.entries[1].deadline = view.entries[0].deadline.clone();
+        view.csrf = "synthetic-csrf".into();
+        let open = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        assert!(
+            open.contains("action=\"/app/api/projects/project-id/deadlines/deadline-id/complete\"")
+        );
+        assert!(open.contains("value=\"synthetic-csrf\""));
+        assert!(open.contains("Mark complete"));
+        assert!(
+            !dioxus_ssr::render_element(agenda_body(&view, Surface::Home))
+                .contains("Mark complete")
+        );
+        view.filters.status = Some("complete".into());
+        let completed = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        assert!(completed.contains("Completed fixture filing"));
+        assert!(!completed.contains("Mark complete"));
     }
 
     #[test]
