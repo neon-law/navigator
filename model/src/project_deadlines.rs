@@ -50,6 +50,87 @@ pub const CATEGORIES: &[&str] = Category::VARIANTS;
 pub const AUTHORITY_KINDS: &[&str] = AuthorityKind::VARIANTS;
 pub const CALENDAR_ROLES: &[&str] = CalendarRole::VARIANTS;
 
+/// What one calendar event says about its Deadline. Google Calendar, the ICS
+/// feed, and Deadline work blocks all render this one template.
+pub struct EventDetails<'a> {
+    pub project_code: &'a str,
+    pub deadline_id: &'a str,
+    pub title: Option<&'a str>,
+    pub authority_kind: &'a str,
+    pub authority: &'a str,
+    pub due_at: DateTime<FixedOffset>,
+    pub due_on: Option<&'a DueOn>,
+    pub notes: Option<&'a str>,
+    pub source_document: Option<&'a str>,
+    /// The deployment origin, without a trailing slash.
+    pub origin: Option<&'a str>,
+}
+
+impl EventDetails<'_> {
+    /// The short name of what is due.
+    #[must_use]
+    pub fn what(&self) -> &str {
+        self.title
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or("Matter deadline")
+    }
+
+    /// One fixed order, so any event reads the same way at a glance: what is
+    /// due, why the date binds, when, the lawyer's notes, the source document,
+    /// the matter page, a catch-up prompt to paste into Claude, and the id.
+    /// The prompt names the Project code, never client facts, so the event
+    /// stays thin while the prompt reads the current matter when it is used.
+    #[must_use]
+    pub fn description(&self) -> String {
+        let mut lines = vec![format!("What: {}", self.what())];
+        let kind = self.authority_kind.replace('_', " ");
+        let authority = self.authority.trim();
+        if self.authority_kind == "internal" {
+            lines.push("Binds: Soft — internal target".into());
+            if !authority.is_empty() {
+                lines.push(format!("Context: {authority}"));
+            }
+        } else if authority.is_empty() {
+            lines.push(format!("Binds: Hard — {kind}"));
+        } else {
+            lines.push(format!("Binds: Hard — {kind}: {authority}"));
+        }
+        let due = self.due_on.map_or_else(
+            || {
+                self.due_at
+                    .format("%A, %-d %b %Y at %-I:%M %p (UTC%:z)")
+                    .to_string()
+            },
+            DueOn::display_date,
+        );
+        lines.push(format!("Due: {due}"));
+        if let Some(notes) = self.notes.map(str::trim).filter(|notes| !notes.is_empty()) {
+            lines.push(format!("Notes: {notes}"));
+        }
+        if let Some(document) = self.source_document {
+            lines.push(format!("Source document: {document}"));
+        }
+        if let Some(origin) = self.origin {
+            lines.push(format!(
+                "Matter page: {origin}/app/projects/{}",
+                self.project_code
+            ));
+        }
+        lines.push(catch_up_prompt(self.project_code, self.what()));
+        lines.push(format!("Deadline: {}", self.deadline_id));
+        lines.join("\n")
+    }
+}
+
+/// The line that brings a lawyer back up to speed: paste it into Claude.
+#[must_use]
+pub fn catch_up_prompt(project_code: &str, what: &str) -> String {
+    format!(
+        "Catch up (paste into Claude): \"Catch me up on {project_code}: what changed recently, what is still open, and the first step toward {what}.\""
+    )
+}
+
 /// Whether a new or rescheduled event requires reviewed court evidence.
 #[must_use]
 pub fn requires_court_review(
@@ -410,6 +491,19 @@ impl DueOn {
         Ok(instant.fixed_offset())
     }
 
+    /// The civil date and local cutoff that name exactly `at` in `timezone`,
+    /// or `None` when that local time is ambiguous or does not round-trip.
+    #[must_use]
+    pub fn from_instant(at: DateTime<FixedOffset>, timezone: Tz) -> Option<Self> {
+        let local = at.with_timezone(&timezone);
+        let day = Self {
+            date: local.date_naive(),
+            timezone,
+            cutoff: Some(local.time()),
+        };
+        (day.instant().ok()? == at).then_some(day)
+    }
+
     #[must_use]
     pub fn cutoff_description(&self) -> Option<String> {
         self.cutoff
@@ -604,6 +698,17 @@ mod tests {
             date.instant().unwrap().to_rfc3339(),
             "2028-07-13T00:00:00-07:00"
         );
+    }
+
+    #[test]
+    fn an_instant_becomes_its_local_date_and_cutoff_only_when_it_round_trips() {
+        let at = DateTime::parse_from_rfc3339("2026-12-04T01:00:00+00:00").unwrap();
+        let day = DueOn::from_instant(at, chrono_tz::America::Los_Angeles).unwrap();
+        assert_eq!(day.date.to_string(), "2026-12-03");
+        assert_eq!(day.cutoff, NaiveTime::from_hms_opt(17, 0, 0));
+        assert_eq!(day.instant().unwrap(), at);
+        let overlap = DateTime::parse_from_rfc3339("2028-11-05T01:30:00-07:00").unwrap();
+        assert!(DueOn::from_instant(overlap, chrono_tz::America::Los_Angeles).is_none());
     }
 
     #[test]

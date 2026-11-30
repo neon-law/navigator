@@ -281,7 +281,7 @@ async fn reconcile_rows(
                 continue;
             }
         };
-        if !slots.insert(event.slot()) {
+        if !slots.insert(slot_key(&event)) {
             continue;
         }
         live.insert(id.clone());
@@ -413,12 +413,21 @@ async fn plan_rows(
         !row.calendar_review_pending && row.status != project_deadlines::STATUS_CANCELLED
     }) {
         match event_with_policy(deadline, &project.code, base_url, policy) {
-            Ok(event) if slots.insert(event.slot()) => report.upserted.push(deadline.id),
+            Ok(event) if slots.insert(slot_key(&event)) => report.upserted.push(deadline.id),
             Ok(_) => {}
             Err(error) => report.failures.push(error.to_string()),
         }
     }
     Ok(())
+}
+
+/// Duplicate rows for one appearance share its timed slot. All-day items on
+/// the same date are distinct unless their titles also match.
+fn slot_key(event: &CalendarEvent) -> (cloud::calendar::CalendarSlot, Option<String>) {
+    let slot = event.slot();
+    let summary =
+        matches!(slot, cloud::calendar::CalendarSlot::AllDay(_)).then(|| event.summary.clone());
+    (slot, summary)
 }
 
 /// Ensure the Project's calendar exists before mirroring events.
@@ -634,39 +643,42 @@ pub fn event_summary(deadline: &Deadline, project_code: &str) -> String {
     )
 }
 
-/// The description the ICS feed renders: the row's description, then the
-/// authority, source document, deadline id, and matter-page lines.
+/// The description Google Calendar renders; see
+/// [`model::project_deadlines::EventDetails::description`].
 #[must_use]
 pub fn event_description(
     deadline: &Deadline,
     project_code: &str,
     base_url: Option<&str>,
 ) -> String {
-    let mut description = deadline.description.clone().unwrap_or_default();
-    if let Some(cutoff) = deadline
-        .due_on
-        .as_ref()
-        .and_then(model::project_deadlines::DueOn::cutoff_description)
-    {
-        push_line(&mut description, &cutoff);
-    }
-    if !deadline.authority.is_empty() {
-        push_line(
-            &mut description,
-            &format!("Authority: {}", deadline.authority),
-        );
-    }
-    if let Some(document) = deadline.source_document_id {
-        push_line(&mut description, &format!("Source document: {document}"));
-    }
-    push_line(&mut description, &format!("Deadline: {}", deadline.id));
-    if let Some(origin) = calendar_origin(base_url) {
-        push_line(
-            &mut description,
-            &format!("Matter page: {origin}/app/projects/{project_code}"),
-        );
-    }
-    description
+    event_details(deadline, project_code, base_url, |details| {
+        details.description()
+    })
+}
+
+/// Borrow a stored row as the shared event details.
+pub fn event_details<T>(
+    deadline: &Deadline,
+    project_code: &str,
+    base_url: Option<&str>,
+    render: impl FnOnce(&model::project_deadlines::EventDetails<'_>) -> T,
+) -> T {
+    let id = deadline.id.to_string();
+    let document = deadline.source_document_id.map(|id| id.to_string());
+    let origin = calendar_origin(base_url);
+    let due_at = DateTime::parse_from_rfc3339(deadline.due_at.trim()).unwrap_or_default();
+    render(&model::project_deadlines::EventDetails {
+        project_code,
+        deadline_id: &id,
+        title: deadline.title.as_deref(),
+        authority_kind: &deadline.authority_kind,
+        authority: &deadline.authority,
+        due_at,
+        due_on: deadline.due_on.as_ref(),
+        notes: deadline.description.as_deref(),
+        source_document: document.as_deref(),
+        origin: origin.as_deref(),
+    })
 }
 
 fn calendar_origin(base: Option<&str>) -> Option<String> {
@@ -1126,9 +1138,12 @@ mod tests {
     #[tokio::test]
     async fn personal_mirror_adopts_moves_and_removes_only_this_projects_event() {
         with_project(async |db, project_id| {
-            let row = project_deadlines::create(db, &internal_task(project_id))
-                .await
-                .unwrap();
+            // Only timed appearances reach a personal calendar; all-day items stay off it.
+            let call = NewDeadline {
+                category: Some("call".into()),
+                ..internal_task(project_id)
+            };
+            let row = project_deadlines::create(db, &call).await.unwrap();
             let project = super::find_project(db, project_id).await.unwrap();
             let base = Some("https://firm.example.test");
             let calendar = FakeCalendar::default();
@@ -1591,16 +1606,20 @@ mod tests {
             );
             assert_eq!(event.sequence, 0);
             assert!(!event.cancelled);
-            assert_eq!(event.reminder_minutes, vec![10080, 4320, 1440, 15]);
+            // A non-appearance is an all-day item; the cutoff lives in the description.
+            assert!(matches!(
+                event.timing,
+                cloud::calendar::EventTiming::AllDay(_)
+            ));
+            assert_eq!(event.reminder_minutes, vec![10080, 4320, 1440]);
             let description = event.description.as_deref().unwrap();
             let (details, target) = description.rsplit_once("\nSubmit by ").unwrap();
-            assert_eq!(
-                details,
-                format!(
-                    "Authority: Order setting briefing\nDeadline: {}\nMatter page: https://law.test/app/projects/mirror-code",
-                    created.id
-                )
+            assert!(
+                details.starts_with("What: Answering brief due\nBinds: Hard"),
+                "{details}"
             );
+            assert!(details.contains("\nMatter page: https://law.test/app/projects/mirror-code\n"));
+            assert!(details.ends_with(&format!("\nDeadline: {}", created.id)));
             assert_eq!(
                 DateTime::parse_from_rfc3339(target).unwrap(),
                 DateTime::parse_from_rfc3339("2026-11-02T16:45:00-08:00").unwrap()
@@ -1621,7 +1640,8 @@ mod tests {
                     Some("https://law.test/")
                 ))
             );
-        }).await;
+        })
+        .await;
     }
 
     #[test]
@@ -1712,12 +1732,12 @@ mod tests {
     use super::MirrorReport;
     use super::{event_description, recorded_calendar_id, MirrorOutcome};
 
-    /// The ICS description stacks the row's description, then the authority,
-    /// the source document, the deadline id, and — only when a base URL is
-    /// configured — the matter-page link, in that order, newline-joined.
+    /// Every event reads in one fixed order: what, why it binds, when, notes,
+    /// source document, matter page, the catch-up prompt, and the id.
     #[test]
-    fn event_description_stacks_identity_lines_in_a_stable_order() {
+    fn event_description_reads_in_one_fixed_order_with_a_catch_up_prompt() {
         let mut row = stored(sample(Uuid::now_v7()));
+        row.title = Some("Answering brief".into());
         row.description = Some("Briefing schedule attached.".into());
         row.source_document_id = Some(Uuid::now_v7());
         let description = event_description(&row, "ACME", Some("https://www.example.com/"));
@@ -1730,36 +1750,38 @@ mod tests {
             body_sha(&row, "ACME", Some("https://www.example.com"))
         );
         let lines: Vec<&str> = description.lines().collect();
-        assert_eq!(lines[0], "Briefing schedule attached.");
-        assert_eq!(lines[1], "Authority: Order setting briefing");
+        assert_eq!(lines[0], "What: Answering brief");
         assert_eq!(
-            lines[2],
-            format!("Source document: {}", row.source_document_id.unwrap())
+            lines[1],
+            format!(
+                "Binds: Hard — {}: Order setting briefing",
+                row.authority_kind.replace('_', " ")
+            )
         );
-        assert_eq!(lines[3], format!("Deadline: {}", row.id));
+        assert!(lines[2].starts_with("Due: "), "{description}");
+        assert_eq!(lines[3], "Notes: Briefing schedule attached.");
         assert_eq!(
             lines[4],
+            format!("Source document: {}", row.source_document_id.unwrap())
+        );
+        assert_eq!(
+            lines[5],
             "Matter page: https://www.example.com/app/projects/ACME"
         );
-
-        // A trailing slash on the base URL is trimmed once, not duplicated.
-        assert!(
-            event_description(&row, "ACME", Some("https://www.example.com//"))
-                .lines()
-                .last()
-                .unwrap()
-                .starts_with("Matter page: https://www.example.com/app/projects/")
-        );
-        // No base URL: no matter-page line at all.
+        assert!(lines[6].contains("Catch me up on ACME:"));
+        assert!(lines[6].contains("first step toward Answering brief"));
+        assert_eq!(lines[7], format!("Deadline: {}", row.id));
         let without_base = event_description(&row, "ACME", None);
         assert!(!without_base.contains("Matter page:"));
-        // A blank base URL is treated like an unset one.
         assert_eq!(event_description(&row, "ACME", Some("   ")), without_base);
-        // A row with no description starts straight at its first line.
         let mut bare = stored(sample(Uuid::now_v7()));
+        bare.title = None;
         bare.description = None;
         bare.authority = String::new();
-        assert!(event_description(&bare, "ACME", None).starts_with("Deadline: "));
+        bare.authority_kind = "internal".into();
+        let bare = event_description(&bare, "ACME", None);
+        assert!(bare.starts_with("What: Matter deadline\nBinds: Soft — internal target\nDue: "));
+        assert!(!bare.contains("Notes:") && !bare.contains("Context:"));
     }
 
     /// A Project row with only its calendar id varied — the one field

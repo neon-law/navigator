@@ -21,8 +21,9 @@ pub(crate) struct Plan {
     pub busy: Vec<Window>,
     pub working_hours: Vec<Window>,
     pub booked: bool,
+    /// Each planned Deadline with its Project code, for the focus block's text.
     #[serde(skip)]
-    project_codes: BTreeMap<Uuid, String>,
+    deadlines: BTreeMap<Uuid, (String, store::project_deadlines::Deadline)>,
 }
 
 type PlanResult<T> = Result<T, String>;
@@ -107,7 +108,7 @@ pub(crate) async fn plan(
         busy,
         working_hours,
         booked: false,
-        project_codes: inputs.project_codes,
+        deadlines: inputs.deadlines,
     })
 }
 
@@ -116,7 +117,7 @@ struct ProjectInputs {
     busy: Vec<Window>,
     work: Vec<Work>,
     close: NaiveTime,
-    project_codes: BTreeMap<Uuid, String>,
+    deadlines: BTreeMap<Uuid, (String, store::project_deadlines::Deadline)>,
 }
 
 async fn project_schedule_inputs(
@@ -141,7 +142,7 @@ async fn project_schedule_inputs(
     let mut work = Vec::new();
     let mut project_busy = Vec::new();
     let mut close = None;
-    let mut project_codes = BTreeMap::new();
+    let mut deadlines = BTreeMap::new();
     for (firm, projects) in calendars {
         let policy = store::project_deadlines::scheduling_policy(Some(firm))
             .await
@@ -191,7 +192,7 @@ async fn project_schedule_inputs(
                         .iter()
                         .find(|project| project.project_id == row.project_id)
                     {
-                        project_codes.insert(row.id, project.code.clone());
+                        deadlines.insert(row.id, (project.code.clone(), row.clone()));
                     }
                 }
             }
@@ -204,7 +205,7 @@ async fn project_schedule_inputs(
         busy: project_busy,
         work,
         close,
-        project_codes,
+        deadlines,
     })
 }
 
@@ -262,24 +263,16 @@ pub(crate) async fn sync(
                 keep.insert(row.id.as_str());
                 continue;
             }
-            let code = plan
-                .project_codes
+            let (code, row) = plan
+                .deadlines
                 .get(id)
                 .ok_or_else(|| "Deadline Project code is missing".to_owned())?;
             writer
                 .insert_event(
                     &target,
                     &CalendarEvent {
-                        summary: model::projects::calendar_event_title(code, "Deadline work"),
-                        description: Some(base_url.map_or_else(
-                            || format!("Deadline {id}"),
-                            |base| {
-                                format!(
-                                    "{}/app/projects/{code}/deadlines#deadline-{id}",
-                                    base.trim_end_matches('/')
-                                )
-                            },
-                        )),
+                        summary: focus_summary(code, row),
+                        description: Some(focus_description(code, row, base_url)),
                         location: None,
                         color_id: None,
                         start: block.start.fixed_offset(),
@@ -307,6 +300,25 @@ pub(crate) async fn sync(
     }
     plan.booked = true;
     Ok(plan)
+}
+
+/// A focus block names the Project and what the time is for.
+fn focus_summary(code: &str, row: &store::project_deadlines::Deadline) -> String {
+    store::deadline_calendar::event_details(row, code, None, |details| {
+        model::projects::calendar_event_title(code, &format!("Focus — {}", details.what()))
+    })
+}
+
+/// A focus block carries the Deadline's own description, catch-up prompt included.
+fn focus_description(
+    code: &str,
+    row: &store::project_deadlines::Deadline,
+    base_url: Option<&str>,
+) -> String {
+    format!(
+        "Focus time reserved for this Deadline.\n{}",
+        store::deadline_calendar::event_description(row, code, base_url)
+    )
 }
 
 /// Compare buffered appointments with readable Calendar events. The store checks

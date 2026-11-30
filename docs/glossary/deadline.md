@@ -52,8 +52,12 @@ date, use `--due-on YYYY-MM-DD` to inherit the matter’s time zone, or override
 with `date` and optional `timezone` and `cutoff`. A civil date appears as an all-day event in Google Calendar and ICS.
 The description includes any verified cutoff. Navigator uses the cutoff or the next local midnight for overdue checks.
 The civil date stays the same in every viewer's time zone. Existing timestamp-only records keep their recorded instant.
-A hearing requires a timed start. Save the notice’s duration with `--hearing-minutes` and its courtroom address with
-`--hearing-location`. When the duration is unknown, the calendar reserves one hour.
+Only appearances — hearings, trial days, depositions, conferences, consults, and calls — hold a timed slot on the
+calendar. Navigator stores any other new or rescheduled Deadline given as a timed `--due-at` as its local date in the
+matter's zone with that time as its cutoff, so it shows as an all-day item and keeps the exact instant. Rows already
+saved keep their form until they are rescheduled. A hearing requires a timed start. Save the notice’s duration with
+`--hearing-minutes` and its courtroom address with `--hearing-location`. When the duration is unknown, the calendar
+reserves one hour.
 
 **Scheduling.** Firm Settings sets the buffer in minutes, with a default of 15 and a minimum of 10. A timed hearing,
 trial day, deposition, conference, consult, or call reserves Busy time on both sides of its scheduled duration. Filing
@@ -61,12 +65,19 @@ Deadlines have a submit-by target one buffer before their recorded cutoff. A civ
 Firm's end of business in the matter's zone for its submit-by target. ICS preserves the recorded date and exports the
 submit-by alarm or buffered appearance window.
 
+**Calendar description.** Google Calendar, the ICS export, and focus blocks render one description in a fixed order:
+*What*, *Binds* (hard with its authority, or soft for an internal target), *Due*, *Notes*, the source document, the
+matter page, a *Catch up* prompt to paste into Claude, and the Deadline id. The prompt names the Project code and never
+client facts, so it reads the current matter when used. An existing event takes the new description when its Deadline
+next changes.
+
 **Effort and capacity.** Use `--effort 30m`, `--effort 4h`, `--effort 3d`, or `--effort 0` on creation or update. A day
 represents eight hours of effort. Firm Settings supplies the court, discovery, internal, and tickler defaults when work
 is first recorded. Navigator places the responsible attorney's work in free weekday hours beginning at 9 a.m. within the
 internal lead window. The calendar plan covers 30 days and uses a seven-day lead when none is set. The brief and dated
 agenda flag competing Deadlines at risk and show booked and available working time. Register a private [Attorney
-Calendar](attorney-calendar.md) for Navigator to reserve work in Google Calendar.
+Calendar](attorney-calendar.md) for Navigator to reserve work in Google Calendar. Each reserved block is titled `Focus:
+<code> — <what>` and carries the Deadline's calendar description.
 
 **Whose date it is.** `calendar_role` is closed: `firm` (our obligation), `opponent` (the other side's deadline), or
 `hearing` (an appearance). A hearing is not our filing obligation.
