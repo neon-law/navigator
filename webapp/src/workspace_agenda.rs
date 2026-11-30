@@ -415,6 +415,26 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
 }
 
 #[cfg(feature = "server")]
+async fn deadline_owner_names(
+    db: &store::application_store::ApplicationStore,
+    deadlines: &[store::project_deadlines::Deadline],
+) -> Result<std::collections::HashMap<Uuid, String>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let owner_ids: Vec<_> = deadlines
+        .iter()
+        .filter_map(|d| d.owner_person_id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    Ok(store::persons::find_by_ids(db, &owner_ids)
+        .await
+        .map_err(server_error)?
+        .into_iter()
+        .map(|person| (person.id, person.name))
+        .collect())
+}
+
+#[cfg(feature = "server")]
 async fn recorded_agenda_entries(
     db: &store::application_store::ApplicationStore,
     pg: &store::postgres::PostgresDb,
@@ -433,18 +453,7 @@ async fn recorded_agenda_entries(
     let appearances = store::cases::current_appearances_for_projects(db, ids)
         .await
         .map_err(server_error)?;
-    let owner_ids: Vec<_> = deadlines
-        .iter()
-        .filter_map(|d| d.owner_person_id)
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let owners: std::collections::HashMap<_, _> = store::persons::find_by_ids(db, &owner_ids)
-        .await
-        .map_err(server_error)?
-        .into_iter()
-        .map(|person| (person.id, person.name))
-        .collect();
+    let owners = deadline_owner_names(db, &deadlines).await?;
     let mut entries = Vec::new();
     for d in deadlines {
         let Some(p) = by_id.get(&d.project_id) else {

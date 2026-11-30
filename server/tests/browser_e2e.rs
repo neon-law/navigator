@@ -675,6 +675,7 @@ async fn assert_video_rail(c: &Client, width: u32, capture_dir: &std::path::Path
 
 #[path = "common/viewport.rs"]
 mod viewport;
+use viewport::Cdp;
 
 /// Extract the notation id from a `/app/lawyer/notations/:id/step` path.
 fn notation_id_from_step_path(path: &str) -> Option<Uuid> {
@@ -2291,41 +2292,6 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
     );
 }
 
-/// One Chrome DevTools Protocol command, sent through chromedriver's
-/// `goog/cdp/execute` endpoint.
-///
-/// Keyboard input goes this way rather than through WebDriver key actions
-/// because those are translated by the operating system's keyboard layout (on
-/// a Dvorak machine pressing `g` delivers another character) and are dropped
-/// intermittently on a freshly hydrated form. `Input.dispatchKeyEvent` raises
-/// the same trusted `keydown`/`keyup` a physical key does, with exactly the
-/// `key`, `code` and modifiers asked for.
-#[derive(Debug)]
-struct Cdp {
-    command: &'static str,
-    params: serde_json::Value,
-}
-
-impl fantoccini::wd::WebDriverCompatibleCommand for Cdp {
-    fn endpoint(
-        &self,
-        base_url: &url::Url,
-        session_id: Option<&str>,
-    ) -> Result<url::Url, url::ParseError> {
-        base_url.join(&format!(
-            "/session/{}/goog/cdp/execute",
-            session_id.unwrap_or_default()
-        ))
-    }
-
-    fn method_and_body(&self, _request_url: &url::Url) -> (axum::http::Method, Option<String>) {
-        (
-            axum::http::Method::POST,
-            Some(serde_json::json!({"cmd": self.command, "params": self.params}).to_string()),
-        )
-    }
-}
-
 const SHIFT: u32 = 8;
 
 /// Raise a bubbling `keydown` from script. Used when Chrome treats the
@@ -2375,6 +2341,9 @@ async fn focus_browser(c: &Client) {
 }
 
 /// Press and release one key as a trusted browser event.
+///
+/// CDP specifies the key and modifiers directly so the host keyboard layout
+/// cannot translate the shortcut into a different character.
 ///
 /// A headless page drops key events now and then, so the press is confirmed:
 /// a capture listener on the document counts the `keydown`s the page actually
