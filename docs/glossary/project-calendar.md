@@ -33,12 +33,10 @@ the entry, and preserves existing display preferences. It requests no sharing em
 eligible participants' free/busy checks while the Project is open. Mark an event Busy when it should block scheduling.
 Google appointment schedules have their own selection of calendars to check for conflicts.
 
-Create each event once on the shared calendar. Firm participants use calendar membership. Invite clients and other
-external guests when they need to attend or respond. Every title begins with the exact Project code and a colon, as in
-`sample-litigation: Hearing`. On open Projects, the membership worker corrects editable titles and removes guests on the
-owning Firm's Workspace domain or configured [Brand](brand.md) email domains from upcoming events the Project Calendar
-organizes. It preserves the organizer, calendar resources, and external guests. It requests no guest notifications.
-Google Calendar can accept direct guest edits before the worker reconciles them.
+Create each event once on the shared calendar. Every title begins with the exact Project code and a colon, as in
+`sample-litigation: Hearing`. On open Projects, the membership worker corrects editable titles and removes unmanaged
+internal guests from upcoming events the Project Calendar organizes. It preserves the organizer, calendar resources, and
+external guests. Client and other external invitations require lawyer review.
 
 When an assignment ends, the job revokes its reader grant and any event access it marked for that participant. It
 refuses automatic sharing on calendars with public or domain-wide access. An hourly [event
@@ -48,8 +46,10 @@ Closing the Project makes writers readers and clears the [Booking Link](booking-
 links to the shared calendar under Resources until [Project Calendar Retirement](project-calendar-retirement.md)
 completes. The event backups remain available after the live calendar is deleted.
 
-Create, update, complete, and cancel [Deadlines](deadline.md) in Navigator. Cancelling a Deadline removes its mirrored
-event. The mirror reads its own calendar events to reconcile changes and preserves unrelated events.
+When Navigator creates or reschedules a timed [Deadline](deadline.md) appearance, it invites the eligible Firm-side
+Project roster. The event holds Busy time with the Firm buffer and carries a generic title and catch-up prompt. Each
+invite uses the same Calendar event through rescheduling and cancellation. Unchanged events remain as they are, and
+all-day Deadlines carry no guests. The mirror preserves unrelated events.
 
 Run `navigator project calendar` in the Project checkout or give it `--project <code>`. It lists event IDs, summaries,
 and times for the next 24 hours by default. Use `--start` and `--end` for an RFC 3339 window of up to 31 days. The

@@ -455,6 +455,40 @@ async fn reconcile_reader_grants(
 type RosterRow = (Uuid, String, bool, String, String, bool, Option<String>);
 type Roster = (BTreeMap<Uuid, String>, Vec<ParticipantSync>);
 
+/// The same scoped roster as direct reader grants, excluding the Calendar's
+/// owner, whose calendar already holds the appearance.
+pub(crate) async fn appearance_guests(
+    project: &Project,
+    calendar: &dyn CalendarService,
+) -> Result<BTreeMap<Uuid, String>, ProjectCalendarError> {
+    let Some(firm_id) = project.firm_id else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(owner) = crate::firms::calendar_owner(firm_id)
+        .await
+        .map_err(sync_db)?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let db = crate::postgres::PostgresDb::application()
+        .await
+        .map_err(sync_db)?;
+    let mut rosters = load_rosters(&db, &[project.id]).await?;
+    let (mut desired, _) = eligible_roster(
+        rosters.remove(&project.id).unwrap_or_default(),
+        &owner,
+        CalendarPurpose::Access,
+    )?;
+    desired.retain(|_, email| !email.eq_ignore_ascii_case(&owner));
+    for (&person_id, email) in &desired {
+        calendar
+            .verify_workspace_member(email)
+            .await
+            .map_err(|source| ProjectCalendarError::Participant { person_id, source })?;
+    }
+    Ok(desired)
+}
+
 async fn load_rosters(
     db: &crate::postgres::PostgresDb,
     projects: &[Uuid],

@@ -132,17 +132,66 @@ pub struct CalendarEvent {
     pub private_properties: BTreeMap<String, String>,
 }
 
+const INVITED_GUEST_PREFIX: &str = "nv_invited_";
+const PROJECT_GUESTS: &str = "nv_project_guests";
+
+impl CalendarEvent {
+    /// Record the verified Project roster on an appearance event.
+    pub fn set_project_guests<'a, K: std::fmt::Display>(
+        &mut self,
+        guests: impl IntoIterator<Item = (K, &'a str)>,
+    ) {
+        self.private_properties
+            .insert(PROJECT_GUESTS.into(), "1".into());
+        self.private_properties.extend(
+            guests
+                .into_iter()
+                .map(|(key, email)| (format!("{INVITED_GUEST_PREFIX}{key}"), email.to_owned())),
+        );
+    }
+}
+
+fn invited_guests(properties: &BTreeMap<String, String>) -> BTreeSet<&str> {
+    properties
+        .iter()
+        .filter_map(|(key, email)| {
+            key.starts_with(INVITED_GUEST_PREFIX)
+                .then_some(email.as_str())
+        })
+        .collect()
+}
+
+fn send_updates(has_guests: bool) -> &'static str {
+    if has_guests {
+        "all"
+    } else {
+        "none"
+    }
+}
+
 /// An event as the calendar holds it: the Calendar API's own id and the
 /// private extended properties it was last written with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvent {
     pub id: String,
+    timed_slot: Option<(DateTime<FixedOffset>, DateTime<FixedOffset>)>,
     /// Present only when the event still matches Navigator’s last confirmed write.
     writable_etag: Option<String>,
     pub private_properties: BTreeMap<String, String>,
 }
 
 impl StoredEvent {
+    #[must_use]
+    pub fn has_project_guests(&self) -> bool {
+        self.private_properties.contains_key(PROJECT_GUESTS)
+    }
+
+    #[must_use]
+    pub fn same_timed_slot(&self, event: &CalendarEvent) -> bool {
+        matches!((self.timed_slot, event.slot()), (Some((from, until)), CalendarSlot::Timed(start, end))
+            if (from, until) == (start, end))
+    }
+
     /// A source update or cancellation can be applied at this exact version.
     #[must_use]
     pub fn can_write(&self) -> bool {
@@ -832,13 +881,23 @@ impl CalendarService for GoogleCalendar {
             else {
                 continue;
             };
+            let private = &event.extended_properties.private;
+            let marked = invited_guests(private);
+            let notify = private.contains_key(PROJECT_GUESTS)
+                && patch.get("attendees").is_some()
+                && event.attendees.iter().all(|guest| {
+                    guest["organizer"] == true
+                        || guest["email"]
+                            .as_str()
+                            .is_some_and(|email| marked.contains(email))
+                });
             Self::checked(
                 self.http
                     .patch(self.url(&["calendars", calendar_id, "events", &event.id]))
                     .bearer_auth(self.token().await?)
                     .header(reqwest::header::IF_MATCH, event.etag)
                     .query(&[
-                        ("sendUpdates", "none"),
+                        ("sendUpdates", send_updates(notify)),
                         ("supportsAttachments", "true"),
                         ("conferenceDataVersion", "1"),
                     ])
@@ -1402,11 +1461,12 @@ impl CalendarService for GoogleCalendar {
     ) -> Result<StoredEvent, CalendarError> {
         let action = "inserting an event";
         let token = self.token().await?;
+        let guests = invited_guests(&event.private_properties);
         let stored = Self::checked(
             self.http
                 .post(self.url(&["calendars", calendar_id, "events"]))
                 .bearer_auth(token)
-                .query(&[("sendUpdates", "none")])
+                .query(&[("sendUpdates", send_updates(!guests.is_empty()))])
                 .json(&event_body(event))
                 .send()
                 .await,
@@ -1415,6 +1475,7 @@ impl CalendarService for GoogleCalendar {
         .json::<serde_json::Value>()
         .await
         .map_err(|source| CalendarError::Response { action, source })?;
+        verify_guest_write(&stored, &event.private_properties)?;
         self.baseline_event(calendar_id, stored).await
     }
 
@@ -1430,17 +1491,43 @@ impl CalendarService for GoogleCalendar {
             .as_deref()
             .ok_or(CalendarError::UnverifiedEvent)?;
         let token = self.token().await?;
+        let mut body = serde_json::json!(event_body(event));
+        let before = invited_guests(&previous.private_properties);
+        let after = invited_guests(&event.private_properties);
+        if before == after {
+            // Leave the provider's existing attendee objects, including RSVPs, intact.
+            if let Some(body) = body.as_object_mut() {
+                body.remove("attendees");
+            }
+        } else if after.is_empty() {
+            body["attendees"] = serde_json::json!([]);
+        }
+        for key in previous
+            .private_properties
+            .keys()
+            .filter(|key| key.starts_with(INVITED_GUEST_PREFIX) || key.as_str() == PROJECT_GUESTS)
+        {
+            if !event.private_properties.contains_key(key) {
+                body["extendedProperties"]["private"][key] = serde_json::Value::Null;
+            }
+        }
+        if event.private_properties.contains_key(PROJECT_GUESTS) {
+            body["location"] = "".into();
+        }
         let stored = Self::checked(
             self.http
                 .patch(self.url(&["calendars", calendar_id, "events", &previous.id]))
                 .header(reqwest::header::IF_MATCH, etag)
                 .query(&[
-                    ("sendUpdates", "none"),
+                    (
+                        "sendUpdates",
+                        send_updates(!before.is_empty() || !after.is_empty()),
+                    ),
                     ("supportsAttachments", "true"),
                     ("conferenceDataVersion", "1"),
                 ])
                 .bearer_auth(token)
-                .json(&event_body(event))
+                .json(&body)
                 .send()
                 .await,
             action,
@@ -1451,6 +1538,7 @@ impl CalendarService for GoogleCalendar {
         if stored["id"].as_str() != Some(&previous.id) {
             return Err(CalendarError::UnverifiedEvent);
         }
+        verify_guest_write(&stored, &event.private_properties)?;
         self.baseline_event(calendar_id, stored).await
     }
 
@@ -1470,6 +1558,10 @@ impl CalendarService for GoogleCalendar {
             .delete(self.url(&["calendars", calendar_id, "events", &previous.id]))
             .header(reqwest::header::IF_MATCH, etag)
             .bearer_auth(token)
+            .query(&[(
+                "sendUpdates",
+                send_updates(!invited_guests(&previous.private_properties).is_empty()),
+            )])
             .send()
             .await
             .map_err(|source| CalendarError::Request { action, source })?;
@@ -1634,11 +1726,17 @@ impl MembershipEvent {
             .then_some(email)
         };
         let mut removed = BTreeSet::new();
+        let managed_appearance = self
+            .extended_properties
+            .private
+            .contains_key(PROJECT_GUESTS);
         if let Some(domains) = internal_domains.filter(|_| attendees_writable) {
+            let marked = invited_guests(&self.extended_properties.private);
             removed.extend(
                 self.attendees
                     .iter()
                     .filter_map(person_address)
+                    .filter(|email| !managed_appearance || !marked.contains(email.as_str()))
                     .filter(|email| {
                         matches!(
                             email.rsplit_once('@').and_then(|(_, domain)| url::Host::parse(domain).ok()),
@@ -1652,7 +1750,7 @@ impl MembershipEvent {
         let mut markers = serde_json::Map::new();
         for (key, email) in &self.extended_properties.private {
             let address = email.trim().to_ascii_lowercase();
-            if key.starts_with("nv_invited_")
+            if key.starts_with(INVITED_GUEST_PREFIX)
                 && (!members.contains(address.as_str()) || removed.contains(&address))
             {
                 removed.insert(address);
@@ -1715,7 +1813,16 @@ struct EventBody<'a> {
     transparency: &'static str,
     sequence: i32,
     reminders: EventReminders,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attendees: Option<Vec<EventGuest<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guests_can_invite_others: Option<bool>,
     extended_properties: EventExtendedProperties,
+}
+
+#[derive(Serialize)]
+struct EventGuest<'a> {
+    email: &'a str,
 }
 
 #[derive(Serialize)]
@@ -1812,6 +1919,8 @@ fn event_body(event: &CalendarEvent) -> EventBody<'_> {
             EventTime::DateTime(end.to_rfc3339()),
         ),
     };
+    let guests = invited_guests(&event.private_properties);
+    let is_invitation = !guests.is_empty();
     EventBody {
         summary: &event.summary,
         visibility: (matches!(event.timing, EventTiming::BusyUntil(_))
@@ -1850,6 +1959,16 @@ fn event_body(event: &CalendarEvent) -> EventBody<'_> {
                 })
                 .collect(),
         },
+        attendees: is_invitation.then(|| {
+            guests
+                .into_iter()
+                .map(|email| EventGuest { email })
+                .collect()
+        }),
+        guests_can_invite_others: event
+            .private_properties
+            .contains_key(PROJECT_GUESTS)
+            .then_some(false),
         extended_properties: EventExtendedProperties {
             private: event.private_properties.clone(),
         },
@@ -1872,9 +1991,14 @@ fn event_etag(resource: &serde_json::Value) -> Option<&str> {
 /// fields. Only the baseline stamp and Google's write bookkeeping may change on our stamp.
 fn event_fingerprint(resource: &serde_json::Value) -> String {
     let mut content = resource.clone();
+    let managed_guests = resource["extendedProperties"]["private"][PROJECT_GUESTS] == "1";
     if let Some(object) = content.as_object_mut() {
         for field in ["etag", "updated", "sequence"] {
             object.remove(field);
+        }
+        if managed_guests {
+            // Guest RSVPs and the Project offboarding job change these fields independently.
+            object.remove("attendees");
         }
     }
     if let Some(props) = content
@@ -1882,6 +2006,9 @@ fn event_fingerprint(resource: &serde_json::Value) -> String {
         .and_then(serde_json::Value::as_object_mut)
     {
         props.remove(BASELINE);
+        if managed_guests {
+            props.retain(|key, _| !key.starts_with(INVITED_GUEST_PREFIX));
+        }
     }
     for key in ["start", "end"] {
         if let Some(instant) = content[key]["dateTime"]
@@ -1899,14 +2026,61 @@ fn event_fingerprint(resource: &serde_json::Value) -> String {
 
 /// A provider can add conferencing or a recording even to a Navigator-created event.
 fn contains_meeting_material(resource: &serde_json::Value) -> bool {
-    ["attendees", "attachments"].iter().any(|field| {
-        resource[*field]
+    let private = &resource["extendedProperties"]["private"];
+    let unsafe_guests = if private[PROJECT_GUESTS] == "1" {
+        let marked = private
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| {
+                key.starts_with(INVITED_GUEST_PREFIX)
+                    .then(|| value.as_str())
+                    .flatten()
+            })
+            .collect();
+        attendee_addresses(resource).as_ref() != Some(&marked)
+    } else {
+        resource["attendees"]
             .as_array()
             .is_some_and(|entries| !entries.is_empty())
-    }) || ["conferenceData", "hangoutLink"]
-        .iter()
-        .any(|field| !resource[*field].is_null())
+    };
+    unsafe_guests
+        || resource["attachments"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+        || ["conferenceData", "hangoutLink"]
+            .iter()
+            .any(|field| !resource[*field].is_null())
         || resource["attendeesOmitted"].as_bool() == Some(true)
+        || resource["locked"].as_bool() == Some(true)
+}
+
+fn attendee_addresses(resource: &serde_json::Value) -> Option<BTreeSet<&str>> {
+    resource["attendees"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|guest| guest["organizer"] != true)
+        .map(|guest| guest["email"].as_str())
+        .collect()
+}
+
+fn verify_guest_write(
+    resource: &serde_json::Value,
+    expected: &BTreeMap<String, String>,
+) -> Result<(), CalendarError> {
+    let guests = invited_guests(expected);
+    let private = &resource["extendedProperties"]["private"];
+    if expected.contains_key(PROJECT_GUESTS)
+        && (attendee_addresses(resource).as_ref() != Some(&guests)
+            || expected.iter().any(|(key, value)| {
+                (key == PROJECT_GUESTS || key.starts_with(INVITED_GUEST_PREFIX))
+                    && private[key].as_str() != Some(value)
+            }))
+    {
+        return Err(CalendarError::UnverifiedEvent);
+    }
+    Ok(())
 }
 
 // A Google insert can succeed before its ETag baseline is stamped. Recover
@@ -1976,8 +2150,14 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
             )
         })
         .map(str::to_owned);
+    let timed = |field| {
+        resource[field]["dateTime"]
+            .as_str()
+            .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+    };
     Ok(StoredEvent {
         id: id.to_string(),
+        timed_slot: timed("start").zip(timed("end")),
         private_properties,
         writable_etag,
     })
@@ -2204,16 +2384,18 @@ impl CalendarService for FakeCalendar {
         &self,
         calendar_id: &str,
         open_project_code: Option<&str>,
-        _: &BTreeSet<&str>,
+        members: &BTreeSet<&str>,
         _: &BTreeSet<&str>,
     ) -> Result<(), CalendarError> {
-        let Some(code) = open_project_code else {
-            return Ok(());
-        };
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
         if let Some(events) = state.events.get_mut(calendar_id) {
             for event in events.values_mut().filter(|event| !event.cancelled) {
-                event.summary = model::projects::calendar_event_title(code, &event.summary);
+                if let Some(code) = open_project_code {
+                    event.summary = model::projects::calendar_event_title(code, &event.summary);
+                }
+                event.private_properties.retain(|key, email| {
+                    !key.starts_with(INVITED_GUEST_PREFIX) || members.contains(email.as_str())
+                });
             }
         }
         Ok(())
@@ -3874,9 +4056,105 @@ mod tests {
     fn previous() -> StoredEvent {
         StoredEvent {
             id: "evt_1".into(),
+            timed_slot: None,
             private_properties: BTreeMap::new(),
             writable_etag: Some("original".into()),
         }
+    }
+
+    #[tokio::test]
+    async fn managed_appearances_notify_on_create_move_and_cancel() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        let mut appearance = event();
+        appearance.timing = super::EventTiming::Hearing(60);
+        appearance.set_project_guests([("synthetic", "lawyer@example.test")]);
+        let guest = serde_json::json!({"attendees":[{"email":"lawyer@example.test"}],"guestsCanInviteOthers":false});
+        Mock::given(method("POST"))
+            .and(path("/calendars/cal/events"))
+            .and(query_param("sendUpdates", "all"))
+            .and(body_partial_json(guest))
+            .respond_with(mock_mirror_write(&server, "cal", "evt_1", &appearance).await)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let calendar = google(&server);
+        let saved = calendar.insert_event("cal", &appearance).await.unwrap();
+
+        appearance.start += chrono::TimeDelta::days(1);
+        Mock::given(method("PATCH"))
+            .and(path("/calendars/cal/events/evt_1"))
+            .and(query_param("sendUpdates", "all"))
+            .and(wiremock::matchers::header("if-match", "baselined"))
+            .respond_with(mock_mirror_write(&server, "cal", "evt_1", &appearance).await)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let moved = calendar
+            .patch_event("cal", &saved, &appearance)
+            .await
+            .unwrap();
+
+        Mock::given(method("DELETE"))
+            .and(path("/calendars/cal/events/evt_1"))
+            .and(query_param("sendUpdates", "all"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        calendar.delete_event("cal", &moved).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_omitted_invitation_is_not_stamped_as_a_successful_mirror() {
+        let server = MockServer::start().await;
+        let mut appearance = event();
+        appearance.timing = super::EventTiming::Hearing(60);
+        appearance.set_project_guests([("synthetic", "lawyer@example.test")]);
+        let mut response = serde_json::json!(event_body(&appearance));
+        response["id"] = "evt_1".into();
+        response["etag"] = "written".into();
+        response["attendeesOmitted"] = true.into();
+        response["attendees"] = serde_json::json!([]);
+        Mock::given(method("POST"))
+            .and(path("/calendars/cal/events"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            google(&server).insert_event("cal", &appearance).await,
+            Err(CalendarError::UnverifiedEvent)
+        ));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn managed_appearance_survives_rsvp_and_offboarding_but_refuses_unsafe_writes() {
+        let mut appearance = event();
+        appearance.timing = super::EventTiming::Hearing(60);
+        appearance.set_project_guests([("synthetic", "lawyer@example.test")]);
+        let (_, saved) = super::fake_mirror_write("appearance", appearance.clone());
+        let mut resource = super::fake_event_resource("appearance", &appearance);
+        resource["extendedProperties"]["private"][super::BASELINE] =
+            saved.private_properties[super::BASELINE].clone().into();
+        resource["attendees"][0]["responseStatus"] = "accepted".into();
+        assert!(super::stored_event(&resource).unwrap().can_write());
+        for field in ["locked", "attendeesOmitted"] {
+            let mut refused = resource.clone();
+            refused[field] = true.into();
+            assert!(!super::stored_event(&refused).unwrap().can_write());
+        }
+        let mut untracked = resource.clone();
+        untracked["attendees"][0]["email"] = "guest@example.test".into();
+        assert!(!super::stored_event(&untracked).unwrap().can_write());
+        resource["attendees"] = serde_json::json!([]);
+        resource["extendedProperties"]["private"]
+            .as_object_mut()
+            .unwrap()
+            .remove("nv_invited_synthetic");
+        assert!(super::stored_event(&resource).unwrap().can_write());
     }
 
     #[test]
@@ -3928,14 +4206,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_event_without_a_reminder_suppresses_the_defaults() {
+    async fn an_all_day_event_without_a_reminder_stays_silent() {
         let server = MockServer::start().await;
         let calendar_id = "c_42@group.calendar.example.com";
         let mut silent = event();
+        silent.timing = super::EventTiming::AllDay(silent.start.date_naive());
         silent.reminder_minutes.clear();
         Mock::given(method("POST"))
             .and(path(format!("/calendars/{calendar_id}/events")))
+            .and(wiremock::matchers::query_param("sendUpdates", "none"))
             .and(body_partial_json(serde_json::json!({
+                "start": { "date": "2026-11-02" },
                 "reminders": { "useDefault": false, "overrides": [] }
             })))
             .respond_with(mock_mirror_write(&server, calendar_id, "evt_2", &silent).await)
@@ -3947,6 +4228,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stored_event.id, "evt_2");
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = requests[0].body_json().unwrap();
+        assert!(body.get("attendees").is_none());
     }
 
     #[tokio::test]
