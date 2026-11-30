@@ -9,6 +9,7 @@ pub const DOCUMENTS: &str = "/app/documents";
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Contact {
+    person_id: Option<Uuid>,
     name: String,
     role: String,
     email: Option<String>,
@@ -102,6 +103,7 @@ async fn contacts(
         .filter_map(|(id, role)| {
             let (name, email) = names.get(&id)?;
             Some(Contact {
+                person_id: Some(id),
                 name: name.clone(),
                 email: Some(email.clone()),
                 role,
@@ -110,6 +112,7 @@ async fn contacts(
         .collect();
     rows.extend(entities.into_iter().filter_map(|(id, role)| {
         Some(Contact {
+            person_id: None,
             name: organizations.get(&id)?.clone(),
             email: None,
             role,
@@ -236,7 +239,7 @@ fn DirectoryPage(documents: bool) -> Element {
             for matter in &view.matters {
                 details { class: "workspace-matter", open:view.project.is_some() || !view.term.is_empty(), summary { "{matter.name}" }
                     if documents { {folder_body(&matter.folder, !view.term.is_empty())} }
-                    else { for contact in &matter.contacts { p { strong { "{contact.name}" } " · {contact.role}"
+                    else { for contact in &matter.contacts { p { strong { if let Some(id) = contact.person_id { a { href: "/app/contacts/{id}", "{contact.name}" } } else { "{contact.name}" } } " · {contact.role}"
                         if let Some(email) = &contact.email { " · {email}" }
                     } } }
                 }

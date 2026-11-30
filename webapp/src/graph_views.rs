@@ -270,11 +270,22 @@ pub async fn get_lawyer_graph_page() -> Result<GraphPageView, ServerFnError> {
     let depth = parse_depth(query.depth.as_deref());
 
     let (href_person, href_firm, href_entity) = href_templates(frame.role);
+    let own_graph = crate::admin_listing::injected_person_id().await == Some(id);
     Ok(GraphPageView {
         role: frame.role,
         heading: "Working neighborhood".to_string(),
-        back_text: "← Back to the directory".to_string(),
-        back_href: "/app/admin/people".to_string(),
+        back_text: if own_graph {
+            "← Back to the workbench"
+        } else {
+            "← Back to the directory"
+        }
+        .into(),
+        back_href: if own_graph {
+            "/app/lawyer"
+        } else {
+            "/app/admin/people"
+        }
+        .into(),
         endpoint: format!("/app/api/graph/lawyer/{id}?depth={depth}"),
         depth,
         tokens_href: frame.tokens_href,

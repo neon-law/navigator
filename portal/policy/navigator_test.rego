@@ -3856,6 +3856,15 @@ test_workspace_agendas_and_directories_require_lawyer_tier if {
     }
 }
 
+test_contact_profile_and_avatar_follow_directory_admission if {
+    every path in [["app","contacts","id"], ["app","contacts","id","avatar"]] {
+        authz.allow with input as {"path":path,"method":"GET","session":lawyer_session}
+        not authz.allow with input as {"path":path,"method":"GET","session":clerk_session}
+        not authz.allow with input as {"path":path,"method":"GET","session":client_session}
+        not authz.allow with input as {"path":path,"method":"GET","session":null}
+    }
+}
+
 test_manual_time_submission_requires_a_lawyer if {
     authz.allow with input as {"path":["app","portal"],"method":"POST","session":lawyer_session}
     not authz.allow with input as {"path":["app","portal"],"method":"POST","session":client_session}

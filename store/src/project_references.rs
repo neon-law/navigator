@@ -138,6 +138,34 @@ pub enum ProjectReferenceError {
     Engine(String),
 }
 
+/// Participating staff Projects listing this contact as a participant or referenced Person.
+pub async fn shared_contact_projects(
+    db: &ApplicationStore,
+    viewer: Option<Uuid>,
+    role: crate::persons::Role,
+    contact: Uuid,
+) -> Result<Vec<crate::projects::Project>, String> {
+    let mut projects = crate::access::visible_projects_as_lawyer(db, viewer, role).await?;
+    if projects.is_empty() {
+        return Ok(projects);
+    }
+    let ids: Vec<_> = projects.iter().map(|project| project.id).collect();
+    let pg = graph_authority().await?;
+    let matches: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT project_id FROM person_project_role WHERE person_id = $1 AND project_id = ANY($2)
+         UNION SELECT project_id FROM project_reference WHERE person_id = $1 AND project_id = ANY($2)",
+    )
+    .bind(contact)
+    .bind(&ids)
+    .fetch_all(&pg.0)
+    .await
+    .map_err(|error| error.to_string())?;
+    let matched: std::collections::HashSet<_> = matches.into_iter().collect();
+    projects.retain(|project| matched.contains(&project.id));
+    projects.sort_by(|a, b| (&a.name, &a.code).cmp(&(&b.name, &b.code)));
+    Ok(projects)
+}
+
 /// Record that `project_id` references `party` for `reason`, returning the
 /// reference whether this call created it or found it already there.
 ///
@@ -413,6 +441,57 @@ mod tests {
         .await
         .unwrap()
         .id
+    }
+
+    #[tokio::test]
+    async fn contact_profile_only_lists_roster_matches_on_the_viewers_projects() {
+        test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            test_support::seed_compiled_brands_postgres(&db).await;
+            let viewer = crate::persons::create(
+                &db,
+                &NewPerson::with_role("Directory Lawyer", "directory@example.com", Role::Lawyer),
+            )
+            .await
+            .unwrap()
+            .id;
+            let contact = counterparty(&db).await;
+            let shared = seed_project(&db, "Shared").await;
+            let referenced = seed_project(&db, "Referenced").await;
+            let hidden = seed_project(&db, "Hidden").await;
+            for project in [&shared, &referenced] {
+                crate::projects::add_participation(&db, project.id, viewer, "lawyer")
+                    .await
+                    .unwrap();
+            }
+            crate::projects::add_participation(&db, shared.id, contact, "client")
+                .await
+                .unwrap();
+            for project in [&referenced, &hidden, &shared] {
+                reference(
+                    &db,
+                    project.id,
+                    Party::person(contact),
+                    REASON_REGISTERED_AGENT,
+                )
+                .await
+                .unwrap();
+            }
+            let projects = super::shared_contact_projects(&db, Some(viewer), Role::Lawyer, contact)
+                .await
+                .unwrap();
+            assert_eq!(
+                projects.iter().map(|p| p.id).collect::<Vec<_>>(),
+                [referenced.id, shared.id]
+            );
+            assert!(
+                super::shared_contact_projects(&db, Some(contact), Role::Client, viewer)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        })
+        .await;
     }
 
     #[tokio::test]
