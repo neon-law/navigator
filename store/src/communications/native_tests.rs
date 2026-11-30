@@ -2,6 +2,69 @@
 use super::*;
 
 #[tokio::test]
+async fn a_filed_eml_corrects_direction_without_creating_another_row() {
+    crate::test_support::with_postgres(async {
+        let pg = crate::postgres::PostgresDb::application().await.unwrap();
+        let (_, notation_id, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
+        let project_id: Uuid = sqlx::query_scalar("SELECT project_id FROM notation WHERE id=$1")
+            .bind(notation_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        let asset_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO asset (id, project_id, storage_key, content_type, byte_size, sha256_hex) \
+             VALUES ($1, $2, 'synthetic/message.eml', 'message/rfc822', 3, 'synthetic')",
+        )
+        .bind(asset_id)
+        .bind(project_id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        let sender = "Lawyer <lawyer@example.test>";
+        let inbound = IngestArgs {
+            project_id,
+            channel: channel::EMAIL_INBOUND,
+            direction: direction::INBOUND,
+            author_person_id: None,
+            counterparty: Some(sender),
+            subject: Some("Case update"),
+            body: "The draft is ready.",
+            source_ref: Some("eml:direction-repair@example.test"),
+            asset_id: Some(asset_id),
+            occurred_at: "2026-10-09T15:00:00-07:00",
+        };
+        let (original, _) = ingest_filed_eml(&db, &inbound, None).await.unwrap();
+        let outbound = IngestArgs {
+            channel: channel::EMAIL_OUTBOUND,
+            direction: direction::OUTBOUND,
+            counterparty: Some("client@example.test"),
+            ..inbound
+        };
+        assert!(ingest_filed_eml(&db, &outbound, Some("other@example.test"))
+            .await
+            .is_err());
+        let (corrected, stored_direction) = ingest_filed_eml(&db, &outbound, Some(sender))
+            .await
+            .unwrap();
+        assert_eq!(corrected.communication_id, original.communication_id);
+        assert_eq!(stored_direction, direction::OUTBOUND);
+
+        let (replayed, stored_direction) = ingest_filed_eml(&db, &inbound, None).await.unwrap();
+        assert_eq!(replayed.communication_id, original.communication_id);
+        assert_eq!(stored_direction, direction::OUTBOUND);
+        let rows = for_project(&db, project_id).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].channel, channel::EMAIL_OUTBOUND);
+        assert_eq!(rows[0].direction, direction::OUTBOUND);
+        assert_eq!(rows[0].counterparty.as_deref(), Some("client@example.test"));
+        assert_eq!(rows[0].asset_id, Some(asset_id));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_logged_call_carries_its_direction_and_role_at_the_top_level() {
     crate::test_support::with_postgres(async {
         let pg = crate::postgres::PostgresDb::application().await.unwrap();
