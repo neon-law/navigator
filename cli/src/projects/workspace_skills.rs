@@ -739,8 +739,9 @@ async fn resolve_host_firms(
     for checkout in members {
         let matched = checkout.firm.as_deref().and_then(|reference| {
             let id = uuid::Uuid::try_parse(reference).ok();
-            listed.iter().find(|firm| {
-                firm.slug == reference || id.is_some_and(|id| firm.firm_id == Some(id))
+            listed.iter().find(|firm| match id {
+                Some(id) => firm.firm_id == Some(id),
+                None => firm.slug == reference,
             })
         });
         let library = match (matched, &checkout.firm, listed.as_slice()) {
