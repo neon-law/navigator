@@ -762,7 +762,7 @@ mod tests {
     #[test]
     fn a_conflicting_questionnaire_address_requires_client_identity_review() {
         let client = person_named("Example Client", "client@example.com");
-        let ctx = BTreeMap::from([("person__client.email".into(), "staff@example.com".into())]);
+        let ctx = BTreeMap::from([("person__client.email".into(), "other@example.com".into())]);
         assert!(matches!(
             build_signature_manifest(
                 Uuid::now_v7(),
