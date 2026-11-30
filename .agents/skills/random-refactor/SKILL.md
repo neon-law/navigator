@@ -51,7 +51,8 @@ Each answer needs `path:line`. "Seems fine" is not an answer.
 
 - **Is this actually needed?** Delete the unused path and its seam, rather than documenting why it remains.
 - **Does it describe only the present?** Remove chronology. Keep only the why behind a live invariant.
-- **Is it tested?** Name the covering test, or the missing behavior. A compile is not a test (`M-TAUTOLOGICAL-TESTS`).
+- **Is it tested?** Name the covering test, or the missing behavior. Private helpers: Book ch.11 unit tests.
+  Public API: `tests/` (`M-INTEGRATION-TESTS`). Cover observable behavior (`M-DESIGN-FOR-AI`, `M-TAUTOLOGICAL-TESTS`).
 - **Is it documented?** Module docs and `docs/` describe today. Do not doc a private helper whose name is the contract.
 - **If applicable, is it featured in our Presentations or Workshops?** Search `server/content/workshops/navigator/`
   (`RUST_IN_PEACE.md` is the presentations catalog). A cited code slide is the source: update it with the file. Leave
