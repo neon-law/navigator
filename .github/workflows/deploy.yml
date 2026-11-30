@@ -2568,10 +2568,9 @@ jobs:
     # notation, firm). It links the web client, the cloud SDKs, and the KIND
     # tooling, which is why it builds apart from the lean `navigator`. The
     # tap installs this archive on x86_64 Linux, and later releases' checker
-    # steps download it. There is no macOS archive: operators on a Mac build
-    # `hudson` from a checkout (see the Operating workshop). Compiling `portal`
-    # needs more memory than a 16 GB hosted `ubuntu-24.04` runner has, so this
-    # job runs on a 32 GB Blacksmith runner.
+    # steps download it. Compiling `portal` needs more memory than a 16 GB
+    # hosted `ubuntu-24.04` runner has, so this job runs on a 32 GB Blacksmith
+    # runner.
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 120
     env:
@@ -2673,13 +2672,96 @@ jobs:
             dist/hudson-${{ needs.release-version.outputs.tag }}-linux.tar.gz.sha256
           if-no-files-found: error
 
+  release-deploy-cli-build-macos:
+    name: build macOS hudson release archive
+    needs: [integration, release-version, release-tag]
+    if: needs.release-version.outputs.publishable == 'true'
+    # `hudson`: the operator CLI (`dev`, `ops`, site, mail,
+    # notation, firm). It links the web client, the cloud SDKs, and the KIND
+    # tooling, which is why it builds apart from the lean `navigator`. It runs
+    # on the standard `macos-latest` runner, free for this public repository.
+    # That runner has 7 GB: uncapped, parallel rustc processes beside `portal`
+    # were SIGKILLed, so `CARGO_BUILD_JOBS` caps them.
+    runs-on: macos-latest
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 90
+        with:
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        timeout-minutes: 90
+        with:
+          toolchain: 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        timeout-minutes: 90
+        with:
+          shared-key: release-hudson-macos
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "release-deploy-cli-build-macos"
+          step: "build the tagged Hudson CLI"
+      - name: build the tagged Hudson CLI
+        timeout-minutes: 230
+        env:
+          NAVIGATOR_RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+        run: cargo build --locked --release -p hudson --bin hudson
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "release-deploy-cli-build-macos"
+          step: "package the Hudson CLI"
+      - name: package the Hudson CLI
+        timeout-minutes: 90
+        env:
+          TAG: ${{ needs.release-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/hudson-macos
+          install -m 0755 target/release/hudson dist/hudson-macos/hudson
+          install -m 0644 LICENSE dist/hudson-macos/LICENSE
+          install -m 0644 LICENSE-MIT dist/hudson-macos/LICENSE-MIT
+          install -m 0644 LICENSE-APACHE-2 dist/hudson-macos/LICENSE-APACHE-2
+          install -m 0644 NOTICE dist/hudson-macos/NOTICE
+          tar -czf "dist/hudson-${TAG}-macos.tar.gz" \
+              -C dist/hudson-macos hudson LICENSE LICENSE-MIT LICENSE-APACHE-2 NOTICE
+          (cd dist && shasum -a 256 "hudson-${TAG}-macos.tar.gz" > "hudson-${TAG}-macos.tar.gz.sha256")
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "release-deploy-cli-build-macos"
+          step: "upload the Hudson CLI archive"
+      - name: upload the Hudson CLI archive
+        timeout-minutes: 90
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hudson-macos
+          path: |
+            dist/hudson-${{ needs.release-version.outputs.tag }}-macos.tar.gz
+            dist/hudson-${{ needs.release-version.outputs.tag }}-macos.tar.gz.sha256
+          if-no-files-found: error
+
   release-scorpio-build-linux:
     name: build Linux scorpio release archive
     needs: [integration, release-version, release-tag]
     if: needs.release-version.outputs.publishable == 'true'
     runs-on: ubuntu-24.04
     # `scorpio`: the Ephemeris CLI (Arrow, Parquet, Iceberg), built apart so
-    # that stack never reaches the lean `navigator`. Linux only.
+    # that stack never reaches the lean `navigator`.
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
@@ -2749,6 +2831,84 @@ jobs:
           path: |
             dist/scorpio-${{ needs.release-version.outputs.tag }}-linux.tar.gz
             dist/scorpio-${{ needs.release-version.outputs.tag }}-linux.tar.gz.sha256
+          if-no-files-found: error
+
+  release-scorpio-build-macos:
+    name: build macOS scorpio release archive
+    needs: [integration, release-version, release-tag]
+    if: needs.release-version.outputs.publishable == 'true'
+    runs-on: macos-latest
+    # The Apple silicon `scorpio` archive the Homebrew tap installs on a Mac,
+    # on the standard `macos-latest` runner, free for this public repository.
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 90
+        with:
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        timeout-minutes: 90
+        with:
+          toolchain: 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        timeout-minutes: 90
+        with:
+          shared-key: release-scorpio-macos
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "release-scorpio-build-macos"
+          step: "build the tagged Scorpio CLI"
+      - name: build the tagged Scorpio CLI
+        timeout-minutes: 80
+        env:
+          NAVIGATOR_RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+        run: cargo build --locked --release -p scorpio --bin scorpio
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "release-scorpio-build-macos"
+          step: "package the Scorpio CLI"
+      - name: package the Scorpio CLI
+        timeout-minutes: 90
+        env:
+          TAG: ${{ needs.release-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/scorpio-macos
+          install -m 0755 target/release/scorpio dist/scorpio-macos/scorpio
+          install -m 0644 LICENSE dist/scorpio-macos/LICENSE
+          install -m 0644 LICENSE-MIT dist/scorpio-macos/LICENSE-MIT
+          install -m 0644 LICENSE-APACHE-2 dist/scorpio-macos/LICENSE-APACHE-2
+          install -m 0644 NOTICE dist/scorpio-macos/NOTICE
+          tar -czf "dist/scorpio-${TAG}-macos.tar.gz" \
+              -C dist/scorpio-macos scorpio LICENSE LICENSE-MIT LICENSE-APACHE-2 NOTICE
+          (cd dist && shasum -a 256 "scorpio-${TAG}-macos.tar.gz" > "scorpio-${TAG}-macos.tar.gz.sha256")
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "release-scorpio-build-macos"
+          step: "upload the Scorpio CLI archive"
+      - name: upload the Scorpio CLI archive
+        timeout-minutes: 90
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorpio-macos
+          path: |
+            dist/scorpio-${{ needs.release-version.outputs.tag }}-macos.tar.gz
+            dist/scorpio-${{ needs.release-version.outputs.tag }}-macos.tar.gz.sha256
           if-no-files-found: error
 
   release-cli-publish:
@@ -3064,7 +3224,9 @@ jobs:
       [
         release-cli-publish,
         release-deploy-cli-build-linux,
+        release-deploy-cli-build-macos,
         release-scorpio-build-linux,
+        release-scorpio-build-macos,
         release-version,
       ]
     if: needs.release-version.outputs.publishable == 'true'
@@ -3091,8 +3253,12 @@ jobs:
           export GH_HOST
           gh release upload "${TAG}" dist/hudson-${TAG}-linux.tar.gz \
               dist/hudson-${TAG}-linux.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
+          gh release upload "${TAG}" dist/hudson-${TAG}-macos.tar.gz \
+              dist/hudson-${TAG}-macos.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
           gh release upload "${TAG}" dist/scorpio-${TAG}-linux.tar.gz \
               dist/scorpio-${TAG}-linux.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
+          gh release upload "${TAG}" dist/scorpio-${TAG}-macos.tar.gz \
+              dist/scorpio-${TAG}-macos.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
 
   release-homebrew-tap:
     name: hand the release to the Homebrew tap
@@ -3709,7 +3875,9 @@ jobs:
         release-lsp-build-linux,
         release-lsp-build-macos,
         release-deploy-cli-build-linux,
+        release-deploy-cli-build-macos,
         release-scorpio-build-linux,
+        release-scorpio-build-macos,
         release-cli-publish,
         release-operator-cli-publish,
         release-homebrew-tap,

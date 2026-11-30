@@ -65,7 +65,7 @@ Navigator ships two command-line tools. They split by who runs them and how ofte
 | Who runs it | Lawyers and Firm admins | The installation's operator |
 | How often | Every day | When standing up or shipping |
 | Signs in with | Your Navigator site session | Your `gcloud` and ADC credentials |
-| Installs from | Homebrew or a Release archive | A checkout of this repository |
+| Installs from | Homebrew or a Release archive | Homebrew, a Release archive, or a checkout |
 
 ---
 
@@ -75,13 +75,22 @@ infrastructure, migrations, backups, recovery, secrets, and the local `dev` clus
 
 `navigator` is the lean binary: it opens no database connection and links none of the server, so it downloads in seconds
 and every Project repository names it. `hudson` links the web application, the cloud SDKs, and the KIND tooling. It is
-large, it compiles slowly, and an operator reaches for it when standing an instance up or shipping a release — work this
-workshop already does from a clone of the repository.
+large, it compiles slowly, and an operator reaches for it when standing an instance up or shipping a release.
 
-### Build `hudson` from source
+### Install `hudson`
 
-Check out the release you deploy and install `hudson` from that checkout. `rust-toolchain.toml` pins the compiler, so
-[rustup](https://rustup.rs) fetches the right one on the first build:
+Each Release carries prebuilt `hudson` archives for Apple silicon macOS and x86_64 Linux, and the Homebrew tap installs
+them:
+
+```bash
+brew install neon-law/navigator/hudson
+```
+
+---
+
+`brew upgrade` moves `hudson` to the newest Release with `navigator`. To build it instead, check out the release you
+deploy and install `hudson` from that checkout. `rust-toolchain.toml` pins the compiler, so [rustup](https://rustup.rs)
+fetches the right one on the first build:
 
 ```bash
 git clone https://github.com/neon-law/navigator.git
@@ -95,9 +104,6 @@ cargo install --locked --path deploy --bin hudson
 The first build compiles the whole server and takes a while. To move to a new release, check out its tag and run the
 same `cargo install` again. To skip the install, run any command in this workshop as `cargo run -p hudson -- <args>`
 from the checkout.
-
-On x86_64 Linux, each Release also carries a prebuilt `hudson-<tag>-linux.tar.gz`, which the Homebrew tap installs as
-`neon-law/navigator/hudson`. On a Mac, build from source.
 
 ### Agenda
 
