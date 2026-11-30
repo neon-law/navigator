@@ -2355,7 +2355,7 @@ pub fn firm_footer_nav() -> Vec<NavLink> {
     nav.push(NavLink::leaf("Testimonials", "/testimonials"));
     nav.push(match branding.brand_key {
         BrandKey::Neon if !branding.firm_family.is_empty() => {
-            NavLink::leaf("Contact Guieb Shook", GUIEB_SHOOK_CONTACT_URL)
+            NavLink::leaf("Contact", GUIEB_SHOOK_CONTACT_URL)
         }
         BrandKey::Aegis | BrandKey::Groundwork => {
             NavLink::leaf("Contact", branding.consultation_url)
@@ -3134,7 +3134,7 @@ mod tests {
             [
                 "API",
                 "Blog",
-                "Contact Guieb Shook",
+                "Contact",
                 "Design",
                 "Glossary",
                 "Navigator",
@@ -3303,7 +3303,7 @@ mod tests {
     async fn footer_links_resolve_to_the_publishing_brand() {
         for link in super::firm_footer_nav() {
             match link.label {
-                "Contact Guieb Shook" => assert_eq!(link.href, super::GUIEB_SHOOK_CONTACT_URL),
+                "Contact" => assert_eq!(link.href, super::GUIEB_SHOOK_CONTACT_URL),
                 "Testimonials" | "Blog" => assert!(link.href.starts_with('/')),
                 "Privacy" => assert_eq!(link.href, "/privacy"),
                 "Terms" => assert_eq!(link.href, "/terms"),
