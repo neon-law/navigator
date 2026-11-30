@@ -20,7 +20,7 @@ async fn calendar_search_reads_session_and_project_events_and_keeps_unmirrored_d
         let end = "2099-05-01T11:00:00Z";
         providers.attorney_calendars.record(&person.email,start.parse().unwrap(),end.parse().unwrap(),Some("Personal appointment"));
         providers.attorney_calendars.record("other@example.test",start.parse().unwrap(),end.parse().unwrap(),Some("Unrelated appointment"));
-        let created = site.json(&["deadline","create","--title","Synthetic response","--due-at",start,"--authority-kind","internal","--calendar-role","firm","--category","internal"]);
+        let created = site.json(&["deadline","create","--title","Synthetic response","--due-at",start,"--authority-kind","internal","--calendar-role","firm","--category","call"]);
         let search = || {
             Command::cargo_bin("navigator").unwrap().env("NAVIGATOR_CREDENTIALS_FILE",&site.credentials)
                 .args(["calendar","search","--host",&site.host,"--start",start,"--end",end,"--project",&site.project.code])
