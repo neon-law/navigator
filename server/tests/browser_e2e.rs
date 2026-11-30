@@ -4856,11 +4856,14 @@ async fn admin_uploads_an_avatar_and_sees_the_profile_menu() {
         Some("/app/me/avatar")
     );
     let open_menu = open_profile_menu(&c).await;
-    assert!(
+    assert_eq!(
         c.find(Locator::Css(".workspace-links a[href='/app/projects']"))
             .await
-            .is_ok(),
-        "Matters should be available in the workspace navigation"
+            .expect("the workspace navigation links to the Projects page")
+            .text()
+            .await
+            .unwrap(),
+        "Projects",
     );
     assert!(
         open_menu

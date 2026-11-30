@@ -22,6 +22,8 @@ pub enum IconName {
     ShieldLock,
     Eyeglasses,
     PencilSquare,
+    Folder,
+    JournalText,
     Trash3Fill,
     Eye,
     Github,
@@ -79,6 +81,8 @@ impl IconName {
             Self::ShieldLock => "shield-lock",
             Self::Eyeglasses => "eyeglasses",
             Self::PencilSquare => "pencil-square",
+            Self::Folder => "folder",
+            Self::JournalText => "journal-text",
             Self::Trash3Fill => "trash3-fill",
             Self::Eye => "eye",
             Self::Github => "github",
@@ -119,6 +123,8 @@ impl IconName {
             "shield-lock" => Some(Self::ShieldLock),
             "eyeglasses" => Some(Self::Eyeglasses),
             "pencil-square" => Some(Self::PencilSquare),
+            "folder" => Some(Self::Folder),
+            "journal-text" => Some(Self::JournalText),
             "trash3-fill" => Some(Self::Trash3Fill),
             "eye" => Some(Self::Eye),
             "github" => Some(Self::Github),
@@ -177,6 +183,13 @@ pub fn Icon(name: IconName, #[props(default)] label: Option<String>) -> Element 
 /// carried over from the `product_icon`.
 fn icon_body(name: IconName) -> Element {
     match name {
+        IconName::Folder => rsx! {
+            path { d: "M.54 3.87.5 3a2 2 0 0 1 2-2h3.764a1.5 1.5 0 0 1 1.06.44l.866.853a.5.5 0 0 0 .353.146H13.5a2 2 0 0 1 2 2v.342a2 2 0 0 1 .472 1.16l-.365 6.18A2 2 0 0 1 13.61 14H2.39a2 2 0 0 1-1.996-1.88l-.365-6.18a2 2 0 0 1 .51-1.46ZM1.5 3v.5h13v-.06a1 1 0 0 0-1-1H8.543a1.5 1.5 0 0 1-1.06-.439l-.866-.855A.5.5 0 0 0 6.264 2H2.5a1 1 0 0 0-1 1Zm.392 1.5a1 1 0 0 0-.998 1.06l.365 6.5a1 1 0 0 0 .998.94h11.486a1 1 0 0 0 .998-.94l.365-6.5a1 1 0 0 0-.998-1.06Z" }
+        },
+        IconName::JournalText => rsx! {
+            path { d: "M3 1a2 2 0 0 1 2-1h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1H2a.5.5 0 0 1 0-1h1V9H2a.5.5 0 0 1 0-1h1V5H2a.5.5 0 0 1 0-1h1V1Zm1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v2h1a.5.5 0 0 1 0 1H4v3h1a.5.5 0 0 1 0 1H4v3h1a.5.5 0 0 1 0 1H4v1Z" }
+            path { d: "M6 4.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5Zm0 3a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5Zm0 3a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3a.5.5 0 0 1-.5-.5Z" }
+        },
         IconName::StarFill => rsx! {
             path { d: "M3.612 15.443c-.386.198-.824-.149-.746-.592l.83-4.73L.173 6.765c-.329-.314-.158-.888.283-.95l4.898-.696L7.538.792c.197-.39.73-.39.927 0l2.184 4.327 4.898.696c.441.062.612.636.282.95l-3.522 3.356.83 4.73c.078.443-.36.79-.746.592L8 13.187l-4.389 2.256z" }
         },

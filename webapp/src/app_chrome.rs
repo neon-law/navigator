@@ -82,7 +82,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
     } else if role.is_firm_tier() {
         destinations.push(AppNavLink::new("Home", APP_TEAM_HREF));
     }
-    destinations.push(AppNavLink::new("Matters", APP_PROJECTS_HREF));
+    destinations.push(AppNavLink::new("Projects", APP_PROJECTS_HREF));
     if role.is_firm_tier() {
         destinations.push(AppNavLink::new("Inbox", crate::inbox::INBOX_PATH));
     }
@@ -440,13 +440,13 @@ mod tests {
         }
         assert_eq!(
             labels(ViewerRole::Client),
-            ["Matters", "Notations", "Profile", "Sign out"]
+            ["Projects", "Notations", "Profile", "Sign out"]
         );
         assert_eq!(
             labels(ViewerRole::Clerk),
             [
                 "Home",
-                "Matters",
+                "Projects",
                 "Inbox",
                 "Notations",
                 "Profile",
@@ -460,7 +460,7 @@ mod tests {
                 "Calendar",
                 "Deadlines",
                 "Tasks",
-                "Matters",
+                "Projects",
                 "Inbox",
                 "Contacts",
                 "Documents",
