@@ -658,13 +658,22 @@ struct FirmLibrary {
     slug: String,
     repository_url: Option<String>,
     #[serde(default, deserialize_with = "supplied_rules_url")]
-    rules_repository_url: Option<Option<String>>,
+    rules_repository_url: RulesBinding,
+}
+
+#[derive(Debug, Default)]
+enum RulesBinding {
+    #[default]
+    Missing,
+    Unconfigured,
+    Configured(String),
 }
 
 fn supplied_rules_url<'de, D: serde::Deserializer<'de>>(
     value: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(value).map(Some)
+) -> Result<RulesBinding, D::Error> {
+    Option::<String>::deserialize(value)
+        .map(|url| url.map_or(RulesBinding::Unconfigured, RulesBinding::Configured))
 }
 
 #[derive(PartialEq, Eq)]
@@ -879,15 +888,17 @@ async fn resolve_host_firms(
                 continue;
             }
         };
+        let (url, library_source) = match &library.rules_repository_url {
+            RulesBinding::Missing => (library.repository_url.clone(), true),
+            RulesBinding::Unconfigured => (None, false),
+            RulesBinding::Configured(url) => (Some(url.clone()), false),
+        };
         libraries.push((
             library.slug.clone(),
             FirmRulesSource {
                 id: library.firm_id,
-                url: library
-                    .rules_repository_url
-                    .clone()
-                    .unwrap_or_else(|| library.repository_url.clone()),
-                library: library.rules_repository_url.is_none(),
+                url,
+                library: library_source,
             },
         ));
         project_firms.insert(checkout.code.clone(), library.slug.clone());
