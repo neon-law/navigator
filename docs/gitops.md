@@ -684,11 +684,10 @@ gate **every** Project repository runs, downloads `navigator-<version>-<platform
 (see below). If the archive jobs stop running, Project CI breaks everywhere with a download 404 and nothing in this
 repository goes red — which is exactly the kind of failure worth stating in prose, because no test here will catch it.
 
-**The Linux archive job runs on `ubuntu-24.04`; the macOS job runs on `macos-latest`.** The Linux `hudson` archive runs
-on `blacksmith-8vcpu-ubuntu-2404`, because compiling `portal` runs out of memory on the standard runner. There is no
-macOS `hudson` archive: `portal` needs more memory than the standard `macos-latest` runner has, and the larger macOS
-runner is billed even for a public repository. Operators run `hudson` rarely and already hold a checkout, so on a Mac
-they build it from source as the Operating workshop describes.
+**The Linux archive job runs on `ubuntu-24.04`; the macOS job runs on `macos-latest`.** Every macOS archive
+(`navigator`, `navigator-lsp`, `hudson`, `scorpio`) builds on the standard `macos-latest` runner, which is free for this
+public repository; `hudson` caps `CARGO_BUILD_JOBS` so compiling `portal` fits its 7 GB. The Linux `hudson` archive runs
+on `blacksmith-8vcpu-ubuntu-2404`, because compiling `portal` runs out of memory on the standard Linux runner.
 
 ### The Homebrew tap
 

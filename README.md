@@ -27,8 +27,8 @@ cargo run -p hudson -- quickstart
 line for anything missing. It then brings up a KIND cluster for this checkout with PostgreSQL and Forgejo, and seeds the
 Guieb & Shook PC firm with three sample matters. Finally it builds the website and opens it. Every service gets its own
 port, and the closing summary lists them all with the sample sign-ins. The first run builds `hudson`, the operator CLI,
-from source and takes a while. `brew install neon-law/navigator/navigator` installs `navigator`, the everyday CLI, on
-its own.
+from source and takes a while. `brew install neon-law/navigator/navigator` installs `navigator`, the everyday CLI, and
+`brew install neon-law/navigator/hudson` installs a prebuilt `hudson`.
 
 You can see the omnichannel inbox, social scheduling, case management, notations, and several example websites. Copy
 `.env.example` to `.env` to add your own Meta, TikTok, or other provider keys, and use your own brand. To have Navigator
