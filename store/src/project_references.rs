@@ -151,7 +151,7 @@ pub async fn shared_contact_projects(
     }
     let ids: Vec<_> = projects.iter().map(|project| project.id).collect();
     let pg = graph_authority().await?;
-    let matches: Vec<Uuid> = sqlx::query_scalar(
+    let contact_projects: std::collections::HashSet<Uuid> = sqlx::query_scalar(
         "SELECT project_id FROM person_project_role WHERE person_id = $1 AND project_id = ANY($2)
          UNION SELECT project_id FROM project_reference WHERE person_id = $1 AND project_id = ANY($2)",
     )
@@ -159,9 +159,10 @@ pub async fn shared_contact_projects(
     .bind(&ids)
     .fetch_all(&pg.0)
     .await
-    .map_err(|error| error.to_string())?;
-    let matched: std::collections::HashSet<_> = matches.into_iter().collect();
-    projects.retain(|project| matched.contains(&project.id));
+    .map_err(|error| error.to_string())?
+    .into_iter()
+    .collect();
+    projects.retain(|project| contact_projects.contains(&project.id));
     projects.sort_by(|a, b| (&a.name, &a.code).cmp(&(&b.name, &b.code)));
     Ok(projects)
 }
