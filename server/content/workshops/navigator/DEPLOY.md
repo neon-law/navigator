@@ -56,6 +56,45 @@ attorneys run up on your Google Cloud project. Free, open, and yours to keep.
 The rest of this workshop is the self-serve install, end to end. Everything from here down stands up a working instance
 you own outright.
 
+### Two CLIs: `navigator` and `hudson`
+
+Navigator ships two command-line tools. They split by who runs them and how often.
+
+| | `navigator` | `hudson` |
+| --- | --- | --- |
+| Who runs it | Lawyers and Firm admins | The installation's operator |
+| How often | Every day | When standing up or shipping |
+| Signs in with | Your Navigator site session | Your `gcloud` and ADC credentials |
+| Installs from | Homebrew or a Release archive | A checkout of this repository |
+
+`navigator` carries every authorized application operation: Projects, People, Firm and Brand administration, mail
+drafts, Inbox, Notation previews, and `validate`. `hudson` operates the installation: cloud access, deployments,
+infrastructure, migrations, backups, recovery, secrets, and the local `dev` cluster.
+
+`navigator` is the lean binary: it opens no database connection and links none of the server, so it downloads in seconds
+and every Project repository names it. `hudson` links the web application, the cloud SDKs, and the KIND tooling. It is
+large, it compiles slowly, and an operator reaches for it when standing an instance up or shipping a release — work this
+workshop already does from a clone of the repository.
+
+### Build `hudson` from source
+
+Check out the release you deploy and install `hudson` from that checkout. `rust-toolchain.toml` pins the compiler, so
+[rustup](https://rustup.rs) fetches the right one on the first build:
+
+```bash
+git clone https://github.com/neon-law/navigator.git
+cd navigator
+git checkout YY.M.D
+cargo install --locked --path deploy --bin hudson
+```
+
+The first build compiles the whole server and takes a while. To move to a new release, check out its tag and run the
+same `cargo install` again. To skip the install, run any command in this workshop as `cargo run -p hudson -- <args>`
+from the checkout.
+
+On x86_64 Linux, each Release also carries a prebuilt `hudson-<tag>-linux.tar.gz`, which the Homebrew tap installs as
+`neon-law/navigator/hudson`. On a Mac, build from source.
+
 ### Agenda
 
 Six steps, each tagged with its Bloom verb. You are the admin operator; the `hudson` CLI is the instrument:

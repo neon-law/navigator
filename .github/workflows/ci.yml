@@ -11,9 +11,33 @@ concurrency:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
+  # CodeQL builds nothing (`build-mode: none`), so it runs in parallel with
+  # `ci` on a standard hosted runner, which is free for this public
+  # repository. The required `CodeQL` check is posted by the code-scanning App
+  # from this upload, not by this job's own check run.
+  codeql:
+    name: codeql
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize security analysis
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: actions,javascript-typescript,python,rust
+          build-mode: none
+          queries: security-extended
+          config-file: ./.github/codeql/codeql-config.yml
+      - name: Analyze source
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+
   ci:
     name: ci
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -28,15 +52,6 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Initialize security analysis
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        with:
-          languages: actions,javascript-typescript,python,rust
-          build-mode: none
-          queries: security-extended
-          config-file: ./.github/codeql/codeql-config.yml
-      - name: Analyze source
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       - name: does this PR touch Rust
         id: scope
         run: |

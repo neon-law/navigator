@@ -2566,10 +2566,12 @@ jobs:
     if: needs.release-version.outputs.publishable == 'true'
     # `hudson`: the operator CLI (`dev`, `ops`, site, mail,
     # notation, firm). It links the web client, the cloud SDKs, and the KIND
-    # tooling, which is why it builds apart from the lean `navigator` and is
-    # never in the Homebrew tap. Compiling `portal` is the release's memory
-    # peak: a 16 GB hosted `ubuntu-24.04` runner shut down mid-`portal`, so
-    # this job runs on a 32 GB Blacksmith runner.
+    # tooling, which is why it builds apart from the lean `navigator`. The
+    # tap installs this archive on x86_64 Linux, and later releases' checker
+    # steps download it. There is no macOS archive: operators on a Mac build
+    # `hudson` from a checkout (see the Operating workshop). Compiling `portal`
+    # needs more memory than a 16 GB hosted `ubuntu-24.04` runner has, so this
+    # job runs on a 32 GB Blacksmith runner.
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 120
     env:
@@ -2669,87 +2671,6 @@ jobs:
           path: |
             dist/hudson-${{ needs.release-version.outputs.tag }}-linux.tar.gz
             dist/hudson-${{ needs.release-version.outputs.tag }}-linux.tar.gz.sha256
-          if-no-files-found: error
-
-  release-deploy-cli-build-macos:
-    name: build macOS hudson release archive
-    needs: [integration, release-version, release-tag]
-    if: needs.release-version.outputs.publishable == 'true'
-    # `hudson`: the operator CLI (`dev`, `ops`, site, mail,
-    # notation, firm). It links the web client, the cloud SDKs, and the KIND
-    # tooling, which is why it builds apart from the lean `navigator` and is
-    # never in the Homebrew tap. The 7 GB `macos-latest` runner SIGKILLed
-    # rustc compiling `portal`, so this job runs on the larger xlarge runner.
-    runs-on: macos-latest-xlarge
-    timeout-minutes: 150
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_RELEASE_LTO: "false"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 90
-        with:
-          ref: ${{ github.sha }}
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        timeout-minutes: 90
-        with:
-          toolchain: 1.98.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        timeout-minutes: 90
-        with:
-          shared-key: release-hudson-macos
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "release-deploy-cli-build-macos"
-          step: "build the tagged Hudson CLI"
-      - name: build the tagged Hudson CLI
-        timeout-minutes: 140
-        env:
-          NAVIGATOR_RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
-        run: cargo build --locked --release -p hudson --bin hudson
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "release-deploy-cli-build-macos"
-          step: "package the Hudson CLI"
-      - name: package the Hudson CLI
-        timeout-minutes: 90
-        env:
-          TAG: ${{ needs.release-version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist/hudson-macos
-          install -m 0755 target/release/hudson dist/hudson-macos/hudson
-          install -m 0644 LICENSE dist/hudson-macos/LICENSE
-          install -m 0644 LICENSE-MIT dist/hudson-macos/LICENSE-MIT
-          install -m 0644 LICENSE-APACHE-2 dist/hudson-macos/LICENSE-APACHE-2
-          install -m 0644 NOTICE dist/hudson-macos/NOTICE
-          tar -czf "dist/hudson-${TAG}-macos.tar.gz" \
-              -C dist/hudson-macos hudson LICENSE LICENSE-MIT LICENSE-APACHE-2 NOTICE
-          (cd dist && shasum -a 256 "hudson-${TAG}-macos.tar.gz" > "hudson-${TAG}-macos.tar.gz.sha256")
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "release-deploy-cli-build-macos"
-          step: "upload the Hudson CLI archive"
-      - name: upload the Hudson CLI archive
-        timeout-minutes: 90
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: hudson-macos
-          path: |
-            dist/hudson-${{ needs.release-version.outputs.tag }}-macos.tar.gz
-            dist/hudson-${{ needs.release-version.outputs.tag }}-macos.tar.gz.sha256
           if-no-files-found: error
 
   release-scorpio-build-linux:
@@ -3143,7 +3064,6 @@ jobs:
       [
         release-cli-publish,
         release-deploy-cli-build-linux,
-        release-deploy-cli-build-macos,
         release-scorpio-build-linux,
         release-version,
       ]
@@ -3171,8 +3091,6 @@ jobs:
           export GH_HOST
           gh release upload "${TAG}" dist/hudson-${TAG}-linux.tar.gz \
               dist/hudson-${TAG}-linux.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
-          gh release upload "${TAG}" dist/hudson-${TAG}-macos.tar.gz \
-              dist/hudson-${TAG}-macos.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
           gh release upload "${TAG}" dist/scorpio-${TAG}-linux.tar.gz \
               dist/scorpio-${TAG}-linux.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
 
@@ -3791,7 +3709,6 @@ jobs:
         release-lsp-build-linux,
         release-lsp-build-macos,
         release-deploy-cli-build-linux,
-        release-deploy-cli-build-macos,
         release-scorpio-build-linux,
         release-cli-publish,
         release-operator-cli-publish,
