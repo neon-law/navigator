@@ -1407,9 +1407,10 @@ workspace skills. A Project skill with the same name takes precedence in that ch
 `navigator project repository sync-skills` removes matching copies of skills now supplied by the workspace.
 
 Sync reads every checkout's `navigator.yaml`, groups them by `host`, and asks each host for the signed-in person's Firms
-and their rules repository bindings (`GET /app/api/firm-libraries`). A checkout's manifest `firm` identifies its owning
-Firm. Sync clones or refreshes each bound repository with `jj` and preserves local edits. Navigator defaults take
-precedence on name collisions. A checkout receives only its owning Firm's supplemental skills.
+and their rules repository bindings (`GET /app/api/firm-libraries`). Sync matches the checkout's manifest `firm` UUID or
+slug to the host's Firm listing and uses the canonical slug for paths and links. Sync clones or refreshes each bound
+repository with `jj` and preserves local edits. Navigator defaults take precedence on name collisions. A checkout
+receives only its owning Firm's supplemental skills.
 
 Codex loads the Project contract and its Firm rules from the ignored `AGENTS.override.md` in the checkout. Claude loads
 the Firm rules through its local rules link. Sync checks that Git ignores the override before writing it and keeps
@@ -1417,8 +1418,8 @@ custom local overrides. Run `navigator project repository sync-skills` to refres
 
 An unreadable host, conflicting bindings, or an unreachable repository is named under `missing:`. The generic layer and
 every other Firm still install. Sync links a Firm skill when it contains `SKILL.md` and names no Project code in the
-workspace. Removing a Firm's last Project checkout removes its rules checkout and links on the next sync, unless the
-rules checkout holds local edits. Sync preserves local skills and links that it did not create.
+workspace. Sync removes an unused Firm checkout only when every host listing is readable, every declared Firm UUID can
+be mapped to a slug, and the Firm checkout has no local edits. Sync preserves manually created skills and links.
 
 These are **source** roots. Git never stores legal files. Drive is an optional ingest dropbox read through its API, not
 the working-file store, and no workstation mount of it is read.
