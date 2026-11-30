@@ -561,6 +561,7 @@ mod tests {
                 name: "Guieb & Shook PC".to_string(),
             }],
             workspace_provider: "google_workspace".into(),
+            rules_repository: Some("team-rules".into()),
             google_workspace_calendar_owner: Some("calendar@example.test".to_string()),
             deadline_buffer_minutes: "15".into(),
             deadline_end_of_business: "17:00".into(),
@@ -589,6 +590,14 @@ mod tests {
             role: ViewerRole::Owner,
             logo: None,
         }
+    }
+
+    #[test]
+    fn edit_form_loads_the_current_rules_repository_name() {
+        let html = dioxus_ssr::render_element(edit_form(&view()));
+        assert!(html.contains(r#"id="firm-rules-repository""#));
+        assert!(html.contains(r#"name="rules_repository""#));
+        assert!(html.contains(r#"value="team-rules""#));
     }
 
     #[test]
