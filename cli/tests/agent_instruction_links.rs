@@ -271,6 +271,8 @@ fn random_refactor_skill_grounds_a_file_against_stdlib_and_repo() {
         "M-REGULAR-FN",
         "M-AVOID-WRAPPERS",
         "M-LOG-STRUCTURED",
+        "M-INTEGRATION-TESTS",
+        "M-DESIGN-FOR-AI",
         "Writing Automated Tests",
         "instrument-coverage",
         "coverage floor",
