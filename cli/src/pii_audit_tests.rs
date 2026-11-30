@@ -443,7 +443,7 @@ fn reviewed_exceptions_cover_paths_values_and_names() {
 #[test]
 fn required_ci_gate_runs_pii_with_pinned_local_analyzer() {
     let workflow = include_str!("../../.github/workflows/ci.yml");
-    let gate = workflow.split_once("jobs:\n  ci:\n").unwrap().1;
+    let gate = workflow.split_once("\n  ci:\n").unwrap().1;
     assert!(gate.contains("presidio-analyzer:2.2.364@sha256:"));
     assert!(gate.contains("docker run --detach --name presidio-analyzer"));
     assert!(gate.contains("--log-driver none"));

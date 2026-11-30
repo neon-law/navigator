@@ -1,5 +1,5 @@
 name: Quickstart on KIND
-# The same `hudson quickstart` a newcomer runs after `brew install`, on a
+# The same `hudson quickstart` a newcomer runs from a fresh checkout, on a
 # clean runner: preflight, the worktree KIND tier, PostgreSQL and Forgejo,
 # then `web` serving the seeded firm. `CI` keeps it from opening a browser.
 permissions:
