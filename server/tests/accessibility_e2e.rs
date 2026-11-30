@@ -729,12 +729,15 @@ async fn assert_matter_tabs_fit_on_mobile(c: &Client) {
             .for_element(Locator::Css(tab_selector))
             .await
             .unwrap();
+        // `innerWidth` counts a classic scrollbar, so a tall page fails it
+        // even when nothing scrolls sideways. `clientWidth` is that width.
         let fits = c
             .execute(
                 "const tab = document.querySelector(arguments[0]); \
              tab.focus(); const r = tab.getBoundingClientRect(); \
+             const root = document.documentElement; \
              return document.querySelectorAll('main').length === 1 && \
-               document.documentElement.scrollWidth === innerWidth && \
+               root.scrollWidth === root.clientWidth && \
                document.activeElement === tab && r.left >= 0 && r.right <= innerWidth;",
                 vec![serde_json::json!(tab_selector)],
             )
