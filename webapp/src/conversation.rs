@@ -127,18 +127,22 @@ pub async fn get_conversation() -> Result<ConversationView, ServerFnError> {
     let project_id = project.id;
     let base = format!("/app/projects/{}", project.code);
 
-    let visible =
-        store::access::can_see_project(&application_store, person_id, store_role, project_id)
-            .await
-            .map_err(server_error)?;
-    if !visible {
+    let brand = crate::app_chrome::request_brand().await;
+    let viewer = store::access::ClientPortal {
+        brand: brand.as_str(),
+    }
+    .matter_viewer(&application_store, person_id, store_role, project_id)
+    .await
+    .map_err(server_error)?;
+    let Some(viewer) = viewer else {
         return Ok(not_found(
             project_id.to_string(),
             base,
             is_lawyer,
             csrf_token,
         ));
-    }
+    };
+    let is_lawyer = viewer.is_firm_side();
     // Lens-scoped rows: the firm sees every row, a client every row except
     // firm-internal notes.
     let rows = if is_lawyer {

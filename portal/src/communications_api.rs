@@ -58,11 +58,11 @@ async fn require_participant(
     role: Role,
     project_id: Uuid,
 ) -> Result<(), ApiError> {
-    let allowed =
-        store::access::can_see_project(&state.application_store, person_id, role, project_id)
+    let viewer =
+        store::access::matter_viewer(&state.application_store, person_id, role, project_id)
             .await
             .map_err(ApiError::Db)?;
-    if allowed {
+    if viewer.is_some_and(store::access::MatterViewer::is_firm_side) {
         Ok(())
     } else {
         Err(ApiError::NotFound)
@@ -104,6 +104,143 @@ fn validate_source_ref<'a>(
         }
         _ => Ok(None),
     }
+}
+
+fn meeting_response(
+    headers: &axum::http::HeaderMap,
+    code: &str,
+    result: serde_json::Value,
+) -> Response {
+    if headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|h| h.contains("text/html"))
+    {
+        axum::response::Redirect::to(&format!("/app/projects/{code}/communications"))
+            .into_response()
+    } else {
+        Json(result).into_response()
+    }
+}
+
+async fn meeting_project(
+    state: &ApiState,
+    lawyer: &LawyerSession,
+    id: Uuid,
+) -> Result<store::projects::Project, ApiError> {
+    require_participant(state, lawyer.0.person_id, lawyer.0.role, id).await?;
+    store::projects::find_by_id(&state.application_store, id)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?
+        .ok_or(ApiError::NotFound)
+}
+
+pub(crate) async fn import_meetings(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    let project = meeting_project(&state, &lawyer, id).await?;
+    let firm = project.firm_id.ok_or(ApiError::NotFound)?;
+    let pg = state
+        .application_store
+        .postgres()
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?;
+    let database = store::firm_assumptions::notion_meetings_database(&pg, firm)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?
+        .ok_or_else(|| {
+            ApiError::CommunicationInvalid(
+                "Configure the Firm's private Notion meetings database first.".into(),
+            )
+        })?;
+    let page = project
+        .private_notion_page_url
+        .as_deref()
+        .and_then(cloud::notion::extract_page_id)
+        .and_then(|s| Uuid::parse_str(&s).ok())
+        .ok_or_else(|| {
+            ApiError::CommunicationInvalid(
+                "Link this Project to its private Notion Project page first.".into(),
+            )
+        })?;
+    let meetings = state.integration_providers
+        .project_meetings(&state.application_store,id,database,&project.code,page)
+        .await.map_err(|error| ApiError::CommunicationInvalid(format!(
+            "Meeting import failed: {error}. Verify database access, Project codes and Project relations."
+        )))?;
+    store::communications::import_notion_meetings(id, lawyer.0.person_id, &meetings)
+        .await
+        .map_err(map_communication)?;
+    Ok(meeting_response(
+        &headers,
+        &project.code,
+        serde_json::json!({"matched":meetings.len()}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ShareSummary {
+    meeting: Uuid,
+    summary: String,
+}
+
+pub(crate) async fn share_summary(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    crate::api::JsonOrForm(input): crate::api::JsonOrForm<ShareSummary>,
+) -> Result<Response, ApiError> {
+    use store::communications::{self, channel, direction};
+    let project = meeting_project(&state, &lawyer, id).await?;
+    let meeting = communications::find(&state.application_store, id, input.meeting)
+        .await
+        .map_err(map_communication)?
+        .filter(|r| r.channel == channel::NOTION_MEETING)
+        .ok_or(ApiError::NotFound)?;
+    let summary = input.summary.trim();
+    if summary.is_empty() || summary.len() > 16000 {
+        return Err(ApiError::CommunicationInvalid(
+            "Enter a summary of 1 to 16000 bytes.".into(),
+        ));
+    }
+    let source = meeting.id.to_string();
+    let saved = communications::ingest(
+        &state.application_store,
+        &communications::IngestArgs {
+            project_id: id,
+            channel: channel::MEETING_SUMMARY,
+            direction: direction::OUTBOUND,
+            author_person_id: lawyer.0.person_id,
+            counterparty: None,
+            subject: Some("Meeting summary"),
+            body: summary,
+            source_ref: Some(&source),
+            asset_id: None,
+            occurred_at: &meeting.occurred_at,
+        },
+    )
+    .await
+    .map_err(map_communication)?;
+    if saved.deduped {
+        let existing = communications::find(&state.application_store, id, saved.communication_id)
+            .await
+            .map_err(map_communication)?
+            .ok_or(ApiError::NotFound)?;
+        if existing.body != summary {
+            return Err(ApiError::CommunicationInvalid(
+                "A different summary has already been shared for this meeting.".into(),
+            ));
+        }
+    }
+    Ok(meeting_response(
+        &headers,
+        &project.code,
+        serde_json::json!({"shared":true}),
+    ))
 }
 
 /// The list door's optional filters (LAW-238 D3): `?direction=` narrows to

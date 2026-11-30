@@ -67,6 +67,8 @@ pub mod channel {
     /// an internal note (LAW-140). The row's `direction` is its visibility
     /// (`internal` unless the firm chose to share it); the call's own
     /// direction lives in [`super::CallDetails`].
+    pub const NOTION_MEETING: &str = "notion_meeting";
+    pub const MEETING_SUMMARY: &str = "meeting_summary";
     pub const CALL: &str = "call";
     /// A lawyer's matter note (LAW-230): an observation filed on the matter
     /// by the matter-note verb, with no counterparty and no external source.
@@ -733,6 +735,76 @@ fn find_pg(
     .bind(id)
     .bind(project_id);
     authority::maybe(pg, query)
+}
+
+/// File one provider response atomically. A conflicting Project rolls back the
+/// batch. A delayed response cannot overwrite a newer provider revision.
+pub async fn import_notion_meetings(
+    project: Uuid,
+    author: Option<Uuid>,
+    meetings: &[cloud::notion::Meeting],
+) -> Result<(), CommunicationError> {
+    let pg = authority::authority().await?;
+    let mut tx = pg
+        .pool()
+        .begin()
+        .await
+        .map_err(CommunicationsAuthorityError::from)?;
+    for meeting in meetings {
+        let affected = sqlx::query(
+            "INSERT INTO communication AS c
+             (id, project_id, channel, direction, author_person_id, subject, body, source_ref,
+              occurred_at, inserted_at, updated_at)
+             VALUES ($1,$2,$3,'internal',$4,$5,'',$6,$7::timestamptz,now(),$8::timestamptz)
+             ON CONFLICT (channel,source_ref) WHERE source_ref IS NOT NULL DO UPDATE
+             SET subject=excluded.subject, occurred_at=excluded.occurred_at, updated_at=excluded.updated_at
+             WHERE c.project_id=excluded.project_id AND excluded.updated_at > c.updated_at"
+        )
+        .bind(Uuid::now_v7())
+        .bind(project)
+        .bind(channel::NOTION_MEETING)
+        .bind(author)
+        .bind(&meeting.title)
+        .bind(meeting.id.to_string())
+        .bind(&meeting.occurred_at)
+        .bind(&meeting.edited_at)
+        .execute(&mut *tx)
+        .await.map_err(CommunicationsAuthorityError::from)?.rows_affected();
+        if affected == 0 {
+            let same_project: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM communication WHERE channel=$1 AND source_ref=$2 AND project_id=$3)"
+            )
+            .bind(channel::NOTION_MEETING)
+            .bind(meeting.id.to_string())
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await.map_err(CommunicationsAuthorityError::from)?;
+            if !same_project {
+                return Err(CommunicationError::Invalid(
+                    "Meeting already filed on another Project".into(),
+                ));
+            }
+        }
+    }
+    tx.commit()
+        .await
+        .map_err(CommunicationsAuthorityError::from)?;
+    Ok(())
+}
+
+/// The client overview needs only the reviewed text from the explicit share.
+pub async fn shared_meeting_summaries(project: Uuid) -> Result<Vec<String>, CommunicationError> {
+    let pg = authority::authority().await?;
+    let summaries = sqlx::query_scalar(
+        "SELECT body FROM communication WHERE project_id=$1 AND channel=$2 AND direction='outbound'
+         ORDER BY occurred_at DESC, id DESC",
+    )
+    .bind(project)
+    .bind(channel::MEETING_SUMMARY)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(CommunicationsAuthorityError::from)?;
+    Ok(summaries)
 }
 
 /// Move one communication onto another Project.

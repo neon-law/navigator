@@ -334,7 +334,7 @@ mod tests {
                 counterparty: None,
                 body: String::new(),
                 occurred_at: "2026-01-03T12:00:00-06:00".into(),
-                documents: vec![],
+                ..Default::default()
             };
             let completed = deadline("2026-01-02T12:00:00Z", "complete");
             let mut events = Vec::new();

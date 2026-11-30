@@ -1069,6 +1069,14 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::communications_api::create_communication),
         ),
         (
+            "POST", "/app/api/projects/{id}/communications/import-meetings",
+            post(crate::communications_api::import_meetings),
+        ),
+        (
+            "POST", "/app/api/projects/{id}/communications/share-summary",
+            post(crate::communications_api::share_summary),
+        ),
+        (
             "GET",
             "/app/api/projects/{id}/efilings",
             get(crate::efilings_api::list_efilings),
@@ -4369,10 +4377,17 @@ async fn get_conversation_door(
     authed: AuthedSession,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    if !can_see(&state, &authed, id).await {
-        return Err(ApiError::NotFound);
-    }
-    let messages = if matches!(authed.0.role, store::persons::Role::Client) {
+    let viewer = crate::client_portal::access()
+        .matter_viewer(
+            &state.application_store,
+            authed.0.person_id,
+            authed.0.role,
+            id,
+        )
+        .await
+        .map_err(ApiError::Db)?
+        .ok_or(ApiError::NotFound)?;
+    let messages = if !viewer.is_firm_side() {
         store::communications::for_project_client_visible(&state.application_store, id).await
     } else {
         store::communications::for_project(&state.application_store, id).await

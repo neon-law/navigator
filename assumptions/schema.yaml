@@ -29,3 +29,7 @@ integrations.notion.projects_database_id:
     type: string
     default: null
     description: The Firm's private Notion Projects database UUID on this deployment, or an empty string to disable writes.
+integrations.notion.meetings_database_id:
+    type: string
+    default: null
+    description: The Firm's private Notion meetings database UUID for importing Project Communications.

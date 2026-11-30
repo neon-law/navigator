@@ -4272,6 +4272,36 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/communications/import-meetings": {
+          "post": {
+            "summary": "Import private Notion meetings for this Project",
+            "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+            "responses": {
+              "200":{"description":"Number of matching meetings imported or refreshed"},
+              "303":{"description":"Return the browser to Communications"},
+              "400":{"description":"Invalid provider configuration or conflicting Project assignment"},
+              "401":{"description":"No authenticated session"},
+              "404":{"description":"Project outside firm-side participation"}
+            }
+          }
+        },
+        "/app/api/projects/{id}/communications/share-summary": {
+          "post": {
+            "summary": "Share a lawyer-reviewed summary of an imported meeting with the client",
+            "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+            "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["meeting","summary"],"properties":{
+              "meeting":{"type":"string","format":"uuid","description":"Navigator Communication ID"},
+              "summary":{"type":"string","description":"Reviewed client text"}
+            }}}}},
+            "responses": {
+              "200":{"description":"Meeting summary shared"},
+              "303":{"description":"Return the browser to Communications"},
+              "400":{"description":"Invalid summary"},
+              "401":{"description":"No authenticated session"},
+              "404":{"description":"No imported meeting in the participating Project"}
+            }
+          }
+        },
         "/app/api/projects/{id}/efilings": {
           "get": {
             "summary": "List a Project's e-filing transactions",

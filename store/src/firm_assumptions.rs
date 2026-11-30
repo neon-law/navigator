@@ -154,6 +154,8 @@ pub enum FirmAssumptionError {
 /// Firm-selected private Notion Projects database for the current deployment.
 pub const NOTION_PROJECTS_DATABASE_ID: &str = "integrations.notion.projects_database_id";
 
+pub const NOTION_MEETINGS_DATABASE_ID: &str = "integrations.notion.meetings_database_id";
+
 /// Validates a key and its value against the catalog: the pure half of
 /// [`set`], unit-testable without a database.
 fn validate(key: &str, value: &serde_json::Value) -> Result<AssumptionType, FirmAssumptionError> {
@@ -163,7 +165,10 @@ fn validate(key: &str, value: &serde_json::Value) -> Result<AssumptionType, Firm
     if value.is_null() || !spec.kind.matches(value) {
         return Err(FirmAssumptionError::TypeMismatch);
     }
-    if key == NOTION_PROJECTS_DATABASE_ID {
+    if matches!(
+        key,
+        NOTION_PROJECTS_DATABASE_ID | NOTION_MEETINGS_DATABASE_ID
+    ) {
         let value = value.as_str().unwrap_or_default().trim();
         let valid_id =
             matches!(value.len(), 32 | 36) && Uuid::parse_str(value).is_ok_and(|id| !id.is_nil());
@@ -286,6 +291,21 @@ pub async fn notion_projects_database(
     pg: &PostgresDb,
     firm_id: Uuid,
 ) -> Result<Option<Uuid>, FirmAssumptionError> {
+    notion_database(pg, firm_id, NOTION_PROJECTS_DATABASE_ID).await
+}
+
+pub async fn notion_meetings_database(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+) -> Result<Option<Uuid>, FirmAssumptionError> {
+    notion_database(pg, firm_id, NOTION_MEETINGS_DATABASE_ID).await
+}
+
+async fn notion_database(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+    key: &str,
+) -> Result<Option<Uuid>, FirmAssumptionError> {
     let selected: Option<String> = sqlx::query_scalar(
         "WITH destinations AS (
             SELECT DISTINCT ON (firm_id) firm_id,
@@ -302,7 +322,7 @@ pub async fn notion_projects_database(
           )",
     )
     .bind(firm_id)
-    .bind(NOTION_PROJECTS_DATABASE_ID)
+    .bind(key)
     .fetch_optional(pg.pool())
     .await?;
     Ok(selected
@@ -384,6 +404,7 @@ mod tests {
                 AssumptionType::Integer,
             ),
             (NOTION_PROJECTS_DATABASE_ID, AssumptionType::Text),
+            (super::NOTION_MEETINGS_DATABASE_ID, AssumptionType::Text),
         ];
         for (key, kind) in known {
             let spec = catalog()

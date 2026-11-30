@@ -72,7 +72,8 @@ pub struct NotionPage {
 /// the resource as unrecorded rather than looking up a wrong id.
 #[must_use]
 pub fn extract_page_id(url: &str) -> Option<String> {
-    let last_segment = url.rsplit('/').next()?;
+    let path = url.split(['?', '#']).next()?;
+    let last_segment = path.trim_end_matches('/').rsplit('/').next()?;
     let candidate = last_segment.rsplit('-').next()?;
     (candidate.len() == 32 && candidate.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| candidate.to_ascii_lowercase())
@@ -80,6 +81,16 @@ pub fn extract_page_id(url: &str) -> Option<String> {
 
 #[async_trait]
 pub trait NotionService: Send + Sync {
+    /// Meetings filed under this exact Project code in the Firm-selected database.
+    async fn project_meetings(
+        &self,
+        _database: uuid::Uuid,
+        _code: &str,
+        _project_page: uuid::Uuid,
+    ) -> Result<Vec<Meeting>, NotionError> {
+        Err(NotionError::Api)
+    }
+
     async fn find_private_page(
         &self,
         project_code: &str,
@@ -392,10 +403,11 @@ struct ParentResponse {
 /// update writes this Project's code over it. Notion splits a title into rich
 /// text runs, so the runs are joined before the comparison.
 fn project_code_title(properties: &serde_json::Value) -> Option<String> {
-    let runs = properties
-        .get(PROJECT_CODE_PROPERTY)?
-        .get("title")?
-        .as_array()?;
+    rich_text(&properties[PROJECT_CODE_PROPERTY]["title"])
+}
+
+fn rich_text(value: &serde_json::Value) -> Option<String> {
+    let runs = value.as_array()?;
     let mut title = String::new();
     for run in runs {
         let text = run
@@ -405,6 +417,58 @@ fn project_code_title(properties: &serde_json::Value) -> Option<String> {
         title.push_str(text);
     }
     Some(title)
+}
+
+/// Private meeting metadata. Transcript and recording stay with the provider.
+#[derive(Debug)]
+pub struct Meeting {
+    pub id: uuid::Uuid,
+    pub title: String,
+    pub occurred_at: String,
+    pub edited_at: String,
+}
+
+fn meeting(
+    row: &serde_json::Value,
+    database: uuid::Uuid,
+    code: &str,
+    project_page: uuid::Uuid,
+) -> Result<Meeting, NotionError> {
+    let props = &row["properties"];
+    let parent = row
+        .pointer("/parent/database_id")
+        .and_then(|v| v.as_str())
+        .and_then(|id| uuid::Uuid::parse_str(id).ok());
+    let linked = props
+        .pointer("/Project/relation")
+        .and_then(|v| v.as_array());
+    let matches_project = linked.is_some_and(|links| matches!(links.as_slice(), [one] if one["id"].as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()) == Some(project_page)));
+    if !matches_project
+        || props["Project"]["has_more"] == true
+        || parent != Some(database)
+        || rich_text(&props[PROJECT_CODE_PROPERTY]["rich_text"]).as_deref() != Some(code)
+        || row["archived"] == true
+        || row["in_trash"] == true
+    {
+        return Err(NotionError::WrongParent);
+    }
+    let date = props
+        .pointer("/Date/date/start")
+        .and_then(|v| v.as_str())
+        .or_else(|| row["created_time"].as_str())
+        .ok_or(NotionError::IncompleteResponse)?;
+    Ok(Meeting {
+        id: row["id"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .ok_or(NotionError::IncompleteResponse)?,
+        title: rich_text(&props["Meeting name"]["title"]).ok_or(NotionError::IncompleteResponse)?,
+        occurred_at: date.to_owned(),
+        edited_at: row["last_edited_time"]
+            .as_str()
+            .ok_or(NotionError::IncompleteResponse)?
+            .to_owned(),
+    })
 }
 
 /// Notion REST adapter. The credential is injected by the Firm-secret
@@ -513,6 +577,41 @@ impl NotionClient {
 
 #[async_trait]
 impl NotionService for NotionClient {
+    async fn project_meetings(
+        &self,
+        database: uuid::Uuid,
+        code: &str,
+        project_page: uuid::Uuid,
+    ) -> Result<Vec<Meeting>, NotionError> {
+        let mut query = json!({"filter":{"property":PROJECT_CODE_PROPERTY,"rich_text":{"equals":code}}, "page_size":SEARCH_PAGE_SIZE});
+        let mut meetings = Vec::new();
+        for _ in 0..MAX_SEARCH_PAGES {
+            let page = self
+                .checked(
+                    self.http
+                        .post(format!("{}/databases/{database}/query", self.base_url))
+                        .json(&query),
+                )
+                .await?
+                .json::<serde_json::Value>()
+                .await
+                .map_err(|_| NotionError::IncompleteResponse)?;
+            for row in page["results"]
+                .as_array()
+                .ok_or(NotionError::IncompleteResponse)?
+            {
+                meetings.push(meeting(row, database, code, project_page)?);
+            }
+            if page["has_more"].as_bool() == Some(false) {
+                return Ok(meetings);
+            }
+            query["start_cursor"] = json!(page["next_cursor"]
+                .as_str()
+                .ok_or(NotionError::IncompleteResponse)?);
+        }
+        Err(NotionError::IncompleteResponse)
+    }
+
     async fn find_private_page(
         &self,
         project_code: &str,
@@ -663,6 +762,23 @@ mod tests {
         PROJECT_CODE_PROPERTY,
     };
     use serde_json::json;
+
+    #[test]
+    fn meeting_requires_one_matching_project_and_the_selected_database() {
+        let db = uuid::Uuid::now_v7();
+        let page = uuid::Uuid::now_v7();
+        let mut row = json!({"id":uuid::Uuid::now_v7(),"parent":{"database_id":db},"created_time":"2026-01-01T00:00:00Z","last_edited_time":"2026-01-02T00:00:00Z","properties":{
+            "Project code":{"rich_text":[{"plain_text":"sample"}]}, "Meeting name":{"title":[{"plain_text":"Conference"}]},
+            "Project":{"relation":[{"id":page}]}
+        }});
+        let matched = super::meeting(&row, db, "sample", page).unwrap();
+        assert_eq!(matched.occurred_at, "2026-01-01T00:00:00Z");
+        assert!(super::meeting(&row, db, "other", page).is_err());
+        assert!(super::meeting(&row, uuid::Uuid::now_v7(), "sample", page).is_err());
+        assert!(super::meeting(&row, db, "sample", uuid::Uuid::now_v7()).is_err());
+        row["properties"]["Project"]["relation"] = json!([{"id":page},{"id":uuid::Uuid::now_v7()}]);
+        assert!(super::meeting(&row, db, "sample", page).is_err());
+    }
 
     fn properties(title: &str) -> serde_json::Value {
         json!({

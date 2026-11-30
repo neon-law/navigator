@@ -550,7 +550,7 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Deadline mirroring checks Firm-side sessions.
     assert_eq!(
         test_names.len(),
-        741,
+        742,
         "the policy decision inventory changed; review every new or removed rule"
     );
 
