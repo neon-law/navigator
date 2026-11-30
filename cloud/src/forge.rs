@@ -1936,6 +1936,7 @@ mod tests {
             branch: "refresh-pin",
             path: "navigator.yaml",
             content: "version: 2\n",
+            expected_content: None,
             message: "Refresh the pin",
             title: "Refresh the pin",
             body: "Synthetic",
