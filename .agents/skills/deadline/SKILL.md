@@ -3,8 +3,8 @@ name: deadline
 description: >
   Record a matter's Deadline once in Navigator, then surface it on the matter page and in the Project's private Slack
   channel with reminders ahead of the date. Trigger whenever a deadline, hearing, filing cutoff, response date,
-  registration cutoff, or reminder is requested or discovered in a document, order, email, or conversation. Synced byte
-  for byte into every Project repository's `.agents/skills/` from this canonical copy.
+  registration cutoff, or appointment is requested or discovered in a document, order, email, or conversation. Synced
+  byte for byte into each Project repository's `.agents/skills/` from this canonical copy.
 ---
 
 # Deadline
@@ -16,9 +16,9 @@ the term itself:
 navigator glossary show "Deadline"
 ```
 
-A Deadline is the firm's docket. A missed one is a malpractice event, so it is recorded once, in Navigator, and every
-other surface (the matter page, Slack, a calendar) is a view of that record. A saved schedule document, a calendar
-event, or a Slack reminder is never a Deadline on its own.
+A Deadline is a dated obligation or scheduled event on the firm's docket. Record it once in Navigator so the matter
+page, calendar, and applicable reminders use the same record. Record the work leading up to the date as a Task with a
+due date on the Project's Tasks tab. Review both daily and update Navigator when the schedule or work plan changes.
 
 ## 1. Read what is already recorded
 
@@ -34,21 +34,20 @@ calendar role, and due date before writing. Use its ID when amending an existing
 - **Where it binds.** Use `statute`, `court_rule`, `case_law`, `court_order`, `contract`, or `internal`.
   `statute` and `court_rule` require a citation in `--authority`; verify it as the `case-downloader` skill does.
 - **Whose date it is.** `--calendar-role` is `firm` (our obligation), `opponent` (the other side's), or `hearing` (an
-  appearance). A hearing is not a filing obligation, and its date is owned by the docket: record the appearance as a
-  Docket Entry through the `case-timeline` skill (`navigator project docket add --kind hearing --scheduled-on …`), and
-  use a `hearing` row here only for the reminder about it.
+  appearance). Record a court hearing in the case timeline through the `case-timeline` skill. Use the confirmed Deadline
+  for the hearing's calendar slot and reminders.
 - **What kind of date it is.** `--category` is `court` (a filing or response the court requires), `hearing` (a scheduled
-  appearance), `discovery` (a discovery request, response, disclosure, or cutoff), `internal` (a firm preparation
-  target), or `tickler` (a follow-up reminder). A `hearing` role defaults to the `hearing` category and an `internal`
-  authority kind to `internal`; otherwise name the category. Court and discovery dates can look alike by authority, and
-  the category sets the row's fixed color on every mirrored Google Calendar.
-- **Court date versus preparation target.** A court deadline and the internal date by which a draft must be ready are
-  two rows: the court date under its rule or order, the preparation target as `internal`.
+  appearance), `consult` (a scheduled consultation), `discovery` (a discovery request, response, disclosure, or cutoff),
+  `internal` (an internal docket date), or `tickler` (a follow-up reminder). A `hearing` role defaults to the `hearing`
+  category and an `internal` authority kind to `internal`; otherwise name the category. Court and discovery dates can
+  look alike by authority, and the category sets the row's fixed color on every mirrored Google Calendar.
+- **Preparation.** Record a draft or other preparation step as a Task with its own due date. Docket the filing date
+  under its rule or order.
 - **Date or instant.** Use `--due-on YYYY-MM-DD` for an all-day Deadline in the matter’s time zone. Supply
   `--due-timezone Area/City` when an event has its own governing zone. Include `--cutoff HH:MM:SS` only when the source
-  names a local cutoff. Use `--due-at` with an explicit RFC 3339 offset for an exact instant. A hearing requires a timed
-  start. Use `--hearing-minutes` for the duration in the notice and `--hearing-location` for its address. Without a
-  duration, the calendar reserves an hour.
+  names a local cutoff. Use `--due-at` with an explicit RFC 3339 offset for the start of a hearing or consultation. Use
+  `--hearing-minutes` for the verified duration and `--hearing-location` for the venue. Without a duration, the calendar
+  reserves an hour.
 - **Never compute court days.** Navigator stores the date; it never derives one. If the date depends on counting court
   days, service-method extensions, or holidays, the lawyer DRI confirms the count and the authority records the rule.
 - **Never assume relief.** Do not record an extension, a continuance, or a stipulated date until the order or the signed
@@ -64,12 +63,14 @@ lawyer inspects the actual source pages in **Court date review** and confirms th
 existing Deadline ID on an amendment. DBOS releases the confirmed date to calendar sync and ICS. A clerk may prepare or
 correct the proposal.
 
-Use direct creation for an internal or contractual obligation.
+Use direct creation for a contractual obligation or an internal docket date such as a scheduled consultation.
 
 ```bash
 navigator project deadline create \
-  --title "Review draft agreement" \
-  --due-at 2026-11-02T17:00:00-08:00 \
+  --title "Exercise renewal option" \
+  --due-on 2026-11-02 \
+  --due-timezone America/Los_Angeles \
+  --cutoff 17:00:00 \
   --authority-kind contract \
   --authority "Synthetic agreement, section 4" \
   --calendar-role firm \
