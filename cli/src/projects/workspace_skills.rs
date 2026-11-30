@@ -778,10 +778,9 @@ pub async fn sync(root: &Path, default_host: &str, dry_run: bool) -> Result<Repo
             available.insert(slug);
         }
     }
-    project_firms.retain(|_, slug| available.contains(slug));
     // An unresolved UUID cannot identify its existing slug-named library for cleanup.
     let unresolved_id = all.iter().any(|checkout| {
-        unresolved.contains(&checkout.code)
+        !project_firms.contains_key(&checkout.code)
             && checkout
                 .firm
                 .as_deref()
@@ -791,6 +790,7 @@ pub async fn sync(root: &Path, default_host: &str, dry_run: bool) -> Result<Repo
         remove_unused_libraries(&firm_root, &libraries, &named_firms, dry_run, &mut report).await;
     }
 
+    project_firms.retain(|_, slug| available.contains(slug));
     let mut materialized = materialize(
         root,
         project_scaffold::WORKSPACE_SKILLS,
@@ -1241,8 +1241,8 @@ mod tests {
         std::env::set_var("GIT_CONFIG_COUNT", "2");
         let host = server.uri();
         let root = temp.path().join("checkouts");
-        hosted(&root, "alpha", Some((&host, Some("sample-firm"))));
         let firm_id = uuid::Uuid::now_v7().to_string();
+        hosted(&root, "alpha", Some((&host, Some(&firm_id))));
         hosted(&root, "beta", Some((&host, Some(&firm_id))));
         hosted(&root, "second", Some((&host, Some("second-firm"))));
         hosted(&root, "other", Some((&host, Some("other-firm"))));
@@ -1276,11 +1276,24 @@ mod tests {
                 skill_text(&root.join("beta").join(CLAUDE_SKILLS).join("intake")),
                 skill_text(&linked)
             );
+            let workspace_link = root.join(CLAUDE_SKILLS).join("sample-firm-intake");
+            std::fs::remove_file(&workspace_link).unwrap();
+            let preview = sync(&root, &host, true).await.unwrap();
+            assert!(preview
+                .changes
+                .iter()
+                .any(|line| line.contains("sample-firm-intake")));
+            assert!(!preview
+                .changes
+                .iter()
+                .any(|line| line.starts_with("remove .firm/")));
+            assert!(!workspace_link.exists());
 
             std::fs::remove_dir_all(root.join("other")).unwrap();
             publish("alpha", "Second.\n");
             sync(&root, &host, false).await.unwrap();
             assert!(skill_text(&linked).ends_with("Second.\n"));
+            assert_eq!(skill_text(&workspace_link), skill_text(&linked));
             assert_eq!(
                 skill_text(&root.join("second").join(CLAUDE_SKILLS).join("intake")),
                 "Beta.\n"
@@ -1897,11 +1910,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rules_aware_listing_removes_links_for_a_firm_the_session_cannot_read() {
-        use crate::projects::test_login::{answer, site};
+    async fn an_unlisted_firm_id_keeps_the_clone_and_removes_unavailable_rules_links() {
+        use crate::projects::test_login::{answer, jj_stand_in, site};
         let (server, _login) = site(serde_json::json!([])).await;
+        let _jj = jj_stand_in();
         let host = server.uri();
         let (skills, rules, library, root) = refused_checkout(&host);
+        let firm_id = uuid::Uuid::now_v7().to_string();
+        hosted(root.path(), "alpha", Some((&host, Some(&firm_id))));
+        hosted(root.path(), "beta", Some((&host, Some(&firm_id))));
+        std::fs::create_dir(library.join(".jj")).unwrap();
         firm_skill(
             root.path(),
             "sample-firm",
@@ -1918,6 +1936,11 @@ mod tests {
             ]),
         )
         .await;
+        let preview = sync(root.path(), &host, true).await.unwrap();
+        assert!(!preview
+            .changes
+            .iter()
+            .any(|line| line.starts_with("remove .firm/")));
         sync(root.path(), &host, false).await.unwrap();
         assert!(std::fs::symlink_metadata(skills.join("intake")).is_err());
         assert!(std::fs::symlink_metadata(rules.join("AGENTS.md")).is_err());
