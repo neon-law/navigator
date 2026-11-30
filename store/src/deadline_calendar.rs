@@ -281,7 +281,7 @@ async fn reconcile_rows(
                 continue;
             }
         };
-        if !slots.insert(event.slot()) {
+        if !slots.insert(slot_key(&event)) {
             continue;
         }
         live.insert(id.clone());
@@ -413,12 +413,21 @@ async fn plan_rows(
         !row.calendar_review_pending && row.status != project_deadlines::STATUS_CANCELLED
     }) {
         match event_with_policy(deadline, &project.code, base_url, policy) {
-            Ok(event) if slots.insert(event.slot()) => report.upserted.push(deadline.id),
+            Ok(event) if slots.insert(slot_key(&event)) => report.upserted.push(deadline.id),
             Ok(_) => {}
             Err(error) => report.failures.push(error.to_string()),
         }
     }
     Ok(())
+}
+
+/// Duplicate rows for one appearance share its timed slot. All-day items on
+/// the same date are distinct unless their titles also match.
+fn slot_key(event: &CalendarEvent) -> (cloud::calendar::CalendarSlot, Option<String>) {
+    let slot = event.slot();
+    let summary =
+        matches!(slot, cloud::calendar::CalendarSlot::AllDay(_)).then(|| event.summary.clone());
+    (slot, summary)
 }
 
 /// Ensure the Project's calendar exists before mirroring events.
@@ -1129,9 +1138,12 @@ mod tests {
     #[tokio::test]
     async fn personal_mirror_adopts_moves_and_removes_only_this_projects_event() {
         with_project(async |db, project_id| {
-            let row = project_deadlines::create(db, &internal_task(project_id))
-                .await
-                .unwrap();
+            // Only timed appearances reach a personal calendar; all-day items stay off it.
+            let call = NewDeadline {
+                category: Some("call".into()),
+                ..internal_task(project_id)
+            };
+            let row = project_deadlines::create(db, &call).await.unwrap();
             let project = super::find_project(db, project_id).await.unwrap();
             let base = Some("https://firm.example.test");
             let calendar = FakeCalendar::default();
