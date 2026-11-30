@@ -301,6 +301,39 @@ fn normalize(input: &DeadlineInput<'_>) -> Result<Normalized, DeadlineError> {
     })
 }
 
+/// Only appearances — hearings and conversations with a client — hold a
+/// timed slot on the calendar. Any other new or rescheduled Deadline stores
+/// its local date and cutoff, so it shows as an all-day item that keeps the
+/// exact instant. Rows already saved keep their form until rescheduled.
+async fn settle_all_day(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    normalized: &mut Normalized,
+) -> Result<(), DeadlineError> {
+    let category = normalized
+        .category
+        .as_deref()
+        .and_then(|value| value.parse().ok());
+    if normalized.due_on.is_some()
+        || model::project_deadlines::is_appearance(&normalized.calendar_role, category)
+    {
+        return Ok(());
+    }
+    // Whole-second instants only: a sub-second time is a machine record, not a cutoff.
+    let Some(at) = DateTime::parse_from_rfc3339(&normalized.due_at)
+        .ok()
+        .filter(|at| at.timestamp_subsec_nanos() == 0)
+    else {
+        return Ok(());
+    };
+    let project = crate::projects::find_by_id(application_store, project_id)
+        .await?
+        .ok_or(DeadlineError::NotFound)?;
+    let zone = crate::projects::calendar_timezone(application_store, &project).await?;
+    normalized.due_on = DueOn::from_instant(at, zone);
+    Ok(())
+}
+
 /// The category creation settles on when the caller names none: a hearing
 /// role is a hearing date, an internal authority is an internal target, and
 /// everything else is the caller's to choose — `court` and `discovery` are
@@ -838,6 +871,7 @@ pub async fn create(
         normalized.category =
             settle_category(&normalized.calendar_role, &normalized.authority_kind)?;
     }
+    settle_all_day(application_store, new.project_id, &mut normalized).await?;
     if normalized.category.as_deref() == Some("deposition")
         && normalized
             .hearing
@@ -857,6 +891,10 @@ pub async fn create(
     .await?;
     if let Some(key) = &normalized.replay_key {
         if let Some(existing) = find_replay(application_store, new.project_id, key).await? {
+            // A replay never converts a timed record already on the calendar.
+            if existing.due_on.is_none() && new.due_on.is_none() {
+                normalized.due_on = None;
+            }
             if existing.status == STATUS_CANCELLED {
                 return Err(DeadlineError::Invalid(format!(
                     "deadline {} is cancelled; use navigator project deadline reopen {} before replaying",
@@ -1128,6 +1166,29 @@ async fn publish_reviewed_schedule(
     Ok(parent)
 }
 
+/// The civil date an update keeps. A new instant drops the stored date unless
+/// one is supplied, and an appearance holds a timed slot, so it keeps none.
+fn patched_due_on(existing: &Deadline, patch: &DeadlinePatch) -> Option<DueOn> {
+    let appearance = model::project_deadlines::is_appearance(
+        patch
+            .calendar_role
+            .as_deref()
+            .unwrap_or(&existing.calendar_role),
+        patch
+            .category
+            .as_ref()
+            .unwrap_or(&existing.category)
+            .as_deref()
+            .and_then(|value| value.parse().ok()),
+    );
+    match (&patch.due_on, patch.due_at.is_some()) {
+        (Some(day), _) => Some(day.clone()),
+        (None, true) => None,
+        (None, false) if appearance => None,
+        (None, false) => existing.due_on.clone(),
+    }
+}
+
 /// Replace the named fields and return the stored row. Status stays put.
 pub async fn update(
     application_store: &ApplicationStore,
@@ -1138,13 +1199,9 @@ pub async fn update(
     let existing = find(application_store, project_id, id)
         .await?
         .ok_or(DeadlineError::NotFound)?;
+    let due_on = patched_due_on(&existing, patch);
     let title = patch.title.clone().unwrap_or(existing.title);
     let description = patch.description.clone().unwrap_or(existing.description);
-    let due_on = if patch.due_at.is_some() {
-        patch.due_on.clone()
-    } else {
-        patch.due_on.clone().or(existing.due_on)
-    };
     let due_at = patch.due_at.clone().unwrap_or(existing.due_at);
     let authority_kind = patch
         .authority_kind
@@ -1183,7 +1240,7 @@ pub async fn update(
         .source_document_id
         .unwrap_or(existing.source_document_id);
     let owner_person_id = patch.owner_person_id.unwrap_or(existing.owner_person_id);
-    let normalized = normalize(&DeadlineInput {
+    let mut normalized = normalize(&DeadlineInput {
         title: title.as_deref(),
         description: description.as_deref(),
         due_at: &due_at,
@@ -1199,6 +1256,9 @@ pub async fn update(
         client_lead_days,
         replay_key: existing.replay_key.as_deref(),
     })?;
+    if patch.due_at.is_some() {
+        settle_all_day(application_store, project_id, &mut normalized).await?;
+    }
     require_links(
         application_store,
         project_id,

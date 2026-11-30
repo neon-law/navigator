@@ -262,36 +262,26 @@ impl Out {
         }) {
             self.line(&format!("LOCATION:{}", escape(location)));
         }
-        let mut description = event.description.clone();
-        if !description.is_empty() {
-            description.push('\n');
+        let base = calendar.base_url.trim_end_matches('/');
+        let mut description = model::project_deadlines::EventDetails {
+            project_code: calendar.project_code,
+            deadline_id: &event.id,
+            title: Some(&event.title),
+            authority_kind: &event.authority_kind,
+            authority: &event.authority,
+            due_at: event.due,
+            due_on: event.due_on.as_ref(),
+            notes: Some(&event.description),
+            source_document: event.source_document_id.as_deref(),
+            origin: (!base.is_empty()).then_some(base),
         }
-        if let Some(cutoff) = event
-            .due_on
-            .as_ref()
-            .and_then(model::project_deadlines::DueOn::cutoff_description)
-        {
-            let _ = writeln!(description, "{cutoff}");
-        }
+        .description();
         let submit_by = (open && !hearing)
             .then(|| policy.submit_by(event.due, event.due_on.as_ref()))
             .flatten();
         if let Some(at) = submit_by {
-            let _ = writeln!(description, "Submit by {}", at.to_rfc3339());
+            let _ = write!(description, "\nSubmit by {}", at.to_rfc3339());
         }
-        if !event.authority.is_empty() {
-            let _ = writeln!(description, "Authority: {}", event.authority);
-        }
-        if let Some(document) = &event.source_document_id {
-            let _ = writeln!(description, "Source document: {document}");
-        }
-        let _ = writeln!(description, "Deadline: {}", event.id);
-        let _ = write!(
-            description,
-            "Matter page: {}/app/projects/{}",
-            calendar.base_url.trim_end_matches('/'),
-            calendar.project_code
-        );
         self.line(&format!("DESCRIPTION:{}", escape(&description)));
         self.line(if event.status == "cancelled" {
             "STATUS:CANCELLED"
@@ -415,7 +405,9 @@ mod tests {
         )
         .unwrap();
         assert!(result.contains("DTSTART;VALUE=DATE:20280712\r\n"));
-        assert!(result.contains("Cutoff: 23:59:00 America/Los_Angeles"));
+        assert!(result
+            .replace("\r\n ", "")
+            .contains("Due: Wednesday\\, 12 Jul 2028 · 23:59:00 America/Los_Angeles"));
         assert!(result.contains("SUMMARY:sample: File response"));
         assert!(result.contains("TRIGGER;VALUE=DATE-TIME:20280713T064400Z"));
         for lead in [7, 3, 1] {
@@ -471,9 +463,10 @@ mod tests {
             assert!(all.contains(&expected), "missing {expected}\n{text}");
         }
         assert!(text.contains("PRODID:"));
-        assert!(text.replace("\r\n ", "").contains(
-            "DESCRIPTION:Submit by 2026-11-02T16:45:00-08:00\\nAuthority: Order setting briefing\\, entered 2026-10-05\\nSource document: 0190a000-0000-7000-8000-0000000000aa\\nDeadline: 0190a000-0000-7000-8000-000000000001\\nMatter page: https://navigator.example.test/app/projects/acme"
-        ));
+        let unfolded = text.replace("\r\n ", "");
+        assert!(unfolded.contains("\\nSource document: 0190a000-0000-7000-8000-0000000000aa\\nMatter page: https://navigator.example.test/app/projects/acme\\nCatch up (paste into Claude): \"Catch me up on acme:"), "{unfolded}");
+        assert!(unfolded.contains("\\nDeadline: 0190a000-0000-7000-8000-000000000001\\nSubmit by 2026-11-02T16:45:00-08:00\r\n"), "{unfolded}");
+        assert!(unfolded.contains("Binds: Hard — "), "{unfolded}");
     }
 
     #[test]

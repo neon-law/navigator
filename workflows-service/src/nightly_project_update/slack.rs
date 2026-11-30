@@ -207,7 +207,7 @@ async fn append_open_deadlines(
     if !open.is_empty() {
         let _ = write!(text, "\nOpen deadlines: {}.", open.len());
     }
-    let timezone = if open.iter().take(20).any(|row| row.due_on.is_none()) {
+    let timezone = if open.iter().any(|row| row.due_on.is_none()) {
         Some(
             store::projects::calendar_timezone(application_store, project)
                 .await
@@ -216,37 +216,88 @@ async fn append_open_deadlines(
     } else {
         None
     };
-    // Keep a daily post bounded even for a heavily docketed Project.
-    for deadline in open.iter().take(20) {
-        let due = crate::deadline_slack::due_instant(deadline).map_or_else(
-            || slack_plain_text(&deadline.due_at),
-            |instant| {
-                let local =
-                    timezone.map_or(instant, |zone| instant.with_timezone(&zone).fixed_offset());
-                crate::deadline_slack::slack_due(deadline, local)
-            },
-        );
-        let _ = write!(
-            text,
-            "\nDeadline ({}) — {}: {due} — {}",
-            deadline.calendar_role,
-            slack_plain_text(deadline.title.as_deref().unwrap_or("Matter deadline")),
-            deadline.authority_kind,
-        );
-        if !deadline.authority.trim().is_empty() {
-            let _ = write!(
-                text,
-                ": {}",
-                slack_plain_text(&deadline.authority.chars().take(300).collect::<String>())
-            );
-        }
-    }
-    if open.len() > 20 {
-        text.push_str("\nShowing the first 20 open deadlines; use navigator project deadline list for all records.");
-    }
+    append_deadline_digest(text, &open, chrono::Utc::now(), timezone.as_ref());
     Ok(open
         .iter()
         .any(|deadline| crate::deadline_slack::eligible(deadline)))
+}
+
+/// The digest names each open Deadline once: overdue first, then the next
+/// seven days, then a count of what is later. Notes and citations stay on the
+/// matter page and the calendar event.
+fn append_deadline_digest<Z: chrono::TimeZone>(
+    text: &mut String,
+    open: &[&store::project_deadlines::Deadline],
+    now: chrono::DateTime<chrono::Utc>,
+    timezone: Option<&Z>,
+) {
+    const SECTION_LIMIT: usize = 10;
+    let mut dated: Vec<_> = open
+        .iter()
+        .filter_map(|deadline| Some((crate::deadline_slack::due_instant(deadline)?, *deadline)))
+        .collect();
+    dated.sort_by_key(|(instant, _)| *instant);
+    let week = now + chrono::TimeDelta::days(7);
+    let (overdue, rest): (Vec<_>, Vec<_>) = dated.into_iter().partition(|(at, _)| *at < now);
+    let (soon, later): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(at, _)| *at <= week);
+    for (heading, rows) in [("Overdue", &overdue), ("Next 7 days", &soon)] {
+        if rows.is_empty() {
+            continue;
+        }
+        let _ = write!(text, "\n*{heading} ({})*", rows.len());
+        for (instant, deadline) in rows.iter().take(SECTION_LIMIT) {
+            let local =
+                timezone.map_or(*instant, |zone| instant.with_timezone(zone).fixed_offset());
+            let _ = write!(text, "\n• {}", digest_line(deadline, local));
+        }
+        if rows.len() > SECTION_LIMIT {
+            let _ = write!(text, "\n…and {} more", rows.len() - SECTION_LIMIT);
+        }
+    }
+    let unreadable = open.len() - overdue.len() - soon.len() - later.len();
+    if !later.is_empty() || unreadable > 0 {
+        let _ = write!(
+            text,
+            "\n{} later — navigator project deadline list",
+            later.len() + unreadable
+        );
+    }
+}
+
+fn digest_line(
+    deadline: &store::project_deadlines::Deadline,
+    local: chrono::DateTime<chrono::FixedOffset>,
+) -> String {
+    let title = deadline
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map_or_else(
+            || {
+                let kind = deadline
+                    .category
+                    .as_deref()
+                    .unwrap_or(&deadline.calendar_role)
+                    .replace('_', " ");
+                format!("Untitled {kind} deadline")
+            },
+            |title| title.chars().take(120).collect(),
+        );
+    let binds = if deadline.authority_kind == "internal" {
+        ""
+    } else {
+        " · hard"
+    };
+    let role = match deadline.calendar_role.as_str() {
+        "firm" => String::new(),
+        role => format!(" · {role}"),
+    };
+    format!(
+        "{} — {}{binds}{role}",
+        slack_plain_text(&title),
+        crate::deadline_slack::slack_due(deadline, local)
+    )
 }
 
 fn append_upcoming_events(
@@ -437,6 +488,69 @@ mod tests {
         assert_eq!(
             slack_plain_text("Rule <@U123> & <!channel>"),
             "Rule &lt;@U123&gt; &amp; &lt;!channel&gt;"
+        );
+    }
+
+    fn row(
+        title: Option<&str>,
+        due_at: &str,
+        kind: &str,
+        role: &str,
+    ) -> store::project_deadlines::Deadline {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(), "project_id": Uuid::nil(), "title": title,
+            "due_at": due_at, "authority_kind": kind,
+            "authority": "Lawyer note with Gmail msg 1a1eff2b3cd5759e",
+            "source": "lawyer", "status": "open", "calendar_role": role,
+            "category": "internal",
+            "inserted_at": "2026-11-01T14:00:00Z", "updated_at": "2026-11-01T14:00:00Z",
+            "calendar_sequence": 1
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn deadline_digest_lists_overdue_then_this_week_then_a_later_count_without_notes() {
+        let rows = [
+            row(
+                Some("Follow up with DA"),
+                "2026-11-23T18:00:00+00:00",
+                "internal",
+                "firm",
+            ),
+            row(None, "2026-11-30T22:00:00+00:00", "internal", "firm"),
+            row(
+                Some("Appearance <@U1>"),
+                "2026-12-01T21:00:00+00:00",
+                "court_order",
+                "hearing",
+            ),
+            row(
+                Some("Billing review"),
+                "2026-12-20T01:00:00+00:00",
+                "internal",
+                "firm",
+            ),
+        ];
+        let open: Vec<_> = rows.iter().collect();
+        let mut text = String::new();
+        append_deadline_digest(
+            &mut text,
+            &open,
+            "2026-11-28T12:00:00Z".parse().unwrap(),
+            Some(&chrono::FixedOffset::west_opt(8 * 3600).unwrap()),
+        );
+        let overdue = text.find("*Overdue (1)*").unwrap();
+        let soon = text.find("*Next 7 days (2)*").unwrap();
+        assert!(overdue < text.find("Follow up with DA").unwrap());
+        assert!(soon < text.find("Untitled internal deadline").unwrap());
+        assert!(text.contains("Appearance &lt;@U1&gt; — Tue, Dec 1 2026 at 1:00 PM -08:00"));
+        assert!(text.contains(" · hard · hearing"));
+        assert!(text.ends_with("\n1 later — navigator project deadline list"));
+        assert!(!text.contains("Gmail"), "notes stay off the digest: {text}");
+        assert!(
+            !text.contains("+00:00"),
+            "times read in the matter's zone: {text}"
         );
     }
 

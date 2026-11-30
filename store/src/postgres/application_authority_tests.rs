@@ -526,7 +526,9 @@ async fn deadline_civil_date_round_trips_and_reschedules_the_same_record() {
         let timed = deadlines::update(&db, project, first.id, &deadlines::DeadlinePatch {
             due_at: Some("2028-07-12T10:00:00Z".into()), ..Default::default()
         }).await.unwrap();
-        assert!(timed.due_on.is_none());
+        // A rescheduled non-appearance is stored as an all-day date that keeps the instant.
+        let civil = timed.due_on.as_ref().unwrap();
+        assert_eq!(civil.instant().unwrap(), chrono::DateTime::parse_from_rfc3339("2028-07-12T10:00:00Z").unwrap());
         assert_eq!(timed.id, first.id);
         let hearing = deadlines::DeadlinePatch {
             calendar_role: Some("hearing".into()),

@@ -71,10 +71,11 @@ reconciliation targets the internal channel.
 `slack` — upsert the internal channel's one canvas: synopsis, Client DRI emails, Lawyer DRIs, portal
 `/app/projects/{code}/portal/`, and basic handles (code, status, repository URL when recorded). A later run edits the
 same canvas. Post a daily notice with the recorded repository's latest default-branch commit date and a commits link,
-plus up to 20 open Deadlines that are ready to share, with titles, dates, roles, and any authority text. Timed Deadlines
-show the Project time and the Slack reader's local time. The notice also lists up to 20 events from the verified private
-Project Calendar over the next seven days. It skips Deadline mirrors and events marked private or confidential. The
-notice reports any provider failure.
+plus the open Deadlines that are ready to share: up to 10 overdue, then up to 10 due in the next seven days, each with
+its title, date, and a *hard* or role mark, and a count of the rest. Notes and authority text stay on the matter page
+and the calendar event. Timed Deadlines show the Project time and the Slack reader's local time. The notice also lists
+up to 20 events from the verified private Project Calendar over the next seven days. It skips Deadline mirrors and
+events marked private or confidential. The notice reports any provider failure.
 
 Canvas failure does not suppress the notice. The DBOS child also syncs an excerpt of up to 250 characters to the private
 channel description. Clearing the Navigator description clears a channel description written by the bot on the next run.
