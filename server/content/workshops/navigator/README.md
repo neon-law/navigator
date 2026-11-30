@@ -149,8 +149,8 @@ you can access, and the links inside a matter open views for that one Project.
 
 ---
 
-Start on Home as the Lawyer. Open Deadlines and Tasks from the left sidebar, then open Cruller v. Prine from Projects. On
-a narrow screen, use the **More** menu to find the other destinations.
+Start on Home as the Lawyer. Open Deadlines and Tasks from the left sidebar, then open Cruller v. Prine from Projects.
+On a narrow screen, use the **More** menu to find the other destinations.
 
 ### Find practice and Firm tools
 
