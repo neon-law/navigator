@@ -7170,3 +7170,8 @@ FOR EACH ROW EXECUTE FUNCTION record_deadline_completion();
 -- A Firm may select Google Calendar independently of its office suite.
 -- A null selection preserves the suite policy for previously saved settings.
 ALTER TABLE firm_calendar_settings ADD COLUMN calendar_provider TEXT CHECK (calendar_provider IN ('google'));
+
+-- Migration: 20261130090000_firm_rules_repository.sql
+ALTER TABLE firm ADD COLUMN rules_repository text
+    CHECK (rules_repository IS NULL OR
+           (rules_repository ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND rules_repository <> 'library'));

@@ -996,10 +996,12 @@ mod tests {
                 ..internal_task(project_id)
             };
             let row = project_deadlines::create(&db, &appearance).await.unwrap();
+            let civil_date = model::project_deadlines::DueOn {
+                date: "2026-11-03".parse().unwrap(), timezone: chrono_tz::UTC, cutoff: None,
+            };
             let all_day = project_deadlines::create(&db, &NewDeadline {
-                due_on: Some(model::project_deadlines::DueOn {
-                    date: "2026-11-03".parse().unwrap(), timezone: chrono_tz::UTC, cutoff: None,
-                }),
+                due_at: civil_date.instant().unwrap().to_rfc3339(),
+                due_on: Some(civil_date),
                 ..internal_task(project_id)
             }).await.unwrap();
             let other_row = project_deadlines::create(&db, &NewDeadline { project_id: other, ..appearance }).await.unwrap();
