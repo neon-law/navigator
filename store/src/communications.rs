@@ -700,9 +700,9 @@ pub async fn ingest_filed_eml(
                 .bind(direction::INBOUND)
                 .bind(sender);
                 if authority::execute(&pg, query).await? == 0
-                    && !find_by_source(db, channel::EMAIL_OUTBOUND, source_ref)
+                    && find_by_source(db, channel::EMAIL_OUTBOUND, source_ref)
                         .await?
-                        .is_some_and(|row| row.id == previous.id)
+                        .is_none_or(|row| row.id != previous.id)
                 {
                     return Err(CommunicationError::Invalid(
                         "the existing inbound filing changed before correction".into(),
