@@ -78,8 +78,6 @@ pub struct ProjectRow {
 pub struct ProjectListView {
     #[serde(default)]
     pub firm: Option<uuid::Uuid>,
-    #[serde(default)]
-    pub board: Option<std::collections::BTreeMap<String, String>>,
     pub rows: Vec<ProjectRow>,
     pub sort: String,
     pub role: ViewerRole,
@@ -115,7 +113,6 @@ pub struct ProjectListView {
 #[derive(Deserialize, Default)]
 pub struct ProjectListQuery {
     pub firm: Option<uuid::Uuid>,
-    pub view: Option<String>,
     #[serde(default)]
     pub sort: Option<String>,
     #[serde(default)]
@@ -386,14 +383,13 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
     let brand_keys = selected_filter_keys(query.brand.as_deref());
     let label_ids = selected_filter_keys(query.label.as_deref());
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let (matters, board) = list_matters(
+    let mut matters = accessible_projects(
         &application_store,
         person_id,
         crate::lawyer_dashboard::store_role(role),
-        query.view.as_deref() == Some("board"),
-        query.firm,
     )
     .await?;
+    store::access::filter_workspace_projects(&mut matters, query.firm);
     let brands = directory_brands(&application_store).await?;
     // A failed lifecycle lookup propagates rather than badging every matter
     // as a pitch.
@@ -447,7 +443,6 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
 
     Ok(ProjectListView {
         firm: query.firm,
-        board,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         rows,
         sort,
@@ -474,44 +469,6 @@ async fn directory_brands(
             .map_err(loader_error)?,
     );
     Ok(brands)
-}
-
-#[cfg(feature = "server")]
-async fn list_matters(
-    db: &store::application_store::ApplicationStore,
-    person_id: Option<uuid::Uuid>,
-    store_role: store::persons::Role,
-    board: bool,
-    firm: Option<uuid::Uuid>,
-) -> Result<
-    (
-        Vec<store::projects::Project>,
-        Option<std::collections::BTreeMap<String, String>>,
-    ),
-    ServerFnError,
-> {
-    let mut matters = if board {
-        store::access::visible_projects_as_lawyer(db, person_id, store_role)
-            .await
-            .map_err(loader_error)?
-    } else {
-        accessible_projects(db, person_id, store_role).await?
-    };
-    store::access::filter_workspace_projects(&mut matters, firm);
-    let stages = if board {
-        let ids = matters.iter().map(|p| p.id).collect::<Vec<_>>();
-        let pg = store::postgres::PostgresDb::from_env()
-            .await
-            .map_err(loader_error)?;
-        Some(
-            store::case_stages::board_stages(&pg, &ids)
-                .await
-                .map_err(loader_error)?,
-        )
-    } else {
-        None
-    };
-    Ok((matters, stages))
 }
 
 #[cfg(feature = "server")]
@@ -577,36 +534,7 @@ fn view_href(view: &ProjectListView, sort: &str, filters: &[(String, String)]) -
     if let Some(id) = view.firm {
         pairs.push(("firm".into(), id.to_string()));
     }
-    if view.board.is_some() {
-        pairs.push(("view".into(), "board".into()));
-    }
     list_href(sort, &pairs)
-}
-
-fn stage_board(
-    rows: &[ProjectRow],
-    stages: &std::collections::BTreeMap<String, String>,
-) -> Element {
-    let mut columns = std::collections::BTreeMap::<&str, Vec<&ProjectRow>>::new();
-    for row in rows {
-        let stage = stages
-            .get(&row.code)
-            .map_or("No Case Stage", String::as_str);
-        columns.entry(stage).or_default().push(row);
-    }
-    rsx! {
-        div { class: "workspace-stage-board",
-            for (stage, matters) in columns {
-                section {
-                    h2 { "{stage}" }
-                    ul { for project in matters { li {
-                        a { href: "/app/projects/{project.code}", "{project.name}" }
-                        p { "{project.code} · {project.lifecycle_label}" }
-                    } } }
-                }
-            }
-        }
-    }
 }
 
 /// The Status filter row: one chip per lifecycle status, the list's standing
@@ -753,10 +681,6 @@ pub fn LawyerProjects() -> Element {
     let status_chips = status_chip_row(&view);
     let brand_chips = brand_chip_row(&view);
     let filters_active = !extra_query.is_empty();
-    let list_url = list_href(&view.sort, &extra_query);
-    let mut board_query = extra_query.clone();
-    board_query.push(("view".into(), "board".into()));
-    let board_url = list_href(&view.sort, &board_query);
     let mut columns = vec![
         Column::sortable("code", "Code"),
         Column::sortable("name", "Name"),
@@ -785,13 +709,6 @@ pub fn LawyerProjects() -> Element {
                 h1 { "Projects" }
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/projects/new", "Add project" } }
             }
-            crate::components::Tabs {
-                aria_label: "Project views".to_string(),
-                tabs: vec![
-                    crate::components::Tab::new("List", list_url, view.board.is_none()),
-                    crate::components::Tab::new("Case Stage board", board_url, view.board.is_some()),
-                ],
-            }
             { filter_row("Project status", &status_chips) }
             if !brand_chips.is_empty() {
                 { filter_row("Project brand", &brand_chips) }
@@ -807,8 +724,6 @@ pub fn LawyerProjects() -> Element {
             }
             if is_empty {
                 { empty_message(&view.sort, filters_active) }
-            } else if let Some(stages) = &view.board {
-                {stage_board(&view.rows, stages)}
             } else {
                 DataTable {
                     columns,

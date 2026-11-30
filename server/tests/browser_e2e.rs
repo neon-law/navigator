@@ -1192,37 +1192,36 @@ async fn project_show_opens_and_exits_the_client_preview() {
 }
 
 #[tokio::test]
-async fn project_stage_board_preserves_the_list_status_filter() {
+async fn project_list_preserves_filters_when_sorting_from_a_bookmark() {
     let Some(c) = new_client_or_skip().await else {
         return;
     };
     login_as_lawyer(&c).await;
     c.goto(&format!(
-        "{}/app/projects?status=open,pitch,active,closed",
+        "{}/app/projects?view=board&status=open,pitch,active,closed",
         base_url()
     ))
     .await
     .unwrap();
     c.wait()
-        .for_element(Locator::Css(
-            r#"nav[aria-label="Project views"] a[href*="view=board"]"#,
-        ))
+        .for_element(Locator::Css(r#"#projects th a[href*="sort=name"]"#))
         .await
         .unwrap()
         .click()
         .await
         .unwrap();
     c.wait()
-        .for_element(Locator::Css(".workspace-stage-board a"))
+        .for_element(Locator::Css("#projects .project-row a"))
         .await
-        .expect("the board shows matching projects");
+        .expect("the sorted list shows matching Projects");
     c.find(Locator::Css(r#"a[aria-label="closed, remove filter"]"#))
         .await
-        .expect("the list status filter is active on the board");
+        .expect("the bookmarked status filter stays active");
     let url = c.current_url().await.unwrap();
     assert!(url
         .query_pairs()
-        .any(|(key, value)| key == "view" && value == "board"));
+        .any(|(key, value)| key == "sort" && value == "name"));
+    assert!(!url.query_pairs().any(|(key, _)| key == "view"));
     assert!(url
         .query_pairs()
         .any(|(key, value)| key == "status" && value == "open,pitch,active,closed"));
