@@ -62,6 +62,8 @@ pub struct FirmEditView {
     pub entities: Vec<FirmEntityOption>,
     #[serde(default)]
     pub workspace_provider: String,
+    #[serde(default)]
+    pub rules_repository: Option<String>,
     pub google_workspace_calendar_owner: Option<String>,
     pub deadline_buffer_minutes: String,
     pub deadline_end_of_business: String,
@@ -233,6 +235,9 @@ pub async fn get_firm_edit_form() -> Result<FirmEditView, ServerFnError> {
             .map_err(|error| ServerFnError::new(error.to_string()))?;
     Ok(FirmEditView {
         found: true,
+        rules_repository: store::firms::rules_repository(id)
+            .await
+            .map_err(|error| ServerFnError::new(error.to_string()))?,
         google_workspace_calendar_owner,
         workspace_provider,
         deadline_buffer_minutes: policy.buffer_minutes().to_string(),
@@ -404,6 +409,17 @@ fn edit_form(view: &FirmEditView) -> Element {
             csrf_token: Some(view.csrf_token.clone()),
             fields,
         }
+        div { id: "firm-rules-repository",
+            FormCard {
+                title: "Firm rules repository".to_string(),
+                action: format!("/app/admin/firms/{}/edit", view.id),
+                submit_label: "Save rules repository".to_string(),
+                heading: Heading::H2,
+                csrf_token: Some(view.csrf_token.clone()),
+                fields: vec![Field::text("Repository name", "rules_repository", view.rules_repository.clone().unwrap_or_default())
+                    .help("Create a private repository in this Firm’s recorded Forgejo organization. Add a SKILL.md under skills/<name>/ for each supplemental skill. Leave blank to clear the binding.")],
+            }
+        }
         if view.role == ViewerRole::Owner {
             {integration_cards(view)}
         }
@@ -545,6 +561,7 @@ mod tests {
                 name: "Guieb & Shook PC".to_string(),
             }],
             workspace_provider: "google_workspace".into(),
+            rules_repository: Some("team-rules".into()),
             google_workspace_calendar_owner: Some("calendar@example.test".to_string()),
             deadline_buffer_minutes: "15".into(),
             deadline_end_of_business: "17:00".into(),
@@ -573,6 +590,14 @@ mod tests {
             role: ViewerRole::Owner,
             logo: None,
         }
+    }
+
+    #[test]
+    fn edit_form_loads_the_current_rules_repository_name() {
+        let html = dioxus_ssr::render_element(edit_form(&view()));
+        assert!(html.contains(r#"id="firm-rules-repository""#));
+        assert!(html.contains(r#"name="rules_repository""#));
+        assert!(html.contains(r#"value="team-rules""#));
     }
 
     #[test]

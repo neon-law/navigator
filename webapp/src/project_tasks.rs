@@ -349,8 +349,7 @@ pub fn TasksTab(
                 Empty {
                     title: "No tasks on this matter yet".to_string(),
                     description: Some(
-                        "A task is assignable work with an owner and a state — create the first \
-                         one below. Court deadlines are docket obligations and stay on Overview."
+                        "Add work with an assignee and an optional due date below. Record hearings and filing dates under Deadlines."
                             .to_string(),
                     ),
                 }

@@ -7,8 +7,8 @@
 //! work and the record are [`store::firms::forgejo_organization::provision`];
 //! this module only authorizes, opens PostgreSQL, and maps the outcome.
 //!
-//! `GET /app/api/firm-libraries` tells a signed-in Person where each of their
-//! Firms' Firm Library repositories lives on that Forgejo.
+//! `GET /app/api/firm-libraries` lists a signed-in Person's Firm Library locations
+//! and the rules repository bindings their Firm memberships let them read.
 use axum::{
     extract::{Path, State},
     http::StatusCode,

@@ -130,7 +130,7 @@ enum Command {
     },
     /// Synchronize your participating open and pitch Project checkouts, the
     /// workspace `AGENTS.md`, the generic skills, and each of your Firms'
-    /// Firm Library skills.
+    /// supplemental Firm skills.
     Sync {
         /// Target Navigator host.
         #[arg(long)]

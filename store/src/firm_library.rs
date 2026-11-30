@@ -285,6 +285,47 @@ pub struct Location {
     /// `None` when the Firm has no recorded Forgejo organization or the
     /// deployment has no Forgejo.
     pub repository_url: Option<String>,
+    /// Supplemental Firm rules, visible only to the Firm's own team and Owners.
+    pub rules_repository_url: Option<String>,
+}
+
+fn forgejo_repository_url(root: &str, organization: &str, name: &str) -> Option<String> {
+    let mut url = url::Url::parse(root.trim()).ok()?;
+    if !matches!(url.scheme(), "https" | "http")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || matches!(organization, "" | "." | "..")
+        || organization.contains(['/', '\\'])
+    {
+        return None;
+    }
+    url.path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .extend([organization, name]);
+    Some(url.into())
+}
+
+/// Browser URL for the rules repository of an already authorized Firm.
+pub async fn rules_repository_url(
+    pg: &crate::postgres::PostgresDb,
+    firm_id: Uuid,
+    forgejo_root: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let binding: Option<(String, String)> = sqlx::query_as(
+        "SELECT o.organization, f.rules_repository FROM firm f
+         JOIN firm_forgejo_organization o ON o.firm_id = f.id
+         WHERE f.id = $1 AND f.rules_repository IS NOT NULL",
+    )
+    .bind(firm_id)
+    .fetch_optional(pg.pool())
+    .await?;
+    Ok(binding.and_then(|(organization, name)| {
+        forgejo_repository_url(forgejo_root, &organization, &name)
+    }))
 }
 
 /// Every Firm `person_id` belongs to — a Firm role (`person_firm_role`),
@@ -304,8 +345,12 @@ pub async fn locations_for_person(
     person_id: Uuid,
     forgejo_root: Option<&str>,
 ) -> Result<Vec<Location>, sqlx::Error> {
-    let rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "SELECT f.id, f.slug, o.organization FROM firm f \
+    let rows: Vec<(Uuid, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT f.id, f.slug, o.organization,
+           CASE WHEN EXISTS (SELECT 1 FROM person_firm_role r WHERE r.firm_id = f.id AND r.person_id = $1)
+                  OR EXISTS (SELECT 1 FROM person p WHERE p.id = $1 AND p.role = 'owner')
+                THEN f.rules_repository END
+         FROM firm f \
          LEFT JOIN firm_forgejo_organization o ON o.firm_id = f.id \
          WHERE f.slug IS NOT NULL AND ( \
            EXISTS (SELECT 1 FROM person_firm_role r WHERE r.firm_id = f.id AND r.person_id = $1) \
@@ -322,12 +367,18 @@ pub async fn locations_for_person(
         .filter(|root| !root.is_empty());
     Ok(rows
         .into_iter()
-        .map(|(firm_id, slug, organization)| Location {
+        .map(|(firm_id, slug, organization, rules)| Location {
             firm_id,
             slug,
             repository_url: root
-                .zip(organization)
+                .zip(organization.as_deref())
                 .map(|(root, organization)| format!("{root}/{organization}/{REPOSITORY}.git")),
+            rules_repository_url: root
+                .zip(organization.as_deref())
+                .zip(rules.as_deref())
+                .and_then(|((root, organization), name)| {
+                    forgejo_repository_url(root, organization, &format!("{name}.git"))
+                }),
         })
         .collect())
 }
@@ -382,6 +433,7 @@ mod tests {
 
     // Needs a live PostgreSQL; self-skips without one.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_person_lists_only_the_firms_they_belong_to_with_each_librarys_clone_url() {
         let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
             return;
@@ -390,8 +442,8 @@ mod tests {
         let [member, participant, outsider, owner, firm_a, firm_b, firm_c, firm_d, entity] =
             std::array::from_fn(|_| Uuid::now_v7());
         // Firm A and Firm B each have an organization; `member` holds a Firm
-        // role in A only. `participant` holds no Firm role, only a Project of
-        // Firm C, which has no organization. `owner` holds no membership row
+        // role in A only. `participant` is a client on one of Firm C's
+        // Projects. `owner` holds no membership row
         // at all: Owner is a deployment-wide tier on `person.role` (see
         // `store::firms`), never a per-Firm row.
         let seed = format!(
@@ -405,7 +457,9 @@ mod tests {
                ('{firm_b}','example-b','example-b','active'), ('{firm_c}','example-c','example-c','active'), \
                ('{firm_d}','example-d','example-d','active'); \
              INSERT INTO firm_forgejo_organization (firm_id,organization,forgejo_id,owner_login) VALUES \
-               ('{firm_a}','example-a',1,'synthetic-owner'), ('{firm_b}','example-b',2,'synthetic-owner'); \
+               ('{firm_a}','renamed-a',1,'synthetic-owner'), ('{firm_b}','renamed-b',2,'synthetic-owner'), \
+               ('{firm_c}','renamed-c',3,'synthetic-owner'); \
+             UPDATE firm SET rules_repository = 'team-rules' WHERE id IN ('{firm_a}', '{firm_b}', '{firm_c}'); \
              INSERT INTO person_firm_role (person_id,firm_id,membership) VALUES ('{member}','{firm_a}','lawyer'); \
              INSERT INTO entity_type (id,name) VALUES ('{entity}','Synthetic Entity Type'); \
              INSERT INTO jurisdiction (id,name) VALUES ('{entity}','Synthetic Jurisdiction'); \
@@ -421,13 +475,31 @@ mod tests {
             .await
             .unwrap();
 
-        let root = Some("https://forge.example.test/");
+        let forge = "https://forge.example.test/";
+        for (firm, expected) in [
+            (
+                firm_a,
+                Some("https://forge.example.test/renamed-a/team-rules"),
+            ),
+            (
+                firm_b,
+                Some("https://forge.example.test/renamed-b/team-rules"),
+            ),
+            (firm_d, None),
+        ] {
+            let url = rules_repository_url(&pg, firm, forge).await.unwrap();
+            assert_eq!(url.as_deref(), expected);
+        }
+        let root = Some(forge);
         assert_eq!(
             locations_for_person(&pg, member, root).await.unwrap(),
             vec![Location {
                 firm_id: firm_a,
                 slug: "example-a".into(),
-                repository_url: Some("https://forge.example.test/example-a/library.git".into()),
+                repository_url: Some("https://forge.example.test/renamed-a/library.git".into()),
+                rules_repository_url: Some(
+                    "https://forge.example.test/renamed-a/team-rules.git".into()
+                ),
             }],
             "a Firm A member never sees Firm B"
         );
@@ -436,9 +508,10 @@ mod tests {
             vec![Location {
                 firm_id: firm_c,
                 slug: "example-c".into(),
-                repository_url: None,
+                repository_url: Some("https://forge.example.test/renamed-c/library.git".into()),
+                rules_repository_url: None,
             }],
-            "a Project participant sees the owning Firm; it has no organization"
+            "a client-side participant receives no rules repository URL"
         );
         assert!(locations_for_person(&pg, outsider, root)
             .await
@@ -450,22 +523,32 @@ mod tests {
                 Location {
                     firm_id: firm_a,
                     slug: "example-a".into(),
-                    repository_url: Some("https://forge.example.test/example-a/library.git".into()),
+                    repository_url: Some("https://forge.example.test/renamed-a/library.git".into()),
+                    rules_repository_url: Some(
+                        "https://forge.example.test/renamed-a/team-rules.git".into()
+                    ),
                 },
                 Location {
                     firm_id: firm_b,
                     slug: "example-b".into(),
-                    repository_url: Some("https://forge.example.test/example-b/library.git".into()),
+                    repository_url: Some("https://forge.example.test/renamed-b/library.git".into()),
+                    rules_repository_url: Some(
+                        "https://forge.example.test/renamed-b/team-rules.git".into()
+                    ),
                 },
                 Location {
                     firm_id: firm_c,
                     slug: "example-c".into(),
-                    repository_url: None,
+                    repository_url: Some("https://forge.example.test/renamed-c/library.git".into()),
+                    rules_repository_url: Some(
+                        "https://forge.example.test/renamed-c/team-rules.git".into()
+                    ),
                 },
                 Location {
                     firm_id: firm_d,
                     slug: "example-d".into(),
                     repository_url: None,
+                    rules_repository_url: None,
                 },
             ],
             "the deployment-wide Owner sees every Firm, with no membership row"
