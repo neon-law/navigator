@@ -11,6 +11,10 @@ shows the current work plan.
 show that date, and the Project Overview shows the earliest due date among open Tasks. Tasks appear in the agenda and
 work lists.
 
+**CLI.** Run `navigator project task list` from a Project checkout, or supply `--project` with the Project code or UUID.
+Create a Task with `navigator project task create --title "Draft motion" --due-on 2026-12-03`. Use its Task UUID with
+`task assign`, `task start`, or `task complete`. The commands use the signed-in Navigator site and print JSON.
+
 **State.** A done Task keeps its row. The state moves one step at a time from `todo` to `in_progress` to `done`, and the
 row retains its history. Reopening a done Task is not offered in v1; a new Task expresses work that came back.
 **Assignment is participant-only.** `assignee_id` names a [Person](person.md) who already holds a participation row on

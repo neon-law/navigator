@@ -65,9 +65,9 @@ and private Notion addresses within their authorized Project audience and out of
 
 ## Project Tasks and daily review
 
-Record each action item as a Task in the appropriate Project's Tasks tab in Navigator. Give it a clear title, a due
-date, and an assignee when known. Drafting a motion and preparing for a consultation are Tasks. The filing date and the
-consultation itself go on the docket.
+Record each action item in the Project's Tasks tab in Navigator or with `navigator project task create`. Give it a clear
+title, a due date, and an assignee when known. Drafting a motion and preparing for a consultation are Tasks. The filing
+date and the consultation itself go on the docket.
 
 Review open Tasks and Deadlines daily and whenever new information changes the plan. Recalculate work targets from the
 verified schedule and record changes in Navigator using the available controls. Use the Tasks and Deadlines views to
