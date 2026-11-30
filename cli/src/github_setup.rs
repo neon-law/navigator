@@ -3908,7 +3908,12 @@ mod tests {
             serde_yaml::from_str(workflow).expect("ci.yml parses as YAML");
         let jobs = parsed["jobs"].as_mapping().expect("ci.yml declares jobs");
 
-        assert_eq!(jobs.len(), 1, "one CI job reports the required check");
+        let keys: Vec<&str> = jobs.keys().filter_map(serde_yaml::Value::as_str).collect();
+        assert_eq!(
+            keys,
+            ["codeql", "ci"],
+            "`ci` reports the required check; `codeql` runs beside it on a free runner"
+        );
         let steps = parsed["jobs"]["ci"]["steps"].as_sequence().unwrap();
         for name in ["cargo clippy", "cargo test with coverage"] {
             let step = steps.iter().find(|s| s["name"] == name).unwrap();

@@ -67,6 +67,8 @@ Navigator ships two command-line tools. They split by who runs them and how ofte
 | Signs in with | Your Navigator site session | Your `gcloud` and ADC credentials |
 | Installs from | Homebrew or a Release archive | A checkout of this repository |
 
+---
+
 `navigator` carries every authorized application operation: Projects, People, Firm and Brand administration, mail
 drafts, Inbox, Notation previews, and `validate`. `hudson` operates the installation: cloud access, deployments,
 infrastructure, migrations, backups, recovery, secrets, and the local `dev` cluster.
@@ -87,6 +89,8 @@ cd navigator
 git checkout YY.M.D
 cargo install --locked --path deploy --bin hudson
 ```
+
+---
 
 The first build compiles the whole server and takes a while. To move to a new release, check out its tag and run the
 same `cargo install` again. To skip the install, run any command in this workshop as `cargo run -p hudson -- <args>`
