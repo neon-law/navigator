@@ -1407,9 +1407,9 @@ workspace skills. A Project skill with the same name takes precedence in that ch
 `navigator project repository sync-skills` removes matching copies of skills now supplied by the workspace.
 
 Sync reads every checkout's `navigator.yaml`, groups them by `host`, and asks each host for the signed-in person's Firms
-and their rules repository bindings (`GET /app/api/firm-libraries`). A checkout's Firm is its manifest `firm`, or the
-only Firm that host lists. Sync clones or refreshes each bound repository with `jj` and preserves local edits. Navigator
-defaults take precedence on name collisions. A checkout receives only its owning Firm's supplemental skills.
+and their rules repository bindings (`GET /app/api/firm-libraries`). A checkout's manifest `firm` identifies its owning
+Firm. Sync clones or refreshes each bound repository with `jj` and preserves local edits. Navigator defaults take
+precedence on name collisions. A checkout receives only its owning Firm's supplemental skills.
 
 Codex loads the Project contract and its Firm rules from the ignored `AGENTS.override.md` in the checkout. Claude loads
 the Firm rules through its local rules link. Sync checks that Git ignores the override before writing it and keeps

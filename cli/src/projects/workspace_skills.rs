@@ -850,6 +850,12 @@ async fn resolve_host_firms(
             return (project_firms, libraries, unresolved);
         }
     };
+    // Older hosts only describe the Firm Library. Keep their existing local
+    // links if membership could not be resolved. A rules-aware listing is
+    // authoritative for which bindings the current session may use.
+    let library_only = listed
+        .iter()
+        .all(|firm| matches!(firm.rules_repository_url, RulesBinding::Missing));
     for checkout in members {
         let matched = checkout.firm.as_deref().and_then(|reference| {
             let id = uuid::Uuid::try_parse(reference).ok();
@@ -861,6 +867,7 @@ async fn resolve_host_firms(
         let library = match (matched, &checkout.firm, listed.as_slice()) {
             (Some(library), _, _) => library,
             (None, Some(slug), []) => {
+                unresolved.insert(checkout.code.clone());
                 report.missing.push(format!(
                     "{}: {host} lists no Firms for your session; run \
                      `navigator site login --host {host}` — if you do belong to Firm \
@@ -870,6 +877,9 @@ async fn resolve_host_firms(
                 continue;
             }
             (None, Some(slug), _) => {
+                if library_only {
+                    unresolved.insert(checkout.code.clone());
+                }
                 report.missing.push(format!(
                     "{}: you are not a member of Firm `{slug}` on {host}; a Firm admin \
                      or the deployment's Owner must add you on the site (there is no \
@@ -878,8 +888,11 @@ async fn resolve_host_firms(
                 ));
                 continue;
             }
-            (None, None, [only]) => only,
+            (None, None, [only]) if library_only => only,
             (None, None, _) => {
+                if library_only {
+                    unresolved.insert(checkout.code.clone());
+                }
                 report.missing.push(format!(
                     "{}: navigator.yaml names no `firm` and {host} lists {} Firms for you",
                     checkout.code,
@@ -1287,8 +1300,8 @@ mod tests {
         std::fs::remove_dir_all(root.join("beta")).unwrap();
         std::fs::remove_dir_all(root.join("second")).unwrap();
         std::fs::write(root.join("alpha/navigator.yaml"), "project: alpha\n").unwrap();
-        // The host lists no Firm now, so the library backs no checkout.
-        let none = serde_json::json!([]);
+        // The session lists a different Firm, without a rules repository.
+        let none = serde_json::json!([{"slug": "unrelated-firm", "rules_repository_url": null}]);
         crate::projects::test_login::answer(&server, "GET", "/app/api/firm-libraries", 200, none)
             .await;
         let kept = sync(&root, &host, false).await.unwrap();
@@ -1880,6 +1893,35 @@ mod tests {
         );
         assert!(std::fs::symlink_metadata(skills.join("intake")).is_ok());
         assert!(std::fs::symlink_metadata(rules.join("AGENTS.md")).is_ok());
+        assert!(library.is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_rules_aware_listing_removes_links_for_a_firm_the_session_cannot_read() {
+        use crate::projects::test_login::{answer, site};
+        let (server, _login) = site(serde_json::json!([])).await;
+        let host = server.uri();
+        let (skills, rules, library, root) = refused_checkout(&host);
+        firm_skill(
+            root.path(),
+            "sample-firm",
+            "intake",
+            "Synthetic supplemental skill\n",
+        );
+        answer(
+            &server,
+            "GET",
+            "/app/api/firm-libraries",
+            200,
+            serde_json::json!([
+                {"slug": "other-firm", "repository_url": null, "rules_repository_url": null}
+            ]),
+        )
+        .await;
+        sync(root.path(), &host, false).await.unwrap();
+        assert!(std::fs::symlink_metadata(skills.join("intake")).is_err());
+        assert!(std::fs::symlink_metadata(rules.join("AGENTS.md")).is_err());
+        assert!(!root.path().join(SKILLS).join("sample-firm").exists());
         assert!(library.is_dir());
     }
 }

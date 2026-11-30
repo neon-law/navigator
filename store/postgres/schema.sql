@@ -7172,6 +7172,4 @@ FOR EACH ROW EXECUTE FUNCTION record_deadline_completion();
 ALTER TABLE firm_calendar_settings ADD COLUMN calendar_provider TEXT CHECK (calendar_provider IN ('google'));
 
 -- Migration: 20261130090000_firm_rules_repository.sql
-ALTER TABLE firm ADD COLUMN rules_repository text
-    CHECK (rules_repository IS NULL OR
-           (rules_repository ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND rules_repository <> 'library'));
+ALTER TABLE firm ADD COLUMN rules_repository TEXT CHECK (rules_repository ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND rules_repository <> 'library');
