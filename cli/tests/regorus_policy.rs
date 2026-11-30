@@ -547,9 +547,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // The billing dashboard admits the four firm roles and denies clients and anonymous requests.
     // The personal chart page and door admit signed-in people and deny anonymous callers and CI.
     // Workspace agendas, directories, and manual time submissions require the lawyer tier.
+    // Deadline mirroring checks Firm-side sessions.
     assert_eq!(
         test_names.len(),
-        740,
+        741,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

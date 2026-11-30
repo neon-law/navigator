@@ -1367,9 +1367,27 @@ fn canonical_document(base: &str) -> Value {
           }
         },
         "/app/api/firms/{id}/calendar-owner": {
-          "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
-          "get": {"operationId":"getFirmCalendarOwner","responses":{"200":{"description":"The effective Calendar owner, or null"}}},
-          "put": {"operationId":"setFirmCalendarOwner","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["owner"],"properties":{"owner":{"type":"string"}}}}}},"responses":{"204":{"description":"Calendar owner saved"}}}
+          "get": {
+            "operationId": "getFirmCalendarOwner",
+            "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+            "responses": {
+              "200": {"description": "The effective Calendar owner, or null"},
+              "401": {"description": "No authenticated session"},
+              "403": {"description": "An interactive Owner session is required"},
+              "404": {"description": "Firm not found"}
+            }
+          },
+          "put": {
+            "operationId": "setFirmCalendarOwner",
+            "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+            "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","required":["owner"],"properties":{"owner":{"type":"string"}}}}}},
+            "responses": {
+              "204": {"description": "Calendar owner saved"},
+              "401": {"description": "No authenticated session"},
+              "403": {"description": "An interactive Owner session is required"},
+              "404": {"description": "Firm not found"}
+            }
+          }
         },
         "/app/api/firms/{id}/secrets": {
           "get": {
