@@ -410,6 +410,10 @@ mod tests {
         let day = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
         let view = Dashboard {
             clerk: false,
+            role: crate::people::ViewerRole::Lawyer,
+            pending: Vec::new(),
+            request_id: uuid::Uuid::nil(),
+            timekeeper: None,
             start: day,
             end: day,
             day,
