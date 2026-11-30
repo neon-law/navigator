@@ -351,6 +351,25 @@ async fn ensure_one_page(state: &ApiState, project: &store::projects::Project) -
                     if !notion.is_expected_parent(&page) {
                         return ProjectOutcome::plain(project.code.clone(), "wrong_parent");
                     }
+                    match notion.list_private_pages(&project.code).await {
+                        Ok(pages) if pages.iter().any(|page| !notion.is_expected_parent(page)) => {
+                            return ProjectOutcome::plain(project.code.clone(), "wrong_parent");
+                        }
+                        Ok(pages)
+                            if pages.len() > 1
+                                || (page.project_code == project.code
+                                    && pages.iter().any(|candidate| candidate.id != page.id)) =>
+                        {
+                            return ProjectOutcome::plain(project.code.clone(), "duplicate");
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            return ProjectOutcome::plain(
+                                project.code.clone(),
+                                "provider_unavailable",
+                            );
+                        }
+                    }
                     let snapshot = to_snapshot(page);
                     let decision = cloud::reconcile_notion_project(
                         &cloud::NotionProjectInput {
@@ -380,6 +399,9 @@ async fn ensure_one_page(state: &ApiState, project: &store::projects::Project) -
     }
     let (page, created) = match cloud::ensure_private_page(notion.as_ref(), &project.code).await {
         Ok(result) => result,
+        Err(cloud::NotionError::DuplicateProjectPages) => {
+            return ProjectOutcome::plain(project.code.clone(), "duplicate")
+        }
         Err(cloud::NotionError::WrongParent) => {
             return ProjectOutcome::plain(project.code.clone(), "wrong_parent")
         }

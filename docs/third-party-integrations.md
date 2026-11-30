@@ -101,16 +101,21 @@ configuration key. Staging manifests and operator documentation may describe the
 does not apply IAM or write cloud state. Provider clients receive a resolved credential through an injected trait and
 tests use fakes, so local verification needs no live provider account.
 
-`NAVIGATOR_RUNTIME_KMS_KEY` and `NAVIGATOR_NOTION_DATABASE_ID` are environment variables on the deployment secret. `web`
-and `workflows-service` receive them through `envFrom`. The Deployment manifest names neither value. The runtime KMS key
-stands alone: it also seals Brand social account tokens, so a deployment may carry it without Notion. A Notion database
-requires the runtime KMS key. Social app credentials are described in
-[`deployment-secrets.md`](deployment-secrets.md#brand-social-accounts-and-runtime-kms).
+`NAVIGATOR_RUNTIME_KMS_KEY` is supplied by the deployment secret. The key also seals Brand social account tokens. An
+authorized Firm administrator records the private Notion Projects database UUID in
+`integrations.notion.projects_database_id` on each target host:
 
-Notion reconciliation uses the explicitly selected `NAVIGATOR_NOTION_DATABASE_ID`. A missing, duplicate, renamed, or
-archived page is an operator-visible repair outcome; the reconciler never silently creates a second page or replaces one
-it cannot positively identify. It writes the canonical Project code and URL; page sharing and manual Notion fields are
-out of scope for this surface (no invitations, no content mirroring) and untouched by it.
+```bash
+navigator assumptions --firm <firm-id> --host <host> set integrations.notion.projects_database_id \
+  --value '"<database-uuid>"' --reason "Select the Firm's private Projects database"
+navigator assumptions --firm <firm-id> --host <host> show integrations.notion.projects_database_id
+```
+
+The setting takes a database UUID. Save the JSON string `""` to clear it. The stored value shows the selection.
+`navigator project setup <code> --host <host>` verifies provider access and the `Project code` title property before a
+Notion write. Each operation reads the current selection and the owning Firm's credential. An inaccessible,
+unconfigured, or incompatible destination stops provisioning. An existing page outside the selected database, a
+duplicate code, or a moved or archived page is reported for review. Notion manages page sharing and manual fields.
 
 ### The Firm integration doors
 
@@ -145,8 +150,8 @@ Standing up a Firm on a deployment includes its integration runtime. Each provid
 first and a Firm credential second; until the first exists, the door reports `runtime_not_configured` and its `detail`
 names the gap.
 
-- **Notion and Slack** need `NAVIGATOR_RUNTIME_KMS_KEY` in `secrets.enc.yaml`; Notion also needs
-  `NAVIGATOR_NOTION_DATABASE_ID`. The operator creates the runtime key and grants the runtime service account
+- **Notion and Slack** need `NAVIGATOR_RUNTIME_KMS_KEY` in `secrets.enc.yaml`. Set the Firm's Notion database on the
+  target host using the command above. The operator creates the runtime key and grants the runtime service account
   `roles/cloudkms.cryptoKeyEncrypterDecrypter` on it through Workload Identity. A pod with no application-default
   credential for the key reports that gap instead.
 - **Calendar** uses Google Workspace delegation. An Owner can select the shared Calendar mailbox independently of the
@@ -305,8 +310,16 @@ zone, and material never crosses from a matter zone into a planning page:
 | Project shared page | what the lawyer chose to show that client | anything firm-only |
 | Firm planning pages | marketing plans, campaign research, glossary copy | client names, matter codes or material |
 
-- **A transcript lands on the page of the Project it concerns.** A call that belongs to no Project yet is not filed
-  under a planning page; it waits in the meeting notes until its Project exists.
+- **File each matter meeting through its private Project page.** Link the source meeting in the Project's filtered
+  Meetings view and verify the meeting entry's sharing separately. Record affirmative client opt-in and the other
+  participants' consent before recording or transcribing. Link the authorized transcript in the existing meeting entry.
+  For missing or unclear consent, keep permitted written notes and ask the responsible lawyer to review any recording
+  already made. Unattributed meetings wait in the Firm's private meeting intake.
+- **Check transcript coverage.** Compare completed, consented meetings with their source transcripts. Flag a missing or
+  inaccessible transcript for the lawyer and reuse the existing meeting entry on retry.
+- **Use transcripts as attributed evidence.** In agent work, identify the dated meeting, distinguish participants'
+  statements from inference, and cross-check operative dates, agreements, and instructions in the Project record before
+  acting. Keep transcripts and private links within their authorized Project audience.
 - **Signed, filed, and generated documents are Navigator Assets**, not Notion attachments. The private page may link
   to an Asset; it is not the record.
 - **The public Calendar booking link is a public firm fact.** It may appear in locale copy; private calendars, event

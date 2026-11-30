@@ -45,3 +45,15 @@ Project, start, and end. Rename an unprefixed match in place.
 When tidying duplicates, keep the prefixed event. Read the other event's full guest list before deleting it. Preserve
 every event with guests or an unknown guest list. Move events through a connector with both read and write access. If a
 permission is missing, report it and use an authorized connector.
+
+## Project meetings
+
+Use the owning Firm's private Notion Project page and its filtered Meetings view. Before recording or transcribing,
+document the client's affirmative opt-in and obtain consent from the other participants. Link the source transcript to
+its existing meeting entry and verify the meeting's sharing. For every eligible meeting, check that the transcript is
+accessible or flag it for the responsible lawyer. Keep permitted written notes when consent is absent or unclear. Hold
+unattributed meetings in the Firm's private intake until the Project is verified.
+
+Use authorized transcripts as dated source material. Attribute statements to their speakers, label inferences, and
+confirm deadlines, commitments, and client instructions against the Project record before acting. Keep transcript text
+and private Notion addresses within their authorized Project audience and out of Git.

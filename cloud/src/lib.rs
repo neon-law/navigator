@@ -82,8 +82,8 @@ pub use notion::{
     NotionError, NotionPage, NotionService,
 };
 pub use notion_reconcile::{
-    reconcile as reconcile_notion_project, NotionDatabaseConfig, NotionPageSnapshot,
-    NotionProjectInput, NotionReconcileError, NotionRepairDecision,
+    reconcile as reconcile_notion_project, NotionPageSnapshot, NotionProjectInput,
+    NotionRepairDecision,
 };
 pub use s3::{S3Storage, S3StorageConfig};
 pub use slack::{

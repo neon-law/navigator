@@ -151,6 +151,9 @@ pub enum FirmAssumptionError {
     Database(#[from] sqlx::Error),
 }
 
+/// Firm-selected private Notion Projects database for the current deployment.
+pub const NOTION_PROJECTS_DATABASE_ID: &str = "integrations.notion.projects_database_id";
+
 /// Validates a key and its value against the catalog: the pure half of
 /// [`set`], unit-testable without a database.
 fn validate(key: &str, value: &serde_json::Value) -> Result<AssumptionType, FirmAssumptionError> {
@@ -159,6 +162,14 @@ fn validate(key: &str, value: &serde_json::Value) -> Result<AssumptionType, Firm
         .ok_or_else(|| FirmAssumptionError::UnknownKey(key.to_string()))?;
     if value.is_null() || !spec.kind.matches(value) {
         return Err(FirmAssumptionError::TypeMismatch);
+    }
+    if key == NOTION_PROJECTS_DATABASE_ID {
+        let value = value.as_str().unwrap_or_default().trim();
+        let valid_id =
+            matches!(value.len(), 32 | 36) && Uuid::parse_str(value).is_ok_and(|id| !id.is_nil());
+        if !value.is_empty() && !valid_id {
+            return Err(FirmAssumptionError::Invalid("Notion Projects database ID"));
+        }
     }
     Ok(spec.kind)
 }
@@ -270,6 +281,35 @@ pub async fn lookup(
     Ok(current(pg, firm_id, key).await?.map(|row| row.value))
 }
 
+/// The Firm's selected Notion database, when no other Firm on this deployment claims it.
+pub async fn notion_projects_database(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+) -> Result<Option<Uuid>, FirmAssumptionError> {
+    let selected: Option<String> = sqlx::query_scalar(
+        "WITH destinations AS (
+            SELECT DISTINCT ON (firm_id) firm_id,
+                lower(replace(btrim(value #>> '{}'), '-', '')) AS database_id
+            FROM firm_assumption
+            WHERE key = $2
+            ORDER BY firm_id, version DESC
+        )
+        SELECT selected.database_id FROM destinations selected
+        WHERE selected.firm_id = $1 AND selected.database_id <> ''
+          AND NOT EXISTS (
+              SELECT FROM destinations other
+              WHERE other.firm_id <> $1 AND other.database_id = selected.database_id
+          )",
+    )
+    .bind(firm_id)
+    .bind(NOTION_PROJECTS_DATABASE_ID)
+    .fetch_optional(pg.pool())
+    .await?;
+    Ok(selected
+        .and_then(|id| Uuid::parse_str(&id).ok())
+        .filter(|id| !id.is_nil()))
+}
+
 /// Records a new version under one key: catalog-checked, type-checked,
 /// versioned past the current maximum, and only ever an insert. The
 /// actor-facing caller authorizes with
@@ -314,7 +354,9 @@ pub async fn set(
 
 #[cfg(test)]
 mod tests {
-    use super::{catalog, validate, AssumptionType, FirmAssumptionError};
+    use super::{
+        catalog, validate, AssumptionType, FirmAssumptionError, NOTION_PROJECTS_DATABASE_ID,
+    };
     use crate::postgres::fixtures::{connect, fresh_schema};
     use crate::postgres::PostgresDb;
     use serde_json::json;
@@ -341,6 +383,7 @@ mod tests {
                 "plan.target_minutes.severance_review",
                 AssumptionType::Integer,
             ),
+            (NOTION_PROJECTS_DATABASE_ID, AssumptionType::Text),
         ];
         for (key, kind) in known {
             let spec = catalog()
@@ -390,6 +433,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_notion_destination_accepts_a_database_uuid_or_an_explicit_clear() {
+        for value in ["", "00000000-0000-4000-8000-000000000001"] {
+            assert_eq!(
+                validate(NOTION_PROJECTS_DATABASE_ID, &json!(value)).unwrap(),
+                AssumptionType::Text
+            );
+        }
+        for value in [
+            "view://example",
+            "https://notion.example/page",
+            "00000000000000000000000000000000",
+        ] {
+            assert!(matches!(
+                validate(NOTION_PROJECTS_DATABASE_ID, &json!(value)),
+                Err(FirmAssumptionError::Invalid(_))
+            ));
+        }
+    }
+
     async fn firm(pg: &PostgresDb) -> Uuid {
         let id: Uuid = sqlx::query(
             "INSERT INTO firm (id,name,slug,status) VALUES ($1,'Synthetic Assumption Firm',$2,'active') RETURNING id",
@@ -422,6 +485,70 @@ mod tests {
             value: json!(value),
             reason: Some("The panel keeps returning reviews faster than planned".into()),
         }
+    }
+
+    #[tokio::test]
+    async fn notion_database_selection_is_exclusive_and_reads_the_latest_version() {
+        let Some((options, database)) = fresh_schema().await else {
+            return;
+        };
+        let pg = connect(&options, &database).await;
+        let first_firm = firm(&pg).await;
+        let second_firm = firm(&pg).await;
+        let admin = person(&pg).await;
+        let database_id = Uuid::new_v4();
+        let first_setting = super::NewFirmAssumption {
+            key: NOTION_PROJECTS_DATABASE_ID.into(),
+            value: json!(database_id.to_string()),
+            reason: Some("Select the synthetic Firm database".into()),
+        };
+        super::set(&pg, first_firm, admin, &first_setting)
+            .await
+            .unwrap();
+        assert_eq!(
+            super::notion_projects_database(&pg, first_firm)
+                .await
+                .unwrap(),
+            Some(database_id)
+        );
+        assert_eq!(
+            super::notion_projects_database(&pg, second_firm)
+                .await
+                .unwrap(),
+            None
+        );
+
+        let second_setting = super::NewFirmAssumption {
+            value: json!(database_id.simple().to_string()),
+            ..first_setting
+        };
+        super::set(&pg, second_firm, admin, &second_setting)
+            .await
+            .unwrap();
+        for firm in [first_firm, second_firm] {
+            assert_eq!(
+                super::notion_projects_database(&pg, firm).await.unwrap(),
+                None
+            );
+        }
+
+        let clear = super::NewFirmAssumption {
+            value: json!(""),
+            ..second_setting
+        };
+        super::set(&pg, second_firm, admin, &clear).await.unwrap();
+        assert_eq!(
+            super::notion_projects_database(&pg, first_firm)
+                .await
+                .unwrap(),
+            Some(database_id)
+        );
+        assert_eq!(
+            super::notion_projects_database(&pg, second_firm)
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

@@ -15,8 +15,6 @@
 //! human added by hand — is preserved structurally, not by an instruction
 //! carried in this decision.
 
-use thiserror::Error;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotionPageSnapshot {
     pub id: String,
@@ -56,39 +54,6 @@ pub enum NotionRepairDecision {
     },
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum NotionReconcileError {
-    #[error("Notion database coordinate is missing")]
-    MissingDatabase,
-    #[error("Notion database coordinate is not a valid opaque id")]
-    InvalidDatabase,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotionDatabaseConfig {
-    pub database_id: String,
-}
-
-impl NotionDatabaseConfig {
-    pub fn from_lookup<F>(get: F) -> Result<Self, NotionReconcileError>
-    where
-        F: Fn(&str) -> Option<String>,
-    {
-        let database_id = get("NAVIGATOR_NOTION_DATABASE_ID")
-            .ok_or(NotionReconcileError::MissingDatabase)?
-            .trim()
-            .to_string();
-        if database_id.is_empty()
-            || !database_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
-            return Err(NotionReconcileError::InvalidDatabase);
-        }
-        Ok(Self { database_id })
-    }
-}
-
 #[must_use]
 pub fn reconcile(input: &NotionProjectInput, pages: &[NotionPageSnapshot]) -> NotionRepairDecision {
     if pages.is_empty() {
@@ -125,10 +90,7 @@ pub fn reconcile(input: &NotionProjectInput, pages: &[NotionPageSnapshot]) -> No
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        reconcile, NotionDatabaseConfig, NotionPageSnapshot, NotionProjectInput,
-        NotionReconcileError, NotionRepairDecision,
-    };
+    use super::{reconcile, NotionPageSnapshot, NotionProjectInput, NotionRepairDecision};
 
     fn input() -> NotionProjectInput {
         NotionProjectInput {
@@ -190,19 +152,6 @@ mod tests {
                 page_id: "page-1".to_string(),
                 observed_code: "someone-renamed-this".to_string(),
             }
-        );
-    }
-
-    #[test]
-    fn database_selection_is_explicit_and_environment_free_of_tokens() {
-        let config = NotionDatabaseConfig::from_lookup(|key| {
-            (key == "NAVIGATOR_NOTION_DATABASE_ID").then(|| "staging-db".to_string())
-        })
-        .unwrap();
-        assert_eq!(config.database_id, "staging-db");
-        assert_eq!(
-            NotionDatabaseConfig::from_lookup(|_| None),
-            Err(NotionReconcileError::MissingDatabase)
         );
     }
 }
