@@ -310,7 +310,12 @@ mod tests {
         );
         if std::env::var_os("FORGEJO_TOKEN").is_none() {
             let error = run("firm/repo", 4, "http://127.0.0.1:9", "kind", "navigator").unwrap_err();
-            assert!(error.to_string().contains("FORGEJO_TOKEN"), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .contains("sign in using the Git OAuth helper"),
+                "{error}"
+            );
         }
     }
 }

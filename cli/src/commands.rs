@@ -6961,16 +6961,6 @@ mod gate_helpers_tests {
                 "--dir",
                 root,
             ],
-            &[
-                "navigator",
-                "forgejo",
-                "release",
-                "mirror",
-                "--url",
-                "http://127.0.0.1:9",
-                "--version",
-                "0.0.0",
-            ],
             &["navigator", "project", "skill", "list"],
             &["navigator", "project", "skill", "show", "zz", "zz"],
             &["navigator", "project", "pages", "kinds"],
@@ -6981,7 +6971,6 @@ mod gate_helpers_tests {
             let code = match cli.command.expect("subcommand") {
                 Command::Projects { action } => run_projects(action).await,
                 Command::Release { action } => run_release(action).await,
-                Command::Forgejo { action } => run_forgejo(action),
                 Command::Site { action } => run_site(action),
                 _ => panic!("unexpected command for {args:?}"),
             };

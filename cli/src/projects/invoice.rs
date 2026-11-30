@@ -813,7 +813,7 @@ mod tests {
         let (method, path, body) = (InvoiceCmd::Send { id }).request().unwrap();
         assert_eq!(method, reqwest::Method::POST);
         assert_eq!(path, format!("invoices/{id}/send"));
-        assert!(body.is_none());
+        assert_eq!(body, Some(json!({})));
         let (_method, path, body) = (InvoiceCmd::Void {
             id,
             reason: "Duplicate".into(),

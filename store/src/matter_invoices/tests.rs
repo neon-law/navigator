@@ -740,7 +740,14 @@ async fn pending_drafts_carry_replacements_credits_and_the_firm_rollup() {
             .await
             .unwrap();
     sqlx::query(
-        "INSERT INTO brand (name, brand_key, firm_id) VALUES ('Synthetic Ledger Brand', 'ledger-brand', $1)",
+        "INSERT INTO brand (name, brand_key, firm_id) VALUES ('Synthetic Ledger Brand', 'ledger-brand', $1), ('unknown-brand', 'unknown-brand', $1)",
+    )
+    .bind(firm)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO firm_brand (firm_id, brand_key) VALUES ($1, 'ledger-brand'), ($1, 'unknown-brand')",
     )
     .bind(firm)
     .execute(pg.pool())

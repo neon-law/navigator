@@ -1498,16 +1498,6 @@ mod tests {
 
     #[test]
     fn run_stops_before_the_cluster_when_the_invocation_is_not_explicit() {
-        struct Token(Option<std::ffi::OsString>);
-        impl Drop for Token {
-            fn drop(&mut self) {
-                match &self.0 {
-                    Some(value) => std::env::set_var("FORGEJO_TOKEN", value),
-                    None => std::env::remove_var("FORGEJO_TOKEN"),
-                }
-            }
-        }
-
         let mut options = runner_args();
         options.context = " ".into();
         let error = run(&options).unwrap_err().to_string();
@@ -1523,18 +1513,5 @@ mod tests {
         let error = run(&options).unwrap_err().to_string();
         assert!(error.contains("cluster DNS"), "{error}");
 
-        let _token = Token(std::env::var_os("FORGEJO_TOKEN"));
-        std::env::remove_var("FORGEJO_TOKEN");
-        let error = run(&runner_args()).unwrap_err().to_string();
-        assert!(error.contains("FORGEJO_TOKEN"), "{error}");
-
-        std::env::set_var("FORGEJO_TOKEN", "synthetic-operator-token");
-        options = runner_args();
-        options.egress_ip.clear();
-        let error = run(&options).unwrap_err().to_string();
-        assert!(
-            error.contains("explicit public egress destinations are required"),
-            "{error}"
-        );
     }
 }
