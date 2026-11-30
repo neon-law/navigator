@@ -144,6 +144,8 @@ pub struct FirmFields {
     pub workspace_provider: String,
     #[serde(default)]
     pub website_url: Option<String>,
+    #[serde(default)]
+    pub rules_repository_url: Option<String>,
     pub brand_keys: Vec<String>,
     /// The current Admin DRI's name and email, when exactly one eligible
     /// designation exists.
@@ -639,6 +641,14 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
     let pg = store::postgres::PostgresDb::application()
         .await
         .map_err(crate::lawyer_project_detail::server_error)?;
+    let rules_repository_url =
+        if let Ok(root) = std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV) {
+            store::firm_library::rules_repository_url(&pg, id, &root)
+                .await
+                .map_err(crate::lawyer_project_detail::server_error)?
+        } else {
+            None
+        };
     let receipts = store::project_surfaces::activity_receipts(
         &pg,
         store::project_surfaces::ActivityScope::Firm(id),
@@ -655,6 +665,7 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
             esign_provider,
             workspace_provider,
             website_url,
+            rules_repository_url,
             brand_keys,
             admin_dri,
             admin_dri_problem,
@@ -765,6 +776,15 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                 }
                 if let Some(url) = &fields.website_url {
                     p { a { class: "nav-link", href: "{url}", "{url}" } }
+                }
+                if let Some(url) = &fields.rules_repository_url {
+                    p { a { class: "nav-link", href: "{url}", "Firm rules repository" } }
+                } else if fields.can_edit {
+                    p {
+                        a { class: "nav-link", href: "{FIRM_SHOW_PATH}/{view.id}/edit#firm-rules-repository",
+                            "Configure the Firm rules repository"
+                        }
+                    }
                 }
                 if fields.can_edit {
                     p {
@@ -1329,6 +1349,24 @@ mod tests {
         }
         assert!(html.contains("Notion"));
         assert!(html.contains("Slack"));
+    }
+
+    #[test]
+    fn rules_repository_link_and_setup_follow_the_firm_view_permissions() {
+        let url = "https://forge.example.test/renamed-firm/team-rules";
+        let configured = render(Some(FirmFields {
+            rules_repository_url: Some(url.into()),
+            ..Default::default()
+        }));
+        assert!(configured.contains(&format!(r#"href="{url}""#)));
+        let admin = render(Some(FirmFields {
+            can_edit: true,
+            ..Default::default()
+        }));
+        assert!(admin.contains("Configure the Firm rules repository"));
+        for viewer in [render(None), render(Some(FirmFields::default()))] {
+            assert!(!viewer.contains("Firm rules repository"));
+        }
     }
 
     #[test]

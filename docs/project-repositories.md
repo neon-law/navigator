@@ -1396,7 +1396,7 @@ The same sync maintains the root around the checkouts in two layers:
 | -- | -- | -- |
 | `AGENTS.md` | Generic workspace rules | This release; a hand-written file is reported, never overwritten |
 | `.agents/skills/<skill>/` | `project_scaffold::WORKSPACE_SKILLS` | This release; `.navigator-owned` lists them |
-| `.firm/<firm-slug>/` | The Firm's [Firm Library](glossary/firm-library.md) checkout | The Firm |
+| `.firm/<firm-slug>/` | The [Firm Rules Repository](glossary/firm-rules-repository.md) checkout | The Firm |
 | `.agents/skills/<firm-slug>/<skill>` | Links into `.firm/<firm-slug>/skills/` | Sync |
 | `.claude/skills/` | Links to the generic skills and to `<firm-slug>-<skill>` | Sync |
 | `<code>/.claude/skills/` | Links to the generic skills plus that Project's Firm skills | Sync |
@@ -1407,20 +1407,18 @@ workspace skills. A Project skill with the same name takes precedence in that ch
 `navigator project repository sync-skills` removes matching copies of skills now supplied by the workspace.
 
 Sync reads every checkout's `navigator.yaml`, groups them by `host`, and asks each host for the signed-in person's Firms
-and their Firm Library repositories (`GET /app/api/firm-libraries`). A checkout's Firm is its manifest `firm`, or the
-only Firm that host lists. Each Firm's library is cloned or fast-forwarded with `jj`; one with local edits is not moved.
-A Firm skill replaces the generic skill of the same name inside that Firm's checkouts, and sync reports the override. A
-checkout never links another Firm's skills.
+and their rules repository bindings (`GET /app/api/firm-libraries`). A checkout's Firm is its manifest `firm`, or the
+only Firm that host lists. Sync clones or refreshes each bound repository with `jj` and preserves local edits. Navigator
+defaults take precedence on name collisions. A checkout receives only its owning Firm's supplemental skills.
 
 Codex loads the Project contract and its Firm rules from the ignored `AGENTS.override.md` in the checkout. Claude loads
 the Firm rules through its local rules link. Sync checks that Git ignores the override before writing it and keeps
 custom local overrides. Run `navigator project repository sync-skills` to refresh a checkout's ignore rules.
 
-Each Firm fails closed alone: an unreadable host, a Firm with no library, or an unreachable repository is named under
-`missing:` while the generic layer and every other Firm still install. A Firm skill without a `SKILL.md`, or one naming
-a Project code in the workspace, is not linked. Removing a Firm's last checkout removes its library and links on the
-next sync, unless the library holds local edits. Sync owns only what it wrote: a local skill folder or a link it did not
-make stays.
+An unreadable host, conflicting bindings, or an unreachable repository is named under `missing:`. The generic layer and
+every other Firm still install. Sync links a Firm skill when it contains `SKILL.md` and names no Project code in the
+workspace. Removing a Firm's last Project checkout removes its rules checkout and links on the next sync, unless the
+rules checkout holds local edits. Sync preserves local skills and links that it did not create.
 
 These are **source** roots. Git never stores legal files. Drive is an optional ingest dropbox read through its API, not
 the working-file store, and no workstation mount of it is read.

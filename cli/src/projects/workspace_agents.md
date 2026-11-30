@@ -1,4 +1,4 @@
-<!-- navigator: workspace AGENTS.md. `navigator sync` restores this file; put Firm rules in the Firm Library. -->
+<!-- navigator: workspace AGENTS.md. `navigator sync` restores this file. -->
 
 # Navigator workspace
 
@@ -7,7 +7,7 @@ This folder is a Navigator workspace root. Each child folder is one Project repo
 
 ## Rules from each Firm
 
-Each Firm keeps its own rules and skills in its private Firm Library repository. `navigator sync` checks it out at
+Each Firm keeps its own rules and skills in its private Forgejo rules repository. `navigator sync` checks it out at
 `.firm/<firm-slug>/`. When you work in a Project, Codex loads its combined Project and Firm instructions from
 `AGENTS.override.md`. Claude loads the Firm rules from `.claude/rules/AGENTS.md`. Both files are local to the checkout
 and maintained by sync. Never apply one Firm's rules, accounts, vendors, or skills to another Firm's Project.
@@ -24,13 +24,14 @@ and maintained by sync. Never apply one Firm's rules, accounts, vendors, or skil
 | `<code>/AGENTS.override.md` | The Project contract with its Firm rules, loaded by Codex | `navigator sync` |
 | `<code>/.claude/rules/AGENTS.md` | A link to that Project's Firm's rules | `navigator sync` |
 
-Edit a generic skill in Navigator, a Firm skill in its Firm Library, and a matter's own rules in its Project repository.
-Edits made here are overwritten by the next `navigator sync`.
+Edit a generic skill in Navigator, a Firm skill in its rules repository, and a matter's rules in its Project repository.
+Navigator defaults take precedence when a Firm skill uses the same name. Edits made here are overwritten by the next
+`navigator sync`.
 
 ## Always
 
 - The installed `navigator` CLI is the authority. Check `navigator <verb> --help` before running a verb a skill names.
-- Email stays a draft. The lawyer reviews and sends it.
+- Use the Gmail MCP connector for Gmail. Email stays an unsent draft for the lawyer to review and send.
 - Legal documents, notes, and mail never enter Git. A Project repository commits pointers, not bytes.
 - Do not name one matter inside another matter's repository, or in a commit, branch, or pull request.
 - Linear issues carry no personal information: no client, matter, Project code, email, phone, or address.

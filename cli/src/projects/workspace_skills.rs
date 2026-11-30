@@ -2,18 +2,17 @@
 //!
 //! Two layers of agent instructions meet here. The generic layer ships in this
 //! release: the root `AGENTS.md` and [`project_scaffold::WORKSPACE_SKILLS`].
-//! Each Firm's layer is its private Firm Library, checked out at
+//! Each Firm's layer is its private rules repository, checked out at
 //! `.firm/<firm-slug>/` (`AGENTS.md` plus `skills/<skill>/SKILL.md`). The host
-//! names each Firm's library from the Firm's own record
+//! names each repository from the Firm's own binding
 //! (`GET /app/api/firm-libraries`), so no repository URL is compiled in.
 //!
 //! A Project checkout sees the generic layer plus its own Firm's skills and
 //! rules, and never another Firm's: its git-ignored `.claude/skills/` holds
 //! one relative link per skill, and its `.claude/rules/AGENTS.md` links the
-//! Firm Library's `AGENTS.md` — that checkout's Firm's rules, and no other
-//! Firm's. A Firm skill replaces a generic skill of the same name, and
-//! sync reports the override. Each Firm fails closed on its own: an unreadable
-//! host or an unreachable library leaves the generic layer and every other
+//! repository's `AGENTS.md`. Navigator defaults take precedence on name collisions.
+//! Each Firm fails closed on its own: an unreadable
+//! host or an unreachable repository leaves the generic layer and every other
 //! Firm in place, and sync names what is missing. A checkout whose Firm
 //! cannot be resolved keeps the Firm links it already has rather than losing
 //! them to a pass that cannot re-derive them.
@@ -31,7 +30,7 @@ use crate::remote;
 /// hand-written file is never overwritten.
 pub const WORKSPACE_AGENTS: &str = include_str!("workspace_agents.md");
 const OWNED_MARKER: &str = "<!-- navigator: workspace AGENTS.md.";
-/// Where each Firm's library is checked out, one folder per Firm slug.
+/// Where each Firm's rules repository is checked out, one folder per Firm slug.
 pub const FIRM_DIRECTORY: &str = ".firm";
 /// The names sync wrote under `.agents/skills/`, one per line: `skill:<name>`
 /// for a generic skill and `firm:<slug>` for a Firm namespace. A name not
@@ -130,6 +129,7 @@ impl Report {
 /// generic layer only. `preserve` names checkouts whose Firm could not be
 /// resolved this pass: they keep the Firm skill and rules links they already
 /// have rather than losing them to a pass that cannot re-derive them.
+#[allow(clippy::too_many_lines)]
 pub fn materialize(
     root: &Path,
     generic: &[(&str, &str)],
@@ -156,8 +156,20 @@ pub fn materialize(
         now_owned.insert(format!("skill:{name}"));
     }
 
-    let codes: Vec<String> = checkouts(root).into_iter().map(|c| c.code).collect();
-    let firms = firm_skills(root, &codes, io.report);
+    let checkouts = checkouts(root);
+    let codes: Vec<String> = checkouts.iter().map(|c| c.code.clone()).collect();
+    let mut active_firms: BTreeSet<&str> = project_firms.values().map(String::as_str).collect();
+    let preserved_links: Vec<_> = checkouts
+        .iter()
+        .filter(|c| preserve.contains(&c.code))
+        .flat_map(|c| existing_firm_links(&c.dir.join(CLAUDE_SKILLS)).into_values())
+        .collect();
+    active_firms.extend(preserved_links.iter().filter_map(|link| {
+        link.strip_prefix(PROJECT_LINK)?
+            .split_once('/')
+            .map(|(slug, _)| slug)
+    }));
+    let firms = firm_skills(root, &codes, &active_firms, io.report);
     for (slug, names) in &firms {
         let namespace = skills.join(slug);
         let wanted: BTreeMap<String, String> = names
@@ -179,8 +191,26 @@ pub fn materialize(
         now_owned.insert(format!("firm:{slug}"));
     }
     for stale in owned.difference(&now_owned) {
-        if let Some((_, name)) = stale.split_once(':') {
-            io.remove_dir(&skills.join(name), &format!("{SKILLS}/{name}"))?;
+        let Some((kind, name)) = stale.split_once(':') else {
+            continue;
+        };
+        let dir = skills.join(name);
+        let label = format!("{SKILLS}/{name}");
+        match kind {
+            "firm" if now_owned.contains(&format!("skill:{name}")) => {
+                io.links(&dir, &BTreeMap::new(), "../../../", &label, "SKILL.md")?;
+            }
+            "skill" if now_owned.contains(&format!("firm:{name}")) => {
+                if dir.join("SKILL.md").is_file() {
+                    io.report
+                        .changes
+                        .push(format!("remove stale {label}/SKILL.md"));
+                    if !io.dry_run {
+                        std::fs::remove_file(dir.join("SKILL.md"))?;
+                    }
+                }
+            }
+            _ => io.remove_dir(&dir, &label)?,
         }
     }
     if owned != now_owned {
@@ -195,10 +225,9 @@ pub fn materialize(
         .collect();
     for (slug, names) in &firms {
         for name in names {
-            root_links.insert(
-                format!("{slug}-{name}"),
-                format!("{ROOT_LINK}{slug}/{name}"),
-            );
+            root_links
+                .entry(format!("{slug}-{name}"))
+                .or_insert_with(|| format!("{ROOT_LINK}{slug}/{name}"));
         }
     }
     io.links(
@@ -209,7 +238,7 @@ pub fn materialize(
         "SKILL.md",
     )?;
 
-    for checkout in checkouts(root) {
+    for checkout in checkouts {
         link_checkout(
             &mut io,
             root,
@@ -244,14 +273,17 @@ fn link_checkout(
         for name in names {
             if links.contains_key(name) {
                 io.report.notes.push(format!(
-                    "{}: Firm skill {slug}/{name} overrides the generic {name}",
+                    "{}: kept the Navigator default {name}; supplemental skill is {slug}/{name}",
                     checkout.code
                 ));
+                continue;
             }
             links.insert(name.clone(), format!("{PROJECT_LINK}{slug}/{name}"));
         }
     } else if preserve.contains(&checkout.code) {
-        links.extend(existing_firm_links(&checkout.dir.join(CLAUDE_SKILLS)));
+        for (name, link) in existing_firm_links(&checkout.dir.join(CLAUDE_SKILLS)) {
+            links.entry(name).or_insert(link);
+        }
     }
     for (name, _) in generic {
         if checkout
@@ -272,12 +304,7 @@ fn link_checkout(
     // are: one link into `.firm/<its slug>/AGENTS.md`. A Firm with no
     // rules file links none, and no checkout ever links another Firm's.
     let mut rules = BTreeMap::new();
-    if let Some(slug) = firm.filter(|slug| {
-        root.join(FIRM_DIRECTORY)
-            .join(slug)
-            .join("AGENTS.md")
-            .is_file()
-    }) {
+    if let Some(slug) = firm.filter(|slug| firm_rules_path(root, slug).is_some()) {
         rules.insert(
             "AGENTS.md".to_string(),
             format!("{FIRM_RULES_LINK}{slug}/AGENTS.md"),
@@ -353,8 +380,8 @@ fn sync_codex_override(
     let base = checkout.dir.join("AGENTS.md");
     let firm_rules = firm
         .filter(|slug| model::workspace::is_valid_slug(slug))
-        .map(|slug| (slug, root.join(FIRM_DIRECTORY).join(slug).join("AGENTS.md")))
-        .filter(|(_, rules)| base.is_file() && rules.is_file());
+        .and_then(|slug| firm_rules_path(root, slug).map(|path| (slug, path)))
+        .filter(|_| base.is_file());
     let Some((slug, firm_rules)) = firm_rules else {
         if let Some(owner) = owner {
             if preserve && checkout.firm.as_deref().is_none_or(|firm| firm == owner) {
@@ -413,11 +440,23 @@ fn existing_firm_links(dir: &Path) -> BTreeMap<String, String> {
     found
 }
 
+fn firm_rules_path(root: &Path, slug: &str) -> Option<PathBuf> {
+    if !model::workspace::is_valid_slug(slug) {
+        return None;
+    }
+    let dir = root.join(FIRM_DIRECTORY).join(slug);
+    let rules = dir.join("AGENTS.md");
+    (std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+        && std::fs::symlink_metadata(&rules).is_ok_and(|meta| meta.is_file()))
+    .then_some(rules)
+}
+
 /// Each present Firm library's skills, by slug. A skill without a `SKILL.md`,
 /// or one naming a Project code in this workspace, is not linked.
 fn firm_skills(
     root: &Path,
     codes: &[String],
+    active_firms: &BTreeSet<&str>,
     report: &mut Report,
 ) -> BTreeMap<String, Vec<String>> {
     let mut firms = BTreeMap::new();
@@ -426,20 +465,29 @@ fn firm_skills(
     };
     for entry in entries.flatten() {
         let slug = entry.file_name().to_string_lossy().into_owned();
-        if !model::workspace::is_valid_slug(&slug) || !entry.path().is_dir() {
+        if !active_firms.contains(slug.as_str())
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let skills = entry.path().join("skills");
+        if !std::fs::symlink_metadata(&skills).is_ok_and(|meta| meta.is_dir()) {
             continue;
         }
         let mut names = Vec::new();
-        for skill in std::fs::read_dir(entry.path().join("skills"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
+        for skill in std::fs::read_dir(skills).into_iter().flatten().flatten() {
             let name = skill.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || !skill.path().is_dir() {
+            if name.starts_with('.') || !skill.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            let Ok(contents) = std::fs::read_to_string(skill.path().join("SKILL.md")) else {
+            let path = skill.path().join("SKILL.md");
+            let Ok(contents) = std::fs::symlink_metadata(&path).and_then(|metadata| {
+                if metadata.is_file() {
+                    std::fs::read_to_string(&path)
+                } else {
+                    Err(std::io::ErrorKind::InvalidData.into())
+                }
+            }) else {
                 report.missing.push(format!(
                     "{FIRM_DIRECTORY}/{slug}/skills/{name} has no SKILL.md"
                 ));
@@ -465,7 +513,7 @@ fn restore_agents(root: &Path, io: &mut Writer<'_>) -> Result<()> {
         Ok(current) if current == WORKSPACE_AGENTS => Ok(()),
         Ok(current) if !current.starts_with(OWNED_MARKER) => {
             io.report.notes.push(
-                "AGENTS.md is hand-written and left alone; move its Firm rules to the Firm Library's AGENTS.md, then delete it so sync can restore the generic copy".into(),
+                "AGENTS.md is hand-written and left alone; move its Firm rules to the Firm rules repository's AGENTS.md, then delete it so sync can restore the generic copy".into(),
             );
             Ok(())
         }
@@ -609,11 +657,27 @@ struct FirmLibrary {
     firm_id: Option<uuid::Uuid>,
     slug: String,
     repository_url: Option<String>,
+    #[serde(default, deserialize_with = "supplied_rules_url")]
+    rules_repository_url: Option<Option<String>>,
+}
+
+fn supplied_rules_url<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(value).map(Some)
+}
+
+#[derive(PartialEq, Eq)]
+struct FirmRulesSource {
+    id: Option<uuid::Uuid>,
+    url: Option<String>,
+    library: bool,
 }
 
 /// Resolve every checkout's Firm, check out or fast-forward each Firm's
 /// library, then [`materialize`]. Network failures land in the report, never
 /// abort the pass; only a local write failure is an error.
+#[allow(clippy::too_many_lines)]
 pub async fn sync(root: &Path, default_host: &str, dry_run: bool) -> Result<Report> {
     let mut report = Report::default();
     let all = checkouts(root);
@@ -627,7 +691,8 @@ pub async fn sync(root: &Path, default_host: &str, dry_run: bool) -> Result<Repo
     }
 
     let mut project_firms = BTreeMap::new();
-    let mut libraries: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut libraries = BTreeMap::new();
+    let mut conflicts = BTreeSet::new();
     // Checkouts whose Firm this pass cannot resolve, and every Firm slug a
     // manifest names whether or not it resolved. Neither may cost a checkout
     // its existing Firm links, or a named Firm its checked-out library.
@@ -640,36 +705,71 @@ pub async fn sync(root: &Path, default_host: &str, dry_run: bool) -> Result<Repo
     for (host, members) in &hosts {
         let (firms, libs, unresolved_here) =
             resolve_host_firms(host, members, &mut report, &mut every_host_read).await;
-        for (firm, url) in libs {
-            merge_library(&mut libraries, &mut report, firm, url);
+        for (firm, source) in libs {
+            match libraries.get(&firm) {
+                Some(seen) if seen != &source => {
+                    if conflicts.insert(firm.clone()) {
+                        report.missing.push(format!(
+                            "Firm `{firm}` has conflicting rules bindings across hosts"
+                        ));
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    libraries.insert(firm, source);
+                }
+            }
         }
         project_firms.extend(firms);
         unresolved.extend(unresolved_here);
     }
 
     let firm_root = root.join(FIRM_DIRECTORY);
-    for (slug, url) in &libraries {
+    let mut available = BTreeSet::new();
+    for (slug, source) in &libraries {
+        if conflicts.contains(slug) {
+            continue;
+        }
         if !model::workspace::is_valid_slug(slug) {
             report
                 .missing
                 .push(format!("Firm slug `{slug}` is not a valid folder name"));
             continue;
         }
-        let Some(url) = url else {
-            report.missing.push(format!(
-                "Firm `{slug}` has no Firm Library repository on its host"
-            ));
+        let Some(url) = &source.url else {
+            if source.library {
+                report.missing.push(format!(
+                    "Firm `{slug}` has no Firm Library repository on its host"
+                ));
+            }
             continue;
         };
+        let folder = firm_root.join(slug);
+        let matches_binding = checked_out_from(&folder, url);
         if dry_run {
+            if matches_binding {
+                available.insert(slug);
+            }
             continue;
         }
         if let Err(error) = checkout_library(&firm_root, slug, url).await {
+            let label = if source.library {
+                "library"
+            } else {
+                "rules repository"
+            };
             report
                 .missing
-                .push(format!("Firm `{slug}` library {url}: {error:#}"));
+                .push(format!("Firm `{slug}` {label} {url}: {error:#}"));
+        } else {
+            available.insert(slug);
+            continue;
+        }
+        if matches_binding {
+            available.insert(slug);
         }
     }
+    project_firms.retain(|_, slug| available.contains(slug));
     // An unresolved UUID cannot identify its existing slug-named library for cleanup.
     let unresolved_id = all.iter().any(|checkout| {
         unresolved.contains(&checkout.code)
@@ -719,7 +819,7 @@ async fn resolve_host_firms(
     every_host_read: &mut bool,
 ) -> (
     BTreeMap<String, String>,
-    Vec<(String, Option<String>)>,
+    Vec<(String, FirmRulesSource)>,
     BTreeSet<String>,
 ) {
     let mut project_firms = BTreeMap::new();
@@ -729,7 +829,12 @@ async fn resolve_host_firms(
         Ok(listed) => listed,
         Err(error) => {
             *every_host_read = false;
-            unresolved.extend(members.iter().map(|checkout| checkout.code.clone()));
+            if error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|error| error.status().is_none_or(|status| status.is_server_error()))
+            {
+                unresolved.extend(members.iter().map(|checkout| checkout.code.clone()));
+            }
             report
                 .missing
                 .push(format!("could not read {host}: {error:#}"));
@@ -747,7 +852,6 @@ async fn resolve_host_firms(
         let library = match (matched, &checkout.firm, listed.as_slice()) {
             (Some(library), _, _) => library,
             (None, Some(slug), []) => {
-                unresolved.insert(checkout.code.clone());
                 report.missing.push(format!(
                     "{}: {host} lists no Firms for your session; run \
                      `navigator site login --host {host}` — if you do belong to Firm \
@@ -757,7 +861,6 @@ async fn resolve_host_firms(
                 continue;
             }
             (None, Some(slug), _) => {
-                unresolved.insert(checkout.code.clone());
                 report.missing.push(format!(
                     "{}: you are not a member of Firm `{slug}` on {host}; a Firm admin \
                      or the deployment's Owner must add you on the site (there is no \
@@ -768,7 +871,6 @@ async fn resolve_host_firms(
             }
             (None, None, [only]) => only,
             (None, None, _) => {
-                unresolved.insert(checkout.code.clone());
                 report.missing.push(format!(
                     "{}: navigator.yaml names no `firm` and {host} lists {} Firms for you",
                     checkout.code,
@@ -777,29 +879,26 @@ async fn resolve_host_firms(
                 continue;
             }
         };
-        libraries.push((library.slug.clone(), library.repository_url.clone()));
+        libraries.push((
+            library.slug.clone(),
+            FirmRulesSource {
+                id: library.firm_id,
+                url: library
+                    .rules_repository_url
+                    .clone()
+                    .unwrap_or_else(|| library.repository_url.clone()),
+                library: library.rules_repository_url.is_none(),
+            },
+        ));
         project_firms.insert(checkout.code.clone(), library.slug.clone());
     }
     (project_firms, libraries, unresolved)
 }
 
-/// Record a Firm's library repository URL, flagging a Firm whose hosts
-/// disagree (the first URL seen wins).
-fn merge_library(
-    libraries: &mut BTreeMap<String, Option<String>>,
-    report: &mut Report,
-    firm: String,
-    url: Option<String>,
-) {
-    match libraries.get(&firm) {
-        Some(seen) if *seen != url => report.missing.push(format!(
-            "Firm `{firm}` names two different libraries across hosts; using the first"
-        )),
-        Some(_) => {}
-        None => {
-            libraries.insert(firm, url);
-        }
-    }
+fn checked_out_from(dir: &Path, url: &str) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+        && super::lifecycle::git_text(dir, &["config", "--local", "--get", "remote.origin.url"])
+            .is_ok_and(|origin| origin.trim() == url)
 }
 
 /// Clone a Firm library into `.firm/<slug>`, or fast-forward an existing one
@@ -833,6 +932,10 @@ async fn checkout_library(firm_root: &Path, slug: &str, url: &str) -> Result<()>
         eprintln!("Cloned Firm library {slug}");
         return Ok(());
     }
+    anyhow::ensure!(
+        checked_out_from(&dir, url),
+        "the checkout has a different origin; move it aside and sync again"
+    );
     command(&dir, "jj", &["git", "fetch", "--branch", "main"]).await?;
     let edits = command(&dir, "jj", &["diff", "--summary", "-r", "@"]).await?;
     anyhow::ensure!(
@@ -862,7 +965,7 @@ async fn checkout_library(firm_root: &Path, slug: &str, url: &str) -> Result<()>
 /// pass could not resolve must not cost its Firm the checked-out library.
 async fn remove_unused_libraries(
     firm_root: &Path,
-    wanted: &BTreeMap<String, Option<String>>,
+    wanted: &BTreeMap<String, FirmRulesSource>,
     named: &BTreeSet<String>,
     dry_run: bool,
     report: &mut Report,
@@ -1060,17 +1163,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_firm_library_is_cloned_fast_forwarded_and_removed_only_without_local_edits() {
+    #[allow(clippy::too_many_lines)]
+    async fn bound_rules_repositories_refresh_independently_and_keep_local_edits() {
         use crate::projects::lifecycle::git_text;
         use crate::projects::test_login::{jj_stand_in, site};
         use wiremock::matchers::{method, path};
+        let (server, _login) = site(serde_json::json!([])).await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir().unwrap();
-        let bare = temp.path().join("library.git");
-        let seed = temp.path().join("seed");
-        let skill = seed.join("skills/intake/SKILL.md");
-        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
-        let publish = |body: &str| {
+        let publish = |slug: &str, body: &str| {
+            let bare = temp.path().join(format!("{slug}.git"));
+            let seed = temp.path().join(slug);
+            let skill = seed.join("skills/intake/SKILL.md");
+            if !seed.exists() {
+                std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+                git_text(
+                    temp.path(),
+                    &["init", "--quiet", "--bare", bare.to_str().unwrap()],
+                )
+                .unwrap();
+                git_text(&seed, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+            }
             std::fs::write(&skill, body).unwrap();
             git_text(&seed, &["add", "--all"]).unwrap();
             let commit = [
@@ -1082,34 +1195,41 @@ mod tests {
                 "--no-gpg-sign",
                 "--quiet",
                 "-m",
-                "Library",
+                "Rules",
             ];
             git_text(&seed, &commit).unwrap();
             git_text(&seed, &["push", "--quiet", bare.to_str().unwrap(), "main"]).unwrap();
+            bare
         };
-        git_text(temp.path(), &["init", "--quiet", "--bare", "library.git"]).unwrap();
-        git_text(&seed, &["init", "--quiet", "--initial-branch=main"]).unwrap();
-        publish("---\nname: intake\n---\nFirst.\n");
-        // Git reads the hosted library URL from the local bare repository.
-        let url = "https://forge.example.test/sample-firm/library";
-        std::env::set_var("GIT_CONFIG_COUNT", "1");
-        std::env::set_var(
-            "GIT_CONFIG_KEY_0",
-            format!("url.{}.insteadOf", bare.display()),
-        );
-        std::env::set_var("GIT_CONFIG_VALUE_0", url);
-
-        let (server, _login) = site(serde_json::json!([])).await;
+        let url = "https://forge.example.test/renamed-alpha/team-rules.git";
+        let second_url = "https://forge.example.test/renamed-beta/team-rules.git";
+        for (idx, slug, body, url) in [
+            (0, "alpha", "First.\n", url),
+            (1, "beta", "Beta.\n", second_url),
+        ] {
+            let bare = publish(slug, body);
+            std::env::set_var(
+                format!("GIT_CONFIG_KEY_{idx}"),
+                format!("url.{}.insteadOf", bare.display()),
+            );
+            std::env::set_var(format!("GIT_CONFIG_VALUE_{idx}"), url);
+        }
+        std::env::set_var("GIT_CONFIG_COUNT", "2");
         let host = server.uri();
         let root = temp.path().join("checkouts");
         hosted(&root, "alpha", Some((&host, Some("sample-firm"))));
         let firm_id = uuid::Uuid::now_v7().to_string();
         hosted(&root, "beta", Some((&host, Some(&firm_id))));
+        hosted(&root, "second", Some((&host, Some("second-firm"))));
         hosted(&root, "other", Some((&host, Some("other-firm"))));
         let library = root.join(FIRM_DIRECTORY).join("sample-firm");
         let linked = root.join("alpha").join(CLAUDE_SKILLS).join("intake");
         {
-            let listed = serde_json::json!([{"firm_id": firm_id, "slug": "sample-firm", "repository_url": url}]);
+            let listed = serde_json::json!([
+                {"firm_id": firm_id, "slug": "sample-firm", "rules_repository_url": url,
+                 "repository_url": "https://forge.example.test/renamed-alpha/library.git"},
+                {"slug":"second-firm", "rules_repository_url":second_url, "repository_url":null}
+            ]);
             let _libraries = wiremock::Mock::given(method("GET"))
                 .and(path("/app/api/firm-libraries"))
                 .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(listed))
@@ -1125,27 +1245,36 @@ mod tests {
                 .exists());
             assert!(skill_text(&linked).ends_with("First.\n"));
             assert_eq!(
+                skill_text(&root.join("second").join(CLAUDE_SKILLS).join("intake")),
+                "Beta.\n"
+            );
+            assert_eq!(
                 skill_text(&root.join("beta").join(CLAUDE_SKILLS).join("intake")),
                 skill_text(&linked)
             );
 
             std::fs::remove_dir_all(root.join("other")).unwrap();
-            publish("---\nname: intake\n---\nSecond.\n");
+            publish("alpha", "Second.\n");
             sync(&root, &host, false).await.unwrap();
             assert!(skill_text(&linked).ends_with("Second.\n"));
+            assert_eq!(
+                skill_text(&root.join("second").join(CLAUDE_SKILLS).join("intake")),
+                "Beta.\n"
+            );
 
             std::fs::write(library.join(".jj/diff"), "M skills/intake/SKILL.md\n").unwrap();
             let report = sync(&root, &host, false).await.unwrap();
             assert_eq!(
                 report.missing,
                 vec![format!(
-                    "Firm `sample-firm` library {url}: has local edits; land them through a \
+                    "Firm `sample-firm` rules repository {url}: has local edits; land them through a \
                      reviewed change, then sync again"
                 )]
             );
         }
 
         std::fs::remove_dir_all(root.join("beta")).unwrap();
+        std::fs::remove_dir_all(root.join("second")).unwrap();
         std::fs::write(root.join("alpha/navigator.yaml"), "project: alpha\n").unwrap();
         // The host lists no Firm now, so the library backs no checkout.
         let none = serde_json::json!([]);
@@ -1154,6 +1283,7 @@ mod tests {
         let kept = sync(&root, &host, false).await.unwrap();
         assert!(kept.notes.iter().any(|note| note.contains("left in place")));
         assert!(library.is_dir());
+        assert!(!linked.exists());
         std::fs::remove_file(library.join(".jj/diff")).unwrap();
         let planned = sync(&root, &host, true).await.unwrap();
         let removal = format!("remove {FIRM_DIRECTORY}/sample-firm: no checkout uses this Firm");
@@ -1162,6 +1292,15 @@ mod tests {
         let removed = sync(&root, &host, false).await.unwrap();
         assert!(removed.changes.contains(&removal));
         assert!(!library.exists());
+        for variable in [
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_KEY_1",
+            "GIT_CONFIG_VALUE_1",
+        ] {
+            std::env::remove_var(variable);
+        }
     }
 
     #[tokio::test]
@@ -1304,7 +1443,7 @@ mod tests {
     }
 
     #[test]
-    fn each_checkout_sees_only_its_own_firm_and_a_firm_skill_overrides_generic() {
+    fn each_checkout_sees_its_own_firm_skills_and_preserves_the_default_on_collision() {
         let root = tempfile::tempdir().unwrap();
         project(root.path(), "alpha-matter", "firm-a");
         project(root.path(), "beta-matter", "firm-b");
@@ -1322,7 +1461,11 @@ mod tests {
         assert!(report.missing.is_empty(), "{:?}", report.missing);
 
         let alpha = root.path().join("alpha-matter").join(CLAUDE_SKILLS);
-        assert_eq!(skill_text(&alpha.join("email-draft")), "A voice\n");
+        assert_eq!(skill_text(&alpha.join("email-draft")), GENERIC[1].1);
+        assert_eq!(
+            skill_text(&root.path().join(SKILLS).join("firm-a/email-draft")),
+            "A voice\n"
+        );
         assert_eq!(skill_text(&alpha.join("certified-mail")), "A vendor\n");
         assert_eq!(skill_text(&alpha.join("records-subpoena")), GENERIC[0].1);
         let beta = root.path().join("beta-matter").join(CLAUDE_SKILLS);
@@ -1331,7 +1474,7 @@ mod tests {
         assert!(report
             .notes
             .iter()
-            .any(|note| note.contains("firm-a/email-draft overrides the generic email-draft")));
+            .any(|note| note.contains("default email-draft")));
 
         let namespaced = root
             .path()
@@ -1368,6 +1511,31 @@ mod tests {
                 .join("firm-a-certified-mail")
         )
         .is_err());
+    }
+
+    #[test]
+    fn firm_rules_cannot_resolve_through_links_into_another_firm() {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path(), "alpha-matter", "firm-a");
+        firm_skill(root.path(), "firm-b", "intake", "Firm B intake\n");
+        let firms_dir = root.path().join(FIRM_DIRECTORY);
+        std::fs::write(firms_dir.join("firm-b/AGENTS.md"), "Firm B rules\n").unwrap();
+        let alpha = firms_dir.join("firm-a");
+        std::fs::create_dir(&alpha).unwrap();
+        symlink("../firm-b/skills", alpha.join("skills")).unwrap();
+        symlink("../firm-b/AGENTS.md", alpha.join("AGENTS.md")).unwrap();
+
+        materialize(
+            root.path(),
+            GENERIC,
+            &firms(&[("alpha-matter", "firm-a")]),
+            &BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        let project = root.path().join("alpha-matter");
+        assert!(!project.join(CLAUDE_SKILLS).join("intake").exists());
+        assert!(!project.join(CLAUDE_RULES).join("AGENTS.md").exists());
     }
 
     #[test]

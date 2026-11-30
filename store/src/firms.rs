@@ -204,6 +204,14 @@ pub enum FirmError {
     InvalidEsignProvider,
     #[error("Choose Google Workspace or Microsoft 365.")]
     InvalidWorkspaceProvider,
+    #[error("Enter the name of a private Forgejo repository for Firm rules, distinct from the Firm Library and Project repositories.")]
+    InvalidRulesRepository,
+    #[error(
+        "Record this Firm's Forgejo organization before configuring its Firm rules repository."
+    )]
+    MissingForgejoOrganization,
+    #[error("Verify that the repository is private and that the Firm’s Forgejo integration can read it.")]
+    RulesRepositoryUnavailable,
     #[error("no person {0}")]
     NoSuchPerson(Uuid),
     #[error("person {0} is a client and cannot hold a firm membership")]
@@ -338,7 +346,10 @@ impl FirmError {
             | Self::InvalidCalendarOwner
             | Self::GmailCalendarOwner
             | Self::InvalidEsignProvider
-            | Self::InvalidWorkspaceProvider => self.to_string(),
+            | Self::InvalidWorkspaceProvider
+            | Self::InvalidRulesRepository
+            | Self::MissingForgejoOrganization
+            | Self::RulesRepositoryUnavailable => self.to_string(),
             Self::Postgres(_)
             | Self::PostgresSql(_)
             | Self::Person(_)
@@ -431,6 +442,70 @@ async fn authorize_manage_firm(
         FirmCapabilityDecision::FirmNotFound => Err(FirmError::NoSuchFirm(firm_id)),
         FirmCapabilityDecision::Forbidden => Err(FirmError::NotAuthorized),
     }
+}
+
+/// Read the repository name configured for this Firm. Authorize the Firm before calling.
+pub async fn rules_repository(firm_id: Uuid) -> Result<Option<String>, FirmError> {
+    let pg = crate::postgres::tenancy::db().await?;
+    Ok(
+        sqlx::query_scalar("SELECT rules_repository FROM firm WHERE id = $1")
+            .bind(firm_id)
+            .fetch_one(pg.pool())
+            .await?,
+    )
+}
+
+/// Bind a rules repository within the Firm's recorded Forgejo organization.
+pub async fn set_rules_repository(
+    application_store: &ApplicationStore,
+    actor_role: Role,
+    actor_person_id: Option<Uuid>,
+    firm_id: Uuid,
+    name: &str,
+    kms: &dyn cloud::RuntimeKms,
+) -> Result<(), FirmError> {
+    authorize_manage_firm(application_store, actor_role, actor_person_id, firm_id).await?;
+    let name = name.trim();
+    let repository = (!name.is_empty()).then_some(name);
+    let pg = crate::postgres::tenancy::db().await?;
+    if let Some(name) = repository {
+        if !model::workspace::is_valid_slug(name) || name == crate::firm_library::REPOSITORY {
+            return Err(FirmError::InvalidRulesRepository);
+        }
+        let has_organization: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM firm_forgejo_organization WHERE firm_id = $1)",
+        )
+        .bind(firm_id)
+        .fetch_one(pg.pool())
+        .await?;
+        if !has_organization {
+            return Err(FirmError::MissingForgejoOrganization);
+        }
+        let forge = crate::project_surfaces::forgejo_for_firm(
+            application_store,
+            Some(firm_id),
+            kms,
+            |name| std::env::var(name).ok(),
+        )
+        .await
+        .map_err(|_| FirmError::RulesRepositoryUnavailable)?;
+        if !matches!(forge.lookup(name, false).await, Ok(Some(_))) {
+            return Err(FirmError::RulesRepositoryUnavailable);
+        }
+    }
+    let updated = sqlx::query(
+        "UPDATE firm SET rules_repository = $2, updated_at = now() WHERE id = $1 AND ($2 IS NULL OR (
+            EXISTS (SELECT 1 FROM firm_forgejo_organization WHERE firm_id = $1)
+            AND NOT EXISTS (SELECT 1 FROM project WHERE firm_id = $1 AND code = $2)))",
+    )
+    .bind(firm_id)
+    .bind(repository)
+    .execute(pg.pool())
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(FirmError::InvalidRulesRepository);
+    }
+    Ok(())
 }
 
 /// Read the Firm’s office suite choice.

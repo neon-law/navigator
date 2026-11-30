@@ -3076,6 +3076,7 @@ async fn firms_new_admin_inline(
 
 #[derive(Deserialize)]
 struct FirmUpdateInput {
+    rules_repository: Option<String>,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -3141,6 +3142,21 @@ async fn firms_update(
     let Some(Extension(session_data)) = session else {
         return not_found_response();
     };
+    if let Some(name) = input.rules_repository.as_deref() {
+        let kms = crate::integrations::runtime_kms_from_env().await;
+        return firm_setting_saved(
+            id,
+            store::firms::set_rules_repository(
+                &state.application_store,
+                session_data.role,
+                session_data.person_id,
+                id,
+                name,
+                kms.as_ref(),
+            )
+            .await,
+        );
+    }
     if let Some(enabled) = input.google_drive.as_deref() {
         return firm_setting_saved(
             id,

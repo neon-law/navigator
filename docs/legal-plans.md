@@ -57,9 +57,9 @@ directory. A Firm member without directory access can run `list` with the UUID.
 
 ## Configure filing rules from a private checkout
 
-An Owner or Firm Admin can keep one YAML file per plan in a private Firm Library checkout beside its skills, or in
-another approved private repository. Supply its path explicitly. The import updates only the selected Firm and can
-validate the entire document without saving it.
+An Owner or Firm Admin can keep one YAML file per plan in a private Firm Library checkout, or in another approved
+private repository. Supply its path explicitly. The import updates only the selected Firm and can validate the entire
+document without saving it.
 
 ```yaml
 name: Example Plan
