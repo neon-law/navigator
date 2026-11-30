@@ -348,7 +348,7 @@ async fn exercise_enrollment_intake(c: Client, origin: String) {
 
 async fn assert_same_day_app_layout(c: &Client) {
     for width in [390, 1280] {
-        set_practice_viewport(c, width, 844).await;
+        viewport::set_viewport(c, width, 844).await;
         let centered = c
             .execute(
                 "const hero = document.querySelector('.fm-hero');
@@ -448,7 +448,7 @@ async fn glossary_table_definitions_open_with_the_keyboard_and_fit_on_mobile() {
     c.goto(&format!("{}/glossary#cap-table-holding", base_url()))
         .await
         .expect("glossary term");
-    set_practice_viewport(&c, 1280, 844).await;
+    viewport::set_viewport(&c, 1280, 844).await;
     let summary = c
         .find(Locator::Css("#cap-table-holding details summary"))
         .await
@@ -489,7 +489,7 @@ async fn glossary_table_definitions_open_with_the_keyboard_and_fit_on_mobile() {
     assert!(sql.contains("\"shares\" BIGINT NOT NULL"));
     assert!(!sql.contains("CREATE TABLE \"case\""));
     for width in [390, 1280] {
-        set_practice_viewport(&c, width, 844).await;
+        viewport::set_viewport(&c, width, 844).await;
         assert_eq!(
             c.execute(
                 "return document.documentElement.scrollWidth <= window.innerWidth",
@@ -541,7 +541,7 @@ async fn prepared_practice_brands_have_responsive_pages_and_a_working_mobile_men
                     if width == 320 && *key != views::brand::BrandKey::Vesta {
                         continue;
                     }
-                    set_practice_viewport(&c, width, height).await;
+                    viewport::set_viewport(&c, width, height).await;
                     let paths = std::iter::once("/")
                         .chain(std::iter::once("/services"))
                         .chain(key.explainer_pages().iter().map(|(path, _)| *path));
@@ -673,25 +673,8 @@ async fn assert_video_rail(c: &Client, width: u32, capture_dir: &std::path::Path
     }
 }
 
-/// Device metrics avoid Chromium's minimum desktop window width on phone checks.
-async fn set_practice_viewport(c: &Client, width: u32, height: u32) {
-    c.set_window_size(width, height)
-        .await
-        .expect("browser window");
-    let session = c
-        .session_id()
-        .await
-        .expect("WebDriver session")
-        .expect("active session");
-    reqwest::Client::new()
-        .post(format!("{}/session/{session}/goog/cdp/execute", features::webdriver::webdriver_url().trim_end_matches('/')))
-        .json(&serde_json::json!({
-            "cmd": "Emulation.setDeviceMetricsOverride",
-            "params": { "width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 768 },
-        }))
-        .send().await.expect("set device metrics")
-        .error_for_status().expect("device metrics accepted");
-}
+#[path = "common/viewport.rs"]
+mod viewport;
 
 /// Extract the notation id from a `/app/lawyer/notations/:id/step` path.
 fn notation_id_from_step_path(path: &str) -> Option<Uuid> {
@@ -2977,7 +2960,7 @@ async fn home_overdue_link_keeps_my_assignment_at_desktop_and_phone_widths() {
     };
     login_as_lawyer(&c).await;
     for width in [1440, 390] {
-        set_practice_viewport(&c, width, 844).await;
+        viewport::set_viewport(&c, width, 844).await;
         c.goto(&format!("{}/app/home?assignee=mine", base_url()))
             .await
             .unwrap();
@@ -3057,7 +3040,7 @@ async fn project_status_filter_fits_and_toggles_closed() {
 
     let filter = r#"[role="group"][aria-label="Project status"]"#;
     for width in [390, 1200] {
-        set_practice_viewport(&c, width, 844).await;
+        viewport::set_viewport(&c, width, 844).await;
         let fits = c
             .execute(
                 "const tabs = document.querySelector(arguments[0]); \
@@ -6376,7 +6359,7 @@ async fn brand_editor_previews_the_registered_logo_and_typeface() {
     );
     let capture_dir = std::path::Path::new("/tmp/navigator-screenshots/brand-admin-social");
     std::fs::create_dir_all(capture_dir).unwrap();
-    set_practice_viewport(&c, 1280, 1200).await;
+    viewport::set_viewport(&c, 1280, 1200).await;
     c.execute(
         "document.querySelector('[name=primary_color]').scrollIntoView({block:'center'})",
         vec![],
@@ -6420,7 +6403,7 @@ async fn brand_editor_previews_the_registered_logo_and_typeface() {
         .await
         .unwrap();
     wait_for_text(&c, "EB Garamond", Duration::from_secs(10)).await;
-    set_practice_viewport(&c, 1280, 1200).await;
+    viewport::set_viewport(&c, 1280, 1200).await;
     c.execute(
         "document.getElementById('brand-logo').scrollIntoView()",
         vec![],
@@ -6536,7 +6519,7 @@ async fn brand_social_connection_form_requires_a_company_page_and_preserves_csrf
         .unwrap()
         .unwrap_or_default()
         .is_empty());
-    set_practice_viewport(&c, 1280, 1200).await;
+    viewport::set_viewport(&c, 1280, 1200).await;
     c.execute(
         "document.getElementById('brand-social-accounts').scrollIntoView()",
         vec![],
@@ -6825,7 +6808,7 @@ async fn brand_tiktok_connection_requires_username_without_redundant_checkbox() 
         .await
         .unwrap();
     assert_eq!(valid.as_bool(), Some(true));
-    set_practice_viewport(&c, 1280, 1000).await;
+    viewport::set_viewport(&c, 1280, 1000).await;
     c.execute(
         &format!("document.querySelector(\"{form}\").scrollIntoView({{block:'center'}})"),
         vec![],
