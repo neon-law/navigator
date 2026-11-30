@@ -78,16 +78,14 @@ impl IntegrationError {
 /// Where the operator steps for every runtime gap below are written down.
 const RUNTIME_DOC: &str = "docs/third-party-integrations.md#provisioning-the-integration-runtime";
 
-/// Which piece of the Firm integration runtime (Notion and Slack) a
-/// deployment lacks. The runtime key and workload credential gate both
-/// providers; the Notion database gates Notion alone.
+/// Which prerequisite prevents the Firm integration from running.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FirmRuntimeGap {
     /// `NAVIGATOR_RUNTIME_KMS_KEY` is unset — every local checkout and KIND
     /// cluster.
     #[default]
     RuntimeKmsKey,
-    /// `NAVIGATOR_NOTION_DATABASE_ID` is unset. Only Notion needs it.
+    /// The owning Firm has no valid Projects database selected on this host.
     NotionDatabase,
     /// The runtime key is set but no application-default credential
     /// resolved for the workload.
@@ -100,16 +98,14 @@ impl FirmRuntimeGap {
     pub fn detail(self) -> String {
         match self {
             Self::RuntimeKmsKey => format!(
-                "NAVIGATOR_RUNTIME_KMS_KEY is unset; Notion and Slack need it (Notion also \
-                 needs NAVIGATOR_NOTION_DATABASE_ID) in the deployment's secrets.enc.yaml, then \
+                "NAVIGATOR_RUNTIME_KMS_KEY is unset; set it in the deployment's secrets.enc.yaml, then \
                  `navigator ops secrets apply --deployment <row>` and \
                  `navigator ops ship --deployment <row> --restart-only` (see {RUNTIME_DOC})"
             ),
             Self::NotionDatabase => format!(
-                "NAVIGATOR_NOTION_DATABASE_ID is unset; add it to the deployment's \
-                 secrets.enc.yaml beside NAVIGATOR_RUNTIME_KMS_KEY, then \
-                 `navigator ops secrets apply --deployment <row>` and \
-                 `navigator ops ship --deployment <row> --restart-only` (see {RUNTIME_DOC})"
+                "The owning Firm needs a valid Notion Projects database ID reserved for that Firm. Set \
+                 integrations.notion.projects_database_id \
+                 with `navigator assumptions --firm <firm-id> --host <host> set` (see {RUNTIME_DOC})."
             ),
             Self::WorkloadCredential => format!(
                 "no application-default credential resolved for NAVIGATOR_RUNTIME_KMS_KEY; \
@@ -309,44 +305,15 @@ impl IntegrationProviders for UnconfiguredIntegrations {
     }
 }
 
-/// The production resolver: one KMS handle and one parent Notion database,
-/// with the per-Firm token read fresh for each call.
-///
-/// The credential is deliberately not cached. A revoked credential has to
-/// stop working on the next call, and `firm_secrets::revoke` writes a row —
-/// it does not call the provider — so a cache would keep a revoked token
-/// live for as long as it survived.
+/// Resolves each provider from the Project's current Firm configuration.
 pub struct FirmIntegrations {
     kms: Arc<dyn cloud::RuntimeKms>,
-    notion_database_id: Option<String>,
-}
-
-impl std::fmt::Debug for FirmIntegrations {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("FirmIntegrations")
-            .field("notion_database_id", &self.notion_database_id)
-            .finish_non_exhaustive()
-    }
 }
 
 impl FirmIntegrations {
     #[must_use]
-    pub fn new(kms: Arc<dyn cloud::RuntimeKms>, notion_database_id: impl Into<String>) -> Self {
-        Self {
-            kms,
-            notion_database_id: Some(notion_database_id.into()),
-        }
-    }
-
-    /// A runtime with no parent Notion database: Notion refuses naming the
-    /// missing database, and Slack, which never needs it, still resolves.
-    #[must_use]
-    pub fn without_notion_database(kms: Arc<dyn cloud::RuntimeKms>) -> Self {
-        Self {
-            kms,
-            notion_database_id: None,
-        }
+    pub fn new(kms: Arc<dyn cloud::RuntimeKms>) -> Self {
+        Self { kms }
     }
 
     async fn credential(
@@ -388,18 +355,40 @@ impl IntegrationProviders for FirmIntegrations {
         application_store: &ApplicationStore,
         project_id: Uuid,
     ) -> Result<Arc<dyn cloud::NotionService>, IntegrationError> {
-        let database_id = self.notion_database_id.clone().ok_or_else(|| {
-            IntegrationError::NotConfigured(FirmRuntimeGap::NotionDatabase.detail())
+        let pg = application_store
+            .postgres()
+            .await
+            .map_err(|_| IntegrationError::Db("Firm configuration unavailable".into()))?;
+        let firm_id = store::postgres::projects::find_by_id_on(&pg, project_id)
+            .await
+            .map_err(|_| IntegrationError::Db("Project ownership unavailable".into()))?
+            .ok_or(IntegrationError::NoSuchProject)?
+            .firm_id
+            .ok_or(IntegrationError::NoFirm)?;
+        let database_id = store::firm_assumptions::notion_projects_database(&pg, firm_id)
+            .await
+            .map_err(|_| IntegrationError::Db("Notion destination unavailable".into()))?
+            .ok_or_else(|| {
+                IntegrationError::NotConfigured(FirmRuntimeGap::NotionDatabase.detail())
+            })?;
+        let token = store::firm_secrets::resolve_firm_credential_on(
+            &pg,
+            firm_id,
+            IntegrationProvider::Notion,
+            IntegrationSecretKind::NotionToken,
+            self.kms.as_ref(),
+        )
+        .await
+        .map_err(|error| secret_error(&error))?;
+        let notion =
+            cloud::NotionClient::new(token.expose_for_provider_call(), database_id.to_string());
+        notion.verify_projects_database().await.map_err(|error| match error {
+            cloud::NotionError::InvalidProjectsDatabase => IntegrationError::NotConfigured(
+                "Verify that the Firm selected an accessible Notion Projects database with a title property named Project code.".into(),
+            ),
+            _ => IntegrationError::Provider,
         })?;
-        let token = self
-            .credential(
-                application_store,
-                project_id,
-                IntegrationProvider::Notion,
-                IntegrationSecretKind::NotionToken,
-            )
-            .await?;
-        Ok(Arc::new(cloud::NotionClient::new(token, database_id)))
+        Ok(Arc::new(notion))
     }
 
     async fn slack(
@@ -433,8 +422,7 @@ pub async fn runtime_kms_from_env() -> Arc<dyn cloud::RuntimeKms> {
 ///
 /// The runtime KMS key and a workload credential are required: without them
 /// no Firm credential can be decrypted, so both providers refuse naming the
-/// gap. The parent Notion database is Notion's alone; without it Notion
-/// refuses naming the database and Slack still resolves.
+/// gap. Notion reads its destination from the owning Firm on every call.
 pub async fn from_env() -> Arc<dyn IntegrationProviders> {
     let Ok(config) = cloud::GoogleKmsConfig::from_env() else {
         tracing::info!("firm integrations: unconfigured (NAVIGATOR_RUNTIME_KMS_KEY unset)");
@@ -452,13 +440,7 @@ pub async fn from_env() -> Arc<dyn IntegrationProviders> {
         ));
     };
     let kms = Arc::new(cloud::GoogleKms::new(config, Arc::new(tokens)));
-    if let Ok(database) = cloud::NotionDatabaseConfig::from_lookup(|key| std::env::var(key).ok()) {
-        tracing::info!("firm integrations: FirmIntegrations (runtime KMS + Notion database)");
-        Arc::new(FirmIntegrations::new(kms, database.database_id))
-    } else {
-        tracing::info!("firm integrations: Slack only (NAVIGATOR_NOTION_DATABASE_ID unset)");
-        Arc::new(FirmIntegrations::without_notion_database(kms))
-    }
+    Arc::new(FirmIntegrations::new(kms))
 }
 
 /// In-process providers for dev and tests. One shared fake per provider, so a
@@ -563,7 +545,7 @@ mod tests {
     fn each_firm_runtime_gap_names_its_own_configuration() {
         assert!(FirmRuntimeGap::NotionDatabase
             .detail()
-            .starts_with("NAVIGATOR_NOTION_DATABASE_ID is unset"));
+            .contains("integrations.notion.projects_database_id"));
         assert!(FirmRuntimeGap::WorkloadCredential
             .detail()
             .contains("Workload Identity"));

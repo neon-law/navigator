@@ -25,3 +25,7 @@ plan.target_minutes.severance_review:
     type: integer
     default: null
     description: The minutes per severance review the Firm plans its plan-work capacity around.
+integrations.notion.projects_database_id:
+    type: string
+    default: null
+    description: The Firm's private Notion Projects database UUID on this deployment, or an empty string to disable writes.

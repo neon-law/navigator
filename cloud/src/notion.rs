@@ -40,6 +40,10 @@ pub enum NotionError {
     IncompleteResponse,
     #[error("Notion page is outside the configured Projects database")]
     WrongParent,
+    #[error("Notion Projects database is inaccessible or has an incompatible schema")]
+    InvalidProjectsDatabase,
+    #[error("Multiple Notion pages carry the Project code")]
+    DuplicateProjectPages,
 }
 
 /// The internal page coordinate returned by Notion. It is intentionally not
@@ -119,7 +123,11 @@ pub async fn ensure_private_page<S: NotionService + ?Sized>(
     service: &S,
     project_code: &str,
 ) -> Result<(NotionPage, bool), NotionError> {
-    if let Some(page) = service.find_private_page(project_code).await? {
+    let mut matches = service.list_private_pages(project_code).await?;
+    if matches.len() > 1 {
+        return Err(NotionError::DuplicateProjectPages);
+    }
+    if let Some(page) = matches.pop() {
         if !service.is_expected_parent(&page) {
             return Err(NotionError::WrongParent);
         }
@@ -440,6 +448,50 @@ impl NotionClient {
         }
     }
 
+    /// Verify the configured database with the same credential used for writes.
+    ///
+    /// # Errors
+    /// Returns an error for inaccessible databases and incompatible schemas.
+    pub async fn verify_projects_database(&self) -> Result<(), NotionError> {
+        let response = self
+            .checked(self.http.get(format!(
+                "{}/databases/{}",
+                self.base_url, self.parent_database_id
+            )))
+            .await
+            .map_err(|error| match error {
+                NotionError::HttpStatus(400 | 401 | 403 | 404) => {
+                    NotionError::InvalidProjectsDatabase
+                }
+                other => other,
+            })?;
+        let database = response
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|_| NotionError::IncompleteResponse)?;
+        let expected_id = uuid::Uuid::parse_str(&self.parent_database_id).ok();
+        let actual_id = database
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|id| uuid::Uuid::parse_str(id).ok());
+        if expected_id.is_none()
+            || actual_id != expected_id
+            || database.get("object").and_then(serde_json::Value::as_str) != Some("database")
+            || database
+                .get("archived")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            || database
+                .get("in_trash")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            || database["properties"][PROJECT_CODE_PROPERTY]["type"].as_str() != Some("title")
+        {
+            return Err(NotionError::InvalidProjectsDatabase);
+        }
+        Ok(())
+    }
+
     async fn checked(
         &self,
         request: reqwest::RequestBuilder,
@@ -508,10 +560,11 @@ impl NotionService for NotionClient {
             }));
             match (page.has_more, page.next_cursor) {
                 (true, Some(next)) => cursor = Some(next),
-                _ => return Ok(matches),
+                (true, None) => return Err(NotionError::IncompleteResponse),
+                (false, _) => return Ok(matches),
             }
         }
-        Ok(matches)
+        Err(NotionError::IncompleteResponse)
     }
 
     async fn create_private_page(&self, project_code: &str) -> Result<NotionPage, NotionError> {
@@ -695,6 +748,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn verifies_the_selected_database_and_rejects_an_incompatible_title() {
+        use super::NotionClient;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let staging_id = "00000000-0000-4000-8000-000000000001";
+        let incompatible_id = "00000000-0000-4000-8000-000000000002";
+        let inaccessible_id = "00000000-0000-4000-8000-000000000003";
+        for (id, property_type) in [(staging_id, "title"), (incompatible_id, "url")] {
+            Mock::given(method("GET"))
+                .and(path(format!("/databases/{id}")))
+                .and(header("authorization", "Bearer test-token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "object": "database",
+                    "id": id,
+                    "properties": { PROJECT_CODE_PROPERTY: { "type": property_type } }
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path(format!("/databases/{inaccessible_id}")))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        for id in [incompatible_id, inaccessible_id] {
+            let client = NotionClient::with_base_url("test-token", id, server.uri());
+            assert!(matches!(
+                client.verify_projects_database().await,
+                Err(NotionError::InvalidProjectsDatabase)
+            ));
+        }
+        let client = NotionClient::with_base_url("test-token", staging_id, server.uri());
+        client.verify_projects_database().await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
     #[test]
     fn a_split_title_is_joined_before_the_comparison() {
         let split = json!({
@@ -724,6 +819,21 @@ mod tests {
         assert!(!created_again);
         assert_eq!(first, second);
         assert_eq!(notion.create_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn ensure_reports_duplicate_pages_without_writing() {
+        let notion = FakeNotion::new();
+        ensure_private_page(&notion, "sample-project")
+            .await
+            .unwrap();
+        notion.add_duplicate("sample-project", "duplicate-id");
+        assert!(matches!(
+            ensure_private_page(&notion, "sample-project").await,
+            Err(NotionError::DuplicateProjectPages)
+        ));
+        assert_eq!(notion.create_calls(), 1);
+        assert_eq!(notion.update_calls(), 0);
     }
 
     #[tokio::test]
