@@ -616,6 +616,11 @@ fn assemble_signature_manifest(
                     client,
                     captive,
                 );
+                if client.is_some_and(|person| !person.email.eq_ignore_ascii_case(&c.email))
+                    || firm.is_some_and(|signer| signer.email.eq_ignore_ascii_case(&c.email))
+                {
+                    return Err(SignatureError::ClientIdentity.into());
+                }
                 (c.name, c.email, c.client_user_id)
             }
             "firm" => {
@@ -752,6 +757,26 @@ mod tests {
             kind: crate::signature::SignatureFieldKind::Signature,
             anchor: "{{employee.signature}}".into(),
         }
+    }
+
+    #[test]
+    fn a_conflicting_questionnaire_address_requires_client_identity_review() {
+        let client = person_named("Example Client", "client@example.com");
+        let ctx = BTreeMap::from([("person__client.email".into(), "other@example.com".into())]);
+        assert!(matches!(
+            build_signature_manifest(
+                Uuid::now_v7(),
+                &[client_signature_field()],
+                &ctx,
+                Some(&client),
+                true,
+                "",
+                ""
+            ),
+            Err(WorkflowDriveError::Signature(
+                SignatureError::ClientIdentity
+            ))
+        ));
     }
 
     #[test]

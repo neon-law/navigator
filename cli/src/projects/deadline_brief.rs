@@ -968,11 +968,11 @@ fn add_schedule(report: &mut Value, mut plan: Value, zone: Tz) {
     let days = parse(&plan["working_hours"])
         .into_iter()
         .map(|window| {
-            let (booked, available) = capacity(&[window], &busy);
+            let (booked, total) = capacity(&[window], &busy);
             (
                 window.start.with_timezone(&zone).date_naive().to_string(),
                 json!({
-                    "booked_minutes": booked, "available_minutes": available,
+                    "booked_minutes": booked, "available_minutes": total - booked,
                 }),
             )
         })
@@ -1074,6 +1074,48 @@ pub(crate) fn horizon_days(value: &str) -> std::result::Result<i64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn competing_deadlines_leave_no_available_time_on_a_full_day() {
+        use model::deadline_schedule::{allocate, Window, Work};
+        use model::project_deadlines::Category;
+
+        let window = Window {
+            start: "2030-01-03T09:00:00Z".parse().unwrap(),
+            end: "2030-01-03T13:00:00Z".parse().unwrap(),
+        };
+        let default = Category::Internal.default_effort_minutes();
+        let work: Vec<_> = [default, default, default, 180]
+            .into_iter()
+            .map(|minutes| Work {
+                deadline: Uuid::new_v4(),
+                window,
+                minutes,
+                buffer_minutes: 0,
+            })
+            .collect();
+        let rows: Vec<_> = work
+            .iter()
+            .map(|item| json!({"id": item.deadline}))
+            .collect();
+        let schedule = allocate(work, &[window], &[]);
+        let mut report = json!({"deadlines": rows});
+        add_schedule(
+            &mut report,
+            json!({"working_hours": [window], "schedule": schedule}),
+            chrono_tz::UTC,
+        );
+        assert_eq!(
+            report["work_schedule"]["capacity"]["2030-01-03"],
+            json!({"booked_minutes": 240, "available_minutes": 0})
+        );
+        assert!(report["deadlines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["at_risk"] == true
+                && row["competing_deadlines"].as_array().unwrap().len() == 3));
+    }
 
     #[test]
     fn a_failed_host_keeps_successful_host_coverage_in_the_report() {

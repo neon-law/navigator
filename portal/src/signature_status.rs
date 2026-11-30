@@ -176,28 +176,6 @@ pub async fn status_for_notation(
     }
 }
 
-pub(crate) async fn read_signer_identities(
-    report: &mut EnvelopeStatusReport,
-    db: &store::application_store::ApplicationStore,
-    project_id: uuid::Uuid,
-    provider: &dyn crate::signature::SignatureProvider,
-) {
-    let Some(request_id) = &report.signature_request_id else {
-        return;
-    };
-    let Ok(scoped) = provider.for_project(db, project_id).await else {
-        return;
-    };
-    let provider = crate::firm_docusign::resolved(scoped.as_ref(), provider);
-    let Ok(recipients) = provider
-        .notation_signers(&crate::signature::SignatureRequestId(request_id.clone()))
-        .await
-    else {
-        return;
-    };
-    attach_signer_identities(report, &recipients);
-}
-
 pub(crate) async fn refresh_envelope_status(
     report: &mut EnvelopeStatusReport,
     db: &store::application_store::ApplicationStore,
@@ -245,6 +223,8 @@ fn attach_signer_identities(
                 == Some(order)
         });
         if let Some(recipient) = matching.next().filter(|_| matching.next().is_none()) {
+            signer.signed |=
+                recipient.status == "completed" || recipient.signed_date_time.is_some();
             signer.name = Some(recipient.name.clone());
             signer.email = Some(recipient.email.clone());
         }
@@ -288,6 +268,31 @@ async fn declared_roles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refreshed_recipients_show_partial_signatures_and_preserve_recorded_completion() {
+        let mut report = EnvelopeStatusReport::default();
+        for (role, order) in [("client", 1), ("firm", 2)] {
+            report.signers.push(EnvelopeSignerState {
+                role: role.into(),
+                signed: false,
+                routing_order: Some(order),
+                name: None,
+                email: None,
+            });
+        }
+        let mut recipients: Vec<crate::signature::ExternalSigner> =
+            serde_json::from_value(serde_json::json!([
+                {"name":"First Signer","email":"first@example.com","status":"completed","routingOrder":"1"},
+                {"name":"Second Signer","email":"second@example.com","status":"delivered","routingOrder":"2"}
+            ])).unwrap();
+        attach_signer_identities(&mut report, &recipients);
+        assert!(report.signers[0].signed);
+        assert!(!report.signers[1].signed);
+        recipients[0].status = "voided".into();
+        attach_signer_identities(&mut report, &recipients);
+        assert!(report.signers[0].signed);
+    }
 
     #[test]
     fn project_envelope_labels_only_unambiguous_slots_and_keeps_provider_identity() {

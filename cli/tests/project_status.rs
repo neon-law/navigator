@@ -129,6 +129,10 @@ async fn fleet_status(reports: &[(&str, ResponseTemplate)], json: bool) -> std::
                 "deadlines",
                 ResponseTemplate::new(200).set_body_json(json!([])),
             ),
+            (
+                "notation-inventory",
+                ResponseTemplate::new(200).set_body_json(json!([])),
+            ),
         ] {
             get(format!("{route}/{suffix}"))
                 .respond_with(response)

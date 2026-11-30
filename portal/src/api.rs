@@ -2695,8 +2695,7 @@ async fn forgejo_backup_disposition(
         {
             "github_source"
         }
-        Ok(None) => "missing_repository",
-        Err(_) => "unavailable",
+        Ok(None) | Err(_) => "unavailable",
     }
 }
 
@@ -2715,7 +2714,9 @@ async fn read_forge_parity(
     };
     match find_forgejo_mirror(forgejo, &project.code).await {
         Ok(Some(_)) => {}
-        Ok(None) => return json!({"status": "forgejo_missing"}),
+        Ok(None) => {
+            return json!({"status": "forgejo_unavailable", "reason": "repository_not_visible"})
+        }
         Err(issue) => return json!({"status": "forgejo_unavailable", "issue": issue}),
     }
     let forgejo_main = match forgejo.head_commit_sha(&project.code).await {
@@ -2880,13 +2881,13 @@ fn forgejo_mirror_payload(
         Ok(Some(repository)) => (Some(repository.url), "verified", None),
         Ok(None) => (
             None,
-            "missing",
+            "unavailable",
             Some(MirrorIssue::new(
                 StatusCode::NOT_FOUND,
-                "missing",
-                "repository_not_found",
-                "Forgejo did not return the Project repository for the Firm's access token.",
-                "Confirm the token can read the Firm's repositories. If the mirror is absent, ask a Firm administrator to run navigator project repository repair-mirror.",
+                "unavailable",
+                "repository_not_visible",
+                "The Firm credential could not see the Project repository.",
+                "Ask a Firm administrator to verify repository visibility independently. Run navigator project repository repair-mirror only after confirming the mirror is absent.",
             )),
         ),
         Err(issue) => (None, issue.status, Some(issue)),
@@ -3399,7 +3400,7 @@ async fn stored_project_envelopes(
             )
             .await;
             if signature.signature_request_id.is_some() {
-                crate::signature_status::read_signer_identities(
+                crate::signature_status::refresh_envelope_status(
                     &mut signature,
                     &state.application_store,
                     notation.project_id,
@@ -3436,6 +3437,14 @@ async fn stored_project_envelopes(
                 .iter_mut()
                 .find(|entry| entry["envelope"]["envelopeId"].as_str() == Some(&key))
             {
+                // A saved observation can predate a terminal webhook or the live read above.
+                if matches!(
+                    entry["envelope"]["status"].as_str(),
+                    Some("completed" | "declined" | "voided" | "expired")
+                ) && entry["envelope"]["status"].as_str() != Some(observed.status.as_str())
+                {
+                    continue;
+                }
                 entry["envelope"] =
                     serde_json::to_value(observed).map_err(crate::signature_adoption::internal)?;
             } else {
@@ -11688,6 +11697,7 @@ impl From<crate::contract_review_walk::ContractReviewError> for ApiError {
 pub(crate) fn signature_workflow_response(error: &crate::signature::SignatureError) -> Response {
     use crate::signature::SignatureError as S;
     let (status, code, message) = match error {
+        S::ClientIdentity => (StatusCode::UNPROCESSABLE_ENTITY, "client_identity", "Verify the client's personal email on their Person record and in the document before preparing the envelope."),
         S::AnchorValidation(_) | S::TabValidation(_) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             "signature_fields",
@@ -12951,6 +12961,19 @@ mod tests {
         let url = format!("{}{repository}", server.uri());
         let forge = cloud::ForgejoForge::new(&server.uri(), "sample-firm", "fixture").unwrap();
         let route = format!("/api/v1/repos{repository}");
+        Mock::given(method("GET"))
+            .and(path(&route))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let hidden = super::forgejo_mirror_payload(
+            Some(origin),
+            super::find_forgejo_mirror(&forge, code).await,
+        );
+        assert_eq!(hidden["forgejo_status"], "unavailable");
+        assert_eq!(hidden["forgejo_issue"]["code"], "repository_not_visible");
+        server.reset().await;
         for (provider_status, expected_status, expected_code) in [
             (401, StatusCode::UNPROCESSABLE_ENTITY, "credential_rejected"),
             (403, StatusCode::FORBIDDEN, "access_denied"),

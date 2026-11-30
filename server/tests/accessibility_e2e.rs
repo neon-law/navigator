@@ -654,7 +654,7 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             .unwrap()
             .unwrap()
             .contains("width=device-width"));
-        c.set_window_size(390, 844).await.expect("mobile viewport");
+        viewport::set_viewport(&c, 390, 844).await;
         let clear = c.execute(
             "const trigger = document.querySelector('.workspace-mobile summary'); \
              const rect = trigger.getBoundingClientRect(); \
@@ -716,6 +716,9 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
     }
 }
 
+#[path = "common/viewport.rs"]
+mod viewport;
+
 async fn assert_matter_tabs_fit_on_mobile(c: &Client) {
     for slug in ["matter-timeline", "documents"] {
         c.goto(&format!(
@@ -737,8 +740,8 @@ async fn assert_matter_tabs_fit_on_mobile(c: &Client) {
              tab.focus(); const r = tab.getBoundingClientRect(); \
              const root = document.documentElement; \
              return document.querySelectorAll('main').length === 1 && \
-               root.scrollWidth === root.clientWidth && \
-               document.activeElement === tab && r.left >= 0 && r.right <= innerWidth;",
+               innerWidth === 390 && root.scrollWidth === root.clientWidth && \
+               document.activeElement === tab && r.left >= 0 && r.right <= root.clientWidth;",
                 vec![serde_json::json!(tab_selector)],
             )
             .await

@@ -837,11 +837,11 @@ URL. The CLI confirms that `origin` is the Project's GitHub source before adding
 already exists, repair verifies its repository before syncing. A missing repository or a different URL stops repair
 before it sends a provisioning request. Repair fast-forwards the mirror to GitHub main and verifies both commit IDs.
 GitHub remains the source repository and CI/CD provider. Project status reports the Forgejo URL only after verifying the
-repository with the same Firm-scoped credential; `forgejo_status` distinguishes `verified`, `missing`, `unavailable`,
-`not_configured`, and `not_authorized` from the GitHub `origin`. Verification checks private visibility, the owning
-Firm, the Project code, and the URL under the configured Forgejo root. Mirror reads use the Firm's recorded Forgejo
-organization when one exists. Project status and sync display the cause and recovery step from `forgejo_issue` when
-verification fails. Repair reports the same recovery step for credential, access, and repository verification failures.
+repository with the same Firm-scoped credential. A provider 404 reports `unavailable` with `repository_not_visible`.
+Confirm absence independently before running mirror repair. Verification checks private visibility, the owning Firm, the
+Project code, and the URL under the configured Forgejo root. Mirror reads use the Firm's recorded Forgejo organization
+when one exists. Project status and sync display the cause and recovery step from `forgejo_issue` when verification
+fails. Repair reports the same recovery step for credential, access, and repository verification failures.
 
 ## Reviewing a Project release
 

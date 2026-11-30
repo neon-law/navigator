@@ -160,6 +160,8 @@ impl StoredEvent {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ProjectCalendarEvent {
     pub id: String,
+    #[serde(rename = "iCalUID", skip_serializing)]
+    pub ical_uid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transparency: Option<String>,
     pub summary: Option<String>,
@@ -874,7 +876,7 @@ impl CalendarService for GoogleCalendar {
                 ("orderBy", "startTime"),
                 (
                     "fields",
-                    "nextPageToken,items(id,summary,start,end,transparency,visibility,extendedProperties/private)",
+                    "nextPageToken,items(id,iCalUID,summary,start,end,transparency,visibility,extendedProperties/private)",
                 ),
             ],
         )
@@ -2258,6 +2260,7 @@ impl CalendarService for FakeCalendar {
                     event.start,
                     ProjectCalendarEvent {
                         id: id.clone(),
+                        ical_uid: None,
                         transparency: Some(body.transparency.into()),
                         summary: Some(event.summary.clone()),
                         start: body.start.into(),
@@ -3001,6 +3004,7 @@ impl AttorneyCalendars for FakeAttorneyCalendars {
             .enumerate()
             .map(|(index, row)| ProjectCalendarEvent {
                 id: format!("synthetic-{index}"),
+                ical_uid: None,
                 transparency: None,
                 summary: row.summary.clone(),
                 visibility: None,
@@ -4146,7 +4150,7 @@ mod tests {
             .and(query_param("singleEvents", "true"))
             .and(query_param(
                 "fields",
-                "nextPageToken,items(id,summary,start,end,transparency,visibility,extendedProperties/private)",
+                "nextPageToken,items(id,iCalUID,summary,start,end,transparency,visibility,extendedProperties/private)",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "items": [{

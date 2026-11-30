@@ -348,7 +348,7 @@ async fn exercise_enrollment_intake(c: Client, origin: String) {
 
 async fn assert_same_day_app_layout(c: &Client) {
     for width in [390, 1280] {
-        set_practice_viewport(c, width, 844).await;
+        viewport::set_viewport(c, width, 844).await;
         let centered = c
             .execute(
                 "const hero = document.querySelector('.fm-hero');
@@ -448,7 +448,7 @@ async fn glossary_table_definitions_open_with_the_keyboard_and_fit_on_mobile() {
     c.goto(&format!("{}/glossary#cap-table-holding", base_url()))
         .await
         .expect("glossary term");
-    set_practice_viewport(&c, 1280, 844).await;
+    viewport::set_viewport(&c, 1280, 844).await;
     let summary = c
         .find(Locator::Css("#cap-table-holding details summary"))
         .await
@@ -489,7 +489,7 @@ async fn glossary_table_definitions_open_with_the_keyboard_and_fit_on_mobile() {
     assert!(sql.contains("\"shares\" BIGINT NOT NULL"));
     assert!(!sql.contains("CREATE TABLE \"case\""));
     for width in [390, 1280] {
-        set_practice_viewport(&c, width, 844).await;
+        viewport::set_viewport(&c, width, 844).await;
         assert_eq!(
             c.execute(
                 "return document.documentElement.scrollWidth <= window.innerWidth",
@@ -541,7 +541,7 @@ async fn prepared_practice_brands_have_responsive_pages_and_a_working_mobile_men
                     if width == 320 && *key != views::brand::BrandKey::Vesta {
                         continue;
                     }
-                    set_practice_viewport(&c, width, height).await;
+                    viewport::set_viewport(&c, width, height).await;
                     let paths = std::iter::once("/")
                         .chain(std::iter::once("/services"))
                         .chain(key.explainer_pages().iter().map(|(path, _)| *path));
@@ -673,25 +673,9 @@ async fn assert_video_rail(c: &Client, width: u32, capture_dir: &std::path::Path
     }
 }
 
-/// Device metrics avoid Chromium's minimum desktop window width on phone checks.
-async fn set_practice_viewport(c: &Client, width: u32, height: u32) {
-    c.set_window_size(width, height)
-        .await
-        .expect("browser window");
-    let session = c
-        .session_id()
-        .await
-        .expect("WebDriver session")
-        .expect("active session");
-    reqwest::Client::new()
-        .post(format!("{}/session/{session}/goog/cdp/execute", features::webdriver::webdriver_url().trim_end_matches('/')))
-        .json(&serde_json::json!({
-            "cmd": "Emulation.setDeviceMetricsOverride",
-            "params": { "width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 768 },
-        }))
-        .send().await.expect("set device metrics")
-        .error_for_status().expect("device metrics accepted");
-}
+#[path = "common/viewport.rs"]
+mod viewport;
+use viewport::Cdp;
 
 /// Extract the notation id from a `/app/lawyer/notations/:id/step` path.
 fn notation_id_from_step_path(path: &str) -> Option<Uuid> {
@@ -1980,6 +1964,14 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
 
+    let application_store = postgres_browser_store()
+        .await
+        .expect("require activated PostgreSQL fixture");
+    let notation = store::notations::find_by_id(&application_store, notation_id)
+        .await
+        .unwrap()
+        .expect("opened retainer");
+
     // --- Steps 1–7: walk the questionnaire -------------------
     // `question_fields` renders a real `<select>` for a `person` question
     // with project-scoped candidates (`person__client` always has at least
@@ -2026,7 +2018,8 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
             if (select) { \
               const options = Array.from(select.options).filter(\
                 o => o.value && !o.disabled); \
-              const chosen = options[0]; \
+              const chosen = options.find(o => o.value === arguments[1]); \
+              if (!chosen) throw new Error('the intake client is missing from the participant choices'); \
               select.value = chosen.value; \
               select.dispatchEvent(new Event('input', {bubbles: true})); \
               select.dispatchEvent(new Event('change', {bubbles: true})); \
@@ -2061,7 +2054,10 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
         let actual = c
             .execute(
                 set_step_answer_and_submit_script,
-                vec![serde_json::Value::String((*value).to_string())],
+                vec![
+                    serde_json::json!(value),
+                    serde_json::json!(notation.person_id),
+                ],
             )
             .await
             .unwrap();
@@ -2088,13 +2084,6 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
         );
     }
 
-    let application_store = postgres_browser_store()
-        .await
-        .expect("require activated PostgreSQL fixture");
-    let notation = store::notations::find_by_id(&application_store, notation_id)
-        .await
-        .unwrap()
-        .expect("opened retainer");
     let project = store::projects::find_by_id(&application_store, notation.project_id)
         .await
         .unwrap()
@@ -2303,41 +2292,6 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
     );
 }
 
-/// One Chrome DevTools Protocol command, sent through chromedriver's
-/// `goog/cdp/execute` endpoint.
-///
-/// Keyboard input goes this way rather than through WebDriver key actions
-/// because those are translated by the operating system's keyboard layout (on
-/// a Dvorak machine pressing `g` delivers another character) and are dropped
-/// intermittently on a freshly hydrated form. `Input.dispatchKeyEvent` raises
-/// the same trusted `keydown`/`keyup` a physical key does, with exactly the
-/// `key`, `code` and modifiers asked for.
-#[derive(Debug)]
-struct Cdp {
-    command: &'static str,
-    params: serde_json::Value,
-}
-
-impl fantoccini::wd::WebDriverCompatibleCommand for Cdp {
-    fn endpoint(
-        &self,
-        base_url: &url::Url,
-        session_id: Option<&str>,
-    ) -> Result<url::Url, url::ParseError> {
-        base_url.join(&format!(
-            "/session/{}/goog/cdp/execute",
-            session_id.unwrap_or_default()
-        ))
-    }
-
-    fn method_and_body(&self, _request_url: &url::Url) -> (axum::http::Method, Option<String>) {
-        (
-            axum::http::Method::POST,
-            Some(serde_json::json!({"cmd": self.command, "params": self.params}).to_string()),
-        )
-    }
-}
-
 const SHIFT: u32 = 8;
 
 /// Raise a bubbling `keydown` from script. Used when Chrome treats the
@@ -2387,6 +2341,9 @@ async fn focus_browser(c: &Client) {
 }
 
 /// Press and release one key as a trusted browser event.
+///
+/// CDP specifies the key and modifiers directly so the host keyboard layout
+/// cannot translate the shortcut into a different character.
 ///
 /// A headless page drops key events now and then, so the press is confirmed:
 /// a capture listener on the document counts the `keydown`s the page actually
@@ -2966,6 +2923,58 @@ async fn lawyer_walks_the_whole_questionnaire_with_the_keyboard_alone() {
 }
 
 #[tokio::test]
+async fn home_overdue_link_keeps_my_assignment_at_desktop_and_phone_widths() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&c).await;
+    for width in [1440, 390] {
+        viewport::set_viewport(&c, width, 844).await;
+        c.goto(&format!("{}/app/home?assignee=mine", base_url()))
+            .await
+            .unwrap();
+        c.wait()
+            .for_element(Locator::Css("dt a[href*='status=overdue']"))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
+        c.wait()
+            .for_element(Locator::Css("input[name='due_by']"))
+            .await
+            .unwrap();
+        assert_eq!(
+            c.execute(
+                "return document.querySelector('select[name=assignee]').value",
+                vec![]
+            )
+            .await
+            .unwrap(),
+            "mine"
+        );
+        assert_eq!(c.execute("return innerWidth", vec![]).await.unwrap(), width);
+        assert_eq!(
+            c.execute(
+                "return document.documentElement.scrollWidth <= innerWidth",
+                vec![]
+            )
+            .await
+            .unwrap(),
+            true
+        );
+        let captures = std::path::Path::new("/tmp/navigator-screenshots");
+        std::fs::create_dir_all(captures).unwrap();
+        std::fs::write(
+            captures.join(format!("workspace-mine-deadlines-{width}.png")),
+            c.screenshot().await.unwrap(),
+        )
+        .unwrap();
+    }
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn g_m_goes_to_the_matters_page_from_a_signed_in_page() {
     let Some(c) = new_client_or_skip().await else {
         return;
@@ -3000,7 +3009,7 @@ async fn project_status_filter_fits_and_toggles_closed() {
 
     let filter = r#"[role="group"][aria-label="Project status"]"#;
     for width in [390, 1200] {
-        set_practice_viewport(&c, width, 844).await;
+        viewport::set_viewport(&c, width, 844).await;
         let fits = c
             .execute(
                 "const tabs = document.querySelector(arguments[0]); \
@@ -6319,7 +6328,7 @@ async fn brand_editor_previews_the_registered_logo_and_typeface() {
     );
     let capture_dir = std::path::Path::new("/tmp/navigator-screenshots/brand-admin-social");
     std::fs::create_dir_all(capture_dir).unwrap();
-    set_practice_viewport(&c, 1280, 1200).await;
+    viewport::set_viewport(&c, 1280, 1200).await;
     c.execute(
         "document.querySelector('[name=primary_color]').scrollIntoView({block:'center'})",
         vec![],
@@ -6363,7 +6372,7 @@ async fn brand_editor_previews_the_registered_logo_and_typeface() {
         .await
         .unwrap();
     wait_for_text(&c, "EB Garamond", Duration::from_secs(10)).await;
-    set_practice_viewport(&c, 1280, 1200).await;
+    viewport::set_viewport(&c, 1280, 1200).await;
     c.execute(
         "document.getElementById('brand-logo').scrollIntoView()",
         vec![],
@@ -6479,7 +6488,7 @@ async fn brand_social_connection_form_requires_a_company_page_and_preserves_csrf
         .unwrap()
         .unwrap_or_default()
         .is_empty());
-    set_practice_viewport(&c, 1280, 1200).await;
+    viewport::set_viewport(&c, 1280, 1200).await;
     c.execute(
         "document.getElementById('brand-social-accounts').scrollIntoView()",
         vec![],
@@ -6768,7 +6777,7 @@ async fn brand_tiktok_connection_requires_username_without_redundant_checkbox() 
         .await
         .unwrap();
     assert_eq!(valid.as_bool(), Some(true));
-    set_practice_viewport(&c, 1280, 1000).await;
+    viewport::set_viewport(&c, 1280, 1000).await;
     c.execute(
         &format!("document.querySelector(\"{form}\").scrollIntoView({{block:'center'}})"),
         vec![],

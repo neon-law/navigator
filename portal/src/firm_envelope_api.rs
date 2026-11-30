@@ -230,6 +230,7 @@ pub(super) async fn void(
         Err(refusal) => return Ok(refusal),
     };
     let outcome = match envelope.status.as_str() {
+        "voided" => Ok("voided"),
         "created" => provider.delete_draft(envelope_id).await.map(|()| "deleted"),
         "sent" | "delivered" | "correct" => provider
             .void_envelope(envelope_id, reason)

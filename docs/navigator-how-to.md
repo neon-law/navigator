@@ -39,8 +39,9 @@ output. The agenda reports calendar and Deadline coverage independently.
 
 Run `navigator project deadline brief --all-hosts` to read the visible open Projects on every host with a stored
 session. The report names expired sessions and failed reads. Use `navigator project status --all` for readiness across
-participating open and pitch Projects on one host, including recorded onboarding evidence, billing, calendar access and
-open Deadlines. Add `--json` to either report for structured output.
+participating open and pitch Projects on one host. It lists the next seven days of Deadlines across Projects and indexes
+each Project’s drafts. Use `--json` to inspect the recorded agreements for each scope, billing and calendar access, and
+the sources that could not be read.
 
 ## Set up a Project checkout with Jujutsu
 

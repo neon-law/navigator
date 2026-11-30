@@ -195,8 +195,8 @@ updates the linked envelope, and rerunning the command refreshes it directly fro
 ## Void an envelope
 
 Void an envelope that is out for signature, for example after a pitch is declined. DocuSign emails the reason to every
-recipient. A held draft was never shown to anyone, so it moves to DocuSign's recycle bin instead. A completed, declined,
-or already voided envelope is refused with `envelope_closed`.
+recipient. A held draft moves to DocuSign's recycle bin. Repeating a void reads the provider's current status. Completed
+and declined envelopes return `envelope_closed`.
 
 ```bash
 navigator project envelope void "$envelope_id_or_link" --reason "Engagement declined" --host "$host"

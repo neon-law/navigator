@@ -1700,7 +1700,7 @@ pub enum ProjectEnvelopeCmd {
         host: HostOpt,
     },
     /// Void an envelope out for signature in your Firm's `DocuSign` account, or delete a
-    /// held draft. Refuses a completed, declined, or already voided envelope.
+    /// held draft. Returns the recorded status when already voided.
     Void {
         /// The envelope ID, or a `DocuSign` notification link whose `m=` value is the ID.
         envelope: String,

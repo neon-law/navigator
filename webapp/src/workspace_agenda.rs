@@ -46,13 +46,46 @@ impl Surface {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Entry {
     mine: bool,
+    #[serde(default)]
+    overdue: bool,
     date: Option<NaiveDate>,
     kind: String,
+    #[serde(default)]
+    deadline: Option<DeadlineDetails>,
     category: Option<String>,
     title: String,
     project: String,
     href: String,
     state: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct DeadlineDetails {
+    owner: String,
+    effort_minutes: i32,
+    authority: String,
+    authority_kind: String,
+    source_href: Option<String>,
+    cutoff: String,
+    awaiting_review: bool,
+}
+
+impl Entry {
+    fn link_title(&self) -> std::borrow::Cow<'_, str> {
+        match self
+            .category
+            .as_deref()
+            .filter(|category| !category.is_empty())
+        {
+            Some(category) => format!(
+                "{} · {}",
+                crate::project_deadlines::category_label(category),
+                self.title
+            )
+            .into(),
+            None => self.title.as_str().into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -66,8 +99,20 @@ struct Filters {
     assignee: Option<String>,
     mode: Option<String>,
     day: Option<NaiveDate>,
+    #[serde(default, deserialize_with = "optional_date")]
+    due_by: Option<NaiveDate>,
     status: Option<String>,
     term: Option<String>,
+}
+
+fn optional_date<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<NaiveDate>, D::Error> {
+    Option::<String>::deserialize(value)?
+        .filter(|value| !value.is_empty())
+        .map(|value| value.parse())
+        .transpose()
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -101,9 +146,21 @@ impl Counts {
         &self,
         role: crate::people::ViewerRole,
         firm: Option<Uuid>,
+        everyone: bool,
     ) -> Vec<crate::components::AppNavLink> {
         let mut destinations = crate::app_chrome::workspace_destinations(role, firm);
         for link in &mut destinations {
+            let selection = match (link.label.as_str(), everyone) {
+                ("Home" | "Deadlines", false) => Some("mine"),
+                ("Tasks", true) => Some("everyone"),
+                _ => None,
+            };
+            if let Some(selection) = selection {
+                let separator = if link.href.contains('?') { '&' } else { '?' };
+                link.href.push(separator);
+                link.href.push_str("assignee=");
+                link.href.push_str(selection);
+            }
             link.count = match link.label.as_str() {
                 "Deadlines" => Some(self.overdue),
                 "Tasks" => Some(self.open_tasks),
@@ -122,11 +179,11 @@ pub(crate) async fn workspace_counts(
     use crate::lawyer_project_detail::server_error;
     let ids: Vec<_> = projects.iter().map(|project| project.id).collect();
     let deadlines = store::project_deadlines::list_for_projects(&ids).await;
-    let today = chrono::Utc::now().date_naive();
+    let now = chrono::Utc::now();
     let mut overdue = 0;
     for deadline in deadlines.map_err(server_error)? {
         if deadline.status == store::project_deadlines::STATUS_OPEN
-            && deadline_day(&deadline)? < today
+            && deadline_timing(&deadline.due_at, None, now)?.1
         {
             overdue += 1;
         }
@@ -159,15 +216,17 @@ pub(crate) async fn workspace_counts_with_overdue(
 }
 
 #[cfg(feature = "server")]
-pub(crate) fn deadline_day(
-    deadline: &store::project_deadlines::Deadline,
-) -> Result<NaiveDate, ServerFnError> {
-    if let Some(civil) = &deadline.due_on {
-        return Ok(civil.date);
-    }
-    chrono::DateTime::parse_from_rfc3339(&deadline.due_at)
-        .map(|time| time.date_naive())
-        .map_err(crate::lawyer_project_detail::server_error)
+pub(crate) fn deadline_timing(
+    due_at: &str,
+    civil_day: Option<NaiveDate>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(NaiveDate, bool), ServerFnError> {
+    let cutoff = chrono::DateTime::parse_from_rfc3339(due_at)
+        .map_err(crate::lawyer_project_detail::server_error)?;
+    Ok((
+        civil_day.unwrap_or_else(|| cutoff.date_naive()),
+        cutoff < now,
+    ))
 }
 
 #[cfg(feature = "server")]
@@ -289,7 +348,8 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
             ))
         })
         .collect();
-    let mut entries = recorded_agenda_entries(&db, &pg, &ids, &by_id, actor).await?;
+    let now = chrono::Utc::now();
+    let mut entries = recorded_agenda_entries(&db, &pg, &ids, &by_id, actor, now).await?;
     let mut calendar_unavailable = false;
     if let Some(code) = filters.calendar.as_deref().filter(|code| !code.is_empty()) {
         let matter_path = format!("/app/projects/{code}");
@@ -333,7 +393,7 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
         logo: crate::app_chrome::app_logo_from_context().await,
         firms,
         firm: selected,
-        today: chrono::Utc::now().date_naive(),
+        today: now.date_naive(),
         entries,
         unread: usize::try_from(
             store::inbox::unread_count_for_projects(&ids)
@@ -355,12 +415,33 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
 }
 
 #[cfg(feature = "server")]
+async fn deadline_owner_names(
+    db: &store::application_store::ApplicationStore,
+    deadlines: &[store::project_deadlines::Deadline],
+) -> Result<std::collections::HashMap<Uuid, String>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let owner_ids: Vec<_> = deadlines
+        .iter()
+        .filter_map(|d| d.owner_person_id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    Ok(store::persons::find_by_ids(db, &owner_ids)
+        .await
+        .map_err(server_error)?
+        .into_iter()
+        .map(|person| (person.id, person.name))
+        .collect())
+}
+
+#[cfg(feature = "server")]
 async fn recorded_agenda_entries(
     db: &store::application_store::ApplicationStore,
     pg: &store::postgres::PostgresDb,
     ids: &[Uuid],
     by_id: &std::collections::HashMap<Uuid, &store::projects::Project>,
     actor: Option<Uuid>,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<Entry>, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     let deadlines = store::project_deadlines::list_for_projects(ids)
@@ -372,16 +453,42 @@ async fn recorded_agenda_entries(
     let appearances = store::cases::current_appearances_for_projects(db, ids)
         .await
         .map_err(server_error)?;
+    let owners = deadline_owner_names(db, &deadlines).await?;
     let mut entries = Vec::new();
     for d in deadlines {
         let Some(p) = by_id.get(&d.project_id) else {
             continue;
         };
-        let date = deadline_day(&d)?;
+        let (date, past_cutoff) =
+            deadline_timing(&d.due_at, d.due_on.as_ref().map(|day| day.date), now)?;
         entries.push(Entry {
+            overdue: d.status == store::project_deadlines::STATUS_OPEN && past_cutoff,
             mine: actor.is_some() && actor == d.owner_person_id,
             date: Some(date),
             kind: "Deadline".into(),
+            deadline: Some(DeadlineDetails {
+                owner: d.owner_person_id.map_or_else(
+                    || "Unassigned".into(),
+                    |id| {
+                        owners
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_else(|| "Owner name unavailable".into())
+                    },
+                ),
+                effort_minutes: d.effort_minutes,
+                authority: d.authority,
+                authority_kind: crate::project_deadlines::authority_kind_label(&d.authority_kind)
+                    .into(),
+                source_href: d
+                    .source_document_id
+                    .map(|id| format!("/app/projects/{}/documents/{id}/download", p.code)),
+                cutoff: d.due_on.map_or(d.due_at, |day| match day.cutoff {
+                    Some(_) => day.display_date(),
+                    None => format!("{} · {}", day.display_date(), day.timezone),
+                }),
+                awaiting_review: d.calendar_review_pending,
+            }),
             category: d.category,
             title: d.title.unwrap_or_else(|| "Deadline".into()),
             project: p.name.clone(),
@@ -394,9 +501,11 @@ async fn recorded_agenda_entries(
             continue;
         };
         entries.push(Entry {
+            overdue: false,
             mine: actor.is_some() && actor == t.assignee_id,
             date: t.due_on,
             kind: "Task".into(),
+            deadline: None,
             category: None,
             title: t.title,
             project: p.name.clone(),
@@ -409,9 +518,11 @@ async fn recorded_agenda_entries(
             continue;
         };
         entries.push(Entry {
+            overdue: false,
             mine: true,
             date: Some(a.scheduled_on.date_naive()),
             kind: "Court date".into(),
+            deadline: None,
             category: None,
             title: a.title,
             project: p.name.clone(),
@@ -451,12 +562,82 @@ async fn project_calendar_entries(
         )
         .await
         .ok()??;
-    Some(
-        events
-            .into_iter()
-            .filter_map(|event| calendar_entry(&project.code, &project.name, event))
-            .collect(),
-    )
+    Some(calendar_rows(&project.code, &project.name, events))
+}
+
+#[cfg(feature = "server")]
+fn calendar_rows(
+    code: &str,
+    name: &str,
+    events: Vec<cloud::calendar::ProjectCalendarEvent>,
+) -> Vec<Entry> {
+    let mut rows = Vec::<Entry>::new();
+    let mut occurrences = std::collections::HashMap::new();
+    let mut intervals = std::collections::BTreeMap::new();
+    for event in events {
+        let timed = |value: &cloud::calendar::ProjectCalendarEventTime| {
+            chrono::DateTime::parse_from_rfc3339(value.date_time.as_deref()?).ok()
+        };
+        // A recurring event shares an iCalUID across occurrences. A moved time
+        // stays visible until the lawyer resolves the conflicting records.
+        let interval = timed(&event.start)
+            .zip(timed(&event.end))
+            .filter(|(start, end)| start < end);
+        let busy = event.transparency.as_deref() != Some("transparent");
+        let key = event
+            .ical_uid
+            .clone()
+            .filter(|uid| !uid.is_empty())
+            .zip(interval);
+        let private = matches!(
+            event.visibility.as_deref(),
+            Some("private" | "confidential")
+        );
+        let Some(row) = calendar_entry(code, name, event) else {
+            continue;
+        };
+        if let Some(key) = key {
+            match occurrences.entry(key) {
+                std::collections::hash_map::Entry::Occupied(existing) => {
+                    if let Some(interval) = interval.filter(|_| busy) {
+                        intervals.insert(*existing.get(), interval);
+                    }
+                    if private {
+                        rows[*existing.get()] = row;
+                    }
+                    continue;
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(rows.len());
+                }
+            }
+        }
+        if let Some(interval) = interval.filter(|_| busy) {
+            intervals.insert(rows.len(), interval);
+        }
+        rows.push(row);
+    }
+    let mut ordered: Vec<_> = intervals.into_iter().collect();
+    ordered.sort_by_key(|(_, interval)| *interval);
+    let mut latest_end = None;
+    let mut ends = std::collections::BTreeSet::new();
+    let starts: std::collections::BTreeSet<_> = ordered.iter().map(|(_, (s, _))| *s).collect();
+    for (position, &(row, (start, end))) in ordered.iter().enumerate() {
+        let overlap = latest_end.is_some_and(|prior| prior > start)
+            || ordered
+                .get(position + 1)
+                .is_some_and(|(_, (next, _))| *next < end);
+        let adjacent = ends.contains(&start) || starts.contains(&end);
+        match (overlap, adjacent) {
+            (true, true) => rows[row].state = "Overlapping commitment · Zero-minute buffer".into(),
+            (true, false) => rows[row].state = "Overlapping commitment".into(),
+            (false, true) => rows[row].state = "Zero-minute buffer".into(),
+            (false, false) => {}
+        }
+        latest_end = Some(latest_end.map_or(end, |prior| std::cmp::max(prior, end)));
+        ends.insert(end);
+    }
+    rows
 }
 
 #[cfg(feature = "server")]
@@ -489,9 +670,11 @@ fn calendar_entry(
         event.summary.unwrap_or_else(|| "Calendar event".into())
     };
     Some(Entry {
+        overdue: false,
         mine: false,
         date: Some(date),
         kind: "Project Calendar".into(),
+        deadline: None,
         category: None,
         title,
         project: name.into(),
@@ -556,28 +739,23 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
         .unwrap_or("")
         .trim()
         .to_lowercase();
-    let overdue = view
+    let scoped = view
         .entries
         .iter()
-        .filter(|e| {
-            e.kind == "Deadline" && e.state == "open" && e.date.is_some_and(|d| d < view.today)
-        })
-        .count();
-    let open_tasks = view
-        .entries
-        .iter()
+        .filter(|e| surface == Surface::Calendar || everyone || e.mine);
+    let overdue = scoped.clone().filter(|e| e.overdue).count();
+    let open_tasks = scoped
+        .clone()
         .filter(|e| e.kind == "Task" && e.state != "done")
         .count();
     let kind = view.filters.kind.as_deref().unwrap_or("");
     let category = view.filters.category.as_deref().unwrap_or("");
-    let categories: std::collections::BTreeSet<_> = view
-        .entries
-        .iter()
+    let categories: std::collections::BTreeSet<_> = scoped
+        .clone()
         .filter_map(|e| e.category.as_deref())
         .collect();
-    let rows = view
-        .entries
-        .iter()
+    let rows = scoped
+        .clone()
         .filter(|e| {
             term.is_empty()
                 || e.title.to_lowercase().contains(&term)
@@ -585,8 +763,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
         })
         .filter(|e| match surface {
             Surface::Home => {
-                (everyone || e.mine)
-                    && (mode != "detailed" || kind.is_empty() || e.kind == kind)
+                (mode != "detailed" || kind.is_empty() || e.kind == kind)
                     && !matches!(e.state.as_str(), "done" | "complete" | "cancelled")
                     && e.date
                         .is_some_and(|d| d <= view.today + chrono::Days::new(range))
@@ -594,10 +771,13 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
             Surface::Calendar => e.date.is_some() && e.state != "cancelled",
             Surface::Deadlines => {
                 e.kind == "Deadline"
-                    && (everyone || e.mine)
+                    && view
+                        .filters
+                        .due_by
+                        .is_none_or(|cutoff| e.date.is_some_and(|date| date <= cutoff))
                     && (category.is_empty() || e.category.as_deref() == Some(category))
                     && match status {
-                        "overdue" => e.state == "open" && e.date.is_some_and(|d| d < view.today),
+                        "overdue" => e.overdue,
                         "week" => {
                             e.state == "open"
                                 && e.date.is_some_and(|d| {
@@ -608,12 +788,11 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                         _ => e.state == "open",
                     }
             }
-            Surface::Tasks => e.kind == "Task" && (everyone || e.mine),
+            Surface::Tasks => e.kind == "Task",
         })
         .collect::<Vec<_>>();
-    let week = view
-        .entries
-        .iter()
+    let week = scoped
+        .clone()
         .filter(|e| {
             e.kind == "Deadline"
                 && e.state == "open"
@@ -621,9 +800,8 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                     .is_some_and(|d| d >= view.today && d < view.today + Days::new(7))
         })
         .count();
-    let court_dates: Vec<_> = view
-        .entries
-        .iter()
+    let court_dates: Vec<_> = scoped
+        .clone()
         .filter(|e| {
             e.kind == "Court date"
                 && e.date
@@ -635,15 +813,19 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
         open_tasks,
         unread: view.unread,
     }
-    .destinations(view.role, view.firm);
+    .destinations(
+        view.role,
+        view.firm,
+        surface == Surface::Calendar || everyone,
+    );
+    let assignee_query = if everyone { "" } else { "&assignee=mine" };
     let firm_query = view
         .firm
         .map_or_else(String::new, |id| format!("&firm={id}"));
     let pages = rows.len().div_ceil(25).max(1);
     let page = view.filters.page.unwrap_or(1).clamp(1, pages);
-    let next_deadlines = view
-        .entries
-        .iter()
+    let next_deadlines = scoped
+        .clone()
         .filter(|e| {
             e.kind == "Deadline" && e.state == "open" && e.date.is_some_and(|d| d >= view.today)
         })
@@ -698,6 +880,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 }
                 if surface==Surface::Calendar { label { "Date" input {class: "nav-input", r#type: "date",name:"day",value:"{day}"} } }
                 if surface==Surface::Deadlines {
+                    label { "Due by" input { class: "nav-input", r#type: "date", name: "due_by", value: view.filters.due_by.map(|date| date.to_string()) } }
                     label { "Category" select {class: "nav-select", name:"category", option {value:"", "All categories"}
                         for value in categories { option {value, selected:category==value, {crate::project_deadlines::category_label(value)} } }
                     } }
@@ -729,8 +912,8 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
             }
             if surface == Surface::Home {
                 dl { class: "billing-dashboard-metrics",
-                    div { dt { a { href: "/app/deadlines?status=overdue{firm_query}", "Overdue deadlines" } } dd { "{overdue}" } }
-                    div { dt { a { href: "/app/deadlines?status=week{firm_query}", "Due this week" } } dd { "{week}" } }
+                    div { dt { a { href: "/app/deadlines?status=overdue{assignee_query}{firm_query}", "Overdue deadlines" } } dd { "{overdue}" } }
+                    div { dt { a { href: "/app/deadlines?status=week{assignee_query}{firm_query}", "Due this week" } } dd { "{week}" } }
                     div { dt { "Court dates in 14 days" } dd { "{court_dates.len()}" } }
                     if mode=="detailed" {
                         div { dt { "Open tasks" } dd { "{open_tasks}" } }
@@ -752,7 +935,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 }
                 if mode=="detailed" {
                     {activity_receipts(&view.receipts)}
-                    {calendar_grid(day, false, view.entries.iter().collect())}
+                    {calendar_grid(day, false, scoped.collect())}
                     section { class: "workspace-card", h2 { "Court dates in the next 14 days" } {agenda_list(&court_dates)} }
                 }
             } else if surface==Surface::Calendar && mode!="agenda" {
@@ -842,8 +1025,18 @@ fn agenda_list(rows: &[&Entry]) -> Element {
         ul { class: "workspace-agenda__list",
             for row in rows { li {
                 span { "{row.kind} · {row.project}" }
-                a { href: "{row.href}", "{row.title}" }
+                a { href: "{row.href}", {row.link_title().as_ref()} }
                 span { "{row.date.map_or_else(|| String::from(\"No due date\"), |d| d.to_string())} · {row.state}" }
+                if let Some(deadline) = &row.deadline {
+                    details { summary { "Deadline details for {row.title}" }
+                        p { "Owner · {deadline.owner}" }
+                        p { "Estimated work · {deadline.effort_minutes} min" }
+                        p { "{deadline.authority_kind} · {deadline.cutoff}" }
+                        if deadline.awaiting_review { p { "Awaiting lawyer review" } }
+                        if !deadline.authority.is_empty() { p { "{deadline.authority}" } }
+                        if let Some(href) = &deadline.source_href { a { href, "Open source document" } }
+                    }
+                }
             } }
         }
     }
@@ -878,7 +1071,12 @@ fn calendar_grid(day: NaiveDate, week: bool, rows: Vec<&Entry>) -> Element {
                             span { class: "nav-visually-hidden", {date.format("%A, %B %-d, %Y").to_string()} }
                         }
                         if let Some(events) = by_day.get(&date) {
-                            for event in events {a {href:"{event.href}","{event.title}"}}
+                            for event in events {
+                                a {href:"{event.href}",{event.link_title().as_ref()}}
+                                if event.kind == "Project Calendar" && event.state != "scheduled" {
+                                    span { "{event.state}" }
+                                }
+                            }
                         }
                     }
                 }
@@ -907,6 +1105,77 @@ pub fn WorkspaceTasks() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_repeated_calendar_occurrence_keeps_an_overlapping_meeting_and_the_next_hearing() {
+        let event = |id, uid, title, start, end| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "iCalUID": uid, "summary": title,
+                "start": {"dateTime": start}, "end": {"dateTime": end}
+            }))
+            .unwrap()
+        };
+        let events = vec![
+            event(
+                "hearing",
+                "series",
+                "Hearing",
+                "2026-12-01T09:00:00-06:00",
+                "2026-12-01T10:00:00-06:00",
+            ),
+            event(
+                "copy",
+                "series",
+                "Hearing",
+                "2026-12-01T15:00:00Z",
+                "2026-12-01T16:00:00Z",
+            ),
+            event(
+                "meeting",
+                "call",
+                "Consultation",
+                "2026-12-01T09:15:00-06:00",
+                "2026-12-01T09:45:00-06:00",
+            ),
+            event(
+                "handoff",
+                "adjacent",
+                "Next consultation",
+                "2026-12-01T16:00:00Z",
+                "2026-12-01T16:30:00Z",
+            ),
+            event(
+                "later",
+                "series",
+                "Hearing",
+                "2026-12-08T09:00:00-06:00",
+                "2026-12-08T10:00:00-06:00",
+            ),
+        ];
+        let rows = calendar_rows("synthetic", "Synthetic matter", events);
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.title == "Consultation")
+                .unwrap()
+                .state,
+            "Overlapping commitment"
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.title == "Next consultation")
+                .unwrap()
+                .state,
+            "Zero-minute buffer"
+        );
+        assert_eq!(rows.iter().filter(|row| row.title == "Hearing").count(), 2);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.title == "Consultation")
+                .count(),
+            1
+        );
+    }
+
     #[cfg(feature = "server")]
     #[test]
     fn live_calendar_rows_preserve_the_civil_day_mask_private_titles_and_skip_mirrored_deadlines() {
@@ -940,9 +1209,11 @@ mod tests {
     fn sample_agenda() -> Agenda {
         let today = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
         let pending = Entry {
+            overdue: true,
             mine: true,
             date: today.pred_opt(),
             kind: "Deadline".into(),
+            deadline: None,
             category: Some("court".into()),
             title: "Review fixture motion".into(),
             project: "Sample litigation".into(),
@@ -950,6 +1221,7 @@ mod tests {
             state: "open".into(),
         };
         let finished = Entry {
+            overdue: false,
             title: "Completed fixture filing".into(),
             state: "complete".into(),
             ..pending.clone()
@@ -973,6 +1245,109 @@ mod tests {
                 status: Some("overdue".into()),
                 ..Default::default()
             },
+        }
+    }
+
+    #[test]
+    fn deadline_review_shows_the_owner_estimate_and_document_behind_the_cutoff() {
+        let mut view = sample_agenda();
+        view.entries[0].deadline = Some(DeadlineDetails {
+            owner: "Example Lawyer".into(),
+            effort_minutes: 180,
+            authority: "Signed scheduling order, page 2".into(),
+            authority_kind: "Court order".into(),
+            source_href: Some("/app/projects/sample-litigation/documents/example/download".into()),
+            cutoff: "2026-11-28T16:30:00-08:00".into(),
+            awaiting_review: true,
+        });
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        for expected in [
+            "Example Lawyer",
+            "180 min",
+            "Signed scheduling order, page 2",
+            "2026-11-28T16:30:00-08:00",
+            "Awaiting lawyer review",
+            "/documents/example/download",
+        ] {
+            assert!(html.contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn completed_deadline_names_its_category_in_the_list_and_calendar() {
+        let mut view = sample_agenda();
+        view.filters.status = Some("complete".into());
+        let row = &mut view.entries[1];
+        row.category = Some("discovery".into());
+        for surface in [Surface::Deadlines, Surface::Calendar] {
+            let html = dioxus_ssr::render_element(agenda_body(&view, surface));
+            assert!(
+                html.contains("Discovery · Completed fixture filing"),
+                "{surface:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn due_by_includes_the_cutoff_and_filters_before_pagination() {
+        let mut view = sample_agenda();
+        view.filters = serde_json::from_value(serde_json::json!({
+            "due_by": view.today, "page": 2
+        }))
+        .unwrap();
+        let template = view.entries[0].clone();
+        view.entries.extend((1..=25).map(|i| Entry {
+            date: Some(view.today),
+            title: format!("Due on cutoff {i}"),
+            ..template.clone()
+        }));
+        view.entries.push(Entry {
+            date: view.today.succ_opt(),
+            title: "After cutoff".into(),
+            ..template
+        });
+        let page = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        assert!(page.contains("Page 2 of 2") && page.contains("Due on cutoff 25"));
+        assert!(!page.contains("After cutoff"));
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn overdue_follows_the_recorded_instant_across_midnight_and_offsets() {
+        let now = "2026-11-29T01:00:00Z".parse().unwrap();
+        let civil = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+        // A civil date in Pacific time remains open until its local midnight.
+        assert_eq!(
+            deadline_timing("2026-11-29T00:00:00-08:00", Some(civil), now).unwrap(),
+            (civil, false)
+        );
+        let today = now.date_naive();
+        assert_eq!(
+            deadline_timing("2026-11-29T00:59:59Z", None, now).unwrap(),
+            (today, true)
+        );
+        assert_eq!(
+            deadline_timing("2026-11-29T01:00:00Z", None, now).unwrap(),
+            (today, false)
+        );
+    }
+
+    #[test]
+    fn assigned_home_total_and_deadline_link_follow_the_selected_assignee() {
+        let mut view = sample_agenda();
+        view.entries.push(Entry {
+            mine: false,
+            title: "Another lawyer's filing".into(),
+            ..view.entries[0].clone()
+        });
+        view.filters.assignee = Some("mine".into());
+        for mode in ["focused", "detailed"] {
+            view.filters.mode = Some(mode.into());
+            let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Home));
+            let (_, metric) = html.rsplit_once("Overdue deadlines</a>").unwrap();
+            assert!(metric.starts_with("</dt><dd>1</dd>"), "{mode}");
+            let decoded = html.replace("&#38;", "&").replace("&amp;", "&");
+            assert!(decoded.contains("href=\"/app/deadlines?status=overdue&assignee=mine\""));
         }
     }
 

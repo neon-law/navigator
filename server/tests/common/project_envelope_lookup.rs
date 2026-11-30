@@ -68,7 +68,7 @@ impl SignatureProvider for FixtureConnection {
 }
 
 #[tokio::test]
-async fn reads_an_unregistered_demo_draft_only_on_the_signers_project() {
+async fn reads_a_delivered_then_voided_envelope_only_on_the_signers_project() {
     let http = MockServer::start().await;
     let account = Uuid::now_v7();
     let envelope = Uuid::now_v7();
@@ -107,14 +107,25 @@ async fn reads_an_unregistered_demo_draft_only_on_the_signers_project() {
 
     let base = format!("/v2.1/accounts/{account}/envelopes/{envelope}");
     let documents = json!([{"name":"synthetic-onboarding__letter.pdf"}]);
+    Mock::given(method("GET"))
+        .and(path(base.clone()))
+        .and(header("authorization", "Bearer local-test"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "envelopeId": envelope, "status": "delivered", "envelopeDocuments": documents
+        })))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&http)
+        .await;
     for (suffix, body) in [
         (
             "",
-            json!({"envelopeId":envelope,"status":"created","envelopeDocuments":documents}),
+            json!({"envelopeId":envelope,"status":"voided","envelopeDocuments":documents}),
         ),
         (
             "/recipients",
-            json!({"signers":[{"name":"Test Signer","email":"client@example.com","status":"created","routingOrder":"1"}]}),
+            json!({"signers":[{"name":"Test Signer","email":"client@example.com","status":"completed","routingOrder":"1"}]}),
         ),
         ("/custom_fields", json!({"textCustomFields":[]})),
         ("/documents", json!({"envelopeDocuments":documents})),
@@ -123,16 +134,17 @@ async fn reads_an_unregistered_demo_draft_only_on_the_signers_project() {
             .and(path(format!("{base}{suffix}")))
             .and(header("authorization", "Bearer local-test"))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
-            .expect(3)
+            .expect(if suffix.is_empty() { 2 } else { 3 })
             .mount(&http)
             .await;
     }
-    for _ in 0..2 {
+    for expected in ["delivered", "voided"] {
         let response = fx.get(&route, Some(Role::Lawyer), Some(fx.lawyer)).await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = json(response).await;
         assert_eq!(body["envelopeId"], envelope.to_string());
-        assert_eq!(body["status"], "created");
+        assert_eq!(body["status"], expected);
+        assert_eq!(body["signers"][0]["status"], "completed");
         assert_eq!(body["envelopeDocuments"], documents);
         assert_eq!(body["signers"][0]["routingOrder"], "1");
     }
@@ -307,6 +319,8 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"envelopeId":id,"status":status})),
             )
+            .with_priority(1)
+            .up_to_n_times(1)
             .mount(&http)
             .await;
         Mock::given(method("GET"))
@@ -315,6 +329,14 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
             .mount(&http)
             .await;
     }
+    Mock::given(method("GET"))
+        .and(path(format!("/v2.1/accounts/{account}/envelopes/{sent}")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"envelopeId":sent,"status":"voided"})),
+        )
+        .expect(1)
+        .mount(&http)
+        .await;
     Mock::given(method("PUT"))
         .and(path(format!("/v2.1/accounts/{account}/envelopes/{sent}")))
         .and(body_json(
@@ -334,6 +356,9 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
     let response = void(sent, "Pitch declined").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["status"], "voided");
+    let replay = void(sent, "Pitch declined").await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(json(replay).await["status"], "voided");
     let response = void(draft, "Stale render").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["status"], "deleted");

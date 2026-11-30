@@ -71,7 +71,7 @@ pub fn Reports() -> Element {
     rsx! {
         document::Title { "Reports · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        crate::components::AppNavbar {main_id:"workspace-main", destinations:view.counts.destinations(view.role,view.firm)}
+        crate::components::AppNavbar {main_id:"workspace-main", destinations:view.counts.destinations(view.role,view.firm,true)}
         main {id:"workspace-main",tabindex:"-1", class: "workspace-agenda nav-theme",
             h1 {"Reports"}
             form {method:"get", aria_label:"Report filters",
@@ -131,10 +131,11 @@ async fn load(
             .unwrap_or("Unspecified");
         *result.practices.entry(practice.to_string()).or_default() += 1;
     }
-    let today = chrono::Utc::now().date_naive();
+    let now = chrono::Utc::now();
     let mut overdue = 0;
     for deadline in deadlines {
-        overdue += usize::from(crate::workspace_agenda::deadline_day(&deadline)? < today);
+        overdue +=
+            usize::from(crate::workspace_agenda::deadline_timing(&deadline.due_at, None, now)?.1);
         let owner = deadline
             .owner_person_id
             .and_then(|id| names.get(&id))
