@@ -290,7 +290,7 @@ async fn check_lifetime(c: &Client) {
         .unwrap();
     hydrated(c).await;
     if std::env::var_os("NAV_PRIVATE_CHART_CAPTURE_DIR").is_some() {
-        super::set_practice_viewport(c, 1280, 1800).await;
+        super::viewport::set_viewport(c, 1280, 1800).await;
     }
     capture(c, "01-blank", "[data-private-chart]").await;
     track_requests(c).await;
@@ -586,7 +586,7 @@ async fn check_accessibility(c: &Client, scheme: features::webdriver::ColorSchem
         scheme.prefers_dark()
     );
     for (width, height) in [(1280, 900), (375, 812)] {
-        super::set_practice_viewport(c, width, height).await;
+        super::viewport::set_viewport(c, width, height).await;
         audit_private_section(c).await;
     }
     track_requests(c).await;
@@ -594,7 +594,7 @@ async fn check_accessibility(c: &Client, scheme: features::webdriver::ColorSchem
     submit(c).await;
     let _ = calculated(c).await;
     for (width, height) in [(375, 812), (1280, 900)] {
-        super::set_practice_viewport(c, width, height).await;
+        super::viewport::set_viewport(c, width, height).await;
         audit_private_section(c).await;
     }
 }
