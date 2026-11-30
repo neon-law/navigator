@@ -265,22 +265,7 @@ fn icon_body(name: IconName) -> Element {
         IconName::Incognito => rsx! {
             path { "fill-rule": "evenodd", d: "m4.736 1.968-.892 3.269-.014.058C2.113 5.568 1 6.006 1 6.5 1 7.328 4.134 8 8 8s7-.672 7-1.5c0-.494-1.113-.932-2.83-1.205l-.014-.058-.892-3.27c-.146-.533-.698-.849-1.239-.734C9.411 1.363 8.62 1.5 8 1.5s-1.411-.136-2.025-.267c-.541-.115-1.093.2-1.239.735m.015 3.867a.25.25 0 0 1 .274-.224c.9.092 1.91.143 2.975.143a30 30 0 0 0 2.975-.143.25.25 0 0 1 .05.498c-.918.093-1.944.145-3.025.145s-2.107-.052-3.025-.145a.25.25 0 0 1-.224-.274M3.5 10h2a.5.5 0 0 1 .5.5v1a1.5 1.5 0 0 1-3 0v-1a.5.5 0 0 1 .5-.5m-1.5.5q.001-.264.085-.5H2a.5.5 0 0 1 0-1h3.5a1.5 1.5 0 0 1 1.488 1.312 3.5 3.5 0 0 1 2.024 0A1.5 1.5 0 0 1 10.5 9H14a.5.5 0 0 1 0 1h-.085q.084.236.085.5v1a2.5 2.5 0 0 1-5 0v-.14l-.21-.07a2.5 2.5 0 0 0-1.58 0l-.21.07v.14a2.5 2.5 0 0 1-5 0zm8.5-.5h2a.5.5 0 0 1 .5.5v1a1.5 1.5 0 0 1-3 0v-1a.5.5 0 0 1 .5-.5" }
         },
-        IconName::LibraScales => rsx! {
-            circle { cx: "8", cy: "1.9", r: "0.95" }
-            rect { x: "7.55", y: "2.4", width: "0.9", height: "10.4" }
-            rect { x: "6.7", y: "12.5", width: "2.6", height: "0.9" }
-            rect { x: "5.3", y: "13.4", width: "5.4", height: "1", rx: "0.5" }
-            rect { x: "2", y: "3.45", width: "12", height: "0.95", rx: "0.47" }
-            path {
-                d: "M2.5 4.2 0.9 7.4M2.5 4.2 4.1 7.4M13.5 4.2 11.9 7.4M13.5 4.2 15.1 7.4",
-                stroke: "currentColor",
-                "stroke-width": "0.5",
-                fill: "none",
-                "stroke-linecap": "round",
-            }
-            path { d: "M0.6 7.3a1.9 1.9 0 0 0 3.8 0z" }
-            path { d: "M11.6 7.3a1.9 1.9 0 0 0 3.8 0z" }
-        },
+        IconName::LibraScales => libra_scales(),
         IconName::EnvelopeFill | IconName::TelephoneFill | IconName::ChatDotsFill => {
             contact_mark(name)
         }
@@ -288,6 +273,25 @@ fn icon_body(name: IconName) -> Element {
         IconName::CheckCircleFill | IconName::Circle | IconName::CaretRightFill => {
             status_mark(name)
         }
+    }
+}
+
+fn libra_scales() -> Element {
+    rsx! {
+        circle { cx: "8", cy: "1.9", r: "0.95" }
+        rect { x: "7.55", y: "2.4", width: "0.9", height: "10.4" }
+        rect { x: "6.7", y: "12.5", width: "2.6", height: "0.9" }
+        rect { x: "5.3", y: "13.4", width: "5.4", height: "1", rx: "0.5" }
+        rect { x: "2", y: "3.45", width: "12", height: "0.95", rx: "0.47" }
+        path {
+            d: "M2.5 4.2 0.9 7.4M2.5 4.2 4.1 7.4M13.5 4.2 11.9 7.4M13.5 4.2 15.1 7.4",
+            stroke: "currentColor",
+            "stroke-width": "0.5",
+            fill: "none",
+            "stroke-linecap": "round",
+        }
+        path { d: "M0.6 7.3a1.9 1.9 0 0 0 3.8 0z" }
+        path { d: "M11.6 7.3a1.9 1.9 0 0 0 3.8 0z" }
     }
 }
 
