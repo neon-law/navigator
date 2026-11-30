@@ -3384,7 +3384,7 @@ fn canonical_document(base: &str) -> Value {
             "summary": "List a matter's tasks",
             "description": "Returns the Project's tasks with their workflow state and assignee, for the dashboard's Tasks tab. Authorization: lawyer tier and a participation row; otherwise 404.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-            "responses": { "200": { "description": "The stored tasks, newest first", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
+            "responses": { "200": { "description": "Open work by due date, followed by completed work. Deleted tasks are omitted.", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
           },
           "post": {
             "summary": "Create a task",
@@ -3392,6 +3392,26 @@ fn canonical_document(base: &str) -> Value {
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string" }, "body": { "type": "string" }, "assignee_id": { "type": "string", "format": "uuid" }, "due_on": { "type": "string", "format": "date" } } } } } },
             "responses": { "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "403": { "description": "Lawyer tier required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "201": { "description": "The stored task", "content": { "application/json": { "schema": { "type": "object" } } } }, "422": { "description": "Invalid task or assignee is not a participant", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
+          }
+        },
+        "/app/api/projects/{id}/tasks/{task_id}": {
+          "get": {
+            "summary": "Read one task",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Stored task", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No visible task on the requested Project" } }
+          },
+          "patch": {
+            "summary": "Edit task details",
+            "description": "Updates the supplied title, body or due date and records changes in the Task audit history. A blank body clears it.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "properties": { "title": { "type": "string" }, "body": { "type": "string" }, "due_on": { "type": "string", "format": "date" } } } } } },
+            "responses": { "200": { "description": "Stored task", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No visible task on the requested Project" }, "422": { "description": "Invalid task details" } }
+          },
+          "delete": {
+            "summary": "Delete a task",
+            "description": "Removes the task from working views and retains the task and its audit history.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "204": { "description": "Task deleted" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No visible task on the requested Project" } }
           }
         },
         "/app/api/projects/{id}/tasks/{task_id}/assign": {

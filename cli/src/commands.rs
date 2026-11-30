@@ -1019,7 +1019,7 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: DeadlineCmd,
     },
-    /// List, create, assign, start, or complete Project Tasks. Prints JSON.
+    /// List, create, update, or delete Project Tasks. Prints JSON.
     Task {
         /// Project code or UUID. Defaults to the checkout.
         #[arg(long, global = true)]

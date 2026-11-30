@@ -12,21 +12,20 @@ show that date, and the Project Overview shows the earliest due date among open 
 work lists.
 
 **CLI.** Run `navigator project task list` from a Project checkout, or supply `--project` with the Project code or UUID.
-Create a Task with `navigator project task create --title "Draft motion" --due-on 2026-12-03`. Use its Task UUID with
-`task assign`, `task start`, or `task complete`. The commands use the signed-in Navigator site and print JSON.
+Create work with `navigator project task create --title "Draft motion" --due-on 2026-12-03`. To work with an existing
+Task, pass its UUID to `task show`, `task update`, or `task delete`. Use `task assign`, `task start`, and `task
+complete` for assignment and progress. The commands use the signed-in Navigator site and print JSON.
 
-**State.** A done Task keeps its row. The state moves one step at a time from `todo` to `in_progress` to `done`, and the
-row retains its history. Reopening a done Task is not offered in v1; a new Task expresses work that came back.
-**Assignment is participant-only.** `assignee_id` names a [Person](person.md) who already holds a participation row on
-the same Project. The store refuses an outsider with a typed denial, and the database refuses one with a foreign key —
-an assignee cannot be a Person the matter has never seen. **Every mutation is audited.** Create, assignment, and state
-change each append a `project_task_event` — the actor, the event kind, and the row before and after. The database itself
-refuses a write that carries no audit context, and the event log is immutable. This is the `project_costs` pattern: the
-table, not the caller, keeps the record honest. **Storage.** `project_task` is PostgreSQL-native (`store/src/tasks.rs`)
-— a net-new table with no Surreal source. The Project must already be mirrored to PostgreSQL before it can hold Tasks.
-Schema: `store/postgres/migrations/20261030120000_create_project_task.sql`.
+**State.** A done Task keeps its row. The state moves one step at a time from `todo` to `in_progress` to `done`. Create
+a new Task if work returns after completion. **Assignment is participant-only.** `assignee_id` names a
+[Person](person.md) who already holds a participation row on the same Project. Both the store and its foreign key
+enforce participation.
 
-The table is `project_task`.
+**Edits and deletion.** Update a Task's title, details, or due date as the work changes. Deleting a Task removes it from
+the portal, agenda, and handoffs. Navigator retains the row and audit trail. Creation, editing, assignment, workflow
+changes, and deletion record the actor and before and after values in immutable [Task Events](task-event.md).
+
+Schema: [`project_task`](../../store/postgres/schema.sql). Store: [`store::tasks`](../../store/src/tasks.rs).
 
 A handoff is an internal Task with a responsible role and optional references to an internal Communication, a Deadline,
 or a bare engineering issue identifier. Review and save one note on the Project's Tasks tab. Pending handoffs appear at

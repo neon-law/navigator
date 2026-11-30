@@ -1,6 +1,6 @@
 ---
 title: "Task Event"
-description: "An immutable audit entry for a Task's creation, assignment, or state change."
+description: "An immutable audit entry for a Task's creation, edit, assignment, state change, or deletion."
 ---
 
 Each event names the [Task](task.md), actor, event kind, and before and after values. Task changes retain this history

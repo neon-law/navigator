@@ -101,6 +101,15 @@ pub struct NewProjectTask {
     pub due_on: Option<NaiveDate>,
 }
 
+/// The supplied details replace their current values. A blank body clears it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskUpdate {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub due_on: Option<NaiveDate>,
+}
+
 fn parse_state(raw: &str) -> Result<TaskState, ProjectTaskError> {
     match raw {
         "todo" => Ok(TaskState::Todo),
@@ -125,14 +134,14 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<ProjectTask, ProjectTaskError
 }
 
 fn validate(input: &NewProjectTask) -> Result<(), ProjectTaskError> {
-    if input.title.trim().is_empty() || input.title.trim().len() > 300 {
+    validate_details(input.title.trim(), input.body.as_deref().map(str::trim))
+}
+
+fn validate_details(title: &str, body: Option<&str>) -> Result<(), ProjectTaskError> {
+    if title.is_empty() || title.len() > 300 {
         return Err(ProjectTaskError::Invalid("title"));
     }
-    if input
-        .body
-        .as_deref()
-        .is_some_and(|body| body.trim().is_empty() || body.trim().len() > 2000)
-    {
+    if body.is_some_and(|body| body.is_empty() || body.len() > 2000) {
         return Err(ProjectTaskError::Invalid("body"));
     }
     Ok(())
@@ -247,12 +256,13 @@ pub async fn assign(
         .bind(now)
         .execute(&mut *tx)
         .await?;
+    let updated = fetch_for_update(&mut tx, id).await?;
     tx.commit().await?;
-    fetch(pg, id).await
+    Ok(updated)
 }
 
 /// Move a Task one step forward along todo → in_progress → done. The row is
-/// retained in every state; nothing deletes it.
+/// retained in every state.
 pub async fn transition(
     pg: &PostgresDb,
     id: Uuid,
@@ -275,8 +285,73 @@ pub async fn transition(
         .bind(now)
         .execute(&mut *tx)
         .await?;
+    let updated = fetch_for_update(&mut tx, id).await?;
     tx.commit().await?;
-    fetch(pg, id).await
+    Ok(updated)
+}
+
+/// Edit the details of a Task on the given Project, preserving its workflow state and assignee.
+pub async fn update(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    id: Uuid,
+    actor_id: Uuid,
+    patch: &TaskUpdate,
+) -> Result<ProjectTask, ProjectTaskError> {
+    let mut tx = pg.0.begin().await?;
+    let before = fetch_for_update(&mut tx, id).await?;
+    if before.project_id != project_id {
+        return Err(ProjectTaskError::NotFound);
+    }
+    let title = patch
+        .title
+        .as_deref()
+        .map_or(before.title.as_str(), str::trim);
+    let body = match patch.body.as_deref().map(str::trim) {
+        Some("") => None,
+        Some(body) => Some(body),
+        None => before.body.as_deref(),
+    };
+    let due_on = patch.due_on.or(before.due_on);
+    validate_details(title, body)?;
+    if title == before.title && body == before.body.as_deref() && due_on == before.due_on {
+        return Ok(before);
+    }
+    set_audit_context(&mut tx, actor_id, "details_changed").await?;
+    sqlx::query("UPDATE project_task SET title=$2,body=$3,due_on=$4,updated_at=now() WHERE id=$1")
+        .bind(id)
+        .bind(title)
+        .bind(body)
+        .bind(due_on)
+        .execute(&mut *tx)
+        .await?;
+    let updated = fetch_for_update(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(updated)
+}
+
+/// Remove a Task from the Project's working views and retain its audit history.
+pub async fn delete(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ProjectTaskError> {
+    let mut tx = pg.0.begin().await?;
+    set_audit_context(&mut tx, actor_id, "deleted").await?;
+    let updated = sqlx::query(
+        "UPDATE project_task SET deleted_at=now(),assignee_id=NULL,updated_at=now() \
+         WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ProjectTaskError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// A Project's tasks: open work first by due date, then done work last.
@@ -294,7 +369,7 @@ pub async fn list_for_projects(
 ) -> Result<Vec<ProjectTask>, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at \
-         FROM project_task WHERE project_id=ANY($1) \
+         FROM project_task WHERE project_id=ANY($1) AND deleted_at IS NULL \
          ORDER BY (state='done'), due_on NULLS LAST, id",
     )
     .bind(project_ids)
@@ -346,7 +421,7 @@ async fn fetch_for_update(
 ) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at \
-         FROM project_task WHERE id=$1 FOR UPDATE",
+         FROM project_task WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -360,7 +435,7 @@ async fn fetch_for_update(
 async fn fetch(pg: &PostgresDb, id: Uuid) -> Result<ProjectTask, ProjectTaskError> {
     sqlx::query(
         "SELECT id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at \
-         FROM project_task WHERE id=$1",
+         FROM project_task WHERE id=$1 AND deleted_at IS NULL",
     )
     .bind(id)
     .fetch_optional(&pg.0)
@@ -451,7 +526,8 @@ mod tests {
     // They share the canonical-schema fixture used across the store crate.
     mod database {
         use super::super::{
-            assign, create, list_events, transition, NewProjectTask, ProjectTaskError, TaskState,
+            assign, create, delete, find_by_id, list_events, list_for_project, transition, update,
+            NewProjectTask, ProjectTaskError, TaskState, TaskUpdate,
         };
         use crate::postgres::fixtures::{connect, fresh_schema};
         use crate::postgres::PostgresDb;
@@ -536,6 +612,81 @@ mod tests {
                 assignee_id: assignee,
                 due_on: None,
             }
+        }
+
+        #[tokio::test]
+        async fn editing_and_deleting_are_scoped_and_audited() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let actor = person(&pg, "Actor").await;
+            let created = create(
+                &pg,
+                seed.project_id,
+                actor,
+                &task_input(Some(seed.assignee)),
+            )
+            .await
+            .unwrap();
+            let different_project = Uuid::new_v4();
+            let due = chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+            let patch = TaskUpdate {
+                body: Some("Verify the filing date".into()),
+                due_on: Some(due),
+                ..TaskUpdate::default()
+            };
+            assert!(matches!(
+                update(&pg, different_project, created.id, actor, &patch).await,
+                Err(ProjectTaskError::NotFound)
+            ));
+            let edited = update(&pg, seed.project_id, created.id, actor, &patch)
+                .await
+                .unwrap();
+            assert_eq!(edited.due_on, Some(due));
+            assert_eq!(edited.title, created.title);
+            assert_eq!(edited.assignee_id, created.assignee_id);
+            assert_eq!(
+                update(&pg, seed.project_id, created.id, actor, &patch)
+                    .await
+                    .unwrap(),
+                edited
+            );
+            assert!(matches!(
+                delete(&pg, different_project, created.id, actor).await,
+                Err(ProjectTaskError::NotFound)
+            ));
+            delete(&pg, seed.project_id, created.id, actor)
+                .await
+                .unwrap();
+            assert!(matches!(
+                find_by_id(&pg, created.id).await,
+                Err(ProjectTaskError::NotFound)
+            ));
+            assert!(list_for_project(&pg, seed.project_id)
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(matches!(
+                update(&pg, seed.project_id, created.id, actor, &patch).await,
+                Err(ProjectTaskError::NotFound)
+            ));
+            assert!(matches!(
+                delete(&pg, seed.project_id, created.id, actor).await,
+                Err(ProjectTaskError::NotFound)
+            ));
+            let events = list_events(&pg, created.id).await.unwrap();
+            let kinds: Vec<_> = events
+                .iter()
+                .map(|event| event.event_kind.as_str())
+                .collect();
+            assert_eq!(kinds, ["created", "details_changed", "deleted"]);
+            assert_eq!(
+                events[2].before_state.as_ref().unwrap()["due_on"],
+                due.to_string()
+            );
+            assert!(events[2].after_state["deleted_at"].is_string());
         }
 
         #[tokio::test]

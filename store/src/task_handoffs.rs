@@ -153,7 +153,7 @@ pub async fn for_project(
          FROM project_task t
          JOIN project_task_events e ON e.project_task_id=t.id AND e.event_kind='created'
          JOIN person p ON p.id=e.actor_person_id
-         WHERE t.project_id=$1 AND t.handoff IS NOT NULL AND ($2 OR t.state <> 'done')
+         WHERE t.project_id=$1 AND t.deleted_at IS NULL AND t.handoff IS NOT NULL AND ($2 OR t.state <> 'done')
          ORDER BY t.updated_at DESC,t.id",
     )
     .bind(project_id)

@@ -16,6 +16,7 @@ fn creating_a_task_requires_a_calendar_due_date() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One table covers the authenticated CLI-to-API contract for every Task verb.
 async fn task_commands_use_the_authenticated_project_task_api() {
     let server = MockServer::start().await;
     let host = server.uri();
@@ -53,6 +54,14 @@ async fn task_commands_use_the_authenticated_project_task_api() {
     let operations = [
         (vec!["list"], "GET", route.clone(), None, 200, tasks),
         (
+            vec!["show", &task_arg],
+            "GET",
+            format!("{route}/{task}"),
+            None,
+            200,
+            todo.clone(),
+        ),
+        (
             vec![
                 "create",
                 "--title",
@@ -67,6 +76,20 @@ async fn task_commands_use_the_authenticated_project_task_api() {
             ),
             201,
             todo,
+        ),
+        (
+            vec![
+                "update",
+                &task_arg,
+                "--due-on",
+                "2026-12-04",
+                "--clear-body",
+            ],
+            "PATCH",
+            format!("{route}/{task}"),
+            Some(json!({"due_on": "2026-12-04", "body": ""})),
+            200,
+            json!({"id": task, "due_on": "2026-12-04", "body": null}),
         ),
         (
             vec!["assign", &task_arg, "--assignee", &assignee_arg],
@@ -100,6 +123,14 @@ async fn task_commands_use_the_authenticated_project_task_api() {
             200,
             done,
         ),
+        (
+            vec!["delete", &task_arg],
+            "DELETE",
+            format!("{route}/{task}"),
+            None,
+            204,
+            Value::Null,
+        ),
     ];
     for (args, verb, path_name, body, status, expected) in operations {
         let mut request = Mock::given(method(verb))
@@ -108,11 +139,13 @@ async fn task_commands_use_the_authenticated_project_task_api() {
         if let Some(body) = body {
             request = request.and(body_json(body));
         }
-        request
-            .respond_with(ResponseTemplate::new(status).set_body_json(&expected))
-            .expect(1)
-            .mount(&server)
-            .await;
+        let reply = ResponseTemplate::new(status);
+        let reply = if status == 204 {
+            reply
+        } else {
+            reply.set_body_json(&expected)
+        };
+        request.respond_with(reply).expect(1).mount(&server).await;
         let stdout = Command::cargo_bin("navigator")
             .unwrap()
             .current_dir(dir.path())
