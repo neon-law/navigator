@@ -20,6 +20,20 @@ pub struct LiveSite {
     server: tokio::task::JoinHandle<()>,
 }
 
+fn write_credentials(root: &std::path::Path, host: &str) -> std::path::PathBuf {
+    let credentials = root.join("credentials.json");
+    std::fs::write(
+        &credentials,
+        json!({"hosts": {host: {
+            "token": "test-token", "person_email": "lawyer@example.com", "role": "lawyer",
+            "expires_at": i64::MAX
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    credentials
+}
+
 impl LiveSite {
     /// Serve the API for a fresh Project on `firm`, with `lawyer` signed in
     /// and participating firm-side, as the lawyer DRI when `responsible`.
@@ -116,16 +130,7 @@ impl LiveSite {
             axum::serve(listener, app).await.unwrap();
         });
         let root = TempDir::new().unwrap();
-        let credentials = root.path().join("credentials.json");
-        std::fs::write(
-            &credentials,
-            json!({"hosts": {host.clone(): {
-                "token": "test-token", "person_email": "lawyer@example.com", "role": "lawyer",
-                "expires_at": i64::MAX
-            }}})
-            .to_string(),
-        )
-        .unwrap();
+        let credentials = write_credentials(root.path(), &host);
         Self {
             host,
             project,
