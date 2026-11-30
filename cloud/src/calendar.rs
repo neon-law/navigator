@@ -2056,11 +2056,19 @@ fn contains_meeting_material(resource: &serde_json::Value) -> bool {
 }
 
 fn attendee_addresses(resource: &serde_json::Value) -> Option<BTreeSet<&str>> {
+    let markers = resource["extendedProperties"]["private"].as_object();
     resource["attendees"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|guest| guest["organizer"] != true)
+        .filter(|guest| {
+            guest["organizer"] != true
+                || markers.is_some_and(|markers| {
+                    markers.iter().any(|(key, email)| {
+                        key.starts_with(INVITED_GUEST_PREFIX) && *email == guest["email"]
+                    })
+                })
+        })
         .map(|guest| guest["email"].as_str())
         .collect()
 }
@@ -4140,6 +4148,8 @@ mod tests {
         resource["extendedProperties"]["private"][super::BASELINE] =
             saved.private_properties[super::BASELINE].clone().into();
         resource["attendees"][0]["responseStatus"] = "accepted".into();
+        assert!(super::stored_event(&resource).unwrap().can_write());
+        resource["attendees"][0]["organizer"] = true.into();
         assert!(super::stored_event(&resource).unwrap().can_write());
         for field in ["locked", "attendeesOmitted"] {
             let mut refused = resource.clone();

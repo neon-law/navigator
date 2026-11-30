@@ -433,6 +433,7 @@ mod tests {
 
     // Needs a live PostgreSQL; self-skips without one.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_person_lists_only_the_firms_they_belong_to_with_each_librarys_clone_url() {
         let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
             return;
@@ -474,27 +475,22 @@ mod tests {
             .await
             .unwrap();
 
-        let root = Some("https://forge.example.test/");
-        assert_eq!(
-            rules_repository_url(&pg, firm_a, root.unwrap())
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("https://forge.example.test/renamed-a/team-rules")
-        );
-        assert_eq!(
-            rules_repository_url(&pg, firm_b, root.unwrap())
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("https://forge.example.test/renamed-b/team-rules")
-        );
-        assert_eq!(
-            rules_repository_url(&pg, firm_d, root.unwrap())
-                .await
-                .unwrap(),
-            None
-        );
+        let forge = "https://forge.example.test/";
+        for (firm, expected) in [
+            (
+                firm_a,
+                Some("https://forge.example.test/renamed-a/team-rules"),
+            ),
+            (
+                firm_b,
+                Some("https://forge.example.test/renamed-b/team-rules"),
+            ),
+            (firm_d, None),
+        ] {
+            let url = rules_repository_url(&pg, firm, forge).await.unwrap();
+            assert_eq!(url.as_deref(), expected);
+        }
+        let root = Some(forge);
         assert_eq!(
             locations_for_person(&pg, member, root).await.unwrap(),
             vec![Location {

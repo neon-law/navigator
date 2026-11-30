@@ -455,8 +455,7 @@ async fn reconcile_reader_grants(
 type RosterRow = (Uuid, String, bool, String, String, bool, Option<String>);
 type Roster = (BTreeMap<Uuid, String>, Vec<ParticipantSync>);
 
-/// The same scoped roster as direct reader grants, excluding the Calendar's
-/// owner, whose calendar already holds the appearance.
+/// The scoped roster for direct reader grants also receives appearance invites.
 pub(crate) async fn appearance_guests(
     project: &Project,
     calendar: &dyn CalendarService,
@@ -474,12 +473,11 @@ pub(crate) async fn appearance_guests(
         .await
         .map_err(sync_db)?;
     let mut rosters = load_rosters(&db, &[project.id]).await?;
-    let (mut desired, _) = eligible_roster(
+    let (desired, _) = eligible_roster(
         rosters.remove(&project.id).unwrap_or_default(),
         &owner,
         CalendarPurpose::Access,
     )?;
-    desired.retain(|_, email| !email.eq_ignore_ascii_case(&owner));
     for (&person_id, email) in &desired {
         calendar
             .verify_workspace_member(email)
