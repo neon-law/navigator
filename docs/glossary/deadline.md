@@ -119,6 +119,9 @@ calendar role and authority kind as chips, and lets the reader expand the author
 rows remain in a collapsed *Past* section. A client's view lists only rows that carry a client lead time, including in
 *Past*; an internal date never reaches it.
 
+On the workspace's *Deadlines* page, select *Mark complete* on an open Deadline. To find completed Deadlines across the
+Projects you can access, set *Status* to *Completed* and select *Apply*.
+
 **Slack reminders.** With Slack connected for the Firm, Slack reminders and the nightly digest include confirmed, open
 court filing dates and hearings. Older uncategorized rows qualify when they have a hearing role or court authority. The
 worker checks the current record at delivery, tags the Lawyer DRIs and the firm-side Deadline owner whose Slack accounts

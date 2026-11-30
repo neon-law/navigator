@@ -207,10 +207,43 @@ async fn a_participant_creates_lists_updates_and_completes() {
         assert_eq!(updated["calendar_role"], "opponent");
         assert_eq!(updated["status"], "open");
 
+        let complete_uri = format!("{uri}/{id}/complete");
+        let submit = |session: &portal::SessionData| {
+            Request::post(&complete_uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(
+                    header::REFERER,
+                    "https://navigator.example/app/deadlines?status=overdue",
+                )
+                .extension(session.clone())
+                .body(Body::from("_csrf=synthetic"))
+                .unwrap()
+        };
+        let refused = fixture
+            .app
+            .clone()
+            .oneshot(submit(&fixture.outsider))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 404);
+        let redirect = fixture
+            .app
+            .clone()
+            .oneshot(submit(&fixture.participant))
+            .await
+            .unwrap();
+        assert_eq!(redirect.status(), 303);
+        assert_eq!(
+            redirect.headers()[header::LOCATION],
+            "/app/deadlines?status=overdue"
+        );
+        let (_, listed) = send(&fixture.app, "GET", &uri, &fixture.participant, Vec::new()).await;
+        assert_eq!(listed[0]["status"], "complete");
+
         let (status, completed) = send(
             &fixture.app,
             "POST",
-            &format!("{uri}/{id}/complete"),
+            &complete_uri,
             &fixture.participant,
             Vec::new(),
         )

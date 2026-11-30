@@ -216,7 +216,7 @@ pub async fn require_multipart_csrf(
 
 /// The request's `Content-Type` with any `; charset=…` parameter and
 /// surrounding whitespace stripped, lowercased for comparison.
-fn content_type(headers: &HeaderMap) -> String {
+pub(crate) fn content_type(headers: &HeaderMap) -> String {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
