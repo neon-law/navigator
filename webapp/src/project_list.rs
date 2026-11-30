@@ -57,7 +57,6 @@ pub struct LabelFacet {
 /// to the client build).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct ProjectRow {
-    pub id: uuid::Uuid,
     pub code: String,
     pub name: String,
     /// The Brand's display name, or the raw key when no `brand` row matches.
@@ -79,10 +78,6 @@ pub struct ProjectRow {
 pub struct ProjectListView {
     #[serde(default)]
     pub firm: Option<uuid::Uuid>,
-    #[serde(default)]
-    pub person_id: Option<uuid::Uuid>,
-    #[serde(default)]
-    pub board: Option<std::collections::BTreeMap<String, String>>,
     pub rows: Vec<ProjectRow>,
     pub sort: String,
     pub role: ViewerRole,
@@ -118,7 +113,6 @@ pub struct ProjectListView {
 #[derive(Deserialize, Default)]
 pub struct ProjectListQuery {
     pub firm: Option<uuid::Uuid>,
-    pub view: Option<String>,
     #[serde(default)]
     pub sort: Option<String>,
     #[serde(default)]
@@ -302,7 +296,6 @@ fn project_row(
         missing_offboarding_letter,
     );
     ProjectRow {
-        id: m.id,
         brand_name,
         labels,
         code: m.code,
@@ -390,14 +383,13 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
     let brand_keys = selected_filter_keys(query.brand.as_deref());
     let label_ids = selected_filter_keys(query.label.as_deref());
     let application_store = consume_context::<store::application_store::ApplicationStore>();
-    let (matters, board) = list_matters(
+    let mut matters = accessible_projects(
         &application_store,
         person_id,
         crate::lawyer_dashboard::store_role(role),
-        query.view.as_deref() == Some("board"),
-        query.firm,
     )
     .await?;
+    store::access::filter_workspace_projects(&mut matters, query.firm);
     let brands = directory_brands(&application_store).await?;
     // A failed lifecycle lookup propagates rather than badging every matter
     // as a pitch.
@@ -451,8 +443,6 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
 
     Ok(ProjectListView {
         firm: query.firm,
-        person_id,
-        board,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         rows,
         sort,
@@ -479,44 +469,6 @@ async fn directory_brands(
             .map_err(loader_error)?,
     );
     Ok(brands)
-}
-
-#[cfg(feature = "server")]
-async fn list_matters(
-    db: &store::application_store::ApplicationStore,
-    person_id: Option<uuid::Uuid>,
-    store_role: store::persons::Role,
-    board: bool,
-    firm: Option<uuid::Uuid>,
-) -> Result<
-    (
-        Vec<store::projects::Project>,
-        Option<std::collections::BTreeMap<String, String>>,
-    ),
-    ServerFnError,
-> {
-    let mut matters = if board {
-        store::access::visible_projects_as_lawyer(db, person_id, store_role)
-            .await
-            .map_err(loader_error)?
-    } else {
-        accessible_projects(db, person_id, store_role).await?
-    };
-    store::access::filter_workspace_projects(&mut matters, firm);
-    let stages = if board {
-        let ids = matters.iter().map(|p| p.id).collect::<Vec<_>>();
-        let pg = store::postgres::PostgresDb::from_env()
-            .await
-            .map_err(loader_error)?;
-        Some(
-            store::case_stages::board_stages(&pg, &ids)
-                .await
-                .map_err(loader_error)?,
-        )
-    } else {
-        None
-    };
-    Ok((matters, stages))
 }
 
 #[cfg(feature = "server")]
@@ -582,43 +534,7 @@ fn view_href(view: &ProjectListView, sort: &str, filters: &[(String, String)]) -
     if let Some(id) = view.firm {
         pairs.push(("firm".into(), id.to_string()));
     }
-    if view.board.is_some() {
-        pairs.push(("view".into(), "board".into()));
-    }
     list_href(sort, &pairs)
-}
-
-fn star_button(row: &ProjectRow) -> Element {
-    rsx! { button { class: "nav-btn nav-btn--secondary", r#type:"button", hidden:true,
-        "data-star-project":"{row.id}", aria_label:"Star {row.name}", aria_pressed:"false", "Star"
-    } }
-}
-
-fn stage_board(
-    rows: &[ProjectRow],
-    stages: &std::collections::BTreeMap<String, String>,
-) -> Element {
-    let mut columns = std::collections::BTreeMap::<&str, Vec<&ProjectRow>>::new();
-    for row in rows {
-        let stage = stages
-            .get(&row.code)
-            .map_or("No Case Stage", String::as_str);
-        columns.entry(stage).or_default().push(row);
-    }
-    rsx! {
-        div { class: "workspace-stage-board",
-            for (stage, matters) in columns {
-                section {
-                    h2 { "{stage}" }
-                    ul { for project in matters { li { "data-project-row":"{project.id}",
-                        {star_button(project)}
-                        a { href: "/app/projects/{project.code}", "{project.name}" }
-                        p { "{project.code} · {project.lifecycle_label}" }
-                    } } }
-                }
-            }
-        }
-    }
 }
 
 /// The Status filter row: one chip per lifecycle status, the list's standing
@@ -765,10 +681,6 @@ pub fn LawyerProjects() -> Element {
     let status_chips = status_chip_row(&view);
     let brand_chips = brand_chip_row(&view);
     let filters_active = !extra_query.is_empty();
-    let list_url = list_href(&view.sort, &extra_query);
-    let mut board_query = extra_query.clone();
-    board_query.push(("view".into(), "board".into()));
-    let board_url = list_href(&view.sort, &board_query);
     let mut columns = vec![
         Column::sortable("code", "Code"),
         Column::sortable("name", "Name"),
@@ -797,27 +709,6 @@ pub fn LawyerProjects() -> Element {
                 h1 { "Projects" }
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/projects/new", "Add project" } }
             }
-            crate::components::Tabs {
-                aria_label: "Project views".to_string(),
-                tabs: vec![
-                    crate::components::Tab::new("List", list_url, view.board.is_none()),
-                    crate::components::Tab::new("Case Stage board", board_url, view.board.is_some()),
-                ],
-            }
-            if let Some(person) = view.person_id {
-                document::Script { src: "/public/js/project-views.js", defer: true }
-                label { id:"starred-filter",hidden:true,input { class: "nav-checkbox", r#type:"checkbox" } "Starred projects only" }
-                p {id:"starred-empty",hidden:true,role:"status","No starred projects match these filters."}
-                details { id: "saved-project-views", hidden:true, "data-person": "{person}",
-                    summary { "Saved views" }
-                    form { id: "save-project-view",
-                        label { "View name" input { class: "nav-input", name:"name", maxlength: 80, required:true } }
-                        button { class: "nav-btn nav-btn--secondary", "Save current view" }
-                    }
-                    ul { class:"saved-project-views__list" }
-                    p { role:"status" }
-                }
-            }
             { filter_row("Project status", &status_chips) }
             if !brand_chips.is_empty() {
                 { filter_row("Project brand", &brand_chips) }
@@ -833,8 +724,6 @@ pub fn LawyerProjects() -> Element {
             }
             if is_empty {
                 { empty_message(&view.sort, filters_active) }
-            } else if let Some(stages) = &view.board {
-                {stage_board(&view.rows, stages)}
             } else {
                 DataTable {
                     columns,
@@ -842,7 +731,7 @@ pub fn LawyerProjects() -> Element {
                     base_path: "/app/projects".to_string(),
                     extra_query,
                     for row in view.rows.iter() {
-                        tr { class: "project-row", "data-project-row":"{row.id}",
+                        tr { class: "project-row",
                             td { class: "project-code",
                                 a {
                                     class: "nav-link",
@@ -852,7 +741,7 @@ pub fn LawyerProjects() -> Element {
                                     "{row.code}"
                                 }
                             }
-                            td { class: "project-name", "{row.name}" {star_button(row)} }
+                            td { class: "project-name", "{row.name}" }
                             td { class: "project-brand", "{row.brand_name}" }
                             td { class: "project-status",
                                 span {
