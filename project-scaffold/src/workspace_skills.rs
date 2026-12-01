@@ -79,6 +79,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/legal-writing/SKILL.md"),
     ),
     (
+        "legalease-claims",
+        include_str!("../../.agents/skills/legalease-claims/SKILL.md"),
+    ),
+    (
         "los-angeles-superior-efiling",
         include_str!("../../.agents/skills/los-angeles-superior-efiling/SKILL.md"),
     ),
