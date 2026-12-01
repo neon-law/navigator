@@ -510,12 +510,12 @@ fn page_analytics(
 
 /// Whether this rendered document is a campaign brand's own landing page.
 ///
-/// The Summons Defense and CyberInjuryLaw homes render their own page root
+/// The Summons Defense and Guieb & Shook homes render their own page root
 /// instead of `PublicShell`, so [`is_public_page`] never matches them. They are
 /// public marketing pages that need page-view analytics, so
 /// [`page_analytics`] widens to include them.
 fn is_brand_landing_page(html: &str) -> bool {
-    ["summons-page", "cyber-page", "guieb-shook-website"]
+    ["summons-page", "guieb-shook-website"]
         .iter()
         .any(|root| html.contains(&format!("<div class=\"{root}\"")))
 }
@@ -773,7 +773,7 @@ static VESTA_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     )
 });
 
-static MISERICORDIA_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+static IEP_DEFENDERS_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     two_face_head(
         ("Source Serif 4", "source-serif-4/SourceSerif4"),
         ("Source Sans 3", "source-sans-3/SourceSans3"),
@@ -789,7 +789,7 @@ static DELETE_YOUR_DEBT_HEAD: std::sync::LazyLock<String> =
 static SUMMONS_HEAD: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| bucket_font_head("Libre Franklin", "libre-franklin/LibreFranklin"));
 
-static CYBER_INJURY_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+static AEGIS_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     let display = views::brand::font_face_for(Some("barlow-condensed"), None).unwrap_or_default();
     let body = views::brand::font_face_for(Some("dm-sans"), None).unwrap_or_default();
     format!("<style>{display}{body}</style>")
@@ -819,15 +819,9 @@ pub fn font_head(key: views::brand::BrandKey) -> &'static str {
         views::brand::BrandKey::Abhaya => &ABHAYA_HEAD,
         views::brand::BrandKey::DeleteYourDebt => &DELETE_YOUR_DEBT_HEAD,
         views::brand::BrandKey::Summons => &SUMMONS_HEAD,
-        views::brand::BrandKey::Groundwork | views::brand::BrandKey::Daybridge => &DAYBRIDGE_HEAD,
-        views::brand::BrandKey::Aegis | views::brand::BrandKey::CyberInjuryLaw => {
-            &CYBER_INJURY_HEAD
-        }
-        // IEP Defenders pairs the same serif display / sans body faces as
-        // Misericordia, so the brand shares Misericordia's head fragment.
-        views::brand::BrandKey::Misericordia | views::brand::BrandKey::IepDefenders => {
-            &MISERICORDIA_HEAD
-        }
+        views::brand::BrandKey::Daybridge => &DAYBRIDGE_HEAD,
+        views::brand::BrandKey::Aegis => &AEGIS_HEAD,
+        views::brand::BrandKey::IepDefenders => &IEP_DEFENDERS_HEAD,
     }
 }
 
@@ -6495,7 +6489,7 @@ mod tests {
 
     #[test]
     fn campaign_landing_pages_are_counted_but_are_not_public_shells() {
-        for root in ["summons-page", "cyber-page", "guieb-shook-website"] {
+        for root in ["summons-page", "guieb-shook-website"] {
             let html = format!(r#"<div class="{root}">"#);
             assert!(is_brand_landing_page(&html), "{root}");
             assert!(!is_public_page(&html), "{root}");

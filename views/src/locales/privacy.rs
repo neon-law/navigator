@@ -29,7 +29,7 @@ pub struct PrivacyCopy {
     pub benefits: Vec<[String; 2]>,
     /// Sibling practices the page points a reader to: the optional
     /// [Death Check](https://www.neonlaw.com/glossary#death-check) through
-    /// Vesta Estate Planning, and cyber-crime claims through Cyber Injury Law.
+    /// Vesta Estate Planning.
     #[serde(default)]
     pub sibling_practices: Vec<super::SiblingPracticeCopy>,
 }

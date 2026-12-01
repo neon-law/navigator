@@ -1665,37 +1665,6 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
             ));
         }
     }
-    // Cyber Injury Law's own practice-area pages. Brand-specific like the
-    // explainers above: the fallback copy bakes the router-build branding,
-    // and `with_branded` injects the copy of the brand whose
-    // `practice_pages` names the route, so only Cyber Injury Law's host
-    // renders its catalog while `reject_unpublished_firm_path` 404s it on
-    // every other host without any further gating here.
-    for (path, stem) in BrandKey::CyberInjuryLaw.practice_pages() {
-        let copies = BrandKey::ALL
-            .iter()
-            .copied()
-            .filter(|key| key.practice_pages().contains(&(*path, *stem)))
-            .map(|key| {
-                (
-                    key,
-                    webapp::marketing_page::InjectedMarketingPage {
-                        path: path.to_string(),
-                        content: firm_copy::practice_page(key.resolve_branding(branding), stem),
-                    },
-                )
-            })
-            .collect();
-        routers.push(with_branded(
-            dioxus_app::marketing_page_router(
-                path,
-                firm_copy::practice_page(BrandKey::CyberInjuryLaw.resolve_branding(branding), stem),
-                state.sessions.clone(),
-                portal::secure_cookies(state),
-            ),
-            copies,
-        ));
-    }
     routers.push(with_branded(
         dioxus_app::marketing_page_router(
             dioxus_app::FIRM_SERVICES_PATH,
@@ -1807,14 +1776,6 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     routers.push(dioxus_app::marketing_page_router(
         "/estate-planning",
         firm_copy::estate_planning_gateway(branding, deployment_host),
-        state.sessions.clone(),
-        portal::secure_cookies(state),
-    ));
-    // `/accidents` — Neon's own gateway to the Misericordia Injury Law
-    // practice. Same admission shape as `/delete-your-debt` above.
-    routers.push(dioxus_app::marketing_page_router(
-        "/accidents",
-        firm_copy::accidents_gateway(branding, deployment_host),
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
@@ -1997,13 +1958,10 @@ fn resolve_firm_contact_content(
         ),
         BrandKey::DeleteYourDebt
         | BrandKey::Vesta
-        | BrandKey::Misericordia
         | BrandKey::Abhaya
         | BrandKey::Summons
         | BrandKey::Daybridge
-        | BrandKey::CyberInjuryLaw
         | BrandKey::Aegis
-        | BrandKey::Groundwork
         | BrandKey::IepDefenders => format!(
             "Reach {firm_name}, a practice of {legal_entity}, about legal services. \
              Attorney advertisement. Nothing here is legal advice without a signed retainer for \
@@ -2124,14 +2082,11 @@ pub(crate) fn resolve_firm_home_content(
         }
         BrandKey::DeleteYourData
         | BrandKey::Vesta
-        | BrandKey::Misericordia
         | BrandKey::Abhaya
         | BrandKey::DeleteYourDebt
         | BrandKey::Daybridge
-        | BrandKey::CyberInjuryLaw
         | BrandKey::Summons
-        | BrandKey::Aegis
-        | BrandKey::Groundwork => locales::home_for_host(branding, deployment_host),
+        | BrandKey::Aegis => locales::home_for_host(branding, deployment_host),
     }
 }
 
@@ -2159,7 +2114,6 @@ mod home_page_tests {
                         || content.privacy.is_some()
                         || content.company.is_some()
                         || content.daybridge.is_some()
-                        || content.cyber_injury.is_some()
                         || content.summons.is_some()
                         || !content.practices.is_empty());
             let holding_design = content

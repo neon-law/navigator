@@ -3296,14 +3296,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         primary_hex: "#8A5A2B",
     },
     CompiledBrand {
-        key: "misericordia",
-        firm: SeedFirm::Practice,
-        website_url: "https://www.misericordialaw.com",
-        name: "Misericordia Injury Law",
-        typeface: "source-sans-3",
-        primary_hex: "#7A1F2B",
-    },
-    CompiledBrand {
         key: "abhaya",
         firm: SeedFirm::Practice,
         website_url: "https://www.abhayaimmigration.com",
@@ -3328,14 +3320,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         primary_hex: "#A84C08",
     },
     CompiledBrand {
-        key: "cyber-injury-law",
-        firm: SeedFirm::Practice,
-        website_url: "https://www.cyberinjurylaw.com",
-        name: "CyberInjuryLaw",
-        typeface: "dm-sans",
-        primary_hex: "#446300",
-    },
-    CompiledBrand {
         key: "aegis",
         firm: SeedFirm::Practice,
         website_url: "https://www.aegiscriminaldefense.com",
@@ -3343,14 +3327,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         typeface: "dm-sans",
         // Directory cards use a light canvas; the compiled site palette uses yellow on black.
         primary_hex: "#756300",
-    },
-    CompiledBrand {
-        key: "groundwork",
-        firm: SeedFirm::Practice,
-        website_url: "https://www.groundworkrealestatelaw.com",
-        name: "Groundwork Real Estate Law",
-        typeface: "source-serif-4",
-        primary_hex: "#8C252B",
     },
     CompiledBrand {
         key: "guieb-shook",

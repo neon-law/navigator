@@ -366,13 +366,10 @@ fn firm_paragraphs() -> Vec<String> {
             BrandKey::DeleteYourData
             | BrandKey::DeleteYourDebt
             | BrandKey::Vesta
-            | BrandKey::Misericordia
             | BrandKey::Abhaya
             | BrandKey::Summons
             | BrandKey::Daybridge
-            | BrandKey::CyberInjuryLaw
             | BrandKey::Aegis
-            | BrandKey::Groundwork
             | BrandKey::LexTecnica
             | BrandKey::IepDefenders
             | BrandKey::SameDayLegal => views::brand::LEX_TECNICA_LEGAL_ENTITY,
@@ -901,7 +898,7 @@ source = "git+https://example.invalid/repo"
         for phrase in [
             "[Draft — pending review by counsel.]",
             "IEP Defenders, and Same Day Legal material belongs to Lex Tecnica, Ltd.",
-            "Vesta Estate Planning, Misericordia Injury Law, Abhaya Immigration,",
+            "Vesta Estate Planning, Abhaya Immigration,",
             "IEP DEFENDERS, or SAME DAY LEGAL",
             "Permission must come from Lex Tecnica, Ltd. in writing.",
             "views/src/brand.rs and views/src/brand_presentation.rs",

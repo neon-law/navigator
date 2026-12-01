@@ -15,8 +15,6 @@ mod summons;
 pub use summons::SummonsContent;
 mod company;
 pub use company::CompanyContent;
-mod cyber_injury;
-pub use cyber_injury::CyberInjuryContent;
 mod daybridge;
 pub use daybridge::DaybridgeContent;
 mod estate;
@@ -197,9 +195,6 @@ pub struct HomeContent {
     /// The Daybridge divorce practice homepage.
     #[serde(default)]
     pub daybridge: Option<DaybridgeContent>,
-    /// `CyberInjuryLaw` campaign.
-    #[serde(default)]
-    pub cyber_injury: Option<CyberInjuryContent>,
     /// OATH hearing practice.
     #[serde(default)]
     pub summons: Option<SummonsContent>,
@@ -532,9 +527,6 @@ fn HomePageBody(
     if let Some(copy) = content.summons.clone() {
         return rsx! { summons::SummonsHome { chrome, content, copy, lead_capture, lead_context } };
     }
-    if let Some(cyber) = content.cyber_injury.clone() {
-        return rsx! { cyber_injury::CyberInjuryHome { chrome, content, copy: cyber, lead_capture, lead_context } };
-    }
     if let Some(bare) = content.bare.clone() {
         // The footer otherwise names this brand's own mark (`chrome.firm_name`);
         // a bare page that opts into `footer_wordmark` wants the footer under
@@ -705,8 +697,6 @@ fn HomePageBody(
             section {
                 class: if chrome.tokens_href == crate::brand_style::brand_tokens_href("aegis") {
                     "home-statement home-statement--aegis"
-                } else if chrome.tokens_href == crate::brand_style::brand_tokens_href("groundwork") {
-                    "home-statement home-statement--groundwork"
                 } else {
                     "home-statement"
                 },
@@ -1244,7 +1234,6 @@ mod tests {
                         company: None,
                         bare: None,
                         estate: None,
-                        cyber_injury: None,
                         summons: None,
                     },
                 }

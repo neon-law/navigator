@@ -17,8 +17,6 @@ use serde::{Deserialize, Serialize};
 
 mod summons;
 pub use summons::SummonsCopy;
-mod cyber_injury;
-pub use cyber_injury::CyberInjuryCopy;
 mod daybridge;
 mod estate;
 mod privacy;
@@ -46,7 +44,6 @@ pub const DEFAULT_LOCALE: &str = "en";
 pub const KNOWN_PAGES: &[&str] = &[
     "fractional-gc",
     "free-resources",
-    "gateway-accidents",
     "gateway-delete-your-data",
     "gateway-delete-your-debt",
     "gateway-divorce",
@@ -167,9 +164,6 @@ pub struct HomeCopy {
     /// The mutual-split divorce fee and scope.
     #[serde(default)]
     pub daybridge: Option<DaybridgeCopy>,
-    /// AI-assisted personal injury campaign.
-    #[serde(default)]
-    pub cyber_injury: Option<CyberInjuryCopy>,
     /// OATH hearing representation and official resources.
     #[serde(default)]
     pub summons: Option<SummonsCopy>,
@@ -728,15 +722,10 @@ pub fn locale_page_kind(stem: &str) -> Option<LocalePageKind> {
         | "legal-aid"
         | "notations"
         | "services"
-        | "car-accidents"
-        | "cybercrime"
-        | "data-theft"
-        | "theft"
         | "explainer-first-steps"
         | "explainer-process"
         | "explainer-documents"
         | "explainer-probate"
-        | "gateway-accidents"
         | "gateway-delete-your-data"
         | "gateway-delete-your-debt"
         | "gateway-divorce"

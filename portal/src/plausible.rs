@@ -59,7 +59,6 @@ pub const MARKUP_GOALS: [&str; 3] = [
     webapp::notation_preview::RUN_CLICKED_GOAL,
 ];
 const UNCONFIGURED_AEGIS_ID: &str = "pa-unconfigured-aegis";
-const UNCONFIGURED_GROUNDWORK_ID: &str = "pa-unconfigured-groundwork";
 const UNCONFIGURED_LEX_TECNICA_ID: &str = "pa-unconfigured-lex-tecnica";
 const UNCONFIGURED_IEP_DEFENDERS_ID: &str = "pa-unconfigured-iep-defenders";
 const UNCONFIGURED_SAME_DAY_LEGAL_ID: &str = "pa-unconfigured-same-day-legal";
@@ -72,15 +71,12 @@ const UNCONFIGURED_SAME_DAY_LEGAL_ID: &str = "pa-unconfigured-same-day-legal";
 pub const fn script_id(key: BrandKey) -> Option<&'static str> {
     match key {
         BrandKey::Aegis => Some(UNCONFIGURED_AEGIS_ID),
-        BrandKey::Groundwork => Some(UNCONFIGURED_GROUNDWORK_ID),
         BrandKey::LexTecnica => Some(UNCONFIGURED_LEX_TECNICA_ID),
         BrandKey::GuiebShook => Some("pa-CjqS6UQxwrqmMRdiG44m3"),
-        BrandKey::CyberInjuryLaw => Some("pa-Ns-yAKpkSNXzfvnEJYZJX"),
         BrandKey::Neon => Some("pa-dktgfAn-5R5ufpXARu6zb"),
         BrandKey::Vesta => Some("pa-0NXcwgtQALjMsqFs8YbfN"),
         BrandKey::DeleteYourData => Some("pa-h5nRTkQB8L0g9LJDlCctG"),
         BrandKey::Abhaya => Some("pa-VFh7XqWwYjyX-p1k26flH"),
-        BrandKey::Misericordia => Some("pa-FRRt7d62fXf8Ixsc6ZmSh"),
         BrandKey::DeleteYourDebt => Some("pa-S3SbSActjysFwN64GUe6D"),
         BrandKey::Daybridge => Some("pa-j2JWmqoBTNJPRb64xIZ2o"),
         BrandKey::Summons => Some("pa-WUB2cKHxULoouY7ALHjwH"),
@@ -141,7 +137,6 @@ impl PlausibleSite {
         };
         if [
             UNCONFIGURED_AEGIS_ID,
-            UNCONFIGURED_GROUNDWORK_ID,
             UNCONFIGURED_LEX_TECNICA_ID,
             UNCONFIGURED_IEP_DEFENDERS_ID,
         ]
@@ -434,7 +429,6 @@ mod tests {
             (BrandKey::Neon, "neonlaw.com"),
             (BrandKey::DeleteYourData, "deleteyourdata.com"),
             (BrandKey::Vesta, "vestaestateplanning.com"),
-            (BrandKey::Misericordia, "misericordialaw.com"),
             (BrandKey::Abhaya, "abhayaimmigration.com"),
             (BrandKey::GuiebShook, "guiebshook.com"),
             (BrandKey::DeleteYourDebt, "deleteyourdebt.com"),

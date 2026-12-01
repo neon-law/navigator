@@ -108,7 +108,7 @@ pub const EB_GARAMOND: FontFamily = FontFamily {
     extra_weights: &[],
 };
 
-/// Misericordia Injury Law's body face.
+/// IEP Defenders' body face.
 pub const SOURCE_SANS_3: FontFamily = FontFamily {
     label: "Source Sans 3",
     dir: "source-sans-3",
@@ -116,7 +116,7 @@ pub const SOURCE_SANS_3: FontFamily = FontFamily {
     extra_weights: &[],
 };
 
-/// Misericordia Injury Law's display face.
+/// IEP Defenders' display face; also Daybridge's single face.
 pub const SOURCE_SERIF_4: FontFamily = FontFamily {
     label: "Source Serif 4",
     dir: "source-serif-4",
@@ -151,7 +151,7 @@ pub const LIBRE_FRANKLIN: FontFamily = FontFamily {
     extra_weights: &[],
 };
 
-/// `CyberInjuryLaw`'s condensed display face, including its actual 800 weight.
+/// Aegis Criminal Defense's condensed display face, including its actual 800 weight.
 pub const BARLOW_CONDENSED: FontFamily = FontFamily {
     label: "Barlow Condensed",
     dir: "barlow-condensed",
@@ -159,7 +159,7 @@ pub const BARLOW_CONDENSED: FontFamily = FontFamily {
     extra_weights: &["ExtraBold"],
 };
 
-/// `CyberInjuryLaw`'s variable sans-serif body face.
+/// Aegis Criminal Defense's variable sans-serif body face.
 pub const DM_SANS: FontFamily = FontFamily {
     label: "DM Sans",
     dir: "dm-sans",
@@ -621,8 +621,6 @@ fn brand_media_keys() -> impl Iterator<Item = &'static str> {
         views::assets::HOME_PRESENTATION_KEY,
         views::assets::VESTA_EXPLAINER_KEY,
         views::assets::ASTER_BOARD_KEY,
-        views::assets::CYBER_INJURY_HERO_KEY,
-        views::assets::CYBER_INJURY_AD_KEY,
         views::assets::ABHAYA_COMMUNITY_PHOTO_KEY,
         views::assets::GUIEB_SHOOK_HOME_PHOTO_KEY,
         views::assets::GUIEB_SHOOK_GVC_BADGE_KEY,

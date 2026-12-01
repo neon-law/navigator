@@ -34,22 +34,6 @@ records:
     expires_at: n/a
     reconnect_checked: n/a
     notes: Profile ownership not yet confirmed
-  - brand_key: cyber-injury-law
-    platform: facebook
-    status: pending
-    owner: owner@example.com
-  - brand_key: cyber-injury-law
-    platform: instagram
-    status: pending
-    owner: owner@example.com
-  - brand_key: cyber-injury-law
-    platform: threads
-    status: pending
-    owner: owner@example.com
-  - brand_key: cyber-injury-law
-    platform: tiktok
-    status: pending
-    owner: owner@example.com
   - brand_key: vesta
     platform: linkedin
     status: pending
@@ -62,31 +46,7 @@ records:
     reconnect_checked: ""
     reviewed_by: ""
     notes: ""
-  - brand_key: cyber-injury-law
-    platform: linkedin
-    status: pending
-    owner: ""
-    connected_by: ""
-    provider_account_id: ""
-    scopes_verified: ""
-    callback_verified: ""
-    expires_at: ""
-    reconnect_checked: ""
-    reviewed_by: ""
-    notes: ""
   - brand_key: vesta
-    platform: x
-    status: pending
-    owner: ""
-    connected_by: ""
-    provider_account_id: ""
-    scopes_verified: ""
-    callback_verified: ""
-    expires_at: ""
-    reconnect_checked: ""
-    reviewed_by: ""
-    notes: ""
-  - brand_key: cyber-injury-law
     platform: x
     status: pending
     owner: ""
@@ -171,10 +131,6 @@ records:
     reviewed_by: ""
     notes: ""
   - brand_key: vesta
-    platform: youtube
-    status: pending
-    owner: ""
-  - brand_key: cyber-injury-law
     platform: youtube
     status: pending
     owner: ""

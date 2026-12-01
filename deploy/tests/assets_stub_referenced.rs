@@ -117,14 +117,6 @@ fn stub_referenced_writes_the_gallery_and_licensed_fonts_without_content_images(
     }
     assert!(out
         .path()
-        .join(views::assets::CYBER_INJURY_HERO_KEY)
-        .is_file());
-    assert!(out
-        .path()
-        .join(views::assets::CYBER_INJURY_AD_KEY)
-        .is_file());
-    assert!(out
-        .path()
         .join(views::assets::ABHAYA_COMMUNITY_PHOTO_KEY)
         .is_file());
     assert!(out

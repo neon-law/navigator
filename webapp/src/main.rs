@@ -23,10 +23,6 @@ fn main() {
             .and_then(|window| window.document())
             .and_then(|document| document.get_element_by_id("design"))
             .is_some();
-        let is_cyber_home = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.get_element_by_id("cyber-main"))
-            .is_some();
         let is_firm_move = web_sys::window()
             .and_then(|window| window.document())
             .and_then(|document| document.get_element_by_id("firm-move"))
@@ -72,8 +68,6 @@ fn main() {
             root
         } else if is_design {
             webapp::design::DesignGallery
-        } else if is_cyber_home {
-            webapp::home::HomePageEntry
         } else if is_firm_move {
             webapp::firm_move::MoveBrand
         } else if is_intake_review {

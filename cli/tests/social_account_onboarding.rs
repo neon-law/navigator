@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use views::brand::BrandKey;
 
-const ONBOARDED: &[&str] = &["vesta", "cyber-injury-law", "neon"];
+const ONBOARDED: &[&str] = &["vesta", "neon"];
 const PLATFORMS: &[&str] = &[
     "facebook",
     "instagram",

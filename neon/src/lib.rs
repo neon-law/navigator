@@ -94,20 +94,9 @@ pub const PUBLIC_PATHS: &[&str] = &[
     // The Neon-hosted gateway to the Vesta Estate Planning practice. Same
     // Neon-only shape as `/delete-your-debt` above.
     "/estate-planning",
-    // The Neon-hosted gateway to the Misericordia Injury Law practice. Same
-    // Neon-only shape as `/delete-your-debt` above.
-    "/accidents",
     // The Neon-hosted gateway to the Daybridge Divorce Law practice. Same
     // Neon-only shape as `/delete-your-debt` above.
     "/divorce",
-    // Cyber Injury Law's own practice-area pages, one per major tort. Cyber
-    // Injury Law-only — every other brand's allow-list does not name them;
-    // see `views::brand::BrandKey::publishes_firm_path` and
-    // `views::brand::BrandKey::practice_pages`.
-    "/car-accidents",
-    "/cybercrime",
-    "/theft",
-    "/data-theft",
     "/notations",
     "/notations/about",
     "/notations/{slug}",
@@ -188,8 +177,7 @@ pub fn sitemap_for(
             .iter()
             .map(|path| (*path).to_string())
             .collect(),
-        BrandKey::Misericordia
-        | BrandKey::Abhaya
+        BrandKey::Abhaya
         | BrandKey::DeleteYourDebt
         | BrandKey::Summons
         | BrandKey::Daybridge
@@ -197,16 +185,9 @@ pub fn sitemap_for(
             .iter()
             .map(|path| (*path).to_string())
             .collect(),
-        BrandKey::Aegis | BrandKey::Groundwork | BrandKey::Vesta => {
-            ["/", "/services", "/contact", "/testimonials"]
-                .into_iter()
-                .chain(key.explainer_pages().iter().map(|(path, _)| *path))
-                .map(str::to_string)
-                .collect()
-        }
-        BrandKey::CyberInjuryLaw => ["/", "/contact", "/testimonials"]
+        BrandKey::Aegis | BrandKey::Vesta => ["/", "/services", "/contact", "/testimonials"]
             .into_iter()
-            .chain(key.practice_pages().iter().map(|(path, _)| *path))
+            .chain(key.explainer_pages().iter().map(|(path, _)| *path))
             .map(str::to_string)
             .collect(),
         BrandKey::SameDayLegal => ["/", views::brand::SAME_DAY_LEGAL_APP_PATH]
@@ -249,7 +230,6 @@ pub fn sitemap_for(
                 "/immigration/removal-defense",
                 "/immigration/free-support",
                 "/estate-planning",
-                "/accidents",
                 "/divorce",
                 "/notations",
                 "/notations/about",
@@ -344,14 +324,11 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
         // compiled `Branding` — the descriptions are the brand's own words,
         // never another brand's.
         key @ (BrandKey::Vesta
-        | BrandKey::Misericordia
         | BrandKey::Abhaya
         | BrandKey::DeleteYourDebt
         | BrandKey::Summons
         | BrandKey::Daybridge
         | BrandKey::Aegis
-        | BrandKey::Groundwork
-        | BrandKey::CyberInjuryLaw
         | BrandKey::LexTecnica
         | BrandKey::IepDefenders) => practice_brand_llms_txt(key),
         BrandKey::SameDayLegal => {
@@ -471,15 +448,6 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
              wills, trusts, powers of attorney, and health-care directives. \
              Nevada asset protection planning is assessed under applicable law. \
              No tax, probate, or asset-protection outcome is promised.",
-        ),
-        indexed_page(
-            "Accidents and injury claims",
-            "/accidents",
-            "Neon's gateway page naming Misericordia Injury Law as the destination for car, \
-             truck, motorcycle, pedestrian, \
-             premises, and wrongful-death claims: a free first conversation and a \
-             contingency fee. No recovery amount, speed, or unqualified no-fee result \
-             is promised.",
         ),
         indexed_page(
             "Divorce",

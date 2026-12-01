@@ -242,7 +242,6 @@ server/tests/common/practice_preview.rs
 server/tests/common/project_envelope_lookup.rs
 server/tests/common/seed_person.rs
 server/tests/contract_review_native.rs
-server/tests/cyber_injury_home.rs
 server/tests/delete_your_data_gateway.rs
 server/tests/deploy_workshop_auth.rs
 server/tests/deploy_workshop_environment.rs

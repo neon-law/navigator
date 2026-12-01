@@ -1603,19 +1603,10 @@ assets retain their upstream notice review separately; the synthetic PDF needs e
 | logo-neon-law.png | B1 | Unverified | R; U | Owner/release/counsel |
 | logo.svg | B2 | Unverified | R; U | Owner/release/counsel |
 | mark.svg | B3 | Unverified | R; U | Owner/release/counsel |
-| cyber-android-qr.svg | B4 | Unverified | R; U | Owner/release/counsel |
-| cyber-consultation-qr.svg | B5 | Unverified | R; U | Owner/release/counsel |
-| cyber-injury-law.svg | B6 | Unverified | R; U | Owner/release/counsel |
-| cyber-iphone-qr.svg | B7 | Unverified | R; U | Owner/release/counsel |
-| cyber-phone-qr.svg | B8 | Unverified | R; U | Owner/release/counsel |
-| cyber-testimonials-qr.svg | B9 | Unverified | R; U | Owner/release/counsel |
 | logo.svg | B10 | Unverified | R; U | Owner/release/counsel |
 | logo.png | B12 | Unverified | R; U | Owner/release/counsel |
 | logo.svg | B13 | Unverified | R; U | Owner/release/counsel |
 | logo.svg | B14 | Unverified | R; U | Owner/release/counsel |
-| door.svg | B15 | Unverified | R; U | Owner/release/counsel |
-| mark.svg | B16 | Unverified | R; U | Owner/release/counsel |
-| logo.svg | B19 | Unverified | R; U | Owner/release/counsel |
 | logo.svg | B20 | Unverified | R; U | Owner/release/counsel |
 | vesta.png | B21 | Unverified | R; U | Owner/release/counsel |
 | vesta.svg | B22 | Unverified | R; U | Owner/release/counsel |
@@ -1641,18 +1632,6 @@ B2: [logo.svg](../../server/public/brand/abhaya/logo.svg)
 
 B3: [mark.svg](../../server/public/brand/aegis/mark.svg)
 
-B4: [cyber-android-qr.svg](../../server/public/brand/cyber-android-qr.svg)
-
-B5: [cyber-consultation-qr.svg](../../server/public/brand/cyber-consultation-qr.svg)
-
-B6: [cyber-injury-law.svg](../../server/public/brand/cyber-injury-law.svg)
-
-B7: [cyber-iphone-qr.svg](../../server/public/brand/cyber-iphone-qr.svg)
-
-B8: [cyber-phone-qr.svg](../../server/public/brand/cyber-phone-qr.svg)
-
-B9: [cyber-testimonials-qr.svg](../../server/public/brand/cyber-testimonials-qr.svg)
-
 B10: [logo.svg](../../server/public/brand/daybridge/logo.svg)
 
 B12: [logo.png](../../server/public/brand/delete-your-data/logo.png)
@@ -1660,12 +1639,6 @@ B12: [logo.png](../../server/public/brand/delete-your-data/logo.png)
 B13: [logo.svg](../../server/public/brand/delete-your-data/logo.svg)
 
 B14: [logo.svg](../../server/public/brand/delete-your-debt/logo.svg)
-
-B15: [door.svg](../../server/public/brand/groundwork/door.svg)
-
-B16: [mark.svg](../../server/public/brand/groundwork/mark.svg)
-
-B19: [logo.svg](../../server/public/brand/misericordia/logo.svg)
 
 B20: [logo.svg](../../server/public/brand/summons/logo.svg)
 

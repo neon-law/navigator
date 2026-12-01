@@ -156,23 +156,6 @@ pub const TYPEFACES: &[Typeface] = &[
     },
 ];
 
-const CYBER_SCHEME: PaletteScheme = PaletteScheme {
-    primary: "#c3ff35",
-    primary_hover: "#d6ff77",
-    primary_active: "#a6e021",
-    on_primary: "#10110f",
-    on_brand: "#10110f",
-    link: "#c3ff35",
-    link_hover: "#d6ff77",
-    surface_subtle: "#22251b",
-    bg: Some("#10110f"),
-    surface: Some("#161a12"),
-    surface_raised: Some("#22251b"),
-    text: Some("#f0f1e9"),
-    text_muted: Some("#bfc4b5"),
-    border: Some("#535a48"),
-};
-
 /// Primaries and accents taken from the compiled house-brand token
 /// sheets, named so a select can refuse free text.
 pub const PALETTE: &[Palette] = &[
@@ -213,42 +196,6 @@ pub const PALETTE: &[Palette] = &[
         },
     },
     Palette {
-        id: "groundwork",
-        label: "Groundwork French red door and limestone",
-        light: PaletteScheme {
-            primary: "#8C252B",
-            primary_hover: "#701D23",
-            primary_active: "#57171B",
-            on_primary: "#FFFFFF",
-            on_brand: "#FFFFFF",
-            link: "#8C252B",
-            link_hover: "#701D23",
-            surface_subtle: "#E8E2D6",
-            bg: Some("#F8F5EE"),
-            surface: Some("#F8F5EE"),
-            surface_raised: Some("#E8E2D6"),
-            text: Some("#302825"),
-            text_muted: Some("#565A58"),
-            border: Some("#898B83"),
-        },
-        dark: PaletteScheme {
-            primary: "#EFADA6",
-            primary_hover: "#FFD0CA",
-            primary_active: "#DD8E86",
-            on_primary: "#241A19",
-            on_brand: "#241A19",
-            link: "#EFADA6",
-            link_hover: "#FFD0CA",
-            surface_subtle: "#362725",
-            bg: Some("#241A19"),
-            surface: Some("#241A19"),
-            surface_raised: Some("#362725"),
-            text: Some("#FAF7F0"),
-            text_muted: Some("#C8CCC5"),
-            border: Some("#849086"),
-        },
-    },
-    Palette {
         id: "lex-tecnica",
         label: "Lex Tecnica brand-kit monochrome",
         light: PaletteScheme {
@@ -283,27 +230,6 @@ pub const PALETTE: &[Palette] = &[
             text_muted: Some("#B3B3B3"),
             border: Some("#8A8A8A"),
         },
-    },
-    Palette {
-        id: "cyber-injury-law",
-        label: "CyberInjuryLaw electric lime",
-        light: PaletteScheme {
-            primary: "#446300",
-            primary_hover: "#344d00",
-            primary_active: "#263800",
-            on_primary: "#ffffff",
-            on_brand: "#ffffff",
-            link: "#446300",
-            link_hover: "#344d00",
-            surface_subtle: "#e7efcf",
-            bg: Some("#f0f1e9"),
-            surface: Some("#ffffff"),
-            surface_raised: Some("#ffffff"),
-            text: Some("#10110f"),
-            text_muted: Some("#52564b"),
-            border: Some("#bdc3b0"),
-        },
-        dark: CYBER_SCHEME,
     },
     Palette {
         id: "neon-teal",
@@ -448,45 +374,6 @@ pub const PALETTE: &[Palette] = &[
             link: "#cb925a",
             link_hover: "#d2a171",
             surface_subtle: "#302112",
-            bg: None,
-            surface: None,
-            surface_raised: None,
-            text: None,
-            text_muted: None,
-            border: None,
-        },
-    },
-    // Deep claret. Gravity without alarm, and deliberately not a red
-    // cross in any form — that emblem is protected by 18 U.S.C. § 706 and
-    // appears nowhere in this brand's colour, mark, or iconography.
-    Palette {
-        id: "misericordia",
-        label: "Misericordia claret",
-        light: PaletteScheme {
-            primary: "#7A1F2B",
-            primary_hover: "#661a24",
-            primary_active: "#51151d",
-            on_primary: "#ffffff",
-            on_brand: "#ffffff",
-            link: "#7A1F2B",
-            link_hover: "#51151d",
-            surface_subtle: "#faedef",
-            bg: None,
-            surface: None,
-            surface_raised: None,
-            text: None,
-            text_muted: None,
-            border: None,
-        },
-        dark: PaletteScheme {
-            primary: "#df838f",
-            primary_hover: "#e59ba5",
-            primary_active: "#ecb4bb",
-            on_primary: "#0d1117",
-            on_brand: "#0d1117",
-            link: "#df838f",
-            link_hover: "#e59ba5",
-            surface_subtle: "#321015",
             bg: None,
             surface: None,
             surface_raised: None,
@@ -706,7 +593,7 @@ impl BrandKey {
     #[must_use]
     pub fn default_typeface(self) -> &'static Typeface {
         match self {
-            Self::Aegis | Self::CyberInjuryLaw => {
+            Self::Aegis => {
                 typeface_by_id("dm-sans").expect("invariant: dm-sans is catalogued above")
             }
             // The brand kit's Times New Roman body, self-hosted as Tinos.
@@ -721,7 +608,7 @@ impl BrandKey {
             Self::GuiebShook | Self::Vesta => {
                 typeface_by_id("eb-garamond").expect("eb-garamond is catalogued")
             }
-            Self::Misericordia | Self::IepDefenders => {
+            Self::IepDefenders => {
                 typeface_by_id("source-sans-3").expect("source-sans-3 is catalogued")
             }
             Self::Abhaya => typeface_by_id("mukta").expect("mukta is catalogued"),
@@ -731,7 +618,7 @@ impl BrandKey {
             Self::Summons => {
                 typeface_by_id("libre-franklin").expect("libre-franklin is catalogued")
             }
-            Self::Groundwork | Self::Daybridge => {
+            Self::Daybridge => {
                 typeface_by_id("source-serif-4").expect("source-serif-4 is catalogued")
             }
         }
@@ -742,19 +629,18 @@ impl BrandKey {
     ///
     /// `None` means headings and body share one face, so a single
     /// `--nav-font-family` is the whole typographic contract. A brand such as
-    /// Misericordia pairs a serif display face with a separate sans body face,
+    /// IEP Defenders pairs a serif display face with a separate sans body face,
     /// so this returns the *display* half and `default_typeface` keeps meaning
     /// body.
     #[must_use]
     pub fn display_typeface(self) -> Option<&'static Typeface> {
         match self {
-            Self::Aegis | Self::CyberInjuryLaw => Some(
+            Self::Aegis => Some(
                 typeface_by_id("barlow-condensed")
                     .expect("invariant: barlow-condensed is catalogued above"),
             ),
-            // Misericordia and IEP Defenders pair serif headings with a sans
-            // body.
-            Self::Misericordia | Self::IepDefenders => {
+            // IEP Defenders pairs serif headings with a sans body.
+            Self::IepDefenders => {
                 Some(typeface_by_id("source-serif-4").expect("source-serif-4 is catalogued"))
             }
             // The Lex Tecnica brand kit's small-capital headings.
@@ -772,8 +658,7 @@ impl BrandKey {
             | Self::Abhaya
             | Self::DeleteYourDebt
             | Self::Summons
-            | Self::Daybridge
-            | Self::Groundwork => None,
+            | Self::Daybridge => None,
         }
     }
 
@@ -781,8 +666,6 @@ impl BrandKey {
     #[must_use]
     pub fn default_palette(self) -> &'static Palette {
         match self {
-            Self::CyberInjuryLaw => palette_by_id("cyber-injury-law")
-                .expect("invariant: cyber palette is catalogued above"),
             Self::Neon => palette_by_id("neon-teal").expect("neon-teal is catalogued"),
             Self::DeleteYourData => {
                 palette_by_id("delete-your-data").expect("delete-your-data is catalogued")
@@ -792,9 +675,6 @@ impl BrandKey {
                 palette_by_id("lex-tecnica").expect("lex-tecnica is catalogued")
             }
             Self::Vesta => palette_by_id("vesta").expect("vesta is catalogued"),
-            Self::Misericordia => {
-                palette_by_id("misericordia").expect("misericordia is catalogued")
-            }
             Self::Abhaya => palette_by_id("abhaya").expect("abhaya is catalogued"),
             Self::DeleteYourDebt => {
                 palette_by_id("delete-your-debt").expect("delete-your-debt is catalogued")
@@ -805,9 +685,6 @@ impl BrandKey {
                 palette_by_id("iep-defenders").expect("iep-defenders is catalogued")
             }
             Self::Aegis => palette_by_id("aegis").expect("invariant: aegis is catalogued above"),
-            Self::Groundwork => {
-                palette_by_id("groundwork").expect("invariant: groundwork is catalogued above")
-            }
             Self::Daybridge => palette_by_id("daybridge").expect("daybridge is catalogued"),
         }
     }
@@ -872,7 +749,7 @@ pub fn tokens_stylesheet(face: &Typeface, display: Option<&Typeface>, palette: &
         css.push('\n');
     }
     // A brand whose display face differs from its body face carries both
-    // sets of `@font-face` rules, as Misericordia does. A brand that
+    // sets of `@font-face` rules, as IEP Defenders does. A brand that
     // sets one face for everything emits one set.
     if let Some(display) = display.filter(|d| d.id != face.id) {
         if let Some(faces) = webfont_css(display) {
@@ -1210,9 +1087,9 @@ mod tests {
     }
 
     #[test]
-    fn cyber_typefaces_are_self_hosted_with_the_approved_weights() {
+    fn aegis_typefaces_are_self_hosted_with_the_approved_weights() {
         for id in ["barlow-condensed", "dm-sans"] {
-            let face = typeface_by_id(id).expect("CyberInjuryLaw face is catalogued");
+            let face = typeface_by_id(id).expect("Aegis face is catalogued");
             assert!(!face.operator_licence_required);
             let css = font_face_for(Some(id), None).expect("self-hosted face");
             assert!(css.contains(&format!("fonts/{id}/")));
@@ -1522,15 +1399,13 @@ mod tests {
     }
 
     /// Every practice-brand primary is specified as a light-mode colour, and
-    /// each fails AA outright against a dark canvas — Misericordia's claret
-    /// is 2.06:1 on `#0d1117`. That is why each carries a separate dark
+    /// each fails AA outright against a dark canvas. That is why each carries a separate dark
     /// primary, and this asserts the pair actually works on the surface it
     /// is drawn against, which single-scheme checking misses entirely.
     #[test]
     fn practice_brand_primaries_clear_aa_against_their_own_canvas() {
         for id in [
             "vesta",
-            "misericordia",
             "abhaya",
             "delete-your-debt",
             "oath",
@@ -1603,7 +1478,7 @@ mod tests {
     fn a_two_face_brand_emits_font_faces_for_both() {
         let body = typeface_by_id("source-sans-3").expect("catalogued");
         let display = typeface_by_id("source-serif-4").expect("catalogued");
-        let palette = palette_by_id("misericordia").expect("catalogued");
+        let palette = palette_by_id("iep-defenders").expect("catalogued");
         let css = tokens_stylesheet(body, Some(display), palette);
 
         assert!(css.contains("font-family:'Source Sans 3'"), "{css}");

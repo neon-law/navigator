@@ -96,7 +96,7 @@ pub struct PublicChrome {
     /// drop relative image URLs, so it is resolved against the site origin on
     /// the server.
     pub social_image: String,
-    /// The brand's own canonical origin (`https://www.cyberinjurylaw.com`):
+    /// The brand's own canonical origin (`https://www.aegiscriminaldefense.com`):
     /// scheme plus [`views::brand::BrandKey::canonical_host`], no trailing
     /// slash. The base every page's `og:url` and canonical link build on —
     /// the address the brand answers to in production, whatever host the
@@ -749,7 +749,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_chrome_keeps_vesta_profiles_off_other_brands() {
-        use views::brand::{scope, CYBER_INJURY_BRANDING, VESTA_BRANDING};
+        use views::brand::{scope, AEGIS_BRANDING, VESTA_BRANDING};
         scope(&VESTA_BRANDING, async {
             let chrome = firm_public_chrome(Vec::new());
             assert_eq!(
@@ -762,7 +762,7 @@ mod tests {
             );
         })
         .await;
-        scope(&CYBER_INJURY_BRANDING, async {
+        scope(&AEGIS_BRANDING, async {
             let chrome = firm_public_chrome(Vec::new());
             assert_eq!(
                 chrome
