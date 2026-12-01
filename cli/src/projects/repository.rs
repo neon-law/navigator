@@ -3383,25 +3383,46 @@ pub fn repair_skills_for(
     }
     for (name, canonical) in project_scaffold::WORKSPACE_SKILLS {
         if project_scaffold::workspace_skills::MIGRATED_WORKSPACE_SKILLS.contains(name) {
-            let relative = format!(".agents/skills/{name}/SKILL.md");
-            let file = root.join(&relative);
-            if file.ancestors().take(4).all(|path| {
-                path.symlink_metadata()
-                    .is_ok_and(|metadata| !metadata.is_symlink())
-            }) && fs::read_to_string(&file).is_ok_and(|contents| contents == *canonical)
-            {
-                fs::remove_file(&file)?;
-                if let Some(directory) = file.parent() {
-                    let _ = fs::remove_dir(directory);
-                }
-                repaired.push(relative);
-            }
+            remove_matching_skill(&root, name, &mut repaired, |bytes| {
+                bytes == canonical.as_bytes()
+            })?;
         }
     }
+    // Identify both published versions without bundling the Firm's procedure.
+    remove_matching_skill(&root, "analyze-memo", &mut repaired, |bytes| {
+        matches!(
+            model::documents::sha256_hex(bytes).as_str(),
+            "bde95dbe0b4c577865eadb987efcffb0cccad05a7c699774007f905dddc05db7"
+                | "ec5a1f9f894e060420ee1ad765c10be734b71229ea77d807855273d01e1074ed"
+        )
+    })?;
     for name in RETIRED_SYNCED_SKILLS {
         remove_retired_skill(&root, name, &mut repaired)?;
     }
     Ok(repaired)
+}
+
+/// Remove a known release copy while preserving local edits, links, and companion files.
+fn remove_matching_skill(
+    root: &Path,
+    name: &str,
+    repaired: &mut Vec<String>,
+    matches: impl FnOnce(&[u8]) -> bool,
+) -> anyhow::Result<()> {
+    let relative = format!(".agents/skills/{name}/SKILL.md");
+    let file = root.join(&relative);
+    if file.ancestors().take(4).all(|path| {
+        path.symlink_metadata()
+            .is_ok_and(|metadata| !metadata.is_symlink())
+    }) && fs::read(&file).is_ok_and(|bytes| matches(&bytes))
+    {
+        fs::remove_file(&file)?;
+        if let Some(directory) = file.parent() {
+            let _ = fs::remove_dir(directory);
+        }
+        repaired.push(relative);
+    }
+    Ok(())
 }
 
 /// Skills this catalog once synced and has since retired (ENG-1075: the
@@ -4358,7 +4379,7 @@ jobs:
             "client@example.com",
         )
         .unwrap();
-        let old_dir = root.path().join(".agents/skills/analyze-memo");
+        let old_dir = root.path().join(".agents/skills/case-timeline");
         let custom_dir = root.path().join(".agents/skills/record-search");
         assert!(!old_dir.exists());
         assert!(!custom_dir.exists());
@@ -4367,7 +4388,7 @@ jobs:
         }
         let (_, canonical) = project_scaffold::WORKSPACE_SKILLS
             .iter()
-            .find(|(name, _)| *name == "analyze-memo")
+            .find(|(name, _)| *name == "case-timeline")
             .unwrap();
         fs::write(old_dir.join("SKILL.md"), canonical).unwrap();
         fs::write(custom_dir.join("SKILL.md"), "Local review procedure\n").unwrap();
