@@ -1,8 +1,9 @@
 //! Read-only cross-Project deadline brief for the signed-in lawyer.
 //!
-//! The batch read uses the same Firm-scoped open matter set as the lawyer
-//! dashboard. A failed host read remains an incomplete brief.
+//! The personal batch covers open Projects where the signed-in lawyer
+//! participates. A failed read or unconfirmed scope leaves coverage incomplete.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use uuid::Uuid;
 use crate::remote;
 
 pub(super) const INVENTORY_PATH: &str = "/app/api/lawyer/deadline-projects";
+const PARTICIPATING_SCOPE: &str = "participating";
 pub(super) const READ_CONCURRENCY: usize = 8;
 const LOCAL_FORMAT: &str = "%Y-%m-%d %H:%M %:z";
 const BANDS: [&str; 4] = ["Overdue", "Today", "Next 7 days", "Next 30 days"];
@@ -74,9 +76,19 @@ pub(super) struct DeadlineBatch {
     pub(super) projects: Vec<Project>,
     pub(super) deadlines: Vec<Deadline>,
     #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
     scheduling_policy: SchedulingPolicy,
     #[serde(default)]
+    project_scheduling_policies: HashMap<Uuid, SchedulingPolicy>,
+    #[serde(default)]
     work_schedule: Value,
+}
+
+impl DeadlineBatch {
+    fn confirms_participation_scope(&self) -> bool {
+        self.scope.as_deref() == Some(PARTICIPATING_SCOPE)
+    }
 }
 
 fn validate_deadlines(rows: Vec<Deadline>) -> Result<Vec<Deadline>> {
@@ -88,14 +100,22 @@ fn validate_deadlines(rows: Vec<Deadline>) -> Result<Vec<Deadline>> {
 }
 
 pub(super) fn partition_batch(batch: DeadlineBatch) -> Result<Vec<(Project, Vec<Deadline>)>> {
+    let participating = batch.confirms_participation_scope();
     let mut by_project = batch
         .projects
         .into_iter()
         .map(|project| (project.id, (project, Vec::new())))
-        .collect::<std::collections::HashMap<_, _>>();
+        .collect::<HashMap<_, _>>();
     for mut row in validate_deadlines(batch.deadlines)? {
-        row.scheduling_policy = batch.scheduling_policy;
         let project_id = row.project_id;
+        row.scheduling_policy = if participating {
+            *batch
+                .project_scheduling_policies
+                .get(&project_id)
+                .context("a participating Project Deadline is missing its scheduling policy")?
+        } else {
+            batch.scheduling_policy
+        };
         by_project
             .get_mut(&project_id)
             .ok_or_else(|| anyhow!("deadline batch contains a Project outside its inventory"))?
@@ -536,6 +556,9 @@ fn render_console(
             failures.len()
         ),
     ];
+    if let Some(error) = report["coverage"]["scope_error"].as_str() {
+        lines.push(format!("Incomplete coverage: {error}"));
+    }
     lines.extend(
         failures
             .iter()
@@ -773,7 +796,7 @@ async fn render_host(
     zone: Tz,
     as_json: bool,
 ) -> Result<(String, bool)> {
-    let (successful, failures, schedule) = read_host(
+    let host = read_host(
         base,
         token,
         filters.project.as_deref(),
@@ -783,23 +806,17 @@ async fn render_host(
         } else {
             filters.status.as_str()
         },
+        HostScope::Participating,
     )
     .await?;
-    let rows = collect_rows(&successful, &failures, filters, now, zone);
-    let mut report = make_report(
-        base,
-        &rows,
-        &failures,
-        filters,
-        now,
-        zone,
-        successful.len() + failures.len(),
-    );
-    add_schedule(&mut report, schedule, zone);
+    let rows = collect_rows(&host.projects, &[], filters, now, zone);
+    let mut report = make_report(base, &rows, &[], filters, now, zone, host.projects.len());
+    apply_scope_coverage(&mut report, host.scope_confirmed);
+    add_schedule(&mut report, host.schedule, zone);
     let rendered = if as_json {
         report.to_string()
     } else {
-        let text = render_console(base, &rows, &failures, filters, now, zone, &report);
+        let text = render_console(base, &rows, &[], filters, now, zone, &report);
         let extra = scheduling_console(&report);
         if extra.is_empty() {
             text
@@ -807,7 +824,28 @@ async fn render_host(
             format!("{extra}\n{text}")
         }
     };
-    Ok((rendered, failures.is_empty()))
+    Ok((rendered, report["complete"] == true))
+}
+
+fn apply_scope_coverage(report: &mut Value, confirmed: bool) {
+    report["coverage"]["scope_confirmed"] = json!(confirmed);
+    if !confirmed {
+        report["complete"] = json!(false);
+        report["coverage"]["scope_error"] =
+            json!("The server did not confirm coverage across participating Firms.");
+    }
+}
+
+#[derive(Clone, Copy)]
+enum HostScope {
+    Dashboard,
+    Participating,
+}
+
+struct HostDeadlines {
+    projects: Vec<(Project, Vec<Deadline>)>,
+    schedule: Value,
+    scope_confirmed: bool,
 }
 
 async fn read_host(
@@ -816,18 +854,27 @@ async fn read_host(
     project: Option<&str>,
     zone: Tz,
     status: &str,
-) -> Result<(Vec<(Project, Vec<Deadline>)>, Vec<ReadFailure>, Value)> {
+    scope: HostScope,
+) -> Result<HostDeadlines> {
     let client = reqwest::Client::new();
+    let query_scope = match scope {
+        HostScope::Dashboard => "",
+        HostScope::Participating => "&scope=participating",
+    };
     // The effective status rides on the request so a server that filters
     // (defaulting to open) cannot pre-remove rows the client filter expects;
     // servers that ignore the parameter leave the client pass in charge.
     let mut batch: DeadlineBatch = list(
         &client,
-        format!("{base}{INVENTORY_PATH}?include_deadlines=true&deadline_schedule_timezone={zone}&status={status}"),
+        format!("{base}{INVENTORY_PATH}?include_deadlines=true&deadline_schedule_timezone={zone}&status={status}{query_scope}"),
         token,
     )
     .await
-    .context("read the dashboard-scoped open Project deadline batch")?;
+    .context("read the open Project Deadline batch")?;
+    let scope_confirmed = match scope {
+        HostScope::Dashboard => true,
+        HostScope::Participating => batch.confirms_participation_scope(),
+    };
     let schedule = std::mem::take(&mut batch.work_schedule);
     let mut projects = partition_batch(batch)?;
     if let Some(code) = project {
@@ -837,7 +884,11 @@ async fn read_host(
             "no visible open Project has code `{code}`"
         );
     }
-    Ok((projects, Vec::new(), schedule))
+    Ok(HostDeadlines {
+        projects,
+        schedule,
+        scope_confirmed,
+    })
 }
 
 pub(super) async fn window_rows(
@@ -848,10 +899,10 @@ pub(super) async fn window_rows(
     end: DateTime<chrono::FixedOffset>,
 ) -> Result<Value> {
     let zone = chrono_tz::UTC;
-    let (projects, _, _) = read_host(base, token, project, zone, "open").await?;
+    let host = read_host(base, token, project, zone, "open", HostScope::Dashboard).await?;
     let last = end - chrono::TimeDelta::nanoseconds(1);
     let mut matches = Vec::new();
-    for (project, rows) in projects {
+    for (project, rows) in host.projects {
         for row in rows.into_iter().filter(|row| row.status == "open") {
             let due = DateTime::parse_from_rfc3339(&row.due_at)?;
             let within = match row.due_on.as_ref().filter(|on| on.cutoff.is_none()) {
@@ -884,23 +935,16 @@ pub(super) async fn agenda_rows(
         due_by: Some(day),
         ..Filters::default()
     };
-    let (successful, failures, schedule) = read_host(base, token, None, zone, "open").await?;
-    let rows = collect_rows(&successful, &failures, &filters, now, zone);
+    let host = read_host(base, token, None, zone, "open", HostScope::Participating).await?;
+    let rows = collect_rows(&host.projects, &[], &filters, now, zone);
     let upcoming = Filters {
         status: "open".to_owned(),
         horizon: Some(horizon),
         ..Filters::default()
     };
-    let upcoming = collect_rows(&successful, &failures, &upcoming, now, zone);
-    let mut report = make_report(
-        base,
-        &rows,
-        &failures,
-        &filters,
-        now,
-        zone,
-        successful.len() + failures.len(),
-    );
+    let upcoming = collect_rows(&host.projects, &[], &upcoming, now, zone);
+    let mut report = make_report(base, &rows, &[], &filters, now, zone, host.projects.len());
+    apply_scope_coverage(&mut report, host.scope_confirmed);
     report["appearances"] = upcoming_appearances(
         &upcoming
             .rows
@@ -909,7 +953,7 @@ pub(super) async fn agenda_rows(
             .collect::<Vec<_>>(),
         now,
     );
-    add_schedule(&mut report, schedule, zone);
+    add_schedule(&mut report, host.schedule, zone);
     Ok(report)
 }
 
@@ -1529,12 +1573,20 @@ mod tests {
             .contains("unknown IANA time zone `Mars/Olympus`"));
     }
 
-    async fn site(inventory: Value) -> wiremock::MockServer {
-        use wiremock::matchers::{header, method, path};
+    async fn site(mut inventory: Value) -> wiremock::MockServer {
+        use wiremock::matchers::{header, method, path, query_param};
+        inventory["scope"] = json!(PARTICIPATING_SCOPE);
+        inventory["project_scheduling_policies"] = json!(inventory["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|project| (project["id"].as_str().unwrap(), SchedulingPolicy::default()))
+            .collect::<HashMap<_, _>>());
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(method("GET"))
             .and(path(INVENTORY_PATH))
-            .and(wiremock::matchers::query_param("include_deadlines", "true"))
+            .and(query_param("include_deadlines", "true"))
+            .and(query_param("scope", PARTICIPATING_SCOPE))
             .and(header("authorization", "Bearer test-token"))
             .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(inventory))
             .mount(&server)

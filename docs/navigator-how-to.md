@@ -37,11 +37,13 @@ Run `navigator calendar --date today` for a dated agenda with calendar events, c
 Use an ISO date to review a different day. Add `--timezone` to choose an IANA time zone and `--json` for structured
 output. The agenda reports calendar and Deadline coverage independently.
 
-Run `navigator project deadline brief --all-hosts` to read the visible open Projects on every host with a stored
-session. The report names expired sessions and failed reads. Use `navigator project status --all` for readiness across
-participating open and pitch Projects on one host. It lists the next seven days of Deadlines across Projects and indexes
-each Project’s drafts. Use `--json` to inspect the recorded agreements for each scope, billing and calendar access, and
-the sources that could not be read.
+The agenda and `navigator project deadline brief` read open Projects where you participate on the Firm side, across
+Firms on the same host. A server that cannot confirm that scope leaves the report incomplete. Add `--all-hosts` to the
+brief to read every stored session. The report names expired sessions and failed reads.
+
+Use `navigator project status --all` for readiness across participating open and pitch Projects on one host. It lists
+the next seven days of Deadlines across Projects and indexes each Project’s drafts. Use `--json` to inspect the recorded
+agreements for each scope, billing and calendar access, and the sources that could not be read.
 
 ## Set up a Project checkout with Jujutsu
 

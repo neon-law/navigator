@@ -780,13 +780,33 @@ async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
     let sibling = Uuid::now_v7();
     let closed = Uuid::now_v7();
     let outside = Uuid::now_v7();
+    let inaccessible = Uuid::now_v7();
     let legacy = Uuid::now_v7();
-    sqlx::query("INSERT INTO project(id,code,name,status,entity_id,brand,firm_id) VALUES ($1,'synthetic-no-checkout','Synthetic No Checkout','open',$5,'neon',$6),($2,'synthetic-closed','Synthetic Closed','closed',$5,'neon',$6),($3,'synthetic-outside-firm','Synthetic Outside','open',$5,'outside-synthetic',$7),($4,'synthetic-unscoped-legacy','Synthetic Unscoped','open',$5,'outside-synthetic',NULL)")
-        .bind(sibling).bind(closed).bind(outside).bind(legacy).bind(entity).bind(current_firm).bind(other_firm)
+    sqlx::query(
+        "INSERT INTO project(id,code,name,status,entity_id,brand,firm_id) VALUES
+            ($1,'synthetic-no-checkout','Synthetic No Checkout','open',$6,'neon',$7),
+            ($2,'synthetic-closed','Synthetic Closed','closed',$6,'neon',$7),
+            ($3,'synthetic-outside-firm','Synthetic Outside','open',$6,'outside-synthetic',$8),
+            ($4,'synthetic-inaccessible','Synthetic Inaccessible','open',$6,'outside-synthetic',$8),
+            ($5,'synthetic-unscoped-legacy','Synthetic Unscoped','open',$6,'outside-synthetic',NULL)",
+    )
+        .bind(sibling).bind(closed).bind(outside).bind(inaccessible).bind(legacy)
+        .bind(entity).bind(current_firm).bind(other_firm)
         .execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO person_project_role(person_id,project_id,participation) VALUES ($1,$2,'lawyer'),($1,$3,'lawyer'),($1,$4,'lawyer'),($1,$5,'lawyer'),($1,$6,'lawyer')")
-        .bind(fx.lawyer).bind(fx.project).bind(sibling).bind(closed).bind(outside).bind(legacy)
-        .execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO person_project_role(person_id,project_id,participation,is_lawyer_dri) VALUES
+            ($1,$2,'lawyer',true),($1,$3,'lawyer',false),($1,$4,'lawyer',false),
+            ($1,$5,'lawyer',true),($1,$6,'lawyer',false)",
+    )
+    .bind(fx.lawyer)
+    .bind(fx.project)
+    .bind(sibling)
+    .bind(closed)
+    .bind(outside)
+    .bind(legacy)
+    .execute(pool)
+    .await
+    .unwrap();
 
     let rows = json(
         fx.get(
@@ -806,7 +826,15 @@ async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
     codes.sort_unstable();
     assert_eq!(codes, ["synthetic-no-checkout", "synthetic-onboarding"]);
 
-    assert_deadline_batch_is_firm_scoped(&fx, sibling, outside).await;
+    assert_deadline_batch_is_firm_scoped(&fx, sibling, outside, inaccessible).await;
+    assert_deadline_batch_includes_only_participating_projects(
+        &fx,
+        sibling,
+        outside,
+        inaccessible,
+        legacy,
+    )
+    .await;
 
     sqlx::query("UPDATE project SET status='pitch' WHERE id=$1")
         .bind(sibling)
@@ -961,8 +989,13 @@ async fn deadline_inventory_matches_dashboard_firm_scope_and_open_projects() {
     );
 }
 
-async fn assert_deadline_batch_is_firm_scoped(fx: &Fixture, sibling: Uuid, outside: Uuid) {
-    for project_id in [fx.project, sibling, outside] {
+async fn assert_deadline_batch_is_firm_scoped(
+    fx: &Fixture,
+    sibling: Uuid,
+    outside: Uuid,
+    inaccessible: Uuid,
+) {
+    for project_id in [fx.project, sibling, outside, inaccessible] {
         sqlx::query("INSERT INTO project_deadlines(id,project_id,due_at,authority_kind,authority,source,status,calendar_role,category,inserted_at,updated_at) VALUES ($1,$2,'2028-05-03T12:00:00Z','internal','Synthetic authority','lawyer','open','firm','internal','2028-05-01T12:00:00Z','2028-05-01T12:00:00Z')")
             .bind(Uuid::now_v7()).bind(project_id).execute(fx.pg.pool()).await.unwrap();
     }
@@ -985,4 +1018,90 @@ async fn assert_deadline_batch_is_firm_scoped(fx: &Fixture, sibling: Uuid, outsi
     assert_eq!(deadline_projects.len(), 2);
     assert!(deadline_projects.contains(&fx.project.to_string().as_str()));
     assert!(deadline_projects.contains(&sibling.to_string().as_str()));
+}
+
+async fn assert_deadline_batch_includes_only_participating_projects(
+    fx: &Fixture,
+    sibling: Uuid,
+    outside: Uuid,
+    inaccessible: Uuid,
+    legacy: Uuid,
+) {
+    for (project, status) in [
+        (outside, StatusCode::OK),
+        (inaccessible, StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            fx.get(
+                &format!("/app/api/projects/{project}/deadlines"),
+                Some(Role::Lawyer),
+                Some(fx.lawyer),
+            )
+            .await
+            .status(),
+            status,
+            "direct Deadline reads must match Project participation"
+        );
+    }
+
+    // Use the second Firm's policy even when this read uses the first Firm's hostname.
+    sqlx::query(
+        "INSERT INTO firm_calendar_settings(firm_id,deadline_buffer_minutes,deadline_end_of_business)
+         SELECT firm_id,45,'18:00:00' FROM project WHERE id=$1",
+    )
+    .bind(outside)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+
+    let response = fx
+        .get(
+            "/app/api/lawyer/deadline-projects?include_deadlines=true&scope=participating",
+            Some(Role::Lawyer),
+            Some(fx.lawyer),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let batch = json(response).await;
+    let project_ids = batch["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .collect::<Vec<_>>();
+    assert!(
+        project_ids.contains(&outside),
+        "include the participating second Firm"
+    );
+    assert!(
+        !project_ids.contains(&inaccessible),
+        "exclude the nonparticipating Project"
+    );
+
+    let mut deadline_projects = batch["deadlines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["project_id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .collect::<Vec<_>>();
+    deadline_projects.sort_unstable();
+    let mut expected = [fx.project, sibling, outside];
+    expected.sort_unstable();
+    assert_eq!(deadline_projects, expected);
+    assert_eq!(batch["scope"], "participating");
+    let policies = &batch["project_scheduling_policies"];
+    assert_eq!(
+        policies[fx.project.to_string().as_str()],
+        serde_json::json!([15, "17:00:00"])
+    );
+    assert_eq!(
+        policies[outside.to_string().as_str()],
+        serde_json::json!([45, "18:00:00"])
+    );
+    assert_eq!(
+        policies[legacy.to_string().as_str()],
+        serde_json::json!([45, "18:00:00"]),
+        "a legacy Project uses the Firm that owns its Brand"
+    );
+    assert!(policies.get(inaccessible.to_string().as_str()).is_none());
 }
