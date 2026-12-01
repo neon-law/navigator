@@ -4190,7 +4190,10 @@ mod readyz_tests {
     #[tokio::test]
     async fn postgres_readiness_times_out_a_silent_database() {
         let failure = postgres_readiness(std::future::pending()).await;
-        assert_eq!(failure.as_deref(), Some("postgres: no answer within 3000ms"));
+        assert_eq!(
+            failure.as_deref(),
+            Some("postgres: no answer within 3000ms")
+        );
     }
     use axum::body::Body;
     use axum::routing::get;
