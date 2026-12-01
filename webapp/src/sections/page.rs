@@ -171,12 +171,12 @@ impl MatterTab {
         Self::Transactions,
     ];
 
-    /// The firm workbench's built-ins, in navigation order after the declared pages.
+    /// The built-in sections available on the firm workbench.
     pub const WORKBENCH: [Self; 14] = [
-        Self::Deadlines,
-        Self::Tasks,
         Self::Onboarding,
+        Self::Deadlines,
         Self::Billing,
+        Self::Tasks,
         Self::Communications,
         Self::Documents,
         Self::Participants,
