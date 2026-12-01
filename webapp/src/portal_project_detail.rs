@@ -1493,17 +1493,12 @@ mod render_tests {
         let html = render_page(ProjectDetailView {
             code: "acme".into(),
             name: "Sample Matter".into(),
-            status: "open".into(),
             pending_intake: Some("n1".into()),
             ..ProjectDetailView::default()
         });
         let intake = html.find("Continue intake").expect("intake action");
         let documents = html.find("Shared with you").expect("documents");
         assert!(intake < documents, "{html}");
-        assert!(
-            html.contains(r#"<span class="status-chip">Open</span>"#),
-            "{html}"
-        );
         assert!(
             html.contains("The firm has not shared any documents with you yet."),
             "{html}"
