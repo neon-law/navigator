@@ -165,7 +165,6 @@ pub(crate) fn asset_kind_choices() -> Vec<(String, String)> {
 pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
     let folder = crate::document_folder::Folder::open(
         &view.document_folder,
-        &view.document_folders,
         view.documents.iter().map(|doc| {
             let path = if doc.path.is_empty() {
                 &doc.filename
@@ -272,7 +271,7 @@ fn move_form(view: &LawyerDetailView, doc: &LawyerDocRow, name: &str) -> Element
                 label { r#for: "folder-{doc.id}", "Destination folder for {name}" }
                 select { class: "nav-select", id: "folder-{doc.id}", name: "folder", required: true,
                     option { value: "", "Choose a folder" }
-                    for destination in view.document_folders.iter().filter(|f| *f != current) {
+                    for destination in view.document_move_folders.iter().filter(|f| *f != current) {
                         option { value: "{destination}", "{destination}" }
                     }
                 }
@@ -319,7 +318,7 @@ mod tests {
             service: vec![],
         }]);
         view.document_folder = "Work Product".into();
-        view.document_folders = vec!["Work Product".into(), "Engagement".into()];
+        view.document_move_folders = vec!["Work Product".into(), "Engagement".into()];
         let html = dioxus_ssr::render_element(documents_table(&view));
         for expected in [
             "Move memo.pdf",
@@ -477,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn documents_sit_under_their_documents_folders_with_every_matter_folder_listed() {
+    fn documents_list_only_populated_folders_and_keep_nested_paths_browsable() {
         let row = |id: &str, path: &str| LawyerDocRow {
             id: id.to_string(),
             filename: path.rsplit('/').next().unwrap().to_string(),
@@ -488,7 +487,8 @@ mod tests {
             service: Vec::new(),
         };
         let view = LawyerDetailView {
-            document_folders: vec!["Docket Filings".to_string(), "Work Product".to_string()],
+            document_move_folders: vec!["Docket Filings".to_string(), "Work Product".to_string()],
+            document_folder: "Work Product".into(),
             ..view_with_documents(vec![
                 row(
                     "00000000-0000-0000-0000-0000000000a1",
@@ -503,8 +503,9 @@ mod tests {
         let html = dioxus_ssr::render_element(documents_table(&view));
         let docket = html.find(">Docket Filings<").unwrap();
         let onboarding = html.find(">onboarding<").unwrap();
-        let work = html.find(">Work Product<").unwrap();
-        assert!(docket < onboarding && onboarding < work, "{html}");
+        assert!(docket < onboarding, "{html}");
+        assert!(!html.contains(">Work Product<"), "{html}");
+        assert!(!html.contains("document-breadcrumb"), "{html}");
         assert!(!html.contains("motion.pdf"), "{html}");
         let nested = LawyerDetailView {
             document_folder: "Docket Filings/pleadings".into(),
@@ -513,6 +514,7 @@ mod tests {
         let html = dioxus_ssr::render_element(documents_table(&nested));
         assert!(html.contains(">motion.pdf<"), "{html}");
         assert!(html.contains("?folder=Docket%20Filings"), "{html}");
+        assert!(html.contains(r#"aria-current="page""#), "{html}");
         assert!(!html.contains("engagement.pdf"), "{html}");
     }
 }

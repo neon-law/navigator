@@ -72,10 +72,8 @@ pub use crate::sections::page::MatterTab;
 /// The summary strip under the tab bar: the handful of facts a matter opens
 /// with, derived from data the view already carries. A fact this matter does
 /// not have is left out rather than shown as a zero, and the strip itself is
-/// skipped when nothing renders in it. The tasks tile renders from the task
-/// rows the view carries. The Work in Progress and Outstanding Balance tiles
-/// render from the projections the server fn derives through
-/// `store::matter_financials`.
+/// skipped when nothing renders in it. Docket and work counts use the same
+/// rows shown on their respective pages.
 fn matter_fact_grid(view: &LawyerDetailView) -> Element {
     let open = view.tasks.iter().filter(|row| row.state != "done");
     let open_tasks = open.clone().count();
@@ -90,7 +88,12 @@ fn matter_fact_grid(view: &LawyerDetailView) -> Element {
     let wip = view.wip.clone();
     let outstanding = view.outstanding.clone();
     let unread_inbox = view.unread_inbox;
-    let has_facts = open_tasks > 0 || unread_inbox > 0 || wip.is_some() || outstanding.is_some();
+    let overdue_deadlines = view.deadlines.iter().filter(|row| row.overdue).count();
+    let has_facts = !view.deadlines.is_empty()
+        || open_tasks > 0
+        || unread_inbox > 0
+        || wip.is_some()
+        || outstanding.is_some();
 
     if !has_facts {
         return rsx! {};
@@ -99,14 +102,21 @@ fn matter_fact_grid(view: &LawyerDetailView) -> Element {
     rsx! {
         section { class: "lawyer-detail__section lawyer-detail__summary",
             FactGrid {
+                if let Some(first) = view.deadlines.first() {
+                    FactCard { title: "Open deadlines".to_string(),
+                        span { class: "lawyer-detail__fact-value", "{view.deadlines.len()}" }
+                        if overdue_deadlines > 0 {
+                            span { "{overdue_deadlines} overdue" }
+                        }
+                        div {
+                            "{first.due}"
+                            if !first.title.is_empty() { " · {first.title}" }
+                        }
+                    }
+                }
                 if open_tasks > 0 {
                     FactCard { title: "Open tasks".to_string(),
-                        a {
-                            href: MatterTab::Tasks.href(&view.code),
-                            class: "lawyer-detail__fact-value lawyer-detail__fact-link",
-                            aria_label: "View {open_tasks} open tasks",
-                            "{open_tasks}"
-                        }
+                        span { class: "lawyer-detail__fact-value", "{open_tasks}" }
                         if overdue_tasks > 0 {
                             span { "{overdue_tasks} overdue" }
                         }
@@ -139,28 +149,6 @@ fn matter_fact_grid(view: &LawyerDetailView) -> Element {
                     }
                 }
             }
-        }
-    }
-}
-
-fn project_page_link(tab: &crate::sections::page::PageTab, current: &str) -> Element {
-    use crate::components::resource_mark::{
-        BillingGlyph, DeadlinesGlyph, OnboardingGlyph, OverviewGlyph,
-    };
-    let icon_class = "project-resources__mark".to_string();
-    let icon = match MatterTab::from_path(&tab.href) {
-        Some(MatterTab::Overview) => rsx! { OverviewGlyph { class: icon_class } },
-        Some(MatterTab::Onboarding) => rsx! { OnboardingGlyph { class: icon_class } },
-        Some(MatterTab::Deadlines) => rsx! { DeadlinesGlyph { class: icon_class } },
-        Some(MatterTab::Billing) => rsx! { BillingGlyph { class: icon_class } },
-        _ => return rsx! {},
-    };
-    rsx! {
-        a {
-            href: "{tab.href}", title: "{tab.label}", aria_label: "{tab.label}",
-            aria_current: (tab.href == current).then_some("page"),
-            class: "nav-btn nav-btn--secondary project-toolbar__page",
-            {icon}
         }
     }
 }
@@ -309,7 +297,7 @@ pub struct LawyerDetailView {
     /// Every matter folder a checkout's `documents/` holds, in Finder order,
     /// so the table lists each one even while it is empty.
     #[serde(default)]
-    pub document_folders: Vec<String>,
+    pub document_move_folders: Vec<String>,
     #[serde(default)]
     pub notations: Vec<ProjectNotationRow>,
     #[serde(default)]
@@ -1108,7 +1096,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         participations,
         testimonial,
         documents,
-        document_folders: store::document_pointers::MatterFolder::ALL
+        document_move_folders: store::document_pointers::MatterFolder::ALL
             .iter()
             .map(|folder| folder.as_str().to_string())
             .collect(),
@@ -1192,6 +1180,39 @@ fn not_found(
     }
 }
 
+fn project_toolbar(view: &LawyerDetailView) -> Element {
+    use crate::components::resource_mark::{ClipboardPlusGlyph, PencilGlyph, WebGraphGlyph};
+    use crate::project_resources::ProjectActionLink;
+    let mark = "project-resources__mark".to_string();
+    rsx! {
+        div { class: "project-toolbar",
+            nav { class: "project-toolbar__group", aria_label: "Project actions",
+                ProjectActionLink {
+                    href: format!("/app/projects/{}/notations/new", view.code),
+                    label: "New notation",
+                    ClipboardPlusGlyph { class: mark.clone() }
+                }
+                ProjectActionLink {
+                    href: format!("/app/projects/{}/edit", view.code),
+                    label: "Edit project",
+                    PencilGlyph { class: mark.clone() }
+                }
+                if view.role.is_lawyer_tier() {
+                    ProjectActionLink {
+                        href: format!("/app/projects/{}/graph", view.code),
+                        label: "Relationship graph",
+                        WebGraphGlyph { class: mark.clone() }
+                    }
+                }
+                crate::components::dri_view::ViewAsClient {
+                    code: view.code.clone(), csrf: view.csrf_token.clone(), new_tab: view.client_preview_new_tab, icon: true,
+                }
+            }
+            {crate::project_resources::resource_actions(&view.resources, view.repository_url.as_deref())}
+        }
+    }
+}
+
 /// The lawyer matter-detail workbench, server-side rendered.
 #[component]
 pub fn LawyerProjectDetail() -> Element {
@@ -1255,49 +1276,12 @@ pub fn LawyerProjectDetail() -> Element {
                     span { "{view.name}" }
                     span { class: "project-heading__code", "{view.code}" }
                 }
-                crate::sections::page::CaseNav { tabs:view.page_tabs.clone(),current:current_page.clone() }
-                nav { class: "lawyer-detail__actions project-toolbar", "aria-label": "Project actions",
-                    for tab in &view.page_tabs {
-                        {project_page_link(tab, &current_page)}
-                    }
-                    a { class: "nav-btn nav-btn--secondary lawyer-detail__resource-action", href: "/app/projects/{view.code}/notations/new", title: "New notation", aria_label: "New notation",
-                        crate::components::resource_mark::ClipboardPlusGlyph { class: "project-resources__mark".to_string() }
-                    }
-                    a { class: "nav-btn nav-btn--secondary lawyer-detail__resource-action", href: "/app/projects/{view.code}/edit", title: "Edit project", aria_label: "Edit project",
-                        crate::components::resource_mark::PencilGlyph { class: "project-resources__mark".to_string() }
-                    }
-                    {crate::project_resources::resource_actions(&view.resources)}
-                    if let Some(url) = view.repository_url.as_ref() {
-                        a {
-                            class: "nav-btn nav-btn--secondary lawyer-detail__resource-action",
-                            href: "{url}",
-                            target: "_blank",
-                            rel: "noopener noreferrer",
-                            title: "Source repository",
-                            aria_label: "Source repository",
-                            crate::components::resource_mark::GitRepositoryGlyph {
-                                class: "project-resources__mark".to_string(),
-                            }
-                        }
-                    }
-                    if view.role.is_lawyer_tier() {
-                        // The conflict check, made visible: the matter's
-                        // relationship-graph page, fed by the read-only
-                        // graph door.
-                        a {
-                            class: "nav-btn nav-btn--secondary lawyer-detail__resource-action",
-                            href: "/app/projects/{view.code}/graph",
-                            title: "Relationship graph",
-                            aria_label: "Relationship graph",
-                            crate::components::resource_mark::WebGraphGlyph {
-                                class: "project-resources__mark".to_string(),
-                            }
-                        }
-                    }
-                    crate::components::dri_view::ViewAsClient {
-                        code: view.code.clone(), csrf: csrf.clone(), new_tab: view.client_preview_new_tab, icon: true,
-                    }
-                }
+                document::Script { src: "/public/js/project-tooltips.js", defer: true }
+            }
+            div { class: "project-workbench",
+                crate::sections::page::CaseNav { tabs: view.page_tabs.clone(), current: current_page.clone(), workbench: true }
+                div { class: "project-workbench__content",
+                    {project_toolbar(&view)}
                 // The reader's open Timer — on every tab, because time runs
                 // while you work. The table row in PostgreSQL is the truth;
                 // the header just shows it (and ticks, when the ticker script
@@ -1314,8 +1298,6 @@ pub fn LawyerProjectDetail() -> Element {
                         p { class: "nav-form-error", role: "alert", "{error}" }
                     }
                 }
-            }
-
             {
                 match view.active_tab {
                     MatterTab::Overview => rsx! {
@@ -1331,7 +1313,6 @@ pub fn LawyerProjectDetail() -> Element {
                             p { style: "white-space: pre-wrap; overflow-wrap: anywhere", "{description}" }
                         }
                         {matter_fact_grid(&view)}
-                        crate::sections::page::CustomPagePanels { tabs: view.page_tabs.clone() }
                         details { open: view.error.is_some(),
                             summary { "Project details" }
                             p { class: "nav-muted",
@@ -1412,6 +1393,7 @@ pub fn LawyerProjectDetail() -> Element {
                                 project_id: view.id.clone(), project_code: view.code.clone(), csrf: csrf.clone(),
                             }
                         } else {
+                            p { class: "nav-muted", "The project docket records due dates and scheduled appearances." }
                             p { class: "nav-muted", "Timed appearances invite eligible Firm-side participants. All-day filing dates appear on the Project Calendar without guest invitations." }
                             a { class: "nav-link", href: "{current_page}?review=court-dates", "Review proposed court dates" }
                             if let DeadlineTabView::Timeline { sort, dir } = &view.deadline_view {
@@ -1438,6 +1420,7 @@ pub fn LawyerProjectDetail() -> Element {
                         }
                     },
                     MatterTab::Tasks => rsx! {
+                        p { class: "nav-muted", "Assign and track the work to do on this project." }
                         crate::project_tasks::PendingHandoffs { rows: view.pending_handoffs.clone() }
                         TasksTab {
                             code: view.code.clone(),
@@ -1613,6 +1596,8 @@ pub fn LawyerProjectDetail() -> Element {
                     MatterTab::Testimonial => rsx! {},
                 }
             }
+                }
+            }
         }
         }
     }
@@ -1701,26 +1686,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_open_page_is_marked_current_in_the_toolbar() {
-        let current = MatterTab::Billing.href("synthetic");
-        for tab in [
-            MatterTab::Overview,
-            MatterTab::Onboarding,
-            MatterTab::Deadlines,
-            MatterTab::Billing,
-        ] {
-            let html =
-                dioxus_ssr::render_element(project_page_link(&tab.page_tab("synthetic"), &current));
-            assert!(html.contains(&format!(r#"aria-label="{}""#, tab.label())));
-            assert!(html.contains("<svg"));
-            assert_eq!(
-                html.contains(r#"aria-current="page""#),
-                tab == MatterTab::Billing
-            );
-        }
-    }
-
-    #[test]
     fn fact_grid_skips_empty_matters() {
         let html = dioxus_ssr::render_element(matter_fact_grid(&LawyerDetailView::default()));
         assert!(!html.contains("lawyer-detail__summary"), "{html}");
@@ -1754,7 +1719,7 @@ mod tests {
     }
 
     #[test]
-    fn fact_grid_renders_the_facts_the_matter_has() {
+    fn overview_accounts_for_docket_dates_and_assignable_work_separately() {
         let view = LawyerDetailView {
             code: "synthetic".into(),
             today: "2026-11-16".into(),
@@ -1765,7 +1730,8 @@ mod tests {
                 ..TaskRow::default()
             }],
             deadlines: vec![crate::project_deadlines::DeadlineRow {
-                due: "Monday, March 14, 2026".to_string(),
+                title: "Scheduled appearance".into(),
+                due: "Monday, 14 Dec 26".into(),
                 ..crate::project_deadlines::DeadlineRow::default()
             }],
             trust: crate::portal_project_detail::TrustView {
@@ -1779,15 +1745,23 @@ mod tests {
 
         let html = dioxus_ssr::render_element(matter_fact_grid(&view));
         assert!(html.contains("lawyer-detail__summary"), "{html}");
+        let (docket, work) = html.split_once("Open tasks").expect("open Tasks card");
+        for text in [
+            "Open deadlines",
+            "Monday, 14 Dec 26",
+            "Scheduled appearance",
+        ] {
+            assert!(docket.contains(text), "{html}");
+        }
+        assert!(!docket.contains("overdue"), "{html}");
+        assert!(work.contains("1 overdue"), "{html}");
         assert!(
-            html.contains(r#"href="/app/projects/synthetic/tasks""#),
+            !html.contains(r#"href="/app/projects/synthetic/tasks""#),
             "{html}"
         );
-        assert!(html.contains("1 overdue"), "{html}");
         assert!(html.contains("<div>Earliest due "), "{html}");
         assert!(html.contains("Review the exhibit index"), "{html}");
         assert!(html.contains(r#"datetime="2026-11-15""#), "{html}");
-        assert!(!html.contains("Next deadline"), "{html}");
         assert!(!html.contains("$5,000"), "{html}");
     }
 

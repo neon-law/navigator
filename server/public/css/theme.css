@@ -4001,15 +4001,6 @@ a.nav-link:hover {
   flex-basis: 100%;
 }
 
-.lawyer-detail__resource-action {
-  display: inline-grid;
-  place-items: center;
-  box-sizing: border-box;
-  inline-size: 2rem;
-  block-size: 2rem;
-  padding: 0;
-}
-
 /* The summary strip's fact values — a count or a due date reads at a glance,
  * so the value carries the tile and the title stays small above it. */
 .lawyer-detail__fact-value {
@@ -4880,8 +4871,10 @@ a.lawyer-detail__fact-value:focus-visible {
 
 .project-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.8rem;
+  gap: 0.3rem 0.8rem;
+  overflow-wrap: anywhere;
 }
 
 .project-heading__code {
@@ -4889,39 +4882,122 @@ a.lawyer-detail__fact-value:focus-visible {
   font: 500 0.42em/1 var(--nav-font-mono, monospace);
 }
 
-.project-toolbar {
-  flex-wrap: nowrap;
-  min-width: 0;
-  max-width: 100%;
-  overflow-x: auto;
-  padding: 0.25rem;
+.project-workbench > .nav-tabs {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
-.project-toolbar .nav-btn {
-  flex: none;
+.project-workbench .nav-tabs__label {
+  flex-basis: 100%;
+  padding: 0.35rem 0.75rem;
+  color: var(--nav-color-text-muted);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.project-workbench > .nav-tabs .nav-tab {
+  padding: 0.6rem 0.75rem;
+}
+
+.project-workbench > .nav-tabs .nav-tab:focus-visible,
+.project-toolbar__control:focus-visible {
+  outline: 2px solid var(--nav-color-primary);
+  outline-offset: 2px;
+}
+
+.project-workbench__content {
+  min-width: 0;
+}
+
+@media (min-width: 64rem) {
+  :not(.billing-dashboard-shell) > .lawyer-detail > .project-workbench,
+  #clerk-project-detail > .project-workbench {
+    display: grid;
+    grid-template-columns: 13rem minmax(0, 1fr);
+    gap: clamp(1rem, 3vw, 2.5rem);
+  }
+
+  :not(.billing-dashboard-shell) > .lawyer-detail > .project-workbench > .nav-tabs,
+  #clerk-project-detail > .project-workbench > .nav-tabs {
+    align-self: start;
+    flex-direction: column;
+    gap: 0.15rem;
+    border-inline-end: 1px solid var(--nav-color-border);
+    padding-inline-end: 0.75rem;
+  }
+
+  .project-workbench .nav-tabs__label {
+    flex-basis: auto;
+  }
+}
+
+.project-toolbar,
+.project-toolbar__group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.project-toolbar {
+  gap: 0.75rem 1rem;
+  margin-block-end: 1rem;
+}
+
+.project-toolbar__group + .project-toolbar__group {
+  border-inline-start: 1px solid var(--nav-color-border);
+  padding-inline-start: 1rem;
+}
+
+.project-toolbar .project-toolbar__control {
+  position: relative;
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 2.8rem;
-  height: 2.8rem;
-  padding: 0.65rem;
-  white-space: nowrap;
+  gap: 0.4rem;
+  min-inline-size: 2.8rem;
+  min-block-size: 2.8rem;
+  padding: 0.55rem;
 }
 
 .project-toolbar .project-resources__mark {
+  flex: none;
   width: 1.3rem;
   height: 1.3rem;
 }
 
-.nav-theme .project-toolbar a[aria-current="page"] {
-  background: var(--nav-color-primary);
-  color: var(--nav-color-on-primary);
+.project-toolbar__control:is(:hover, :focus-visible) {
   border-color: var(--nav-color-primary);
 }
 
-.project-toolbar .nav-btn:is(:hover, :focus-visible) {
-  border-color: var(--nav-color-primary);
+@media (hover: hover) and (min-width: 64rem) {
+  .project-toolbar__tooltip {
+    display: none;
+    position: absolute;
+    z-index: 2;
+    inset-inline-start: 0;
+    inset-block-end: 100%;
+    inline-size: max-content;
+    max-inline-size: 14rem;
+    box-sizing: border-box;
+    padding: 0.35rem 0.55rem;
+    border: 1px solid var(--nav-color-border);
+    border-radius: 0.35rem;
+    background: var(--nav-color-surface-raised);
+    color: var(--nav-color-text);
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-align: start;
+  }
+
+  .project-toolbar__control:not([data-tooltip-dismissed]):is(:hover, :focus-visible) {
+    z-index: 1;
+  }
+
+  .project-toolbar__control:not([data-tooltip-dismissed]):is(:hover, :focus-visible) > .project-toolbar__tooltip {
+    display: block;
+  }
 }
 
 .lawyer-detail__resource-action-form {

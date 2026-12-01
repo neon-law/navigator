@@ -51,30 +51,6 @@ macro_rules! simple_icon {
 }
 
 simple_icon!(
-    OverviewGlyph,
-    "overview",
-    "0 0 24 24",
-    "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"
-);
-simple_icon!(
-    OnboardingGlyph,
-    "onboarding",
-    "0 0 24 24",
-    "M14 4H5v16h14V9l-5-5z M14 4v5h5 M8 14l2 2 5-5"
-);
-simple_icon!(
-    DeadlinesGlyph,
-    "deadlines",
-    "0 0 24 24",
-    "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 7v5l3 2"
-);
-simple_icon!(
-    BillingGlyph,
-    "billing",
-    "0 0 24 24",
-    "M5 3l2 1 2-1 3 1 3-1 2 1 2-1v18l-2-1-2 1-3-1-3 1-2-1-2 1z M8 8h8 M8 12h8 M8 16h4"
-);
-simple_icon!(
     PencilGlyph,
     "pencil",
     "0 0 24 24",

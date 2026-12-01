@@ -30,9 +30,12 @@ impl Tab {
 /// A navigation strip of link tabs. The selected tab carries `aria-current="page"`
 /// and `.is-active`. The caller renders the matching panel beside this strip.
 #[component]
-pub fn Tabs(aria_label: String, tabs: Vec<Tab>) -> Element {
+pub fn Tabs(aria_label: String, tabs: Vec<Tab>, #[props(default)] show_label: bool) -> Element {
     rsx! {
         nav { class: "nav-tabs", aria_label: "{aria_label}",
+            if show_label {
+                span { class: "nav-tabs__label", aria_hidden: "true", "{aria_label}" }
+            }
             for tab in tabs.iter() {
                 if tab.selected {
                     a {
