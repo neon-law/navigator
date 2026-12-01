@@ -1866,6 +1866,14 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let contact_profile = dioxus_app::csrf_page_router(
+        "/app/contacts/{id}",
+        webapp::contact_profile::ContactProfile,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     let workspace_contacts = dioxus_app::csrf_page_router(
         webapp::workspace_directory::CONTACTS,
         webapp::workspace_directory::Contacts,
@@ -2401,6 +2409,7 @@ pub fn bootstrap_with_forgejo_oidc(
         dioxus_clause_editor,
         dioxus_app_team,
         workspace_contacts,
+        contact_profile,
         workspace_documents,
         workspace_home,
         workspace_calendar,

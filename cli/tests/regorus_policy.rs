@@ -548,9 +548,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // The personal chart page and door admit signed-in people and deny anonymous callers and CI.
     // Workspace agendas, directories, and manual time submissions require the lawyer tier.
     // Deadline mirroring checks Firm-side sessions.
+    // Contact profiles and their avatars require the directory tier.
     assert_eq!(
         test_names.len(),
-        741,
+        742,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

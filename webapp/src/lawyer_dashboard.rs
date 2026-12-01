@@ -148,6 +148,7 @@ pub struct RetainerRow {
 /// The whole rendered dashboard.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct DashboardView {
+    pub person_id: Option<uuid::Uuid>,
     pub total_projects: u64,
     /// Open matters awaiting verified onboarding (`MatterLifecycle` pitch).
     pub pitch_projects: u64,
@@ -385,6 +386,7 @@ pub async fn get_lawyer_dashboard() -> Result<DashboardView, ServerFnError> {
     let conflict_findings = conflict_findings?;
 
     Ok(DashboardView {
+        person_id,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         total_projects: pitch_projects
             .saturating_add(active_projects)
@@ -746,7 +748,9 @@ fn lawyer_dashboard_body(view: &DashboardView) -> Element {
             logo: view.logo.clone(),
         }
         main { id: "lawyer-dashboard", class: "nav-theme", tabindex: "-1",
-            header { class: "page-header", h1 { "Lawyer workbench" } a { class: "nav-link", href: billing::PATH, "Billing" } }
+            header { class: "page-header", h1 { "Lawyer workbench" } a { class: "nav-link", href: billing::PATH, "Billing" }
+                if let Some(id) = view.person_id { a { class: "nav-link", href: "/app/people/{id}/graph", "My relationship graph" } }
+            }
             section { id: "lawyer-inbox-card", class: "team-home__cards", aria_label: "Messages",
                 article { class: "team-home__card",
                     h2 { class: "team-home__card-title", "Inbox" }
@@ -1173,6 +1177,7 @@ mod tests {
 
     fn view() -> DashboardView {
         DashboardView {
+            person_id: Some(uuid::Uuid::nil()),
             tokens_href: String::new(),
             firm_name: "Neon Law".to_string(),
             retainers: vec![],
@@ -1202,6 +1207,16 @@ mod tests {
             conflict_findings: vec![],
             pipeline: crate::projected_cash::PipelineCardView::default(),
         }
+    }
+
+    #[test]
+    fn workbench_links_to_the_signed_in_persons_graph() {
+        let html = dioxus_ssr::render_element(lawyer_dashboard_body(&view()));
+        assert!(html.contains(&format!(
+            r#"href="/app/people/{}/graph""#,
+            uuid::Uuid::nil()
+        )));
+        assert!(html.contains("My relationship graph"));
     }
 
     #[test]

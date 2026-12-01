@@ -221,6 +221,7 @@ pub fn routes(
                 .delete(admin_person_avatar_clear)
                 .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES)),
         )
+        .route("/app/contacts/{id}/avatar", get(contact_avatar))
         .route("/app/me/avatar", get(current_viewer_avatar))
         .route(
             "/app/avatar",
@@ -2110,6 +2111,30 @@ async fn admin_person_avatar_download(
         return StatusCode::NOT_FOUND.into_response();
     };
     stream_avatar(&s.storage, person.profile_image_url).await
+}
+
+async fn contact_avatar(
+    State(s): State<AdminState>,
+    Path(id): Path<Uuid>,
+    Extension(session): Extension<SessionData>,
+) -> Response {
+    match store::project_references::shared_contact_projects(
+        &s.application_store,
+        session.person_id,
+        session.role,
+        id,
+    )
+    .await
+    {
+        Ok(projects) if projects.is_empty() => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(_) => {}
+    }
+    match store::persons::find_by_id(&s.application_store, id).await {
+        Ok(Some(person)) => stream_avatar(&s.storage, person.profile_image_url).await,
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// `GET /app/me/avatar` — stream only the authenticated viewer's avatar for

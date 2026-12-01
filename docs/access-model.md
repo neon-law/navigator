@@ -199,6 +199,10 @@ not lawyer work, and the path now says so.
 A **licensed lawyer** authorized to perform legal work through Navigator, regardless of employer or email domain. The
 Lawyer lens sees only projects where the lawyer has a firm-side `person_project_role` participation row.
 
+The lawyer workbench links to the signed-in lawyer’s relationship graph. In Contacts, opening a Person shows their
+avatar, email, phone numbers, and shared Projects. The profile and its avatar require a Project in the viewer’s lawyer
+lens that lists the Person as a participant or reference. The shared Projects list uses that same scope.
+
 Lawyers may also be clients on their own matters, but that is a separate client-lens fact: the matter surface at
 `/app/projects` renders each caller through their own lens, while `/app/lawyer` shows the matters they work on for the
 firm.

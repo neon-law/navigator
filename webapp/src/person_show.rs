@@ -179,7 +179,7 @@ fn flash_notice(query: &PersonShowQuery, email: &str) -> Option<PersonNotice> {
 /// the Person has no structured rows — reading it, not restyling it
 /// into a fact the store never verified.
 #[cfg(feature = "server")]
-fn phone_views(
+pub(crate) fn phone_views(
     phones: Vec<store::person_phones::PersonPhone>,
     legacy: Option<&str>,
 ) -> Vec<PersonPhoneView> {
