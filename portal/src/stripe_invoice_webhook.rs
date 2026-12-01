@@ -507,8 +507,12 @@ mod tests {
             post(&bare, firm, account, b"{}", None).await,
             StatusCode::NOT_FOUND
         );
+        signed_webhook_bodies_are_refused(account).await;
+    }
 
-        store::test_support::with_postgres(async {
+    async fn signed_webhook_bodies_are_refused(account: &str) {
+        let account = account.to_string();
+        store::test_support::with_postgres(async move {
             let owned = test_webhook_secret();
             let secret = owned.as_str();
             let db = store::application_store::ApplicationStore::uninitialized();
@@ -516,17 +520,17 @@ mod tests {
             let state = state_with_webhook_secret(db, firm, secret).await;
             let body = b"{}";
             assert_eq!(
-                post(&state, firm, account, body, Some("t=1,v1=00")).await,
+                post(&state, firm, &account, body, Some("t=1,v1=00")).await,
                 StatusCode::UNAUTHORIZED
             );
             assert_eq!(
-                post(&state, firm, account, body, None).await,
+                post(&state, firm, &account, body, None).await,
                 StatusCode::UNAUTHORIZED
             );
 
             let now = Utc::now().timestamp();
             assert_eq!(
-                post(&state, firm, account, b"{", Some(&sign(secret, b"{", now))).await,
+                post(&state, firm, &account, b"{", Some(&sign(secret, b"{", now))).await,
                 StatusCode::BAD_REQUEST
             );
             let trailing = b"{}{}";
@@ -534,7 +538,7 @@ mod tests {
                 post(
                     &state,
                     firm,
-                    account,
+                    &account,
                     trailing,
                     Some(&sign(secret, trailing, now))
                 )
@@ -554,7 +558,7 @@ mod tests {
                 post(
                     &state,
                     firm,
-                    account,
+                    &account,
                     &ignored,
                     Some(&sign(secret, &ignored, now))
                 )
@@ -572,7 +576,7 @@ mod tests {
                 post(
                     &state,
                     firm,
-                    account,
+                    &account,
                     &mismatch,
                     Some(&sign(secret, &mismatch, now))
                 )
@@ -589,7 +593,7 @@ mod tests {
                 post(
                     &state,
                     firm,
-                    account,
+                    &account,
                     &missing_type,
                     Some(&sign(secret, &missing_type, now))
                 )
