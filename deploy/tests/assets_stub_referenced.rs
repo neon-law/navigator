@@ -17,10 +17,10 @@ fn expected_gallery_placeholders() -> usize {
 /// holds the table itself to this same number.
 const EXPECTED_FONT_PLACEHOLDERS: usize = 25;
 
-/// Eight fixed house-brand media files, including the canonical Aster board and the Guieb & Shook
+/// Six fixed house-brand media files, including the canonical Aster board and the Guieb & Shook
 /// home-page photograph and membership badge, plus Vesta videos and photos, the Navigator page's Matter Page
 /// screenshots, and architecture photos.
-const EXPECTED_BRAND_MEDIA_PLACEHOLDERS: usize = 8
+const EXPECTED_BRAND_MEDIA_PLACEHOLDERS: usize = 6
     + views::assets::GUIEB_SHOOK_WEBSITE_ASSETS.len()
     + views::assets::VESTA_UPDATE_VIDEO_KEYS.len()
     + views::assets::VESTA_PHOTOS.len()
