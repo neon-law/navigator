@@ -5390,30 +5390,44 @@ async fn notation_envelope_status_in(
     .await
 }
 
+pub(crate) struct PdfProjectAnswers {
+    pub(crate) values: Vec<(String, String)>,
+    pub(crate) sources: Option<std::collections::BTreeMap<String, &'static str>>,
+}
+
 /// Resolve store defaults and optional saved Notation Answers for a PDF.
-pub async fn pdf_project_answers(
+pub(crate) async fn pdf_project_answers(
     file: &Path,
     from: Option<&str>,
     overrides: Vec<(String, String)>,
-) -> Result<Vec<(String, String)>> {
+) -> Result<PdfProjectAnswers> {
     use std::collections::BTreeMap;
 
     let Some(manifest) = crate::projects::matter::find_manifest(file)
         .and_then(|path| crate::projects::manifest::read(path.parent()?))
     else {
         anyhow::ensure!(from.is_none(), "--answers-from requires a Project checkout");
-        return Ok(overrides);
+        return Ok(PdfProjectAnswers {
+            values: overrides,
+            sources: None,
+        });
     };
     let Some(code) = manifest.project.as_deref() else {
         anyhow::ensure!(from.is_none(), "--answers-from requires a Project code");
-        return Ok(overrides);
+        return Ok(PdfProjectAnswers {
+            values: overrides,
+            sources: None,
+        });
     };
     let host = manifest.host.as_deref();
     let remote = match DocumentClient::connect(host, code).await {
         Ok(remote) => remote,
         Err(_) if from.is_none() => {
             eprintln!("navigator: Project defaults are unavailable; using explicit Answers");
-            return Ok(overrides);
+            return Ok(PdfProjectAnswers {
+                values: overrides,
+                sources: None,
+            });
         }
         Err(error) => return Err(error),
     };
@@ -5455,8 +5469,10 @@ pub async fn pdf_project_answers(
         };
         sources.insert(field, source);
     }
-    crate::answers_file::report_pdf_sources(placeholders, &sources);
-    Ok(fields.into_iter().collect())
+    Ok(PdfProjectAnswers {
+        values: fields.into_iter().collect(),
+        sources: Some(sources),
+    })
 }
 
 impl DocumentClient {
@@ -9851,6 +9867,7 @@ mod tests {
         )
         .await
         .unwrap()
+        .values
         .into_iter()
         .collect();
         assert_eq!(fields["project__engagement.name"], "Synthetic Project");

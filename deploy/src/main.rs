@@ -57,8 +57,8 @@ use cli::commands::{
 #[cfg(test)]
 use cli::commands::{help_headline, parse_notarization};
 use cli::{
-    answers_file, atomic_directory, authorities, document_layout, document_sync, legal_plans,
-    login, palette, projects, release, remote,
+    atomic_directory, authorities, document_layout, document_sync, legal_plans, login, palette,
+    projects, release, remote,
 };
 use devx::brand::BrandCmd;
 use devx::{CertificatesCmd, DnsCmd, GcpCmd, HostCmd, StagingAction, WorktreeEnvCmd};
@@ -3299,29 +3299,15 @@ fn run() -> ExitCode {
                 answers_from,
                 preview,
                 ci,
-            } => {
-                let answers = match answers_file {
-                    Some(path) => match answers_file::pdf_answers(&path, answers) {
-                        Ok(answers) => answers,
-                        Err(error) => {
-                            eprintln!("navigator: {error:#}");
-                            return ExitCode::from(2);
-                        }
-                    },
-                    None => match runtime().block_on(remote::pdf_project_answers(
-                        &file,
-                        answers_from.as_deref(),
-                        answers,
-                    )) {
-                        Ok(answers) => answers,
-                        Err(error) => {
-                            eprintln!("navigator: {error:#}");
-                            return ExitCode::from(2);
-                        }
-                    },
-                };
-                run_render(&file, &out, &answers, "pdf", preview, ci)
-            }
+            } => cli::notation_render::run(cli::notation_render::RenderCmd::Pdf {
+                file,
+                out,
+                answers,
+                answers_file,
+                answers_from,
+                preview,
+                ci,
+            }),
             NotationCmd::Word {
                 file,
                 out,

@@ -802,6 +802,59 @@ async fn a_letter_wears_the_letterhead_row_its_deployment_serves() {
 }
 
 #[tokio::test]
+async fn notation_preview_fills_the_firm_name_with_or_without_a_deployment() {
+    let dir = letter_in_project();
+    let draft = dir.path().join("demand.md");
+    let body = std::fs::read_to_string(&draft).unwrap();
+    std::fs::write(
+        &draft,
+        format!("{body}\nPrepared by {{{{firm.legal_name}}}}\n"),
+    )
+    .unwrap();
+    let runtime_name = "Sample Estate Planning P.C.";
+    let server = letterhead_door(&json!({
+        "brand_key": "vesta",
+        "wordmark": "Sample Estate Planning",
+        "mark": "wordmark",
+        "firm_legal_name": runtime_name,
+    }))
+    .await;
+    let uri = server.uri();
+
+    for (base, source, name) in [
+        (uri.as_str(), "runtime", runtime_name),
+        ("http://127.0.0.1:1", "compiled", "Guieb & Shook P.C."),
+    ] {
+        let args = [
+            "notation",
+            "preview",
+            "demand.md",
+            "--out",
+            "demand.pdf",
+            "--no-open",
+            "--answer",
+            "amount=5000 USD",
+        ];
+        let ran = navigator_in(dir.path(), &args, &[(DOOR, base)]).await;
+        ran.succeeded();
+        assert!(
+            ran.stderr.contains(&format!("source={source}")),
+            "{}",
+            ran.stderr
+        );
+        assert!(!ran.stderr.contains("unanswered"), "{}", ran.stderr);
+
+        let rendered = std::fs::read(dir.path().join("demand.pdf")).unwrap();
+        let text = pdf_extract::extract_text_from_mem(&rendered).unwrap();
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            normalized.contains(&format!("Prepared by {name}")),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_letter_draws_the_uploaded_mark_or_says_why_it_could_not() {
     let row = json!({
         "brand_key": "vesta", "wordmark": "Sample Estate Planning", "mark": "logo",
