@@ -1,7 +1,7 @@
 # PostgreSQL image
 
 `ghcr.io/neon-law/navigator/postgres` is PostgreSQL 16.16 (Debian Bookworm) with Apache AGE 1.6.0, pgvector 0.8.7, and
-PostGIS 3.6.4. This directory is its source and its build context: the `Containerfile`, the Apache-2.0 `LICENSE` and
+PostGIS 3.7.0. This directory is its source and its build context: the `Containerfile`, the Apache-2.0 `LICENSE` and
 `NOTICE` copied into the image, and the smoke tests under `tests/`. The directory has its own license; the repository
 root's must not replace it. It replaces `ghcr.io/neon-law/neon-law-postgres` and the `neon-law/neon-law-postgres`
 repository.
