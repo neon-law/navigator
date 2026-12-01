@@ -246,6 +246,7 @@ pub async fn get_project_graph_page() -> Result<GraphPageView, ServerFnError> {
     })
 }
 
+#[cfg(feature = "server")]
 const BACK_TO_WORKBENCH: &str = "← Back to the workbench";
 
 /// `GET /app/people/{id}/graph` — one person's working neighborhood. The page
