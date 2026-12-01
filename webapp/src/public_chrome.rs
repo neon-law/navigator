@@ -510,6 +510,31 @@ fn firm_attribution(brand: &views::brand::SiteBrand) -> String {
     }
 }
 
+/// `text` with each `old` legal name replaced by `new`. A name ending in a
+/// period (`Guieb & Shook P.C.`) also ends the sentence it closes, so where
+/// `new` has no period of its own that sentence keeps one.
+#[cfg(feature = "server")]
+fn replace_legal_entity(text: &str, old: &str, new: &str) -> String {
+    let carries_stop = old.ends_with('.') && !new.ends_with('.');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(old) {
+        out.push_str(&rest[..at]);
+        out.push_str(new);
+        rest = &rest[at + old.len()..];
+        let closes_sentence = rest.is_empty()
+            || rest
+                .strip_prefix(' ')
+                .and_then(|tail| tail.chars().next())
+                .is_some_and(char::is_uppercase);
+        if carries_stop && closes_sentence {
+            out.push('.');
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Overlay a resolved operator without inheriting another Entity's public credentials.
 #[cfg(feature = "server")]
 pub fn apply_resolved_firm_footer(
@@ -523,7 +548,8 @@ pub fn apply_resolved_firm_footer(
         chrome.disclosure.href.clear();
         let old_entity = chrome.legal_entity.clone();
         if !old_entity.is_empty() {
-            chrome.disclaimer = chrome.disclaimer.replace(&old_entity, &model.legal_entity);
+            chrome.disclaimer =
+                replace_legal_entity(&chrome.disclaimer, &old_entity, &model.legal_entity);
         }
         chrome.firm_name.clone_from(&model.legal_entity);
         chrome.firm_logo_href.clear();
