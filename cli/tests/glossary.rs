@@ -189,13 +189,17 @@ fn glossary_project_skill_distinguishes_itself_from_agent_skill() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("## Project Skill"));
     assert!(
-        stdout.contains("Not an Agent Skill"),
-        "the entry must call out the distinction by name: {stdout}"
+        stdout.contains("[Project Agent Skill](project-agent-skill.md)"),
+        "the catalog entry must point to the matter-specific procedure: {stdout}"
     );
     assert!(stdout.contains(".agents/skills"));
     assert!(stdout.contains("navigator project skill status"));
     assert!(stdout.contains("jurisdiction"));
     assert!(!stdout.contains("## Workflow Runtime"));
+
+    let procedure = navigator(&["glossary", "show", "Project Agent Skill"]);
+    assert!(procedure.status.success());
+    assert!(String::from_utf8_lossy(&procedure.stdout).contains(".agents/skills/<name>/SKILL.md"));
 }
 
 /// The Nightly Project Update is a DAG of tagged child DAGs. Membership is
