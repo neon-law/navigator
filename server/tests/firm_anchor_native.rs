@@ -172,7 +172,7 @@ async fn concurrent_creates_cannot_fork_the_firm_anchor() {
                     .header(header::COOKIE, &cookie)
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(format!(
-                        "name=Guieb%20%26%20Shook%20PC&entity_type_id={type_id}&jurisdiction_id={jur_id}&_csrf={csrf}"
+                        "name=Guieb%20%26%20Shook%20P.C.&entity_type_id={type_id}&jurisdiction_id={jur_id}&_csrf={csrf}"
                     )))
                     .unwrap(),
             )
@@ -285,7 +285,7 @@ async fn a_delete_racing_a_rename_into_the_firm_name_never_removes_the_anchor() 
                         .header(header::COOKIE, &cookie)
                         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                         .body(Body::from(format!(
-                            "name=Guieb%20%26%20Shook%20PC&entity_type_id={type_id}&jurisdiction_id={jur_id}&_csrf={csrf}"
+                            "name=Guieb%20%26%20Shook%20P.C.&entity_type_id={type_id}&jurisdiction_id={jur_id}&_csrf={csrf}"
                         )))
                         .unwrap(),
                 )
@@ -371,7 +371,7 @@ async fn a_rename_racing_a_rename_into_the_firm_name_never_loses_the_anchor() {
                         .header(header::COOKIE, &cookie)
                         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                         .body(Body::from(format!(
-                            "name=Guieb%20%26%20Shook%20PC&entity_type_id={type_id}&jurisdiction_id={jur_id}&_csrf={csrf}"
+                            "name=Guieb%20%26%20Shook%20P.C.&entity_type_id={type_id}&jurisdiction_id={jur_id}&_csrf={csrf}"
                         )))
                         .unwrap(),
                 )
