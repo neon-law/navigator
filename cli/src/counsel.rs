@@ -1,5 +1,6 @@
 //! Read the signed-in Counsel and maintain state bar admissions through Navigator.
 
+use std::future::Future;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -124,14 +125,22 @@ pub(crate) fn for_project(host: &str, jurisdiction: &str) -> Result<CounselBlock
     let remote::MatchingSession::Valid(base, token) = remote::matching_stored_session(host)? else {
         bail!("sign in to the Project's Navigator host to resolve its bar admission");
     };
-    std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(fetch_block(&base, &token, &state))
+    run_lookup(fetch_block(&base, &token, &state))
+}
+
+/// Synchronous command and rendering callers can already be inside a Tokio runtime.
+pub(crate) fn run_lookup<T: Send>(lookup: impl Future<Output = Result<T>> + Send) -> Result<T> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(lookup)
+            })
+            .join()
+            .map_err(|_| anyhow!("the counsel lookup stopped unexpectedly"))?
     })
-    .join()
-    .map_err(|_| anyhow!("the counsel lookup stopped unexpectedly"))?
 }
 
 fn state_code(value: &str) -> Result<String> {

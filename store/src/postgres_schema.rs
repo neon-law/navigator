@@ -1557,6 +1557,7 @@ mod tests {
             ("20261129230000_calendar_provider.sql", include_str!("../postgres/migrations/20261129230000_calendar_provider.sql")),
             ("20261130090000_firm_rules_repository.sql", include_str!("../postgres/migrations/20261130090000_firm_rules_repository.sql")),
             ("20261130223000_project_task_crud.sql", include_str!("../postgres/migrations/20261130223000_project_task_crud.sql")),
+            ("20261201110000_credential_status.sql", include_str!("../postgres/migrations/20261201110000_credential_status.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

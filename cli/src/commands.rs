@@ -715,7 +715,7 @@ fn run_site(action: SiteCmd) -> ExitCode {
             runtime().block_on(login::run_login(&host, no_browser))
         }
         SiteCmd::Logout { host } => login::run_logout(host.as_deref()),
-        SiteCmd::Whoami { host } => runtime().block_on(login::run_whoami(host.as_deref())),
+        SiteCmd::Whoami { host } => login::run_whoami(host.as_deref()),
         SiteCmd::Import {
             model_name,
             seed_file,

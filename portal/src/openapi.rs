@@ -137,7 +137,7 @@ fn add_counsel_operations(document: &mut Value) {
         "get": {
             "operationId":"getCounselIdentity",
             "summary":"Resolve the signed-in Person, Firm, and Brand",
-            "responses":{"200":{"description":"Counsel identity"},"403":{"description":"Interactive lawyer session required"}}
+            "responses":{"200":{"description":"Counsel identity"},"401":{"description":"Unauthenticated"},"403":{"description":"Interactive lawyer session required"}}
         }
     });
     document["paths"]["/app/api/counsel/{state}"] = json!({
@@ -146,7 +146,7 @@ fn add_counsel_operations(document: &mut Value) {
             "summary":"Resolve the signed-in Counsel's bar admission and Firm office for a US state or DC",
             "parameters":[state.clone()],
             "responses":{"200":{"description":"Counsel identity, admission if recorded, and office if published"},
-                "400":{"description":"Unknown state"},"403":{"description":"Interactive lawyer session required"}}
+                "400":{"description":"Unknown state"},"401":{"description":"Unauthenticated"},"403":{"description":"Interactive lawyer session required"}}
         }
     });
     document["paths"]["/app/api/people/{id}/credentials/{state}"] = json!({
@@ -159,7 +159,7 @@ fn add_counsel_operations(document: &mut Value) {
                 "properties":{"number":{"type":"string"},"status":{"enum":["active","inactive","unknown"]},
                     "license_url":{"type":["string","null"],"format":"uri"}}
             }}}},
-            "responses":{"204":{"description":"Credential saved"},"400":{"description":"Invalid state or Credential"},
+            "responses":{"204":{"description":"Credential saved"},"400":{"description":"Invalid state or Credential"},"401":{"description":"Unauthenticated"},
                 "403":{"description":"Interactive lawyer session required"},"404":{"description":"Person outside the actor's scope"}}
         }
     });

@@ -421,8 +421,6 @@ CREATE TABLE credential (
     person_id UUID NOT NULL REFERENCES person(id),
     jurisdiction_id UUID NOT NULL REFERENCES jurisdiction(id),
     license_number TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'unknown' CHECK (status IN ('active', 'inactive', 'unknown')),
-    license_url TEXT,
     inserted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (person_id, jurisdiction_id)
@@ -7201,3 +7199,7 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- Migration: 20261201110000_credential_status.sql
+ALTER TABLE credential ADD COLUMN status TEXT NOT NULL DEFAULT 'unknown' CHECK (status IN ('active', 'inactive', 'unknown'));
+ALTER TABLE credential ADD COLUMN license_url TEXT;
