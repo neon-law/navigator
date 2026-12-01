@@ -9571,12 +9571,19 @@ async fn file_eml_reference(
             "A reference filing needs the message's plain-text body or at least one attachment.",
         ));
     };
+    let mailbox = match mailbox {
+        Some(mailbox) => Some(mailbox),
+        None => filing_lawyer_mailbox(&state.application_store, lawyer).await?,
+    };
+    let outbound = mailbox
+        .as_deref()
+        .is_some_and(|mailbox| crate::eml_filing::reference_sender_matches(from, mailbox));
     if dry_run {
         return Ok((
             StatusCode::OK,
             Json(EmlUploadResponse {
                 source_ref: source_ref.to_string(),
-                direction: "inbound".to_string(),
+                direction: if outbound { "outbound" } else { "inbound" }.to_string(),
                 deduped: false,
                 communication_id: None,
                 attachments: Vec::new(),
@@ -9598,7 +9605,7 @@ async fn file_eml_reference(
         subject,
         text_body,
         occurred_at,
-        mailbox,
+        outbound,
     )
     .await
 }
@@ -9616,7 +9623,7 @@ async fn file_validated_eml_reference(
     subject: Option<&str>,
     text_body: &str,
     occurred_at: &str,
-    mailbox: Option<String>,
+    outbound: bool,
 ) -> Result<Response, ApiError> {
     let source = store::assets::find_by_id(&state.application_store, source_document)
         .await
@@ -9649,11 +9656,6 @@ async fn file_validated_eml_reference(
             ));
         }
     }
-    let mailbox = match mailbox {
-        Some(mailbox) => Some(mailbox),
-        None => filing_lawyer_mailbox(&state.application_store, lawyer).await?,
-    };
-    let outbound = mailbox.as_deref().map(str::trim) == Some(from);
     let (channel, direction) = if outbound {
         (
             store::communications::channel::EMAIL_OUTBOUND,
@@ -9667,7 +9669,7 @@ async fn file_validated_eml_reference(
     };
     let counterparty = if outbound { to.unwrap_or("") } else { from };
     let author_person_id = lawyer.0.person_id.ok_or(ApiError::NotFound)?;
-    let ingested = store::communications::ingest_email(
+    let (ingested, stored_direction) = store::communications::ingest_filed_eml(
         &state.application_store,
         &store::communications::IngestArgs {
             project_id,
@@ -9681,7 +9683,7 @@ async fn file_validated_eml_reference(
             asset_id: Some(source_document),
             occurred_at,
         },
-        store::communications::EmailDetails::default(),
+        outbound.then_some(from),
     )
     .await
     .map_err(crate::communications_api::map_communication)?;
@@ -9694,7 +9696,7 @@ async fn file_validated_eml_reference(
         status,
         Json(EmlUploadResponse {
             source_ref: source_ref.to_string(),
-            direction: direction.to_string(),
+            direction: stored_direction.to_string(),
             deduped: ingested.deduped,
             communication_id: Some(ingested.communication_id),
             attachments: Vec::new(),

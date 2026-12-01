@@ -22,6 +22,18 @@ pub enum EmlParseError {
     NoBody,
 }
 
+/// Compare the formatted From header used by reference filings with the mailbox.
+#[must_use]
+pub fn reference_sender_matches(from: &str, mailbox: &str) -> bool {
+    let from = from.trim();
+    let address = from
+        .strip_suffix('>')
+        .and_then(|value| value.rsplit_once('<'))
+        .map_or(from, |(_, address)| address.trim());
+    let mailbox = mailbox.trim();
+    !mailbox.is_empty() && address.eq_ignore_ascii_case(mailbox)
+}
+
 /// One raw `.eml` parsed into everything filing needs. Pure, so the door's
 /// tests and the handler agree on shape by construction.
 pub struct ParsedEml {
@@ -193,6 +205,18 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\n\
 Content-Type: text/plain; charset=utf-8\r\n\
 \r\n\
 Can I sign electronically?\r\n";
+
+    #[test]
+    fn reference_filing_matches_the_address_not_the_display_name() {
+        assert!(reference_sender_matches(
+            "Lawyer <Lawyer@Example.test>",
+            " lawyer@example.test "
+        ));
+        assert!(!reference_sender_matches(
+            "lawyer@example.test <other@example.test>",
+            "lawyer@example.test"
+        ));
+    }
 
     #[test]
     fn filing_uses_only_the_messages_own_text() {

@@ -284,6 +284,10 @@ pub enum MailAction {
         /// Gmail thread ID for a local .eml saved without thread metadata.
         #[arg(long)]
         gmail_thread_id: Option<String>,
+        /// Firm mailbox that supplied a local .eml. A matching sender files as outbound
+        /// and corrects an existing inbound filing of the same source document.
+        #[arg(long)]
+        mailbox: Option<String>,
     },
     /// Save a Gmail message's .eml copy under the git-ignored mail/ folder.
     Save {
@@ -2207,6 +2211,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
         MailAction::Parse {
             visibility,
             gmail_thread_id,
+            mailbox,
             reference,
             project,
             host,
@@ -2218,6 +2223,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 kind.as_deref(),
                 visibility.as_deref(),
                 gmail_thread_id.as_deref(),
+                mailbox.as_deref(),
                 connect,
             )
             .await
@@ -2992,20 +2998,21 @@ async fn parse_command(
     kind: Option<&str>,
     visibility: Option<&str>,
     thread_id: Option<&str>,
+    mailbox: Option<&str>,
     connect: Connect<'_>,
 ) -> Result<()> {
     let path = Path::new(reference);
-    if (visibility.is_some() || thread_id.is_some())
+    if (visibility.is_some() || thread_id.is_some() || mailbox.is_some())
         && !(path.is_file()
             && path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("eml")))
     {
-        anyhow::bail!("--visibility and --gmail-thread-id apply only to a local .eml");
+        anyhow::bail!("--visibility, --gmail-thread-id, and --mailbox apply only to a local .eml");
     }
     if path.exists() {
         let visibility = visibility.unwrap_or("internal");
-        return parse_local_file(reference, flags, kind, visibility, thread_id).await;
+        return parse_local_file(reference, flags, kind, visibility, thread_id, mailbox).await;
     }
     let message_id = gmail_message_id(reference).ok_or_else(|| {
         unresolved_reference_or(
@@ -3119,6 +3126,7 @@ async fn parse_local_file(
     kind: Option<&str>,
     visibility: &str,
     thread_id: Option<&str>,
+    mailbox: Option<&str>,
 ) -> Result<()> {
     let local = crate::projects::manifest::read(Path::new("."));
     let project_code = project
@@ -3130,7 +3138,16 @@ async fn parse_local_file(
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("eml"))
     {
-        return parse_eml_file(path, project_code, host, kind, visibility, thread_id).await;
+        return parse_eml_file(
+            path,
+            project_code,
+            host,
+            kind,
+            visibility,
+            thread_id,
+            mailbox,
+        )
+        .await;
     }
     println!("Uploading {} as a {kind} document", path.display());
     let exit = crate::remote::document_upload(
@@ -3161,6 +3178,7 @@ async fn parse_eml_file(
     kind: &str,
     visibility: &str,
     thread_id: Option<&str>,
+    mailbox: Option<&str>,
 ) -> Result<()> {
     let target = crate::upload_slug::resolve(Path::new("."), project_code, path, None)?;
     let manifest = crate::projects::manifest::read(&target.root);
@@ -3188,7 +3206,7 @@ async fn parse_eml_file(
     let parsed = parse_eml_for_filing(&bytes)
         .ok_or_else(|| anyhow!("{} is not a fileable email message", path.display()))?;
     let client = crate::remote::DocumentClient::connect(host, project_code).await?;
-    let filed = upload_and_file_eml(&client, &source, &parsed, &bytes, kind).await?;
+    let filed = upload_and_file_eml(&client, &source, &parsed, &bytes, kind, mailbox).await?;
     let summary = eml_filing_summary(&filed);
     println!("Filed {} as a Communication", path.display());
     if summary.deduped {
@@ -3217,6 +3235,7 @@ async fn upload_and_file_eml(
     parsed: &ParsedEmlFile,
     bytes: &[u8],
     kind: &str,
+    mailbox: Option<&str>,
 ) -> Result<serde_json::Value> {
     let provenance = json!({
         "message_id": parsed.source_ref,
@@ -3245,7 +3264,7 @@ async fn upload_and_file_eml(
     // references only — no MIME bytes — so the request stays far under any
     // body limit at any message size. Re-filing the same message dedups on
     // (channel, source_ref) and reports `deduped`.
-    let request = json!({
+    let mut request = json!({
         "source_document": source_pointer.current_version.asset_id,
         "attachment_documents": attachment_ids,
         "source_ref": parsed.source_ref,
@@ -3255,6 +3274,9 @@ async fn upload_and_file_eml(
         "text_body": parsed.body,
         "occurred_at": parsed.occurred_at,
     });
+    if let Some(mailbox) = mailbox {
+        request["mailbox"] = json!(mailbox);
+    }
     let filed = post_eml(client.base(), client.token(), client.project_id(), &request).await?;
     if let Some(root) = source.checkout {
         for (slug, mut pointer) in std::iter::once((source_slug, source_pointer)).chain(attachments)
@@ -6044,6 +6066,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
             None,
             None,
             None,
+            None,
             &no_gmail,
         )
         .await
@@ -6299,9 +6322,16 @@ SYNTHETIC-DOCX-BYTES\r\n\
             visibility: "internal",
             thread_id: None,
         };
-        upload_and_file_eml(&client, &source, &parsed, raw, "letter")
-            .await
-            .unwrap();
+        upload_and_file_eml(
+            &client,
+            &source,
+            &parsed,
+            raw,
+            "letter",
+            Some("lawyer@example.test"),
+        )
+        .await
+        .unwrap();
 
         let requests = server.received_requests().await.unwrap();
         let document_bodies: Vec<serde_json::Value> = requests
@@ -6321,6 +6351,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
             .expect("one filing request");
         let filing_body: serde_json::Value = serde_json::from_slice(&filing.body).unwrap();
         assert_reference_filing_body(&filing_body);
+        assert_eq!(filing_body["mailbox"], "lawyer@example.test");
         assert_eq!(filing_body["attachment_documents"], json!([attachment_id]));
         let attachment_pointer = root.path().join(format!("blobs/{attachment_slug}.yaml"));
         let attachment_pointer = crate::document_sync::read_pointer(&attachment_pointer)
@@ -7018,9 +7049,17 @@ Can I sign electronically?\r\n\
         let pdf = directory.path().join("letter.pdf");
         std::fs::write(&pdf, b"%PDF-1.4").unwrap();
         for path in [&eml, &pdf] {
-            let error = parse_command(path.to_str().unwrap(), none, None, None, None, &no_gmail)
-                .await
-                .unwrap_err();
+            let error = parse_command(
+                path.to_str().unwrap(),
+                none,
+                None,
+                None,
+                None,
+                None,
+                &no_gmail,
+            )
+            .await
+            .unwrap_err();
             assert!(error.to_string().contains("pass --project"), "{error}");
         }
         let error = parse_gmail_message("18fa3bc2d4e5f6a7", false, none, None, &no_gmail)

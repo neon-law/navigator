@@ -652,6 +652,81 @@ pub async fn ingest(
     ingest_with_details(db, args, EmailDetails::default()).await
 }
 
+/// File an already-saved EML and return its stored direction. A matching sender can correct an
+/// inbound copy of the same Project document without replacing its row.
+///
+/// # Errors
+/// Rejects a conflicting filing and propagates storage errors.
+pub async fn ingest_filed_eml(
+    db: &ApplicationStore,
+    args: &IngestArgs<'_>,
+    outbound_sender: Option<&str>,
+) -> Result<(Ingested, &'static str), CommunicationError> {
+    if let (Some(source_ref), Some(asset_id)) = (
+        args.source_ref.filter(|value| value.starts_with("eml:")),
+        args.asset_id,
+    ) {
+        let opposite = if args.channel == channel::EMAIL_OUTBOUND {
+            channel::EMAIL_INBOUND
+        } else {
+            channel::EMAIL_OUTBOUND
+        };
+        if let Some(previous) = find_by_source(db, opposite, source_ref).await? {
+            if previous.project_id != args.project_id || previous.asset_id != Some(asset_id) {
+                return Err(CommunicationError::Invalid(
+                    "source reference already belongs to a different filing".into(),
+                ));
+            }
+            if let Some(sender) = outbound_sender {
+                if previous.counterparty.as_deref() != Some(sender) {
+                    return Err(CommunicationError::Invalid(
+                        "sender differs from the existing inbound filing".into(),
+                    ));
+                }
+                let pg = authority::authority().await?;
+                let query = sqlx::query(
+                    "UPDATE communication SET channel = $1, direction = $2, \
+                     counterparty = $3, updated_at = now() \
+                     WHERE id = $4 AND project_id = $5 AND channel = $6 AND asset_id = $7 \
+                     AND direction = $8 AND counterparty = $9",
+                )
+                .bind(channel::EMAIL_OUTBOUND)
+                .bind(direction::OUTBOUND)
+                .bind(args.counterparty)
+                .bind(previous.id)
+                .bind(args.project_id)
+                .bind(channel::EMAIL_INBOUND)
+                .bind(asset_id)
+                .bind(direction::INBOUND)
+                .bind(sender);
+                if authority::execute(&pg, query).await? == 0
+                    && find_by_source(db, channel::EMAIL_OUTBOUND, source_ref)
+                        .await?
+                        .is_none_or(|row| row.id != previous.id)
+                {
+                    return Err(CommunicationError::Invalid(
+                        "the existing inbound filing changed before correction".into(),
+                    ));
+                }
+            }
+            return Ok((
+                Ingested {
+                    communication_id: previous.id,
+                    deduped: true,
+                },
+                direction::OUTBOUND,
+            ));
+        }
+    }
+    let ingested = ingest_email(db, args, EmailDetails::default()).await?;
+    let direction = if args.channel == channel::EMAIL_OUTBOUND {
+        direction::OUTBOUND
+    } else {
+        direction::INBOUND
+    };
+    Ok((ingested, direction))
+}
+
 /// The row a replayed `(channel, source_ref)` already resolves to, checked
 /// against this ingest: the same Project and the same email metadata.
 async fn replayed(
