@@ -2634,6 +2634,15 @@ fn firm_trade_name_claims(contents: &str) -> Vec<(usize, String)> {
         return Vec::new();
     }
 
+    // The Firm's current spelling and every former one it was renamed from.
+    let firms: Vec<String> = std::iter::once(model::seed::FIRM_ENTITY_NAME)
+        .chain(
+            model::seed::RENAMED_FIRM_ENTITIES
+                .iter()
+                .map(|(former, _)| *former),
+        )
+        .map(str::to_ascii_lowercase)
+        .collect();
     let mut found = Vec::new();
     for (index, line) in contents.lines().enumerate() {
         let normalized = line
@@ -2642,12 +2651,13 @@ fn firm_trade_name_claims(contents: &str) -> Vec<(usize, String)> {
             .collect::<String>()
             .to_ascii_lowercase();
         let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
-        let claim = normalized.contains("neon law, a practice of guieb & shook pc")
-            || normalized.contains("trading as neon law")
+        let claim = firms.iter().any(|firm| {
+            normalized.contains(&format!("neon law, a practice of {firm}"))
+                || normalized.contains(&format!("{firm} (\"neon law\")"))
+                || normalized.contains(&format!("{firm} ('neon law')"))
+        }) || normalized.contains("trading as neon law")
             || normalized.contains("doing business as neon law")
             || normalized.contains("d/b/a neon law")
-            || normalized.contains("guieb & shook pc (\"neon law\")")
-            || normalized.contains("guieb & shook pc ('neon law')")
             || normalized.trim_matches(|character: char| !character.is_ascii_alphanumeric())
                 == "neon law";
         if claim {
@@ -2734,7 +2744,9 @@ fn entity_suffix(rest: &str) -> Option<String> {
 /// name in a skill, `README.md`, `AGENTS.md`, or a Draft is a warning, and a
 /// local gate rewrites it. A signature block or From line uses
 /// `{{firm.legal_name}}`, which render fills from the Brand declared in
-/// `navigator.yaml`. A definition or fact that identifies a named entity is
+/// `navigator.yaml`. A former spelling of the Firm's legal name
+/// ([`model::seed::RENAMED_FIRM_ENTITIES`]) is corrected on every line. A
+/// definition or fact that identifies a named entity is
 /// left as written. A letter-family Draft (`kind: letter` or
 /// `kind: onboarding`) keeps its authored prose — the letter identifies the
 /// Firm — and the warning stands: only its signature sections and From lines
@@ -2870,17 +2882,36 @@ fn signature_line(line: &str, section: &mut Option<usize>) -> bool {
             .any(|prefix| label.starts_with(prefix))
 }
 
+/// `line` with every former spelling of a Firm's legal name
+/// ([`model::seed::RENAMED_FIRM_ENTITIES`]) corrected to the current one.
+/// A misspelled name is corrected everywhere, a fact or a letter's authored
+/// prose included; only the correct spelling is ever left as written.
+fn respell_former_firm_names(line: &str) -> String {
+    model::seed::RENAMED_FIRM_ENTITIES
+        .iter()
+        .fold(line.to_string(), |text, (former, current)| {
+            text.replace(former, current)
+        })
+}
+
+fn names_a_former_firm_spelling(contents: &str) -> bool {
+    model::seed::RENAMED_FIRM_ENTITIES
+        .iter()
+        .any(|(former, _)| contents.contains(former))
+}
+
 fn rewrite_firm_role_line(line: &str, names: &[&str], in_fact: bool, in_signature: bool) -> String {
+    let respelled = respell_former_firm_names(line);
     if in_fact {
-        return line.to_string();
+        return respelled;
     }
-    let mut rewritten = line.to_string();
+    let mut rewritten = respelled.clone();
     for name in names {
         if !rewritten.contains(name) {
             continue;
         }
         let replacement =
-            if in_signature || line_prints_only_the_name(line, name) || from_line(line) {
+            if in_signature || line_prints_only_the_name(&respelled, name) || from_line(line) {
                 "{{firm.legal_name}}"
             } else {
                 "the Firm"
@@ -2893,7 +2924,8 @@ fn rewrite_firm_role_line(line: &str, names: &[&str], in_fact: bool, in_signatur
 /// Rewritten prose when a compiled Firm name appears as a role, or `None`
 /// when all occurrences identify named entities.
 fn rewrite_firm_role_prose(contents: &str, names: &[&str]) -> Option<String> {
-    if !names.iter().any(|name| contents.contains(name)) {
+    if !names.iter().any(|name| contents.contains(name)) && !names_a_former_firm_spelling(contents)
+    {
         return None;
     }
     let draft = rules::frontmatter::extract(contents)
@@ -2928,11 +2960,13 @@ fn letter_family_kind(contents: &str) -> bool {
 }
 
 /// The letter-family write surface: only signature sections and From lines
-/// move to the render binding; authored prose is preserved byte-identical so
-/// the gate never silently destroys client-facing work product. `None` when
-/// nothing would move.
+/// move to the render binding; authored prose is preserved, except that a
+/// former spelling of the Firm's legal name is corrected, so the gate never
+/// silently destroys client-facing work product. `None` when nothing would
+/// move.
 fn rewrite_letter_family_prose(contents: &str, names: &[&str]) -> Option<String> {
-    if !names.iter().any(|name| contents.contains(name)) {
+    if !names.iter().any(|name| contents.contains(name)) && !names_a_former_firm_spelling(contents)
+    {
         return None;
     }
     let facts = named_entity_fact_lines(contents);
@@ -2945,7 +2979,10 @@ fn rewrite_letter_family_prose(contents: &str, names: &[&str]) -> Option<String>
             .map_or((line, ""), |body| (body, "\n"));
         let in_signature = signature_line(body, &mut signature_section);
         if !in_signature && !from_line(body) {
-            out.push_str(line);
+            let respelled = respell_former_firm_names(body);
+            changed |= respelled != body;
+            out.push_str(&respelled);
+            out.push_str(newline);
             continue;
         }
         let in_fact = facts.get(index).copied().unwrap_or(false);
@@ -6091,13 +6128,16 @@ jobs:
             ("Neon Law, inc. signs below", "Neon Law, inc."),
         ] {
             assert_eq!(
-                misnamed_firm_entities(body, "Guieb & Shook PC"),
+                misnamed_firm_entities(body, "Guieb & Shook P.C."),
                 vec![(1, spelling.to_string())],
                 "{body}"
             );
         }
         assert_eq!(
-            misnamed_firm_entities("---\ntitle: x\n---\n\nNeon Law, Inc.\n", "Guieb & Shook PC"),
+            misnamed_firm_entities(
+                "---\ntitle: x\n---\n\nNeon Law, Inc.\n",
+                "Guieb & Shook P.C."
+            ),
             vec![(5, "Neon Law, Inc.".to_string())]
         );
         // The comparison is against the entity of record, not against every
@@ -6118,14 +6158,14 @@ jobs:
             "Neon Law",
             "Neon Law.",
             "Neon Law helps you.",
-            "Neon Law, a practice of Guieb & Shook PC, will",
+            "Neon Law, a practice of Guieb & Shook P.C., will",
             "Neon Law IP LLC licenses the mark.",
             "Neon Lawyers Inc",
             "Neon Law Incorporates the terms",
-            "Guieb & Shook PC",
+            "Guieb & Shook P.C.",
         ] {
             assert_eq!(
-                misnamed_firm_entities(body, "Guieb & Shook PC"),
+                misnamed_firm_entities(body, "Guieb & Shook P.C."),
                 Vec::new(),
                 "{body}"
             );
@@ -6137,9 +6177,9 @@ jobs:
         for kind in ["onboarding", "offboarding"] {
             let body = format!(
                 "---\nkind: {kind}\ntitle: Letter\n---\n\n\
-                 Thank you for choosing Neon Law, a practice of Guieb & Shook PC.\n\
-                 Guieb & Shook PC, trading as Neon Law\n\
-                 Guieb & Shook PC (\"Neon Law\")\n\
+                 Thank you for choosing Neon Law, a practice of Guieb & Shook P.C.\n\
+                 Guieb & Shook P.C., trading as Neon Law\n\
+                 Guieb & Shook P.C. (\"Neon Law\")\n\
                  Neon Law\n\
                  Write to contact@neonlaw.com or use the Neon Law portal.\n"
             );
@@ -6152,7 +6192,7 @@ jobs:
     #[test]
     fn firm_trade_name_rule_ignores_other_kinds_and_contact_references() {
         for body in [
-            "---\nkind: letter\ntitle: Letter\n---\n\nGuieb & Shook PC, trading as Neon Law\n",
+            "---\nkind: letter\ntitle: Letter\n---\n\nGuieb & Shook P.C., trading as Neon Law\n",
             "---\nkind: onboarding\ntitle: Letter\n---\n\nWrite to contact@neonlaw.com or use the Neon Law portal.\n",
         ] {
             assert!(firm_trade_name_claims(body).is_empty(), "{body}");
@@ -6213,6 +6253,36 @@ jobs:
             rewrite_firm_role_prose(&wrapped, &names).expect("the role paragraph rewrites"),
             format!("{name}\nconverted from a PLLC.\n\nPrepared by the Firm.\n")
         );
+    }
+
+    #[test]
+    fn a_former_firm_spelling_is_rewritten_and_the_current_one_is_kept() {
+        let names = compiled_firm_legal_names();
+        let (former, current) = model::seed::RENAMED_FIRM_ENTITIES[0];
+        assert_eq!(current, "Guieb & Shook P.C.");
+        assert!(names.contains(&current), "{names:?}");
+        assert!(!names.contains(&former), "{names:?}");
+
+        let role = format!("Prepared by {former}.\n{former}\n");
+        assert_eq!(
+            rewrite_firm_role_prose(&role, &names).expect("the misspelling rewrites"),
+            "Prepared by the Firm.\n{{firm.legal_name}}\n"
+        );
+        let fact = format!("{former} converted from a PLLC.\n");
+        assert_eq!(
+            rewrite_firm_role_prose(&fact, &names).expect("a misspelled fact is respelled"),
+            format!("{current} converted from a PLLC.\n")
+        );
+        let correct = format!("{current} converted from a PLLC.\n");
+        assert!(rewrite_firm_role_prose(&correct, &names).is_none());
+
+        let letter = format!("---\nkind: letter\n---\nThank you for choosing {former}.\n");
+        assert_eq!(
+            rewrite_letter_family_prose(&letter, &names).expect("the letter is respelled"),
+            format!("---\nkind: letter\n---\nThank you for choosing {current}.\n")
+        );
+        let onboarding = format!("---\nkind: onboarding\n---\n{former} (\"Neon Law\")\n");
+        assert_eq!(firm_trade_name_claims(&onboarding).len(), 1);
     }
 
     #[test]
@@ -6301,7 +6371,7 @@ jobs:
             format!("---\nkind: onboarding\ntitle: Letter\njurisdiction: CA\n---\n{body}\n")
         };
         for party in [
-            "Thank you for choosing Guieb & Shook PC.\n\n**Guieb & Shook PC**",
+            "Thank you for choosing Guieb & Shook P.C.\n\n**Guieb & Shook P.C.**",
             "Thank you for choosing Nick Shook, Attorney at Law (State Bar No. 000000), called \"the Firm\" in this letter.\n\n**Nick Shook, Attorney at Law**",
         ] {
             assert!(
@@ -6561,7 +6631,7 @@ jobs:
             "  END: {}\n",
             "---\n",
             "\n",
-            "Guieb & Shook PC, trading as Neon Law\n",
+            "Guieb & Shook P.C., trading as Neon Law\n",
             "Write to contact@neonlaw.com or use the Neon Law portal.\n",
         );
         let line = template
