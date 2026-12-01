@@ -111,6 +111,7 @@ pub fn document_with_base(base: &str) -> Value {
     add_inbox_attachment_operation(&mut document);
     add_assign_matches_operation(&mut document);
     add_court_date_schemas(&mut document);
+    add_counsel_operations(&mut document);
     document["paths"]["/app/api/projects/{id}/section-counts"] = serde_json::json!({
       "get": {
         "operationId": "getProjectSectionCounts", "tags": ["Projects"],
@@ -127,6 +128,41 @@ pub fn document_with_base(base: &str) -> Value {
       }
     });
     document
+}
+
+fn add_counsel_operations(document: &mut Value) {
+    let state = json!({"name":"state","in":"path","required":true,
+        "schema":{"type":"string","pattern":"^[A-Za-z]{2}$"}});
+    document["paths"]["/app/api/counsel"] = json!({
+        "get": {
+            "operationId":"getCounselIdentity",
+            "summary":"Resolve the signed-in Person, Firm, and Brand",
+            "responses":{"200":{"description":"Counsel identity"},"403":{"description":"Interactive lawyer session required"}}
+        }
+    });
+    document["paths"]["/app/api/counsel/{state}"] = json!({
+        "get": {
+            "operationId":"getCounselBlock",
+            "summary":"Resolve the signed-in Counsel's bar admission and Firm office for a US state or DC",
+            "parameters":[state.clone()],
+            "responses":{"200":{"description":"Counsel identity, admission if recorded, and office if published"},
+                "400":{"description":"Unknown state"},"403":{"description":"Interactive lawyer session required"}}
+        }
+    });
+    document["paths"]["/app/api/people/{id}/credentials/{state}"] = json!({
+        "patch": {
+            "operationId":"saveCounselCredential",
+            "summary":"Save a state bar admission for yourself or a lawyer you administer",
+            "parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},state],
+            "requestBody":{"required":true,"content":{"application/json":{"schema":{
+                "type":"object","additionalProperties":false,"required":["number","status"],
+                "properties":{"number":{"type":"string"},"status":{"enum":["active","inactive","unknown"]},
+                    "license_url":{"type":["string","null"],"format":"uri"}}
+            }}}},
+            "responses":{"204":{"description":"Credential saved"},"400":{"description":"Invalid state or Credential"},
+                "403":{"description":"Interactive lawyer session required"},"404":{"description":"Person outside the actor's scope"}}
+        }
+    });
 }
 
 fn add_ephemeris_source_operation(document: &mut Value) {

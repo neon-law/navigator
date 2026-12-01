@@ -400,18 +400,23 @@ separate first-page and running headers. A `pleading` gets the same court-paper 
 a 23pt pitch; see [Pleading paper](#pleading-paper)), the footer's page number and paper title, and the first-page
 caption described under [Pleading paper](#pleading-paper). Both commands validate the file against the same rule set as
 `navigator project gate`, fill placeholders through the same notation evaluator, and produce byte-identical output when
-the source revision and answers are unchanged.
+the source revision and all resolved values are unchanged.
 
 The `{{firm.portal_url}}` binding supplies the web app sign-in URL for the Project's Brand.
 
 **The Firm's legal name and office fill from the Brand.** `{{firm.legal_name}}` prints the legal name of the Firm behind
-the Project's Brand. `{{firm.office.address}}`, `{{firm.office.phone}}`, and `{{firm.office.email}}` print the office
-that Brand publishes in the template's `jurisdiction:` — the Washington office for `jurisdiction: WA`. A jurisdiction
+the Project's Brand. `{{firm.office.address}}` , `{{firm.office.phone}}` , and `{{firm.office.email}}` print the office
+that Brand publishes in the template's `jurisdiction:` — the Washington office for `jurisdiction: WA` . A jurisdiction
 with no office takes the Firm's one default office (`default: true` on a published office; Nevada for this Firm), and
 the render says on stderr which office it used, so a fallback is never silent. A pleading's `matter.counsel` takes the
-same office's firm, address, telephone, and email for any of them it leaves out, so a counsel block names only the
-lawyer: `name`, `bar_jurisdiction`, `bar_number`, and `appears_for`. A declared address in another state than the
-pleading's `jurisdiction:` is a `Y019` warning.
+same office's firm, address, telephone, and email for any of them it leaves out. Declare `name` and `appears_for` . When
+`bar_number` is absent, render and gate look up the signed-in lawyer's [Credential](glossary/credential.md) for the
+pleading's state on the Project's host. The name must match the manifest, and the Credential must be usable in that
+jurisdiction. Keep an explicit bar number for offline or unattended renders. An unresolved admission or a declared
+address in another state produces a `Y019` warning. Rendering requires a complete counsel block.
+
+Outside a Project, run `navigator counsel block --state <code> --host <host>` to print the signed-in lawyer's counsel
+block. The command reports which office it chose and flags an admission whose status is unknown.
 
 **Signature anchors render as signing lines.** `notation pdf` and `notation word` draw each `{{<signer>.signature}}`,
 `{{<signer>.initials}}`, and `{{<signer>.date}}` as a rule with a caption ("Signature", "Initials", "Date signed") and

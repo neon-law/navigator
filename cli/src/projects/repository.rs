@@ -3068,10 +3068,16 @@ fn lint_project_template(
             warnings.push(finding);
         }
     }
-    if rules::frontmatter::extract(&contents)
-        .and_then(|fm| rules::frontmatter::field(fm, "kind"))
-        .is_some_and(|kind| kind == "pleading")
-    {
+    if rules::frontmatter::extract(&contents).is_some_and(|fm| {
+        rules::frontmatter::field(fm, "output").map_or_else(
+            || {
+                rules::frontmatter::field(fm, "kind")
+                    .and_then(|kind| rules::Kind::parse(&kind))
+                    .is_some_and(|kind| kind.default_output() == "pleading")
+            },
+            |output| output == "pleading",
+        )
+    }) {
         // A pleading in the repository is a draft: an incomplete caption
         // warns here and refuses at the final render (LAW-361).
         let caption = super::matter::caption_for(path, &contents).err();

@@ -75,6 +75,11 @@ enum Command {
         #[command(subcommand)]
         action: crate::legal_plans::LegalPlansCmd,
     },
+    /// Resolve the signed-in Counsel or edit a bar admission.
+    Counsel {
+        #[command(subcommand)]
+        action: crate::counsel::CounselCmd,
+    },
     /// Set a Firm-wide Attorney Rate or review its history.
     Firm {
         #[command(subcommand)]
@@ -626,6 +631,7 @@ fn run() -> ExitCode {
         Command::Mail { action } => runtime().block_on(crate::mail::run(action)),
         Command::Inbox { action } => runtime().block_on(crate::inbox::run(action)),
         Command::Downloads { action } => runtime().block_on(crate::downloads::run(action)),
+        Command::Counsel { action } => runtime().block_on(crate::counsel::run(action)),
         Command::LegalPlans { firm, host, action } => {
             runtime().block_on(crate::legal_plans::run(firm, host, action))
         }
@@ -709,7 +715,7 @@ fn run_site(action: SiteCmd) -> ExitCode {
             runtime().block_on(login::run_login(&host, no_browser))
         }
         SiteCmd::Logout { host } => login::run_logout(host.as_deref()),
-        SiteCmd::Whoami { host } => login::run_whoami(host.as_deref()),
+        SiteCmd::Whoami { host } => runtime().block_on(login::run_whoami(host.as_deref())),
         SiteCmd::Import {
             model_name,
             seed_file,

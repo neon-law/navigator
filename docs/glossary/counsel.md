@@ -8,3 +8,7 @@ An **attorney** — spelled c-o-u-n-s-e-l. The members of the [Legal Council](co
 `lawyer` [Person](person.md), not a separate [Participation](participation.md) word. Distinct from [Council](council.md)
 (c-o-u-n-c-i-l), which is the *group*: the Legal Council is a council of counsels. [Navigator MCP](navigator-mcp.md) is
 the agent that carries the Legal Council tool — it is neither a counsel nor the name of the council.
+
+`navigator site whoami --host <host>` resolves the signed-in lawyer's Person, Firm, and Brand. With the same session,
+use `navigator counsel block --state <code> --host <host>` to print the lawyer's name, bar number from their
+[Credential](credential.md), and the Firm's office and contact details. The command reports the office it selected.

@@ -9,6 +9,7 @@
 pub mod billing_report;
 pub mod cases;
 pub mod correspondence;
+pub mod counsel;
 pub mod deadline_proposals;
 pub mod deadline_schedule;
 pub mod document_pointers;

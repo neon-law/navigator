@@ -53,6 +53,8 @@ pub enum FirmCapability {
     ManageJournal,
     /// Add or change a person's membership at the Firm.
     ManageMembership,
+    /// Correct licensure records for a lawyer who belongs to this Firm.
+    ManageCredentials,
     /// Remove another administrator’s Firm membership or admin privileges.
     RemoveAdmin,
     /// Appoint or transfer the Firm's Admin DRI designation.
@@ -134,6 +136,7 @@ impl FirmCapability {
             Self::OverseeProjects
             | Self::ManageJournal
             | Self::ManageMembership
+            | Self::ManageCredentials
             | Self::ManageIntegrationSecrets
             | Self::ViewIntegrationSecretMetadata
             | Self::UseIntegrations
@@ -189,6 +192,7 @@ impl FirmCapability {
             Self::AccessRelationshipObservations => "access_relationship_observations",
             Self::ManageJournal => "manage_journal",
             Self::ManageMembership => "manage_membership",
+            Self::ManageCredentials => "manage_credentials",
             Self::RemoveAdmin => "remove_admin",
             Self::ManageAdminDri => "manage_admin_dri",
             Self::ManageIntegrationSecrets => "manage_integration_secrets",

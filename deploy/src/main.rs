@@ -3244,7 +3244,7 @@ fn run() -> ExitCode {
                 runtime().block_on(run_synthetic_portfolio(target, apply))
             }
             SiteCmd::Logout { host } => login::run_logout(host.as_deref()),
-            SiteCmd::Whoami { host } => login::run_whoami(host.as_deref()),
+            SiteCmd::Whoami { host } => runtime().block_on(login::run_whoami(host.as_deref())),
             SiteCmd::Document { action } => {
                 moved_to_navigator("site document");
                 runtime().block_on(cli::matter_site::run_document(action))
