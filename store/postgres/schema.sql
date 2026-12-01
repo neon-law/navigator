@@ -7178,9 +7178,7 @@ ALTER TABLE firm ADD COLUMN rules_repository TEXT CHECK (rules_repository ~ '^[a
 ALTER TABLE project_task ADD COLUMN deleted_at TIMESTAMPTZ;
 
 ALTER TABLE project_task_events DROP CONSTRAINT project_task_events_event_kind_check;
-ALTER TABLE project_task_events ADD CHECK (
-    event_kind IN ('created', 'assignee_changed', 'state_changed', 'details_changed', 'deleted')
-);
+ALTER TABLE project_task_events ADD CONSTRAINT project_task_events_event_kind_check CHECK (event_kind IN ('created', 'assignee_changed', 'state_changed', 'details_changed', 'deleted'));
 
 CREATE OR REPLACE FUNCTION enforce_project_task_audit() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE actor_id UUID;
