@@ -699,8 +699,9 @@ mod tests {
         let questions = Vec::new();
         let answers = BTreeMap::new();
         let template = "Sincerely,\n\n{{firm.legal_name}}";
-        let filled = render_live_template(template, &questions, &answers, Some("Guieb & Shook PC"));
-        assert!(filled.contains("Guieb &amp; Shook PC"), "{filled}");
+        let filled =
+            render_live_template(template, &questions, &answers, Some("Guieb & Shook P.C."));
+        assert!(filled.contains("Guieb &amp; Shook P.C."), "{filled}");
         assert!(!filled.contains("{{"), "{filled}");
         let absent = render_live_template(template, &questions, &answers, None);
         assert!(

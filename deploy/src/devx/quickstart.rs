@@ -213,7 +213,7 @@ Navigator is running on this machine.
   Rauthy (sign-in)      {rauthy}
 
 Sign in at {web}/auth/login as owner@, lawyer@, clerk@, or client@neonlaw.com
-with the password `password`. The seeded firm is Guieb & Shook PC with three sample
+with the password `password`. The seeded firm is Guieb & Shook P.C. with three sample
 matters: Cruller v. Prine, Widget Works, and the Estate of Bigfoot.
 
 Make it yours: copy .env.example to .env and add your own Meta, TikTok, or other
@@ -358,7 +358,7 @@ mod tests {
             "127.0.0.1:21537 (TLS",
             "http://localhost:20437",
             "http://localhost:20637/auth/login",
-            "Guieb & Shook PC",
+            "Guieb & Shook P.C.",
             ".env.example",
             "Meta, TikTok",
             CONTACT_URL,

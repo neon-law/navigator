@@ -553,12 +553,12 @@ mod tests {
             firm_name: "Neon Law".to_string(),
             found: true,
             id: "firm-1".to_string(),
-            name: "Guieb & Shook PC".to_string(),
+            name: "Guieb & Shook P.C.".to_string(),
             status: "active".to_string(),
             entity_id: Some(ENTITY_ID.to_string()),
             entities: vec![FirmEntityOption {
                 id: ENTITY_ID.to_string(),
-                name: "Guieb & Shook PC".to_string(),
+                name: "Guieb & Shook P.C.".to_string(),
             }],
             workspace_provider: "google_workspace".into(),
             rules_repository: Some("team-rules".into()),
@@ -663,7 +663,7 @@ mod tests {
             html.contains(r#"action="/app/admin/firms/firm-1/edit""#),
             "{html}"
         );
-        assert!(html.contains(r#"value="Guieb &#38; Shook PC""#), "{html}");
+        assert!(html.contains(r#"value="Guieb &#38; Shook P.C.""#), "{html}");
         assert!(
             html.contains(&format!(r#"<option value="{ENTITY_ID}" selected"#)),
             "{html}"

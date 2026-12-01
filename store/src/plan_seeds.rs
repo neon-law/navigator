@@ -220,7 +220,7 @@ mod tests {
         let pg = connect(&options, &database).await;
         let firm_id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO firm (id,name,slug,status) VALUES ($1,'Guieb & Shook PC',$2,'active')",
+            "INSERT INTO firm (id,name,slug,status) VALUES ($1,'Guieb & Shook P.C.',$2,'active')",
         )
         .bind(firm_id)
         .bind(format!("ps-{}", Uuid::new_v4().simple()))

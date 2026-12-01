@@ -311,7 +311,7 @@ pub async fn resolve_brand_and_enforce_host(
         }
     }
 
-    // `/privacy` and `/terms` publish Guieb & Shook PC's own policy and terms.
+    // `/privacy` and `/terms` publish Guieb & Shook P.C.'s own policy and terms.
     // Another firm's brand sends a reader to that firm's published page, or
     // answers 404 where it publishes none, rather than presenting Guieb &
     // Shook's documents as its own.

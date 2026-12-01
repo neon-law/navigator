@@ -2866,7 +2866,7 @@ mod tests {
         assert_eq!(listing_price, &privacy.price);
         let text = serde_yaml::to_string(&content).expect("serialize");
         assert!(text.contains("does not") || text.contains("do not"));
-        assert!(text.contains("Guieb & Shook PC"));
+        assert!(text.contains("Guieb & Shook P.C."));
         assert!(text.contains("attorney-client privilege"));
     }
 
@@ -2918,7 +2918,9 @@ mod tests {
             .expect("Neon home has the company section");
         let text = serde_yaml::to_string(&company).expect("company copy serializes");
         assert!(!text.contains("For life outside the company."));
-        assert!(!text.contains("Neon Law also helps you find the right Guieb & Shook PC practice"));
+        assert!(
+            !text.contains("Neon Law also helps you find the right Guieb & Shook P.C. practice")
+        );
         for retired in [
             "Debt-collection defense",
             "/delete-your-debt",
@@ -3676,7 +3678,7 @@ mod tests {
         for key in views::brand::BrandKey::ALL {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
             let firm = if key.is_guieb_shook() {
-                "Guieb & Shook PC"
+                "Guieb & Shook P.C."
             } else {
                 views::brand::LEX_TECNICA_LEGAL_ENTITY
             };

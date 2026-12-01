@@ -1416,7 +1416,7 @@ mod tests {
     fn brief() -> DigestBrief {
         DigestBrief {
             firm_id: Uuid::new_v4(),
-            firm_name: "Guieb & Shook PC".to_string(),
+            firm_name: "Guieb & Shook P.C.".to_string(),
             open_matters: [(MatterLine::Plan, 3), (MatterLine::Other, 1)]
                 .into_iter()
                 .collect(),
@@ -1562,7 +1562,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "Write the weekly brief for the firm \"Guieb & Shook PC\" from exactly these \
+                "Write the weekly brief for the firm \"Guieb & Shook P.C.\" from exactly these \
 figures. Do not invent numbers.\n{serialized}"
             )
         );
@@ -1598,12 +1598,12 @@ figures. Do not invent numbers.\n{serialized}"
             needs_you_item("Severance review question"),
             needs_you_item("Follow-up on the demand letter"),
         ];
-        let text = render_alert("Guieb & Shook PC", &items);
-        assert!(text.contains("Guieb & Shook PC"));
+        let text = render_alert("Guieb & Shook P.C.", &items);
+        assert!(text.contains("Guieb & Shook P.C."));
         assert!(text.contains("2 conversation(s)"));
         assert!(text.contains("Severance review question"));
         assert!(text.contains("Follow-up on the demand letter"));
-        let empty = render_alert("Guieb & Shook PC", &[]);
+        let empty = render_alert("Guieb & Shook P.C.", &[]);
         assert!(empty.contains("0 conversation(s)"));
     }
 }

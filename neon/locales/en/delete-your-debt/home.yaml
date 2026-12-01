@@ -17,7 +17,7 @@ service:
           with your state, the kind of debt, and any upcoming deadline.
           PandA Law already provides debt relief; this is a way to begin
           working with that team.
-    - - text: "DeleteYourDebt.com is operated by Guieb & Shook PC. Legal services are provided by "
+    - - text: "DeleteYourDebt.com is operated by Guieb & Shook P.C. Legal services are provided by "
       - text: PandA Law Firm
         href: https://www.pandalawfirm.com/
       - text: >-

@@ -870,7 +870,7 @@ source = "git+https://example.invalid/repo"
         );
     }
     /// The deployment's own firm licenses its copy under the project licence
-    /// and reserves only its names. Guieb & Shook PC's paragraph therefore
+    /// and reserves only its names. Guieb & Shook P.C.'s paragraph therefore
     /// lists its practice names and nothing more.
     #[test]
     fn the_deployments_own_firm_reserves_its_names_and_licenses_the_rest() {

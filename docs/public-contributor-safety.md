@@ -64,7 +64,7 @@ the test that uses it, never in `store/seeds/`.
 Re-verify a fact against its source before changing a row; a fact with no public source is removed or supplied
 privately.
 
-- Guieb & Shook PC, a California Professional Corporation (`Entity.yaml`): the firm website footer and `LICENSE`.
+- Guieb & Shook P.C., a California Professional Corporation (`Entity.yaml`): the firm website footer and `LICENSE`.
 - Lex Tecnica, Ltd. (`Entity.yaml`): [official terms](https://lextecnica.com/terms-conditions/) — the second firm
   anchor, parent of the held-out IEP brand.
 - IEP Defenders' published email and dedicated telephone line (`views::brand` and its catalogs):
