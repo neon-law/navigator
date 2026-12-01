@@ -18,7 +18,7 @@ An answer is not legal advice, and the page says so. Each entry is an [Assistant
 prompt, a reply, or a tool call and its result. Unlike an [Assistant Chat](assistant-chat.md), a Matter Workspace is
 attributed to a Project.
 
-Model usage passes through to the client at the provider's price and is recorded as
-[Matter Workspace Usage](matter-workspace-usage.md).
+Model usage passes through to the client at the provider's price and is recorded as [Matter Workspace
+Usage](matter-workspace-usage.md).
 
 The table is `matter_workspace_turn`.

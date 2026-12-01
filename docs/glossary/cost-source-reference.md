@@ -12,7 +12,7 @@ from. It takes one of two canonical lowercase forms:
 
 It is required on every new Project Cost and is the dedup key a bulk import or a usage posting checks first, so a rerun
 skips a source already posted instead of charging it twice. The rule "never record an expense without a source
-reference" is enforced in the store's validation, not in a reviewer's memory. It is distinct from a
-[Source Reference](source-reference.md), which supports a [Journal Entry](journal-entry.md).
+reference" is enforced in the store's validation, not in a reviewer's memory. It is distinct from a [Source
+Reference](source-reference.md), which supports a [Journal Entry](journal-entry.md).
 
 See also [Project Cost](project-cost.md).
