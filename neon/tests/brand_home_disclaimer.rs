@@ -26,7 +26,7 @@ fn affected_brand_home_leads_keep_the_disclaimer_in_the_footer() {
     for key in BrandKey::ALL
         .iter()
         .copied()
-        .filter(|key| matches!(key, BrandKey::Misericordia | BrandKey::Abhaya))
+        .filter(|key| matches!(key, BrandKey::Abhaya))
     {
         let branding = key.resolve_branding(&DEFAULT_BRANDING);
         assert!(

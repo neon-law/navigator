@@ -7,44 +7,6 @@ deployment serves them through its public `/assets` route, while local developme
 image hydrate `server/public/img/` from the local `/public` route. That keeps the repository small (a clone is code, not
 megabytes of binaries) without making the local test harness depend on a runtime GCP mount.
 
-## Misericordia stock photos
-
-These photos are available under the [Pexels License](https://www.pexels.com/license/). Use them as illustrative stock
-images, without implying a client relationship or endorsement. JPEGs stay outside Git under `server/public/`; the
-following paths are their public asset keys. Source credits remain here for future reuse.
-
-- [Damaged car](https://www.pexels.com/photo/a-broken-car-parked-outside-4048602/) by Karl Solano.
-  Key: `img/misericordia/pexels-damaged-car-4048602.jpg`. Alt text: Severely damaged car parked beside a foggy street.
-- [Rear-end collision](https://www.pexels.com/photo/a-minor-car-accident-10102313/) by Nikita Nikitin.
-  Key: `img/misericordia/pexels-rear-end-collision-10102313.jpg`. Alt text: Close view of two cars touching in a
-  rear-end collision.
-- [Hospital corridor](https://www.pexels.com/photo/empty-hospital-corridor-with-medical-equipment-36595248/)
-  by Juan Moccagatta. Key: `img/misericordia/pexels-hospital-corridor-36595248.jpg`. Alt text: Empty hospital corridor
-  with medical scales and equipment.
-
-The downloaded JPEGs retain their original dimensions and copyright metadata. Their EXIF contains orientation,
-resolution, and image dimensions, with no GPS, camera identifiers, or capture dates.
-
-## Cyber Injury Law helping-people photos
-
-These photos are available under the [Pexels License](https://www.pexels.com/license/). Use them as illustrative stock
-images of people helping one another, without implying a client relationship or endorsement. Sources stay outside Git;
-the published responsive variants follow the `GALLERY` entries in `views/src/assets.rs` and live under
-`img/<slug>/<slug>-{400,800,1200}w.{avif,webp,jpg}`. Source credits remain here for future reuse.
-
-- [A man talking to a couple](https://www.pexels.com/photo/a-man-talking-to-couple-7876052/)
-  by Karolina Grabowska (Kaboompics). Slug: `attorney-consultation`. Intended page: cybercrime (consulting a lawyer
-  about online harm). Alt text: An attorney and a couple discussing documents together in a modern office.
-- [Giving medicine](https://www.pexels.com/photo/man-and-woman-giving-medicine-to-their-mother-on-a-wheelchair-7446775/)
-  by Gustavo Fring. Slug: `family-recovery`. Intended page: car-accidents (family supporting recovery at home). Alt
-  text: Family members caring for a woman in a wheelchair in a bright kitchen.
-- [Desk with documents](https://www.pexels.com/photo/top-view-of-woman-sitting-at-the-desk-with-documents-7968075/)
-  by Ron Lach. Slug: `records-organized`. Intended page: data-theft (reassembling records and account statements). Alt
-  text: Hands organizing documents, a pen, and a notebook on a wooden desk.
-
-The downloaded JPEGs retain their original dimensions and copyright metadata; their EXIF carries orientation and
-resolution only. The build re-encodes each variant from decoded pixels, so the published copies carry no EXIF.
-
 ## Vesta photographs
 
 Six user-supplied photographs illustrate places of remembrance on Vesta's estate planning home page.
@@ -271,8 +233,8 @@ all three read. The buckets are `NAVIGATOR_ASSETS_BUCKET` in each `deployments/<
 | production | `www.neonlaw.com` | `https://www.neonlaw.com/assets` |
 
 The origin is the app's own `/assets/{key}` route, not a raw storage URL, so the browser stays on the site's origin.
-Every brand host a deployment serves (`www.cyberinjurylaw.com`, `www.daybridgedivorce.com`, …) reads that deployment's
-one bucket, so uploading through the `neonlaw.com` host publishes for every brand. Publish to both:
+Every brand host a deployment serves (`www.daybridgedivorce.com`, `www.vestaestateplanning.com`, …) reads that
+deployment's one bucket, so uploading through the `neonlaw.com` host publishes for every brand. Publish to both:
 
 ```bash
 hudson site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/<slug>/<file>
@@ -343,13 +305,13 @@ verification and orphan-scan contracts.
 | `gorp-serif` | GORP Serif | Neon Law |
 | `plus-jakarta-sans` | Plus Jakarta Sans | DeleteYourData.com |
 | `eb-garamond` | EB Garamond | Vesta Estate Planning and Guieb & Shook (headings and body) |
-| `source-sans-3` | Source Sans 3 | Misericordia Injury Law (body) |
-| `source-serif-4` | Source Serif 4 | Misericordia (display); Daybridge and Groundwork |
+| `source-sans-3` | Source Sans 3 | IEP Defenders (body) |
+| `source-serif-4` | Source Serif 4 | IEP Defenders (display); Daybridge |
 | `mukta` | Mukta | Abhaya Immigration |
 | `public-sans` | Public Sans | DeleteYourDebt.com |
 | `libre-franklin` | Libre Franklin | the summons practice |
-| `barlow-condensed` | Barlow Condensed | CyberInjuryLaw and Aegis display (400, 700, 800) |
-| `dm-sans` | DM Sans | CyberInjuryLaw and Aegis body (variable 100–1000) |
+| `barlow-condensed` | Barlow Condensed | Aegis display (400, 700, 800) |
+| `dm-sans` | DM Sans | Aegis body (variable 100–1000) |
 
 Each value is spelled as the bucket directory it publishes to, and the directory holds `<Stem>-Regular.woff2` and
 `<Stem>-Bold.woff2` — the same `<dir>/<stem>` pair `portal::dioxus_app`'s `bucket_font_head` splits, so the operator
@@ -386,44 +348,7 @@ serve. `orphans` treats the image keys in that set as reachable and leaves `font
 that same `verify` set from the bucket when the checkout has `server/content`, and the embedded inventory (workshop
 markdown, gallery variants, brand media, and fonts) when it does not.
 
-### CyberInjuryLaw's fonts and campaign
-
-CyberInjuryLaw is a Dioxus house brand. `NAVIGATOR_LOCAL_CYBER_INJURY_LAW_PORT` selects its local preview port. The
-tracked flexed-muscle SVG lives at `server/public/brand/cyber-injury-law.svg`. The header's QR code at
-`server/public/brand/cyber-consultation-qr.svg` encodes `https://www.cyberinjurylaw.com/consultation`. That route
-redirects to the brand's configured booking URL, so a provider change leaves printed codes valid.
-
-All homepage campaign copy lives in `neon/locales/en/cyber-injury-law/home.yaml`, including wordmarks, highlighted
-headline suffixes, contact details, QR labels, portrait captions, accessibility text, and assessment controls and
-results. Edit that catalog to update the page; rebuild to publish. The shared firm footer retains its firm identity and
-legal notices. Text embedded in the poster PNG is artwork and requires a new asset.
-
-The server and browser hydrate the same `HomePageEntry` root. The server keeps its rendered head during hydration, so
-the campaign controls work under the existing strict CSP. The public asset lane restores campaign PNGs to the ignored
-`server/public/img/cyber-injury-law/` paths.
-
-The hero is attorney Nick Shook's AI-enhanced campaign portrait at `img/cyber-injury-law/cyber-warrior-ferris.png`, with
-a recessed Ferris outline on the chest and one steel Cancer outline on each sleeve. The "Subway ad" links to
-`img/cyber-injury-law/canal-street-ad-f9faa356.png`. The ad highlights the full "more money in your pocket" phrase. The
-page and ad advertise no fee percentage; fees are set by the signed engagement agreement. Publish each image with:
-
-```bash
-hudson site asset upload --host staging.neonlaw.com --host www.neonlaw.com \
-  img/cyber-injury-law/cyber-warrior-ferris.png
-hudson site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/cyber-injury-law/canal-street-ad-f9faa356.png
-```
-
-The Canal Street ad uses the website's longer-hair portrait, composited with fixed crops and masks rather than
-regenerated. Its 7680 × 5120 PNG has SHA-256 `f9faa356d1d62d96da2bbdef42efe700b278d3b2d74d1f575e88d9f5faa89eda`. The
-Android and iPhone QR codes encode the canonical `www` URLs below; the call QR encodes the visible `tel:` destination.
-Decode all three from the finished ad before publication. The asset key includes the hash prefix so browsers request the
-revised artwork.
-
-The tracked `cyber-android-qr.svg` and `cyber-iphone-qr.svg` under `server/public/brand/` encode
-`https://www.cyberinjurylaw.com/android` and `https://www.cyberinjurylaw.com/iPhone` respectively. The phone QR encodes
-the same `tel:` destination as the visible call link. Each QR has a four-module white quiet zone and a tap target; the
-heart and its QR link to the brand's public `/testimonials` page. The app URLs are campaign destinations; app-store
-distribution and redirect targets are configured separately.
+### Aegis Criminal Defense's fonts
 
 Barlow Condensed provides Regular (400), Bold (700), and ExtraBold (800). DM Sans supports a variable WOFF2 face from
 100 to 1000, delivered as Regular and Bold files. Both families use SIL OFL 1.1; their upstream notices are tracked
@@ -434,14 +359,13 @@ beside the ignored binaries. Sources:
 
 ```bash
 cargo run -p hudson -- ops assets fonts upload --family barlow-condensed \
-  --dir ~/Downloads/CyberInjuryLaw/fonts/barlow-condensed
+  --dir ~/Downloads/fonts/barlow-condensed
 cargo run -p hudson -- ops assets fonts upload --family dm-sans \
-  --dir ~/Downloads/CyberInjuryLaw/fonts/dm-sans
+  --dir ~/Downloads/fonts/dm-sans
 ```
 
 Barlow's upload requires all three faces; missing ExtraBold fails before any write. The font CSS declares actual weights
-and uses the same first-party asset origin as other brands. It makes no Google Fonts runtime request. The preliminary
-assessment hydrates through Dioxus; assessment answers stay in the browser.
+and uses the same first-party asset origin as other brands. It makes no Google Fonts runtime request.
 
 ### Guieb & Shook
 

@@ -768,42 +768,6 @@ pub static VESTA_BRANDING: Branding = Branding {
     brand_key: BrandKey::Vesta,
 };
 
-/// The `misericordia` house brand. Page copy lives in `neon/locales/en/misericordia/`;
-/// the strings here are the chrome and crawler descriptions for the same
-/// practice. Trademark fields stay empty until that brand's registration
-/// status is decided.
-pub static MISERICORDIA_BRANDING: Branding = Branding {
-    firm: SiteBrand {
-        site_name: "Misericordia Injury Law",
-        home_href: "/",
-        tagline: "Injury claims, on a contingency fee, with a free first conversation.",
-        postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
-        logo_href: "/public/brand/misericordia/logo.svg",
-        social_image: "",
-        nav: &[],
-        is_law_firm: true,
-        legal_entity: DEFAULT_BRANDING.firm.legal_entity,
-    },
-    firm_email: "contact@misericordialaw.com",
-    support_domain: "misericordialaw.com",
-    firm_phone: "+1 510 800 2090",
-    firm_offices: FIRM_OFFICES,
-    firm_attorneys: &[],
-    firm_memberships: FIRM_MEMBERSHIPS,
-    firm_social: SHARED_SOCIAL,
-    firm_family: BrandKey::GUIEB_SHOOK_FAMILY,
-    consultation_url: SHOOK_CONSULTATION_URL,
-    terms_url: "/terms",
-    privacy_url: "/privacy",
-    base_url: "",
-    primary_domain: "misericordialaw.com",
-    firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "Misericordia Injury Law is a practice of Guieb & Shook P.C. A licensed attorney handles car, truck, motorcycle, pedestrian, premises, and wrongful death claims. The first conversation is free, and the fee is a percentage of what is recovered, agreed in writing beforehand. This is an attorney advertisement, not a promise about a result.",
-    service_description: "Injury claims from Misericordia Injury Law, a practice of Guieb & Shook P.C. Free consultation, contingency fee agreed in writing before work begins.",
-    portal_only: false,
-    brand_key: BrandKey::Misericordia,
-};
-
 /// The `abhaya` house brand. Page copy lives in `neon/locales/en/abhaya/`;
 /// the strings here are the chrome and crawler descriptions for the same
 /// practice. Trademark fields stay empty until that brand's registration
@@ -949,28 +913,6 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
     brand_key: BrandKey::Daybridge,
 };
 
-/// CyberInjuryLaw uses the firm's verified contact and engagement identity.
-pub const CYBER_INJURY_BRANDING: Branding = Branding {
-    firm: SiteBrand {
-        site_name: "CyberInjuryLaw",
-        tagline: "We use AI to put more money in your pocket.",
-        logo_href: "/public/brand/cyber-injury-law.svg",
-        social_image: "/assets/img/cyber-injury-law/canal-street-ad-f9faa356.png",
-        legal_entity: DEFAULT_BRANDING.firm.legal_entity,
-        ..DEFAULT_BRANDING.firm
-    },
-    primary_domain: "cyberinjurylaw.com",
-    mission_description: "Cyber Injury Law reviews car accidents, negligence, medical malpractice, data theft, cybercrime, and online abuse. This is an attorney advertisement; a lawyer must review the facts before an engagement.",
-    service_description: "Personal injury and cybercrime claims from Cyber Injury Law: car accidents, negligence, medical malpractice, data theft, and online abuse.",
-    firm_email: "support@cyberinjurylaw.com",
-    brand_key: BrandKey::CyberInjuryLaw,
-    firm_social: SHARED_SOCIAL,
-    firm_family: BrandKey::GUIEB_SHOOK_FAMILY,
-    terms_url: "/terms",
-    privacy_url: "/privacy",
-    ..DEFAULT_BRANDING
-};
-
 /// The Aegis Criminal Defense house identity.
 pub const AEGIS_BRANDING: Branding = Branding {
     firm: SiteBrand {
@@ -995,33 +937,6 @@ pub const AEGIS_BRANDING: Branding = Branding {
     terms_url: "/terms",
     privacy_url: "/privacy",
     brand_key: BrandKey::Aegis,
-    ..DEFAULT_BRANDING
-};
-
-/// The Groundwork Real Estate Law house identity.
-pub const GROUNDWORK_BRANDING: Branding = Branding {
-    firm: SiteBrand {
-        site_name: "Groundwork Real Estate Law",
-        tagline: "Clear counsel for your next property move.",
-        logo_href: "/public/brand/groundwork/mark.svg",
-        social_image: "",
-        legal_entity: DEFAULT_BRANDING.firm.legal_entity,
-        nav: &[
-            NavLink::leaf("Services", "/services"),
-            NavLink::leaf("Explainers", "/explainers/first-steps"),
-            NavLink::leaf("Contact", SHOOK_CONSULTATION_URL),
-        ],
-        ..DEFAULT_BRANDING.firm
-    },
-    primary_domain: "groundworkrealestatelaw.com",
-    support_domain: "groundworkrealestatelaw.com",
-    mission_description: "Groundwork Real Estate Law is a practice of Guieb & Shook P.C. Real estate legal services. Scope, fees, and jurisdiction are confirmed before an engagement.",
-    service_description: "Real estate legal services. Scope, fees, and jurisdiction are confirmed before an engagement.",
-    firm_social: SHARED_SOCIAL,
-    firm_family: BrandKey::GUIEB_SHOOK_FAMILY,
-    terms_url: "/terms",
-    privacy_url: "/privacy",
-    brand_key: BrandKey::Groundwork,
     ..DEFAULT_BRANDING
 };
 
@@ -1096,19 +1011,14 @@ pub enum BrandKey {
     Neon,
     DeleteYourData,
     Vesta,
-    Misericordia,
     Abhaya,
     DeleteYourDebt,
     /// The NYC summons / OATH practice, presented publicly as Summons Defense.
     Summons,
     /// The mutual-split divorce practice.
     Daybridge,
-    /// Injury claims and cybercrime, including vehicle collisions and online harm.
-    CyberInjuryLaw,
     /// Criminal defense.
     Aegis,
-    /// Real estate transactions and property disputes.
-    Groundwork,
     /// The Guieb & Shook P.C. holding page.
     GuiebShook,
     /// IEP Defenders — Lex Tecnica, Ltd.'s special-education practice.
@@ -1133,13 +1043,10 @@ impl BrandKey {
         Self::DeleteYourData,
         Self::DeleteYourDebt,
         Self::Vesta,
-        Self::Misericordia,
         Self::Abhaya,
         Self::Summons,
         Self::Daybridge,
-        Self::CyberInjuryLaw,
         Self::Aegis,
-        Self::Groundwork,
         Self::GuiebShook,
         Self::LexTecnica,
         Self::IepDefenders,
@@ -1153,13 +1060,10 @@ impl BrandKey {
         Self::DeleteYourData,
         Self::DeleteYourDebt,
         Self::Vesta,
-        Self::Misericordia,
         Self::Abhaya,
         Self::Summons,
         Self::Daybridge,
-        Self::CyberInjuryLaw,
         Self::Aegis,
-        Self::Groundwork,
     ];
 
     /// The brands Lex Tecnica, Ltd. trades under.
@@ -1174,13 +1078,10 @@ impl BrandKey {
         Self::DeleteYourData,
         Self::DeleteYourDebt,
         Self::Vesta,
-        Self::Misericordia,
         Self::Abhaya,
         Self::Summons,
         Self::Daybridge,
-        Self::CyberInjuryLaw,
         Self::Aegis,
-        Self::Groundwork,
         Self::GuiebShook,
         Self::LexTecnica,
         Self::IepDefenders,
@@ -1201,15 +1102,12 @@ impl BrandKey {
             Self::Neon => "neon",
             Self::DeleteYourData => "delete-your-data",
             Self::Vesta => "vesta",
-            Self::Misericordia => "misericordia",
             Self::Abhaya => "abhaya",
             Self::DeleteYourDebt => "delete-your-debt",
             Self::Summons => "summons",
             Self::Daybridge => "daybridge",
             Self::Aegis => "aegis",
-            Self::Groundwork => "groundwork",
             Self::GuiebShook => "guieb-shook",
-            Self::CyberInjuryLaw => "cyber-injury-law",
             Self::LexTecnica => "lex-tecnica",
             Self::IepDefenders => "iep-defenders",
             Self::SameDayLegal => "same-day-legal",
@@ -1282,7 +1180,7 @@ impl BrandKey {
         match self {
             Self::Neon => crate::locales::KNOWN_PAGES,
             Self::Vesta => &["home", "services", "explainer-probate", "free-resources"],
-            Self::Aegis | Self::Groundwork => &[
+            Self::Aegis => &[
                 "home",
                 "services",
                 "explainer-first-steps",
@@ -1292,17 +1190,6 @@ impl BrandKey {
             // Every practice brand publishes the two stems it actually
             // serves; a missing file is a loader-test failure rather than a
             // first-request panic.
-            //
-            // Cyber Injury Law also publishes its own practice-area pages,
-            // one catalog per major tort.
-            Self::CyberInjuryLaw => &[
-                "home",
-                "services",
-                "car-accidents",
-                "cybercrime",
-                "data-theft",
-                "theft",
-            ],
             // Lex Tecnica and IEP Defenders serve their homes as
             // marketing-page band sequences (`home-marketing`), not the
             // legacy home schema.
@@ -1310,7 +1197,6 @@ impl BrandKey {
             Self::SameDayLegal => &["home-marketing", "mobile-app"],
             Self::GuiebShook => &["home", "services", "team"],
             Self::DeleteYourData
-            | Self::Misericordia
             | Self::Abhaya
             | Self::DeleteYourDebt
             | Self::Summons
@@ -1333,20 +1219,6 @@ impl BrandKey {
         }
         if path == "/probate" || path == VESTA_PLAN_PATH {
             return self == Self::Vesta;
-        }
-        // A brand's own practice-area page is admitted only on the brand
-        // whose [`Self::practice_pages`] names the route. The early return
-        // keeps the Neon arm's catch-all from answering another brand's
-        // pages, the same work the `/explainers/` prefix check does for
-        // explainers.
-        if BrandKey::ALL
-            .iter()
-            .any(|key| key.practice_pages().iter().any(|(route, _)| *route == path))
-        {
-            return self
-                .practice_pages()
-                .iter()
-                .any(|(route, _)| *route == path);
         }
         // The free court-form catalog publishes on the two house hosts that
         // serve the public self-help surface; every practice brand 404s it.
@@ -1399,17 +1271,9 @@ impl BrandKey {
             // practice cards link there, so the route must resolve on this
             // host. The team directory is admitted above.
             Self::GuiebShook => matches!(path, "/" | "/services" | "/testimonials" | "/contact"),
-            Self::CyberInjuryLaw => {
-                matches!(
-                    path,
-                    "/" | "/services" | "/contact" | "/consultation" | "/testimonials"
-                )
-            }
             Self::Summons => matches!(path, "/" | "/services" | "/contact" | "/testimonials"),
             Self::Aegis
-            | Self::Groundwork
             | Self::Vesta
-            | Self::Misericordia
             | Self::Abhaya
             | Self::DeleteYourDebt
             | Self::Daybridge
@@ -1429,31 +1293,10 @@ impl BrandKey {
     pub fn explainer_pages(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Vesta => &[("/probate", "explainer-probate")],
-            Self::Aegis | Self::Groundwork => &[
+            Self::Aegis => &[
                 ("/explainers/first-steps", "explainer-first-steps"),
                 ("/explainers/process", "explainer-process"),
                 ("/explainers/documents", "explainer-documents"),
-            ],
-            _ => &[],
-        }
-    }
-
-    /// The routes and catalog stems for this brand's own practice-area
-    /// pages.
-    ///
-    /// A practice page is a brand's own surface, like an explainer: the
-    /// route answers only on the brand that declares it, and the catalog
-    /// stem lives under that brand's English catalog. See
-    /// [`Self::publishes_firm_path`], which admits these routes on the
-    /// declaring brand alone.
-    #[must_use]
-    pub fn practice_pages(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Self::CyberInjuryLaw => &[
-                ("/car-accidents", "car-accidents"),
-                ("/cybercrime", "cybercrime"),
-                ("/theft", "theft"),
-                ("/data-theft", "data-theft"),
             ],
             _ => &[],
         }
@@ -1478,15 +1321,12 @@ impl BrandKey {
             Self::Neon => "neonlaw.com",
             Self::DeleteYourData => "deleteyourdata.com",
             Self::Vesta => "vestaestateplanning.com",
-            Self::Misericordia => "misericordialaw.com",
             Self::Abhaya => "abhayaimmigration.com",
             Self::DeleteYourDebt => "deleteyourdebt.com",
             Self::Summons => "summonsdefense.nyc",
             Self::Daybridge => "daybridgedivorce.com",
             Self::Aegis => "aegiscriminaldefense.com",
-            Self::Groundwork => "groundworkrealestatelaw.com",
             Self::GuiebShook => "guiebshook.com",
-            Self::CyberInjuryLaw => "cyberinjurylaw.com",
             // Served on `neonlaw.com` subdomains, so there is no naked domain
             // of their own to redirect.
             Self::LexTecnica | Self::IepDefenders | Self::SameDayLegal => return None,
@@ -1539,7 +1379,6 @@ impl BrandKey {
                 "www.vestaestateplanning.com",
                 "staging.vestaestateplanning.com",
             ],
-            Self::Misericordia => &["www.misericordialaw.com", "staging.misericordialaw.com"],
             Self::Abhaya => &["www.abhayaimmigration.com", "staging.abhayaimmigration.com"],
             Self::DeleteYourDebt => &["www.deleteyourdebt.com", "staging.deleteyourdebt.com"],
             Self::Summons => &["www.summonsdefense.nyc", "staging.summonsdefense.nyc"],
@@ -1548,11 +1387,6 @@ impl BrandKey {
                 "www.aegiscriminaldefense.com",
                 "staging.aegiscriminaldefense.com",
             ],
-            Self::Groundwork => &[
-                "www.groundworkrealestatelaw.com",
-                "staging.groundworkrealestatelaw.com",
-            ],
-            Self::CyberInjuryLaw => &["www.cyberinjurylaw.com", "staging.cyberinjurylaw.com"],
             Self::GuiebShook => &["www.guiebshook.com", "staging.guiebshook.com"],
             Self::LexTecnica => &["lex-tecnica.neonlaw.com", "staging-lex-tecnica.neonlaw.com"],
             Self::IepDefenders => &["iep.neonlaw.com", "staging-iep.neonlaw.com"],
@@ -1571,15 +1405,12 @@ impl BrandKey {
             Self::Neon => default_branding,
             Self::DeleteYourData => &DELETE_YOUR_DATA_BRANDING,
             Self::Vesta => &VESTA_BRANDING,
-            Self::Misericordia => &MISERICORDIA_BRANDING,
             Self::Abhaya => &ABHAYA_BRANDING,
             Self::DeleteYourDebt => &DELETE_YOUR_DEBT_BRANDING,
             Self::Summons => &SUMMONS_BRANDING,
             Self::Daybridge => &DAYBRIDGE_BRANDING,
             Self::Aegis => &AEGIS_BRANDING,
-            Self::Groundwork => &GROUNDWORK_BRANDING,
             Self::GuiebShook => &GUIEB_SHOOK_BRANDING,
-            Self::CyberInjuryLaw => &CYBER_INJURY_BRANDING,
             Self::LexTecnica => &LEX_TECNICA_BRANDING,
             Self::IepDefenders => &IEP_DEFENDERS_BRANDING,
             Self::SameDayLegal => &SAME_DAY_LEGAL_BRANDING,
@@ -1607,17 +1438,14 @@ impl BrandKey {
             Self::Neon => None,
             Self::DeleteYourData => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT"),
             Self::Vesta => Some("NAVIGATOR_LOCAL_VESTA_PORT"),
-            Self::Misericordia => Some("NAVIGATOR_LOCAL_MISERICORDIA_PORT"),
             Self::Abhaya => Some("NAVIGATOR_LOCAL_ABHAYA_PORT"),
             Self::DeleteYourDebt => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DEBT_PORT"),
             Self::Summons => Some("NAVIGATOR_LOCAL_SUMMONS_PORT"),
             Self::Daybridge => Some("NAVIGATOR_LOCAL_DAYBRIDGE_PORT"),
             Self::Aegis => Some("NAVIGATOR_LOCAL_AEGIS_PORT"),
-            Self::Groundwork => Some("NAVIGATOR_LOCAL_GROUNDWORK_PORT"),
             Self::GuiebShook => Some("NAVIGATOR_LOCAL_GUIEB_SHOOK_PORT"),
             Self::LexTecnica => Some("NAVIGATOR_LOCAL_LEX_TECNICA_PORT"),
             Self::IepDefenders => Some("NAVIGATOR_LOCAL_IEP_DEFENDERS_PORT"),
-            Self::CyberInjuryLaw => Some("NAVIGATOR_LOCAL_CYBER_INJURY_LAW_PORT"),
             Self::SameDayLegal => Some("NAVIGATOR_LOCAL_SAME_DAY_LEGAL_PORT"),
         }
     }
@@ -2311,7 +2139,7 @@ pub fn firm_family() -> &'static [BrandKey] {
 /// looking for "how do I reach them" gets a page naming the firm's inbox and
 /// voice line rather than having to find a CTA on some other page first.
 /// Every brand publishes its own channels there — see `firm_email`.
-/// Neon links Guieb & Shook’s contact page. Aegis and Groundwork link their
+/// Neon links Guieb & Shook’s contact page. Aegis links its
 /// consultation calendar. Other brands link `/contact`.
 #[must_use]
 pub fn firm_footer_nav() -> Vec<NavLink> {
@@ -2363,9 +2191,7 @@ pub fn firm_footer_nav() -> Vec<NavLink> {
         BrandKey::Neon if !branding.firm_family.is_empty() => {
             NavLink::leaf("Contact", GUIEB_SHOOK_CONTACT_URL)
         }
-        BrandKey::Aegis | BrandKey::Groundwork => {
-            NavLink::leaf("Contact", branding.consultation_url)
-        }
+        BrandKey::Aegis => NavLink::leaf("Contact", branding.consultation_url),
         _ => NavLink::leaf("Contact", "/contact"),
     });
     nav.push(NavLink::leaf("Privacy", branding.privacy_url));
@@ -2553,27 +2379,23 @@ mod tests {
         .await;
     }
 
-    /// Launched practice domains stay isolated and prepared for release.
+    /// A launched practice domain stays isolated and prepared for release.
     #[test]
-    fn new_practice_domains_are_isolated_and_prepared_for_release() {
-        for (name, domain) in [
-            ("aegis", "aegiscriminaldefense.com"),
-            ("groundwork", "groundworkrealestatelaw.com"),
-        ] {
-            let key = BrandKey::parse(name).expect("practice is registered");
-            assert_eq!(key.apex(), Some(domain));
-            assert_eq!(key.canonical_host(), format!("www.{domain}"));
-            assert_eq!(
-                super::registered_brand_key(&format!("staging.{domain}")),
-                Some(key)
-            );
-            assert!(key.is_live(), "launched after DNS and TLS readiness");
-            assert!(super::release_brand_hosts()
-                .iter()
-                .any(|(brand, _)| *brand == key));
-            assert!(key.publishes_firm_path("/services"));
-            assert!(!key.publishes_firm_path("/business"));
-        }
+    fn a_new_practice_domain_is_isolated_and_prepared_for_release() {
+        let domain = "aegiscriminaldefense.com";
+        let key = BrandKey::parse("aegis").expect("practice is registered");
+        assert_eq!(key.apex(), Some(domain));
+        assert_eq!(key.canonical_host(), format!("www.{domain}"));
+        assert_eq!(
+            super::registered_brand_key(&format!("staging.{domain}")),
+            Some(key)
+        );
+        assert!(key.is_live(), "launched after DNS and TLS readiness");
+        assert!(super::release_brand_hosts()
+            .iter()
+            .any(|(brand, _)| *brand == key));
+        assert!(key.publishes_firm_path("/services"));
+        assert!(!key.publishes_firm_path("/business"));
     }
 
     /// The footer publishes the firm's offices; the letterhead names the entity's box.
@@ -2817,16 +2639,6 @@ mod tests {
             );
         })
         .await;
-        scope(&super::CYBER_INJURY_BRANDING, async {
-            assert_eq!(
-                super::firm_social()
-                    .iter()
-                    .map(|link| link.network)
-                    .collect::<Vec<_>>(),
-                ["youtube"]
-            );
-        })
-        .await;
     }
 
     /// The one affiliation the firm publishes names the association in full,
@@ -2949,8 +2761,8 @@ mod tests {
             "+1 555 010 0100"
         );
         assert_eq!(
-            super::published_phone(&numbers, &super::MISERICORDIA_BRANDING),
-            super::MISERICORDIA_BRANDING.firm_phone
+            super::published_phone(&numbers, &super::ABHAYA_BRANDING),
+            super::ABHAYA_BRANDING.firm_phone
         );
         assert_eq!(
             super::published_phone(&[], &super::SUMMONS_BRANDING),
@@ -3908,7 +3720,6 @@ mod tests {
         assert!(BrandKey::GuiebShook.publishes_firm_path("/team/nick"));
         assert!(!BrandKey::Neon.publishes_firm_path("/team"));
         assert!(!BrandKey::Neon.publishes_firm_path("/team/waleed"));
-        assert!(BrandKey::CyberInjuryLaw.publishes_firm_path("/services"));
     }
 
     /// The free court-form catalog publishes on the two house hosts and

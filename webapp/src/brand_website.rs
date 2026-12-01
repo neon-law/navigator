@@ -33,11 +33,6 @@ const COMPILED_SITES: &[CompiledSite] = &[
         live: true,
     },
     CompiledSite {
-        key: "misericordia",
-        www: "www.misericordialaw.com",
-        live: true,
-    },
-    CompiledSite {
         key: "abhaya",
         www: "www.abhayaimmigration.com",
         live: true,
@@ -60,16 +55,6 @@ const COMPILED_SITES: &[CompiledSite] = &[
     CompiledSite {
         key: "aegis",
         www: "www.aegiscriminaldefense.com",
-        live: true,
-    },
-    CompiledSite {
-        key: "groundwork",
-        www: "www.groundworkrealestatelaw.com",
-        live: true,
-    },
-    CompiledSite {
-        key: "cyber-injury-law",
-        www: "www.cyberinjurylaw.com",
         live: true,
     },
     CompiledSite {
@@ -215,14 +200,11 @@ mod tests {
                 "neon",
                 "delete-your-data",
                 "vesta",
-                "misericordia",
                 "abhaya",
                 "delete-your-debt",
                 "summons",
                 "daybridge",
                 "aegis",
-                "groundwork",
-                "cyber-injury-law",
                 "guieb-shook",
                 "lex-tecnica",
                 "iep-defenders",

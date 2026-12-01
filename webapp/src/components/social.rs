@@ -150,7 +150,7 @@ mod tests {
             SocialMeta {
                 title: "Home".to_string(),
                 description: "The home page.".to_string(),
-                site_name: "CyberInjuryLaw".to_string(),
+                site_name: "Aegis Criminal Defense".to_string(),
                 image,
                 url,
             }
@@ -200,25 +200,28 @@ mod tests {
     #[test]
     fn canonical_url_joins_origin_and_path_and_refuses_unknowns() {
         assert_eq!(
-            canonical_url("https://www.cyberinjurylaw.com", "/services"),
-            "https://www.cyberinjurylaw.com/services"
+            canonical_url("https://www.aegiscriminaldefense.com", "/services"),
+            "https://www.aegiscriminaldefense.com/services"
         );
         assert_eq!(
-            canonical_url("https://www.cyberinjurylaw.com", "/"),
-            "https://www.cyberinjurylaw.com/"
+            canonical_url("https://www.aegiscriminaldefense.com", "/"),
+            "https://www.aegiscriminaldefense.com/"
         );
         // No resolved origin (wasm client, bare chrome): no URL to advertise.
         assert_eq!(canonical_url("", "/services"), "");
-        assert_eq!(canonical_url("https://www.cyberinjurylaw.com", ""), "");
+        assert_eq!(
+            canonical_url("https://www.aegiscriminaldefense.com", ""),
+            ""
+        );
     }
 
     #[test]
     fn a_page_with_a_url_emits_og_url_and_a_canonical_link() {
-        let doc = render_social_meta(Some("https://www.cyberinjurylaw.com/"), None);
+        let doc = render_social_meta(Some("https://www.aegiscriminaldefense.com/"), None);
         assert!(
             doc.metas.borrow().contains(&(
                 "og:url".to_string(),
-                "https://www.cyberinjurylaw.com/".to_string()
+                "https://www.aegiscriminaldefense.com/".to_string()
             )),
             "og:url must carry the absolute page URL: {:?}",
             doc.metas.borrow()
@@ -226,7 +229,7 @@ mod tests {
         assert!(
             doc.links.borrow().contains(&(
                 "canonical".to_string(),
-                "https://www.cyberinjurylaw.com/".to_string()
+                "https://www.aegiscriminaldefense.com/".to_string()
             )),
             "the canonical link must carry the same URL: {:?}",
             doc.links.borrow()

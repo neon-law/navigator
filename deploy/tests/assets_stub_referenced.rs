@@ -17,10 +17,10 @@ fn expected_gallery_placeholders() -> usize {
 /// holds the table itself to this same number.
 const EXPECTED_FONT_PLACEHOLDERS: usize = 25;
 
-/// Eight fixed house-brand media files, including the canonical Aster board and the Guieb & Shook
+/// Six fixed house-brand media files, including the canonical Aster board and the Guieb & Shook
 /// home-page photograph and membership badge, plus Vesta videos and photos, the Navigator page's Matter Page
 /// screenshots, and architecture photos.
-const EXPECTED_BRAND_MEDIA_PLACEHOLDERS: usize = 8
+const EXPECTED_BRAND_MEDIA_PLACEHOLDERS: usize = 6
     + views::assets::GUIEB_SHOOK_WEBSITE_ASSETS.len()
     + views::assets::VESTA_UPDATE_VIDEO_KEYS.len()
     + views::assets::VESTA_PHOTOS.len()
@@ -115,14 +115,6 @@ fn stub_referenced_writes_the_gallery_and_licensed_fonts_without_content_images(
         let photo = fs::read(out.path().join(key)).unwrap();
         assert_eq!(&photo[..2], &[0xff, 0xd8], "{key} must be a JPEG");
     }
-    assert!(out
-        .path()
-        .join(views::assets::CYBER_INJURY_HERO_KEY)
-        .is_file());
-    assert!(out
-        .path()
-        .join(views::assets::CYBER_INJURY_AD_KEY)
-        .is_file());
     assert!(out
         .path()
         .join(views::assets::ABHAYA_COMMUNITY_PHOTO_KEY)

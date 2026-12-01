@@ -174,33 +174,28 @@ Vesta is registered by the canonical brand seed on each deployment boot, includi
 Its page and SVG ship with the application. The disposable estate fixture belongs to Vesta when the sample portfolio is
 explicitly seeded; a staging restart does not recreate that portfolio.
 
-Aegis Criminal Defense (`aegis/`) and Groundwork Real Estate Law (`groundwork/`) each ship `home.yaml`, `services.yaml`,
-and three explainer catalogs. Aegis uses black and yellow, DM Sans body text, Barlow Condensed headings, and an original
-shield graphic inspired by hip-hop poster design. Groundwork uses Source Serif 4, limestone and oxblood red, and an
-original SVG illustration of a French double door. The illustrations are tracked static assets.
+Aegis Criminal Defense (`aegis/`) ships `home.yaml`, `services.yaml`, and three explainer catalogs. It uses black and
+yellow, DM Sans body text, Barlow Condensed headings, and an original shield graphic inspired by hip-hop poster design.
+The illustration is a tracked static asset.
 
 Both header and footer Contact links and the home, services, and explainer booking buttons use the firm's existing
 Notion calendar. The local contact page and lead form remain available. Copy invites a matter review and confirms
-jurisdiction, conflicts, scope, and fees before representation. Neither catalog promises an outcome or publishes an
+jurisdiction, conflicts, scope, and fees before representation. The catalog promises no outcome and publishes no
 unverified fee.
 
 The three explainer routes are `/explainers/first-steps`, `/explainers/process`, and `/explainers/documents`. Aegis
-covers investigation preparation, federal criminal procedure, and record review. Groundwork covers purchase preparation,
-lease review, and property-dispute preparation. Each brand's catalog and crawler index publish its own explanations;
-other brands return 404 for these routes.
+covers investigation preparation, federal criminal procedure, and record review. Its catalog and crawler index publish
+these explanations; other brands return 404 for these routes.
 
 Source review dated October 1, 2026: [Shouse Law Group](https://www.shouselaw.com/) and [Spodek Law
 Group](https://www.federallawyers.com/) make case categories, explanations, and contact paths easy to find. These inform
 navigation rather than firm experience or outcome claims. The federal-process guide cites [U.S.
 Courts](https://www.uscourts.gov/about-federal-courts/types-cases/criminal-cases) and explicitly distinguishes state
-procedure. Groundwork's mortgage-disclosure explanation cites the [CFPB Closing Disclosure
-guide](https://www.consumerfinance.gov/owning-a-home/closing-disclosure/). The other guides organize questions and
-documents for a review without supplying jurisdiction-specific deadlines or conclusions.
+procedure. The other guides organize questions and documents for a review without supplying jurisdiction-specific
+deadlines or conclusions.
 
-Their purchased domains are registered for `www` and `staging` hosts and enter the release certificate inventory. They
-stay outside `BrandKey::LIVE` until DNS and TLS readiness are verified. Analytics is unconfigured, so neither site loads
-another brand's tracking script. Local previews use `NAVIGATOR_LOCAL_AEGIS_PORT` and `NAVIGATOR_LOCAL_GROUNDWORK_PORT`.
-Public family links appear when the launch gate admits each brand.
+Its purchased domain is registered for `www` and `staging` hosts and enters the release certificate inventory. Analytics
+is unconfigured, so the site loads no other brand's tracking script. Local previews use `NAVIGATOR_LOCAL_AEGIS_PORT`.
 
 Which stems a key ships is [`BrandKey::catalog_pages`](../views/src/brand.rs). DeleteYourData.com publishes its annual
 product on `/` and office details at `/contact`; `/services` returns 404. Its services catalog is loaded when the shared
@@ -261,20 +256,18 @@ generic home renderer supports it; the current practice catalogs omit it.
 DeleteYourData's `privacy` block presents data removal as a non-legal service, with monthly and annual billing — $29/mo
 or $290/year prepaid — and basic form filings such as forming an LLC included in that price. Government fees are
 separate. Gift cards are available, and privacy and credit monitoring requires opt-in at enrollment. Its
-`sibling_practices` cards point at two sibling practices: the optional [Death Check](glossary/death-check.md) through
-Vesta Estate Planning, which sets the triggers written into a client's Vesta estate plan in motion while their
-subscription is active, and cyber-crime claims through Cyber Injury Law. Vesta's `estate` block carries a
-`sibling_practices` card pointing back at DeleteYourData.com; Cyber Injury Law's `cyber_injury` block points to the Same
-Day Legal plan (the same subscription under its current name) hosted on Neon. Each card names its destination by brand
-key; the address is resolved per deployment, and a card for a brand that is not live is dropped. Signup and gift-card
-links use the same Notion booking calendar as Neon and Vesta. Plus Jakarta Sans is used throughout the page and footer.
-Pricing uses the shared `PricingSection` with the brand palette and typeface. The cloak crossing an internet grid is
-decorative; reduced-motion preferences disable animation. The Solana section carries the approved request-record and
-litigation copy. The page uses the same footer treatment as Neon and Vesta. The same subscription is sold as [Same Day
-Legal](glossary/same-day-legal.md), a brand of Lex Tecnica, Ltd. Its home leads with free account signup, followed by
-MCP setup and a first public Template lookup. Visitors can request a single attorney review or explore the subscription.
-The `/app` page carries the subscription and enrollment. Both pages use the `same_day_legal` skin, the Lex Tecnica brand
-kit in monochrome with Cormorant SC display type.
+`sibling_practices` card points at the optional [Death Check](glossary/death-check.md) through Vesta Estate Planning,
+which sets the triggers written into a client's Vesta estate plan in motion while their subscription is active. Vesta's
+`estate` block carries a `sibling_practices` card pointing back at DeleteYourData.com. Each card names its destination
+by brand key; the address is resolved per deployment, and a card for a brand that is not live is dropped. Signup and
+gift-card links use the same Notion booking calendar as Neon and Vesta. Plus Jakarta Sans is used throughout the page
+and footer. Pricing uses the shared `PricingSection` with the brand palette and typeface. The cloak crossing an internet
+grid is decorative; reduced-motion preferences disable animation. The Solana section carries the approved request-record
+and litigation copy. The page uses the same footer treatment as Neon and Vesta. The same subscription is sold as [Same
+Day Legal](glossary/same-day-legal.md), a brand of Lex Tecnica, Ltd. Its home leads with free account signup, followed
+by MCP setup and a first public Template lookup. Visitors can request a single attorney review or explore the
+subscription. The `/app` page carries the subscription and enrollment. Both pages use the `same_day_legal` skin, the Lex
+Tecnica brand kit in monochrome with Cormorant SC display type.
 
 An `app_preview` band on `/app` draws an iPhone in its body proportions, listing every check as an equal peer: data
 removal, privacy protection, credit monitoring, dark web monitoring, identity theft insurance, unclaimed property,
@@ -314,16 +307,11 @@ The catalog is compiled into the brand crate with `include_str!`. A merged YAML 
 compiles `neon`.
 
 Every registered house brand publishes a Lead form on its home page. Neon uses the enrollment form and Summons keeps its
-intake form; the other layouts show the shared form inline, including Cyber Injury. Each form posts to `/leads` with the
-request's CSRF token and source path. Email is required, phone is optional, and SMS consent is a separate choice. The
-route test submits a synthetic inquiry from every live brand and verifies its attribution.
+intake form; the other layouts show the shared form inline. Each form posts to `/leads` with the request's CSRF token
+and source path. Email is required, phone is optional, and SMS consent is a separate choice. The route test submits a
+synthetic inquiry from every live brand and verifies its attribution.
 
-Misericordia focuses on compassionate personal injury representation: vehicle collisions, premises injuries,
-catastrophic injuries, wrongful death, elder care abuse and neglect, and medical negligence. Cyber Injury Law reviews
-the same injury categories for a different audience, and also reviews data theft, cybercrime, digital stalking, and
-online abuse. Its campaign line is "We use AI to put more money in your pocket." DeleteYourData introduces Cyber Injury
-Law for review of harm from a data leak or misuse, while keeping data removal as its primary offer. Recording a removal
-request does not promise compliance or prevent a future leak.
+Recording a DeleteYourData removal request does not promise compliance or prevent a future leak.
 
 See [`gate.md`](gate.md) for `Y002` and [`gitops.md`](gitops.md) for the conditional rust job.
 

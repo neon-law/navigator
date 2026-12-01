@@ -27,9 +27,8 @@ privacy:
   record_heading: A record you can verify.
   record_body: >-
     Record your removal requests on Solana to help document what you requested.
-    If a data leak or misuse has caused harm, Cyber Injury Law can review
-    whether a separate legal claim may be appropriate. Data removal does not
-    guarantee that a company will comply or prevent a future leak.
+    Data removal does not guarantee that a company will comply or prevent a
+    future leak.
   sibling_practices:
     - brand: vesta
       eyebrow: With a Vesta estate plan
@@ -51,14 +50,6 @@ privacy:
         - ["Nev. Rev. Stat. § 688D.090", "https://app.midpage.ai/laws/nv-nrs/t57/ch688D/s688D_090-b48728?utm_source=mcp"]
         - ["Patronis v. United Ins. Co. of Am., No. 1D18-2114 (Fla. 1st DCA June 3, 2020)", "https://app.midpage.ai/document/jimmy-patronis-in-his-official--b7fe6425-201e-44f5-93bb-980abef1299c?utm_source=mcp"]
       cta_label: Visit Vesta Estate Planning
-    - brand: cyber-injury-law
-      eyebrow: Cyber crimes
-      heading: Also available for cyber crimes.
-      body: >-
-        If a hack, data theft, identity theft, or online abuse has already
-        caused you harm, Cyber Injury Law reviews the
-        facts and whether a separate legal claim may be appropriate.
-      cta_label: Visit CyberInjuryLaw.com
   gift_heading: Give the gift of privacy.
   gift_body: >-
     A gift card covers data removal, privacy protection, and basic form filings

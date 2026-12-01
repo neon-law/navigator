@@ -1143,7 +1143,7 @@ fn the_notations_overline_clears_wcag_aa_on_the_flow_band() {
 }
 
 /// Shared marketing headings must follow the resolved brand, including the
-/// single-face debt site and Misericordia's separate display face.
+/// single-face debt site and IEP Defenders' separate display face.
 #[test]
 fn marketing_headings_use_the_brands_display_face() {
     let css = std::fs::read_to_string(public_dir().join("css/brand-firm.css")).unwrap();
@@ -1156,7 +1156,7 @@ fn marketing_headings_use_the_brands_display_face() {
             "Public Sans",
         ),
         (
-            views::brand::BrandKey::Misericordia,
+            views::brand::BrandKey::IepDefenders,
             "Source Sans 3",
             "Source Serif 4",
         ),
@@ -1221,7 +1221,7 @@ fn relative_luminance(hex: &str) -> f64 {
 /// then success (`/design`, dark, deploy run 41204389352), each a release late.
 #[test]
 fn dark_status_inks_meet_aa_on_every_dark_surface() {
-    for module in ["css/tokens.css", "css/brand-cyber-injury-law-tokens.css"] {
+    for module in ["css/tokens.css"] {
         let tokens = std::fs::read_to_string(public_dir().join(module))
             .unwrap_or_else(|e| panic!("read {module}: {e}"));
         for ink in ["--nav-color-success", "--nav-color-danger"] {

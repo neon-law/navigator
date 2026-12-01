@@ -4,7 +4,7 @@ How an operator connects a [Brand](glossary/brand.md)'s own Facebook Page, Insta
 profile, YouTube channel, LinkedIn Company Page, X account, and TikTok profile. Each connection needs proof. A [Social
 Account](glossary/social-account.md) belongs to exactly one Brand; Brands never share one.
 
-This page covers the existing Brands `vesta`, `cyber-injury-law`, and `neon`. All are already compiled keys in
+This page covers the existing Brands `vesta` and `neon`. Both are already compiled keys in
 [`views::brand::BrandKey`](../views/src/brand.rs). Onboarding never creates a Brand, and never creates a second registry
 entry for the same identity.
 
@@ -52,7 +52,6 @@ operator completes the checklist for it. Committing this table does not mean a p
 | Brand key | Facebook Page | Instagram | Threads | YouTube | LinkedIn | TikTok | X |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `vesta` | pending | pending | pending | pending | pending | pending | pending |
-| `cyber-injury-law` | pending | pending | pending | pending | pending | pending | pending |
 | `neon` | pending | pending | pending | pending | pending | pending | pending |
 
 Provider app configuration is deployment state. Check the preflight's `connection_setup` status fields through `hudson
@@ -167,7 +166,7 @@ repository, because a filled record carries production account ids. Never put sc
 
 | Field | Meaning |
 | --- | --- |
-| `brand_key` | `vesta`, `cyber-injury-law`, or `neon` |
+| `brand_key` | `vesta` or `neon` |
 | `platform` | `facebook`, `instagram`, `threads`, `youtube`, `linkedin`, `tiktok`, or `x` |
 | `status` | `pending`, `verified`, or `blocked` |
 | `owner` | Who owns the provider account |

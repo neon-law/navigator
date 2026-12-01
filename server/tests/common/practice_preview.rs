@@ -20,11 +20,7 @@ impl PracticePreview {
     pub async fn run(
         test: impl for<'a> FnOnce(&'a Self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>,
     ) {
-        Self::run_for_brands(
-            &[BrandKey::Aegis, BrandKey::Groundwork, BrandKey::Vesta],
-            test,
-        )
-        .await;
+        Self::run_for_brands(&[BrandKey::Aegis, BrandKey::Vesta], test).await;
     }
 
     pub async fn run_for_brands(

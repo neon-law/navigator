@@ -71,7 +71,6 @@ pub mod resource_mark;
 pub mod row_actions;
 pub mod sample_matters_banner;
 pub mod separator;
-pub mod share;
 pub mod signature_seal;
 pub mod site_footer;
 pub mod site_header;
@@ -710,8 +709,6 @@ mod control_contract {
         ("firm_show.rs", 2),
         ("graph_views.rs", 3),
         ("home/company.rs", 5),
-        ("home/cyber_injury.rs", 4),
-        ("home/cyber_injury/assessment.rs", 2),
         ("home/privacy.rs", 2),
         ("home/sibling_practice.rs", 1),
         ("home/summons.rs", 8),

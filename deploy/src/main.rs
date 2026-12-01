@@ -2722,13 +2722,13 @@ enum FontFamilyArg {
     PlusJakartaSans,
     /// Vesta Estate Planning's heading and body face.
     EbGaramond,
-    /// Misericordia Injury Law's body face.
+    /// IEP Defenders' body face.
     // Both `Source` values are spelled out because clap's derivation drops the
     // hyphen before a trailing digit, and the value has to equal the bucket
     // directory.
     #[value(name = "source-sans-3")]
     SourceSans3,
-    /// Misericordia Injury Law's display face.
+    /// IEP Defenders' display face; also Daybridge's single face.
     #[value(name = "source-serif-4")]
     SourceSerif4,
     /// Abhaya Immigration's face.
@@ -2737,9 +2737,9 @@ enum FontFamilyArg {
     PublicSans,
     /// The NYC summons practice's face.
     LibreFranklin,
-    /// `CyberInjuryLaw` display face.
+    /// Aegis Criminal Defense's display face.
     BarlowCondensed,
-    /// `CyberInjuryLaw` body face.
+    /// Aegis Criminal Defense's body face.
     DmSans,
     /// The Lex Tecnica family's display face (Lex Tecnica, Same Day Legal).
     CormorantSc,

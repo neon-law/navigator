@@ -3331,7 +3331,7 @@ mod tests {
     fn repeated_domain_flags_reconcile_every_zone_in_order() {
         let zones = dns_zones(vec![
             "vestaestateplanning.com".to_string(),
-            "misericordialaw.com".to_string(),
+            "daybridgedivorce.com".to_string(),
             "abhayaimmigration.com".to_string(),
             "deleteyourdebt.com".to_string(),
         ])
@@ -3340,7 +3340,7 @@ mod tests {
             zones,
             [
                 "vestaestateplanning.com",
-                "misericordialaw.com",
+                "daybridgedivorce.com",
                 "abhayaimmigration.com",
                 "deleteyourdebt.com",
             ]
@@ -3355,7 +3355,7 @@ mod tests {
     fn a_repeated_zone_is_rejected_rather_than_reconciled_twice() {
         let err = dns_zones(vec![
             "vestaestateplanning.com".to_string(),
-            "misericordialaw.com".to_string(),
+            "daybridgedivorce.com".to_string(),
             "vestaestateplanning.com".to_string(),
         ])
         .expect_err("a duplicate zone is an error");
@@ -3409,7 +3409,7 @@ mod tests {
         };
         for zone in [
             "vestaestateplanning.com",
-            "misericordialaw.com",
+            "daybridgedivorce.com",
             "abhayaimmigration.com",
             "deleteyourdebt.com",
         ] {

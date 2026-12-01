@@ -69,9 +69,6 @@ const NEON_IMMIGRATION_FREE_SUPPORT_YAML: &str =
 /// practice. Same family as [`NEON_GATEWAY_DELETE_YOUR_DEBT_YAML`].
 const NEON_GATEWAY_ESTATE_PLANNING_YAML: &str =
     include_str!("../locales/en/neon/gateway-estate-planning.yaml");
-/// `/accidents` — Neon's own gateway to the Misericordia Injury Law
-/// practice. Same family as [`NEON_GATEWAY_DELETE_YOUR_DEBT_YAML`].
-const NEON_GATEWAY_ACCIDENTS_YAML: &str = include_str!("../locales/en/neon/gateway-accidents.yaml");
 /// `/divorce` — Neon's own gateway to the Daybridge Divorce Law practice.
 /// Same family as [`NEON_GATEWAY_DELETE_YOUR_DEBT_YAML`].
 const NEON_GATEWAY_DIVORCE_YAML: &str = include_str!("../locales/en/neon/gateway-divorce.yaml");
@@ -82,8 +79,6 @@ const DELETE_YOUR_DATA_HOME_YAML: &str = include_str!("../locales/en/delete-your
 const VESTA_HOME_YAML: &str = include_str!("../locales/en/vesta/home.yaml");
 const VESTA_FREE_RESOURCES_YAML: &str = include_str!("../locales/en/vesta/free-resources.yaml");
 const VESTA_SERVICES_YAML: &str = include_str!("../locales/en/vesta/services.yaml");
-const MISERICORDIA_HOME_YAML: &str = include_str!("../locales/en/misericordia/home.yaml");
-const MISERICORDIA_SERVICES_YAML: &str = include_str!("../locales/en/misericordia/services.yaml");
 const IEP_DEFENDERS_HOME_MARKETING_YAML: &str =
     include_str!("../locales/en/iep-defenders/home-marketing.yaml");
 const IEP_DEFENDERS_SERVICES_YAML: &str = include_str!("../locales/en/iep-defenders/services.yaml");
@@ -96,21 +91,9 @@ const DELETE_YOUR_DEBT_SERVICES_YAML: &str =
     include_str!("../locales/en/delete-your-debt/services.yaml");
 const SUMMONS_HOME_YAML: &str = include_str!("../locales/en/summons/home.yaml");
 const SUMMONS_SERVICES_YAML: &str = include_str!("../locales/en/summons/services.yaml");
-const CYBER_INJURY_SERVICES_YAML: &str =
-    include_str!("../locales/en/cyber-injury-law/services.yaml");
-const CYBER_INJURY_HOME_YAML: &str = include_str!("../locales/en/cyber-injury-law/home.yaml");
-const CYBER_INJURY_CAR_ACCIDENTS_YAML: &str =
-    include_str!("../locales/en/cyber-injury-law/car-accidents.yaml");
-const CYBER_INJURY_CYBERCRIME_YAML: &str =
-    include_str!("../locales/en/cyber-injury-law/cybercrime.yaml");
-const CYBER_INJURY_THEFT_YAML: &str = include_str!("../locales/en/cyber-injury-law/theft.yaml");
-const CYBER_INJURY_DATA_THEFT_YAML: &str =
-    include_str!("../locales/en/cyber-injury-law/data-theft.yaml");
 const AEGIS_HOME_YAML: &str = include_str!("../locales/en/aegis/home.yaml");
 const AEGIS_SERVICES_YAML: &str = include_str!("../locales/en/aegis/services.yaml");
 const GUIEB_SHOOK_HOME_YAML: &str = include_str!("../locales/en/guieb-shook/home.yaml");
-const GROUNDWORK_HOME_YAML: &str = include_str!("../locales/en/groundwork/home.yaml");
-const GROUNDWORK_SERVICES_YAML: &str = include_str!("../locales/en/groundwork/services.yaml");
 const DAYBRIDGE_HOME_YAML: &str = include_str!("../locales/en/daybridge/home.yaml");
 const DAYBRIDGE_SERVICES_YAML: &str = include_str!("../locales/en/daybridge/services.yaml");
 const DELETE_YOUR_DATA_SERVICES_YAML: &str =
@@ -146,15 +129,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Aegis, "explainer-documents") => {
             Some(include_str!("../locales/en/aegis/explainer-documents.yaml"))
         }
-        (BrandKey::Groundwork, "explainer-first-steps") => Some(include_str!(
-            "../locales/en/groundwork/explainer-first-steps.yaml"
-        )),
-        (BrandKey::Groundwork, "explainer-process") => Some(include_str!(
-            "../locales/en/groundwork/explainer-process.yaml"
-        )),
-        (BrandKey::Groundwork, "explainer-documents") => Some(include_str!(
-            "../locales/en/groundwork/explainer-documents.yaml"
-        )),
         (BrandKey::Neon, "home") => Some(NEON_HOME_YAML),
         (BrandKey::Neon, "free-resources") => Some(NEON_FREE_RESOURCES_YAML),
         (BrandKey::Vesta, "home") => Some(VESTA_HOME_YAML),
@@ -163,8 +137,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
             Some(include_str!("../locales/en/vesta/explainer-probate.yaml"))
         }
         (BrandKey::Vesta, "services") => Some(VESTA_SERVICES_YAML),
-        (BrandKey::Misericordia, "home") => Some(MISERICORDIA_HOME_YAML),
-        (BrandKey::Misericordia, "services") => Some(MISERICORDIA_SERVICES_YAML),
         (BrandKey::Abhaya, "home") => Some(ABHAYA_HOME_YAML),
         (BrandKey::Abhaya, "services") => Some(ABHAYA_SERVICES_YAML),
         (BrandKey::Abhaya, views::locales::services::SERVICES_CATALOG_STEM) => {
@@ -174,21 +146,13 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::DeleteYourDebt, "services") => Some(DELETE_YOUR_DEBT_SERVICES_YAML),
         (BrandKey::Summons, "home") => Some(SUMMONS_HOME_YAML),
         (BrandKey::Summons, "services") => Some(SUMMONS_SERVICES_YAML),
-        (BrandKey::CyberInjuryLaw, "services") => Some(CYBER_INJURY_SERVICES_YAML),
-        (BrandKey::CyberInjuryLaw, "home") => Some(CYBER_INJURY_HOME_YAML),
-        (BrandKey::CyberInjuryLaw, "car-accidents") => Some(CYBER_INJURY_CAR_ACCIDENTS_YAML),
-        (BrandKey::CyberInjuryLaw, "cybercrime") => Some(CYBER_INJURY_CYBERCRIME_YAML),
-        (BrandKey::CyberInjuryLaw, "theft") => Some(CYBER_INJURY_THEFT_YAML),
-        (BrandKey::CyberInjuryLaw, "data-theft") => Some(CYBER_INJURY_DATA_THEFT_YAML),
         (BrandKey::Aegis, "home") => Some(AEGIS_HOME_YAML),
         (BrandKey::Aegis, "services") => Some(AEGIS_SERVICES_YAML),
-        (BrandKey::Groundwork, "home") => Some(GROUNDWORK_HOME_YAML),
         (BrandKey::GuiebShook, "home") => Some(GUIEB_SHOOK_HOME_YAML),
         (BrandKey::GuiebShook, "services") => {
             Some(include_str!("../locales/en/guieb-shook/services.yaml"))
         }
         (BrandKey::GuiebShook, "team") => Some(include_str!("../locales/en/guieb-shook/team.yaml")),
-        (BrandKey::Groundwork, "services") => Some(GROUNDWORK_SERVICES_YAML),
         (BrandKey::Daybridge, "home") => Some(DAYBRIDGE_HOME_YAML),
         (BrandKey::Daybridge, "services") => Some(DAYBRIDGE_SERVICES_YAML),
         (BrandKey::IepDefenders, "home-marketing") => Some(IEP_DEFENDERS_HOME_MARKETING_YAML),
@@ -221,7 +185,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         }
         (BrandKey::Neon, "immigration-free-support") => Some(NEON_IMMIGRATION_FREE_SUPPORT_YAML),
         (BrandKey::Neon, "gateway-estate-planning") => Some(NEON_GATEWAY_ESTATE_PLANNING_YAML),
-        (BrandKey::Neon, "gateway-accidents") => Some(NEON_GATEWAY_ACCIDENTS_YAML),
         (BrandKey::Neon, "gateway-divorce") => Some(NEON_GATEWAY_DIVORCE_YAML),
         (BrandKey::Neon, views::locales::services::SERVICES_CATALOG_STEM) => {
             Some(NEON_SERVICES_CATALOG_YAML)
@@ -1150,85 +1113,6 @@ fn privacy_content(
     }
 }
 
-fn cyber_injury_content(
-    copy: views::locales::CyberInjuryCopy,
-    deployment_host: Option<&str>,
-) -> webapp::home::CyberInjuryContent {
-    webapp::home::CyberInjuryContent {
-        skip_label: copy.skip_label,
-        utility_lines: copy.utility_lines,
-        home_label: copy.home_label,
-        header_wordmark: copy.header_wordmark,
-        tagline: copy.tagline,
-        navigation_label: copy.navigation_label,
-        advantage_label: copy.advantage_label,
-        testimonials_label: copy.testimonials_label,
-        assessment_label: copy.assessment_label,
-        booking_label: copy.booking_label,
-        booking_qr_alt: copy.booking_qr_alt,
-        booking_lines: copy.booking_lines,
-        portrait_alt: copy.portrait_alt,
-        portrait_name: copy.portrait_name,
-        portrait_caption: copy.portrait_caption,
-        hero_highlights: copy.hero_highlights,
-        hero_summary: copy.hero_summary,
-        ticker_lines: copy.ticker_lines,
-        discovery_eyebrow: copy.discovery_eyebrow,
-        assessment_eyebrow: copy.assessment_eyebrow,
-        privacy_lines: copy.privacy_lines,
-        closing_eyebrow: copy.closing_eyebrow,
-        closing_label: copy.closing_label,
-        connect_heading: copy.connect_heading,
-        phone_label: copy.phone_label,
-        phone_href: copy.phone_href,
-        email: copy.email,
-        qr_labels: copy.qr_labels,
-        qr_descriptions: copy.qr_descriptions,
-        qr_alts: copy.qr_alts,
-        qr_save_label: copy.qr_save_label,
-        footer_wordmark: copy.footer_wordmark,
-        advertising_label: copy.advertising_label,
-        ad_label: copy.ad_label,
-        form_title: copy.form_title,
-        form_duration: copy.form_duration,
-        incident_label: copy.incident_label,
-        incident_placeholder: copy.incident_placeholder,
-        incident_options: copy.incident_options,
-        timing_label: copy.timing_label,
-        timing_placeholder: copy.timing_placeholder,
-        timing_options: copy.timing_options,
-        care_label: copy.care_label,
-        care_options: copy.care_options,
-        submit_label: copy.submit_label,
-        validation_error: copy.validation_error,
-        result_eyebrow: copy.result_eyebrow,
-        deadline_heading: copy.deadline_heading,
-        recent_heading: copy.recent_heading,
-        consultation_label: copy.consultation_label,
-        eyebrow: copy.eyebrow,
-        hero_lines: copy.hero_lines,
-        hero_note: copy.hero_note,
-        discovery_heading: copy.discovery_heading,
-        discovery_body: copy.discovery_body,
-        discovery_cards: copy.discovery_cards,
-        discovery_note: copy.discovery_note,
-        assessment_heading: copy.assessment_heading,
-        assessment_body: copy.assessment_body,
-        assessment_note: copy.assessment_note,
-        recent_result: copy.recent_result,
-        deadline_result: copy.deadline_result,
-        evidence_tips: copy.evidence_tips,
-        record_tips: copy.record_tips,
-        deadline_tip: copy.deadline_tip,
-        result_note: copy.result_note,
-        closing_lines: copy.closing_lines,
-        footer_note: copy.footer_note,
-        hero_src: views::assets::asset_url(views::assets::CYBER_INJURY_HERO_KEY),
-        ad_src: views::assets::asset_url(views::assets::CYBER_INJURY_AD_KEY),
-        sibling_practices: sibling_practices(copy.sibling_practices, deployment_host),
-    }
-}
-
 fn daybridge_content(
     copy: views::locales::DaybridgeCopy,
     deployment_host: Option<&str>,
@@ -1305,10 +1189,6 @@ pub fn home_for_host(
         tagline: copy.tagline,
         lead: copy.lead,
         contact_href: match branding.brand_key {
-            BrandKey::Misericordia => {
-                webapp::components::site_footer::tel_href(branding.published_phone())
-            }
-            BrandKey::CyberInjuryLaw => "/consultation".to_string(),
             BrandKey::Daybridge | BrandKey::Vesta => "/contact".to_string(),
             _ => branding.consultation_url.to_string(),
         },
@@ -1388,9 +1268,6 @@ pub fn home_for_host(
         daybridge: copy
             .daybridge
             .map(|daybridge| daybridge_content(daybridge, deployment_host)),
-        cyber_injury: copy
-            .cyber_injury
-            .map(|cyber| cyber_injury_content(cyber, deployment_host)),
         summons: copy.summons.map(summons_content),
     }
 }
@@ -1524,18 +1401,6 @@ pub(crate) fn private_estate_plan(audience: &str, fee: u32) -> PageContent {
 
 /// A catalogued explainer; callers choose stems from `BrandKey::explainer_pages`.
 pub fn explainer(branding: &views::brand::Branding, stem: &str) -> PageContent {
-    let mut content = marketing_page(load_page(branding, stem), None, branding);
-    if let Some(cta) = content.hero_cta.as_mut() {
-        cta.href = branding.consultation_url.to_string();
-    }
-    content
-}
-
-/// A brand's own practice-area page (`/car-accidents` on Cyber Injury Law),
-/// loaded from the brand's English catalog. The hero CTA resolves to the
-/// brand's consultation door exactly as the explainers do, so the page's
-/// intake path follows the deployment it renders on.
-pub fn practice_page(branding: &views::brand::Branding, stem: &str) -> PageContent {
     let mut content = marketing_page(load_page(branding, stem), None, branding);
     if let Some(cta) = content.hero_cta.as_mut() {
         cta.href = branding.consultation_url.to_string();
@@ -1811,23 +1676,6 @@ pub fn estate_planning_gateway(
     content
 }
 
-/// `/accidents` — Neon's own gateway page naming Misericordia Injury Law as
-/// the destination for injury claims. See [`delete_your_debt_gateway`],
-/// whose CTA-resolution shape this mirrors.
-pub fn accidents_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    let mut content = marketing_page(load_page(branding, "gateway-accidents"), None, branding);
-    if let Some(href) = sibling_practice_href(views::brand::BrandKey::Misericordia, deployment_host)
-    {
-        if let Some(cta) = content.hero_cta.as_mut() {
-            cta.href = href;
-        }
-    }
-    content
-}
-
 /// `/divorce` — Neon's own gateway page naming Daybridge Divorce Law as the
 /// destination for divorce representation. See [`delete_your_debt_gateway`],
 /// whose CTA-resolution shape this mirrors.
@@ -1895,12 +1743,7 @@ mod tests {
 
     #[test]
     fn architectural_photos_cover_the_homepages_without_substantive_art() {
-        for key in [
-            BrandKey::Neon,
-            BrandKey::Misericordia,
-            BrandKey::DeleteYourDebt,
-            BrandKey::Summons,
-        ] {
+        for key in [BrandKey::Neon, BrandKey::DeleteYourDebt, BrandKey::Summons] {
             let content = home(key.resolve_branding(&views::brand::DEFAULT_BRANDING));
             let photo = content.photo.expect("a catalogued photograph");
             assert!(photo.src.contains("img/architecture/"));
@@ -2269,27 +2112,6 @@ mod tests {
         }
     }
 
-    /// Misericordia's call-labeled home CTA calls the published phone number,
-    /// which remains reachable from the rendered home content.
-    #[test]
-    fn misericordia_home_cta_calls_and_keeps_phone_reachable() {
-        let branding =
-            views::brand::BrandKey::Misericordia.resolve_branding(&views::brand::DEFAULT_BRANDING);
-        let content = home(branding);
-
-        assert_eq!(content.contact_label, "Call for a free consultation");
-        assert_eq!(content.contact_href, "tel:+15108002090");
-        assert!(content
-            .service
-            .as_ref()
-            .expect("Misericordia renders its service copy")
-            .body
-            .iter()
-            .flatten()
-            .any(|run| run.text == "+1 510 800 2090"
-                && run.href.as_deref() == Some("tel:+15108002090")));
-    }
-
     /// The firm's own site markets to businesses alone, never individuals.
     ///
     /// Asserted on the rendered copy rather than the routing table, because a
@@ -2397,47 +2219,6 @@ mod tests {
             text.contains("We do not promise a result"),
             "no outcome promise: {text}"
         );
-    }
-
-    #[test]
-    fn cyber_injury_home_uses_the_pocket_moniker_and_injury_matters() {
-        let branding = BrandKey::CyberInjuryLaw.resolve_branding(&views::brand::DEFAULT_BRANDING);
-        let content = home(branding);
-        assert_eq!(
-            content.heading,
-            "We use AI to put more money in your pocket"
-        );
-        let copy = content
-            .cyber_injury
-            .expect("Cyber Injury Law has campaign copy");
-        assert_eq!(
-            copy.hero_lines,
-            [
-                "WE USE AI TO".to_string(),
-                "PUT MORE".to_string(),
-                "MONEY IN".to_string(),
-                "YOUR POCKET.".to_string()
-            ]
-        );
-        assert_eq!(
-            copy.hero_highlights,
-            [
-                String::new(),
-                "MORE".to_string(),
-                "MONEY IN".to_string(),
-                "YOUR POCKET.".to_string()
-            ]
-        );
-        assert!(copy.incident_options[0].contains("Car accident"));
-        assert!(copy.incident_options[1].contains("Medical"));
-        assert!(copy
-            .discovery_cards
-            .iter()
-            .any(|card| card[0].contains("VEHICLE COLLISIONS")));
-        assert!(copy
-            .discovery_cards
-            .iter()
-            .any(|card| card[0].contains("DATA THEFT")));
     }
 
     /// Every word one of these pages renders, flattened, so a claim placed in
@@ -2610,10 +2391,6 @@ mod tests {
                 include_str!("../locales/en/same-day-legal/mobile-app.yaml"),
             ),
             (
-                "Cyber Injury Law",
-                include_str!("../locales/en/cyber-injury-law/home.yaml"),
-            ),
-            (
                 "mission",
                 views::brand::DELETE_YOUR_DATA_BRANDING.mission_description,
             ),
@@ -2633,23 +2410,20 @@ mod tests {
         }
     }
 
-    /// The privacy home points a reader to two sibling practices — the
-    /// optional death check through Vesta Estate Planning and cyber-crime
-    /// claims through Cyber Injury Law — with each destination resolved for
-    /// the rendering deployment, the same way the Neon gateways resolve theirs.
+    /// The privacy home points a reader to the optional death check through
+    /// Vesta Estate Planning, with the destination resolved for the rendering
+    /// deployment, the same way the Neon gateways resolve theirs.
     #[test]
-    fn privacy_home_resolves_the_death_check_and_cyber_crime_referrals_per_deployment() {
+    fn privacy_home_resolves_the_death_check_referral_per_deployment() {
         let branding = &views::brand::DELETE_YOUR_DATA_BRANDING;
-        for (host, vesta, cyber) in [
+        for (host, vesta) in [
             (
                 Some("www.deleteyourdata.com"),
                 "https://www.vestaestateplanning.com",
-                "https://www.cyberinjurylaw.com",
             ),
             (
                 Some("staging.deleteyourdata.com"),
                 "https://staging.vestaestateplanning.com",
-                "https://staging.cyberinjurylaw.com",
             ),
         ] {
             let privacy = home_for_host(branding, host)
@@ -2660,7 +2434,7 @@ mod tests {
                 .iter()
                 .map(|referral| referral.href.as_str())
                 .collect();
-            assert_eq!(hrefs, [vesta, cyber], "{host:?}");
+            assert_eq!(hrefs, [vesta], "{host:?}");
             let death_check = &privacy.sibling_practices[0];
             assert_eq!(death_check.heading, "An optional death check.", "{host:?}");
             assert!(
@@ -2692,13 +2466,6 @@ mod tests {
                     .iter()
                     .all(|[_, url]| url.starts_with("https://")),
                 "{host:?}: every citation carries its link"
-            );
-            let cyber_crimes = &privacy.sibling_practices[1];
-            assert!(cyber_crimes.heading.contains("cyber crimes"), "{host:?}");
-            assert!(cyber_crimes.body.contains("Cyber Injury Law"), "{host:?}");
-            assert_eq!(
-                cyber_crimes.cta_label, "Visit CyberInjuryLaw.com",
-                "{host:?}"
             );
         }
     }
@@ -2870,11 +2637,10 @@ mod tests {
         assert!(text.contains("attorney-client privilege"));
     }
 
-    /// Vesta Estate Planning links back to DeleteYourData.com and Cyber
-    /// Injury Law links to Same Day Legal through Neon's redirect, each resolved for the rendering deployment, so the
-    /// referrals run both ways.
+    /// Vesta Estate Planning links back to DeleteYourData.com, resolved for
+    /// the rendering deployment, so the referrals run both ways.
     #[test]
-    fn vesta_links_to_delete_your_data_and_cyber_injury_to_same_day_legal_per_deployment() {
+    fn vesta_links_to_delete_your_data_per_deployment() {
         for (host, prefix) in [
             ("www.example.test", "https://www"),
             ("staging.example.test", "https://staging"),
@@ -2882,10 +2648,6 @@ mod tests {
             let vesta = home_for_host(&views::brand::VESTA_BRANDING, Some(host))
                 .estate
                 .expect("estate offer")
-                .sibling_practices;
-            let cyber = home_for_host(&views::brand::CYBER_INJURY_BRANDING, Some(host))
-                .cyber_injury
-                .expect("cyber injury campaign")
                 .sibling_practices;
             assert_eq!(vesta.len(), 1, "vesta on {host}");
             assert_eq!(
@@ -2897,17 +2659,6 @@ mod tests {
             assert!(!vesta[0].body.contains('$'), "{host}");
             assert!(!vesta[0].body.contains("additional member"), "{host}");
             assert!(vesta[0].body.contains("death check"), "{host}");
-
-            assert_eq!(cyber.len(), 1, "cyber-injury-law on {host}");
-            assert_eq!(
-                cyber[0].href,
-                format!("{prefix}.neonlaw.com/same-day-legal"),
-                "{host}"
-            );
-            assert_eq!(cyber[0].cta_label, "Visit Same Day Legal", "{host}");
-            assert!(cyber[0].body.contains("$29/mo"), "{host}");
-            assert!(cyber[0].body.contains("$290/year"), "{host}");
-            assert!(!cyber[0].body.contains("additional member"), "{host}");
         }
     }
 
@@ -2927,7 +2678,6 @@ mod tests {
             "/immigration",
             "/delete-your-data",
             "/estate-planning",
-            "/accidents",
             "/divorce",
         ] {
             assert!(
@@ -3334,73 +3084,6 @@ mod tests {
         );
     }
 
-    /// The `/accidents` gateway's CTA resolves per deployment, names
-    /// Misericordia Injury Law, publishes no dollar figure, and never
-    /// promises a recovery amount, speed, or an unqualified "no fee" result
-    /// — "no fee" appears only alongside its "unless something is
-    /// recovered" qualifier.
-    #[test]
-    fn accidents_gateway_never_promises_a_recovery_or_an_unqualified_no_fee() {
-        let production =
-            accidents_gateway(&views::brand::DEFAULT_BRANDING, Some("www.neonlaw.com"));
-        assert_eq!(
-            production
-                .hero_cta
-                .as_ref()
-                .expect("gateway carries a hero CTA")
-                .href,
-            "https://www.misericordialaw.com"
-        );
-        let staging =
-            accidents_gateway(&views::brand::DEFAULT_BRANDING, Some("staging.neonlaw.com"));
-        assert_eq!(
-            staging
-                .hero_cta
-                .as_ref()
-                .expect("gateway carries a hero CTA")
-                .href,
-            "https://staging.misericordialaw.com"
-        );
-
-        let content = accidents_gateway(&views::brand::DEFAULT_BRANDING, None);
-        assert!(matches!(
-            content.skin,
-            webapp::marketing_page::PageSkin::Practice
-        ));
-        assert_eq!(
-            content.hero_cta.as_ref().expect("hero CTA").label,
-            "Visit Misericordia Injury Law"
-        );
-        let text = content.hero_lead.to_lowercase();
-        assert!(text.contains("misericordia injury law"), "{text}");
-        assert!(!text.contains('$'), "publishes a dollar figure: {text}");
-        for promise in [
-            "we will recover",
-            "guaranteed recovery",
-            "quickly resolve",
-            "fast settlement",
-        ] {
-            assert!(
-                !text.contains(promise),
-                "accidents gateway promises {promise:?}"
-            );
-        }
-        // "no fee" (or "no attorney's fee") must carry its qualifier in the
-        // same sentence — never an unqualified "no fee" claim.
-        for sentence in text.split('.') {
-            if sentence.contains("no fee") || sentence.contains("no attorney") {
-                assert!(
-                    sentence.contains("unless") || sentence.contains("recovered"),
-                    "unqualified no-fee claim: {sentence:?}"
-                );
-            }
-        }
-        assert!(
-            text.contains("we do not promise a recovery amount"),
-            "and says so plainly: {text}"
-        );
-    }
-
     /// The `/divorce` gateway's CTA resolves per deployment, names Daybridge
     /// Divorce Law, and avoids advertised prices or outcome promises.
     #[test]
@@ -3477,9 +3160,7 @@ mod tests {
 
     const PRACTICE_BRANDS: &[views::brand::BrandKey] = &[
         views::brand::BrandKey::Aegis,
-        views::brand::BrandKey::Groundwork,
         views::brand::BrandKey::Vesta,
-        views::brand::BrandKey::Misericordia,
         views::brand::BrandKey::Abhaya,
         views::brand::BrandKey::DeleteYourDebt,
         views::brand::BrandKey::Summons,
@@ -3542,52 +3223,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// **18 U.S.C. § 706.** The Misericordia of Florence carried a red cross,
-    /// and that emblem later became the protected symbol of medical care. It
-    /// is not available to this firm, in any form — so the brand's words
-    /// never reach for it either, which is where it would creep back in once
-    /// the palette is settled.
-    #[test]
-    fn misericordia_never_reaches_for_the_red_cross() {
-        let text = brand_text(views::brand::BrandKey::Misericordia).to_lowercase();
-        for emblem in ["red cross", "redcross", "cross symbol", "crimson cross"] {
-            assert!(!text.contains(emblem), "Misericordia names {emblem:?}");
-        }
-    }
-
-    /// No case results and no dollar figures on Misericordia. A headline
-    /// number is not cured by the advertising disclaimer beneath it, so the
-    /// fee page explains the contingency in words and publishes no amount.
-    #[test]
-    fn misericordia_publishes_no_recovery_figures() {
-        let text = brand_text(views::brand::BrandKey::Misericordia);
-        assert!(
-            !text.contains('$'),
-            "Misericordia publishes a dollar figure: {text}"
-        );
-        // Boasts, not the word "recover": describing *how the fee works* —
-        // a percentage of what is recovered — is the honest disclosure this
-        // practice owes. What is banned is a past result offered as a
-        // prediction, which the advertising disclaimer does not cure.
-        for boast in [
-            "we have recovered",
-            "we've recovered",
-            "million",
-            "verdict",
-            "record settlement",
-            "results speak",
-            "won over",
-        ] {
-            assert!(
-                !text.to_lowercase().contains(boast),
-                "Misericordia publishes a case result: {boast:?}"
-            );
-        }
-        // What it must say instead: the contingency, honestly, including the
-        // losing case.
-        assert!(text.contains("no fee unless we recover") || text.contains("owe us no attorney"));
     }
 
     /// Abhaya may never imply it can secure or speed a USCIS decision.

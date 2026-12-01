@@ -43,7 +43,6 @@ Feature: Public routing on the firm's own host
       | staging.neonlaw.com            | Neon Law                 | Neon Law \| Home                           | Exacting Agentic Lawyering |
       | staging.deleteyourdata.com     | DeleteYourData.com       | DeleteYourData.com \| Home                  | Your Life. Less Exposed.               |
       | staging.vestaestateplanning.com | Vesta Estate Planning    | Vesta Estate Planning \| Home    | Your life is part of a larger story.   |
-      | staging.misericordialaw.com     | Misericordia Injury Law  | Misericordia Injury Law \| Home  | You were hurt. We are here to listen.  |
       | staging.abhayaimmigration.com   | Abhaya Immigration       | Abhaya Immigration \| Home       | Your next chapter, without fear.       |
       | staging.deleteyourdebt.com      | DeleteYourDebt.com       | DeleteYourDebt.com \| Home        | A next step beyond debt.                |
       | staging.guiebshook.com       | Guieb & Shook            | Guieb & Shook \| Home                       | written engagement before work begins   |
@@ -60,19 +59,6 @@ Feature: Public routing on the firm's own host
     Examples:
       | host                       | brand           | title                    | marker                                  |
       | staging.summonsdefense.nyc | Summons Defense | Summons Defense \| Home  | A city summons. A clear next step.      |
-
-  Scenario Outline: A Cyber Injury Law practice page serves on its own host
-    When a visitor opens <path> on host "<host>"
-    Then the response status is 200
-    And the page is branded "CyberInjuryLaw"
-    And the response body contains "<og-title>"
-
-    Examples:
-      | host                       | path           | og-title                            |
-      | staging.cyberinjurylaw.com | /car-accidents | CyberInjuryLaw \| Car accident lawyers |
-      | staging.cyberinjurylaw.com | /cybercrime    | CyberInjuryLaw \| Cybercrime lawyers   |
-      | staging.cyberinjurylaw.com | /theft         | CyberInjuryLaw \| Theft claims      |
-      | staging.cyberinjurylaw.com | /data-theft    | CyberInjuryLaw \| Data theft lawyers  |
 
   Scenario Outline: The firm's published anonymous surface serves at the root
     # Each is anonymous: a stranger deciding whether to hire a lawyer must not

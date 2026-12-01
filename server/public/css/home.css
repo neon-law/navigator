@@ -24,19 +24,6 @@
   border-radius: 0;
 }
 
-.home-statement.home-statement--groundwork {
-  max-width: none;
-  min-height: 36rem;
-  box-sizing: border-box;
-  padding-right: 46%;
-  background: url("/public/brand/groundwork/door.svg") right center / 40% auto no-repeat;
-}
-
-.home-statement--groundwork .home-statement__heading {
-  font-size: clamp(2.6rem, 4.3vw, 4.75rem);
-  line-height: 1.08;
-}
-
 @media (max-width: 48rem) {
   .home-statement.home-statement--aegis {
     background: none;
@@ -45,13 +32,6 @@
   .home-statement--aegis .home-statement__heading,
   .home-statement--aegis .home-statement__lead {
     max-width: 100%;
-  }
-
-  .home-statement.home-statement--groundwork {
-    padding-right: 0;
-    padding-bottom: 30rem;
-    background-position: center bottom;
-    background-size: auto 27rem;
   }
 }
 

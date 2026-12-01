@@ -108,7 +108,6 @@ server/public/same-day/
 
 /server/public/fonts/barlow-condensed/*.woff2
 /server/public/fonts/dm-sans/*.woff2
-/cyberinjurylaw/
 
 # Python bytecode from local tooling.
 __pycache__/

@@ -89,7 +89,7 @@ other providers; a delayed public URL remains pending and cannot trigger another
 
 ## Manual handoff while setup is pending
 
-For `neon`, `vesta`, and `cyber-injury-law`, use a separate approved video and profile owner per Brand:
+For `neon` and `vesta`, use a separate approved video and profile owner per Brand:
 
 1. Confirm account ownership, approved content, measured portrait video, and the AI and commercial disclosures.
 2. The owner downloads the approved Asset while signed in to Navigator and publishes in TikTok themselves.

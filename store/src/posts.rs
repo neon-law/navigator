@@ -1802,22 +1802,16 @@ mod tests {
             let vesta = import_source(&db, &source("vesta", "hello", "Vesta hello"), now)
                 .await
                 .unwrap();
-            let cyber = import_source(
-                &db,
-                &source("cyber-injury-law", "hello", "Cyber hello"),
-                now,
-            )
-            .await
-            .unwrap();
-            assert_ne!(vesta.post_id, cyber.post_id);
+            let aegis = import_source(&db, &source("aegis", "hello", "Aegis hello"), now)
+                .await
+                .unwrap();
+            assert_ne!(vesta.post_id, aegis.post_id);
             import_source(&db, &source("vesta", "hello", "Vesta hello, revised"), now)
                 .await
                 .unwrap();
-            let cyber_row = published_for_brand(&db, "cyber-injury-law", now)
-                .await
-                .unwrap();
-            assert_eq!(cyber_row.len(), 1);
-            assert_eq!(cyber_row[0].title, "Cyber hello");
+            let aegis_row = published_for_brand(&db, "aegis", now).await.unwrap();
+            assert_eq!(aegis_row.len(), 1);
+            assert_eq!(aegis_row[0].title, "Aegis hello");
             let vesta_row = published_for_brand(&db, "vesta", now).await.unwrap();
             assert_eq!(vesta_row[0].title, "Vesta hello, revised");
         })
