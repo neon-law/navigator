@@ -2246,6 +2246,12 @@ pub fn firm_phone() -> &'static str {
     current().published_phone()
 }
 
+/// The office selected from request-scoped branding.
+#[must_use]
+pub fn firm_office_for(jurisdiction: &str) -> Option<OfficeChoice> {
+    current().office_for(jurisdiction)
+}
+
 /// The firm's published offices from request-scoped branding.
 #[must_use]
 pub fn firm_offices() -> &'static [FirmOffice] {

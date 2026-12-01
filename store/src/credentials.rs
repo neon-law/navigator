@@ -54,6 +54,8 @@ fn from_pg(row: &PgRow) -> Result<Credential, sqlx::Error> {
         person_id: row.try_get("person_id")?,
         jurisdiction_id: row.try_get("jurisdiction_id")?,
         license_number: row.try_get("license_number")?,
+        status: row.try_get("status")?,
+        license_url: row.try_get("license_url")?,
         inserted_at: row.try_get("inserted_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -79,13 +81,40 @@ pub struct Credential {
     pub person_id: Uuid,
     pub jurisdiction_id: Uuid,
     pub license_number: String,
+    pub status: String,
+    pub license_url: Option<String>,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 /// The projection every read shares, so one field list describes the row
 /// and a new column cannot reach [`CredentialRow`] from only one query.
-const SELECT: &str = "id, person_id, jurisdiction_id, license_number, inserted_at, updated_at";
+const SELECT: &str =
+    "id, person_id, jurisdiction_id, license_number, status, license_url, inserted_at, updated_at";
+
+/// Create or correct a Credential by its Person and Jurisdiction.
+pub async fn upsert(
+    person_id: Uuid,
+    jurisdiction_id: Uuid,
+    input: &model::counsel::CredentialEdit,
+) -> Result<(), CredentialError> {
+    let pg = write_authority().await?;
+    sqlx::query(
+        "INSERT INTO credential (person_id, jurisdiction_id, license_number, status, license_url)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (person_id, jurisdiction_id) DO UPDATE SET license_number = EXCLUDED.license_number,
+             status = EXCLUDED.status, license_url = EXCLUDED.license_url, updated_at = now()",
+    )
+    .bind(person_id)
+    .bind(jurisdiction_id)
+    .bind(&input.number)
+    .bind(input.status.as_str())
+    .bind(&input.license_url)
+    .execute(&pg.0)
+    .await
+    .map_err(pg_error)?;
+    Ok(())
+}
 
 /// Record that `person_id` is licensed in `jurisdiction_id`.
 ///
@@ -286,8 +315,28 @@ mod tests {
             assert_eq!(granted.jurisdiction_id, nevada);
             assert_eq!(granted.license_number, "NV-12345");
 
-            assert_eq!(for_person(&db, person_id).await.unwrap(), vec![granted]);
+            assert_eq!(granted.status, "unknown");
+            assert!(granted.license_url.is_none());
+            assert_eq!(
+                for_person(&db, person_id).await.unwrap(),
+                vec![granted.clone()]
+            );
             assert!(is_licensed_in(&db, person_id, nevada).await.unwrap());
+
+            let edit = model::counsel::CredentialEdit {
+                number: "NV-54321".into(),
+                status: model::counsel::CredentialStatus::Active,
+                license_url: Some("https://bar.example/license".into()),
+            };
+            super::upsert(person_id, nevada, &edit).await.unwrap();
+            super::upsert(person_id, nevada, &edit).await.unwrap();
+            let credentials = for_person(&db, person_id).await.unwrap();
+            assert_eq!(credentials.len(), 1);
+            let saved = &credentials[0];
+            assert_eq!(saved.id, granted.id);
+            assert_eq!(saved.license_number, edit.number);
+            assert_eq!(saved.status, "active");
+            assert_eq!(saved.license_url, edit.license_url);
         })
         .await;
     }

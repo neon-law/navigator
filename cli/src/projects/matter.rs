@@ -75,16 +75,87 @@ fn declared(path: &Path) -> Result<(String, Matter), String> {
 pub fn read(path: &Path, jurisdiction: &str) -> Result<Matter, String> {
     let (contents, mut matter) = declared(path)?;
     with_office_defaults(&mut matter, &contents, jurisdiction);
+    let admission = resolve_bar_admission(&mut matter.counsel, &contents, jurisdiction);
     let missing = matter.missing();
     if missing.is_empty() {
         Ok(matter)
     } else {
         Err(format!(
-            "{} is missing or has a malformed {}",
+            "{} is missing or has a malformed {}{}",
             manifest::FILE,
-            missing.join(", ")
+            missing.join(", "),
+            admission
+                .err()
+                .map_or_else(String::new, |why| format!(" ({why})")),
         ))
     }
+}
+
+fn resolve_bar_admission(
+    counsel: &mut word::matter::Counsel,
+    manifest_contents: &str,
+    jurisdiction: &str,
+) -> Result<(), String> {
+    if counsel.pro_per || !counsel.bar_number.trim().is_empty() || counsel.name.trim().is_empty() {
+        return Ok(());
+    }
+    let manifest = manifest::parse(manifest_contents)?;
+    let host = manifest
+        .host
+        .as_deref()
+        .ok_or("no Project host for the bar admission lookup")?;
+    let block = crate::counsel::for_project(host, jurisdiction)
+        .map_err(|error| format!("could not verify a bar admission: {error}"))?;
+    let Some(admission) = block
+        .admission
+        .filter(|admission| admission.status != model::counsel::CredentialStatus::Inactive)
+    else {
+        return Err(format!(
+            "the signed-in lawyer has no usable bar admission in {}",
+            block.jurisdiction
+        ));
+    };
+    if counsel
+        .bar_jurisdiction
+        .trim()
+        .eq_ignore_ascii_case(jurisdiction)
+    {
+        counsel.bar_jurisdiction.clone_from(&block.jurisdiction);
+    }
+    if !apply_bar_admission(
+        counsel,
+        &block.identity.name,
+        &block.jurisdiction,
+        &admission.number,
+    ) {
+        return Err(
+            "the bar admission must match the counsel name and jurisdiction in the manifest".into(),
+        );
+    }
+    Ok(())
+}
+
+fn apply_bar_admission(
+    counsel: &mut word::matter::Counsel,
+    name: &str,
+    jurisdiction: &str,
+    number: &str,
+) -> bool {
+    if counsel.pro_per
+        || !counsel.bar_number.trim().is_empty()
+        || !counsel.name.trim().eq_ignore_ascii_case(name.trim())
+        || (!counsel.bar_jurisdiction.trim().is_empty()
+            && !counsel
+                .bar_jurisdiction
+                .trim()
+                .eq_ignore_ascii_case(jurisdiction))
+        || number.trim().is_empty()
+    {
+        return false;
+    }
+    number.clone_into(&mut counsel.bar_number);
+    jurisdiction.clone_into(&mut counsel.bar_jurisdiction);
+    true
 }
 
 /// A template's `jurisdiction:` code, or blank when it declares none.
@@ -313,7 +384,11 @@ pub fn counsel_name(file: &Path) -> Result<String, String> {
             manifest::FILE
         )
     })?;
-    Ok(read(&path, "")?.counsel.name.trim().to_string())
+    let name = declared(&path)?.1.counsel.name;
+    if name.trim().is_empty() {
+        return Err(format!("{} is missing counsel.name", manifest::FILE));
+    }
+    Ok(name.trim().to_owned())
 }
 
 /// The matter's signing date, `YYYY-MM-DD` — the only source the signature
@@ -331,9 +406,7 @@ pub fn signed_on(file: &Path) -> Result<Option<String>, String> {
             manifest::FILE
         )
     })?;
-    // The jurisdiction only shapes counsel's office defaults, none of
-    // which this helper reads — the same pattern project_preview uses.
-    Ok(read(&path, "")?.signed_on)
+    Ok(declared(&path)?.1.signed_on)
 }
 
 /// A final export requires the court's assignments, even when a draft
@@ -359,6 +432,36 @@ pub fn caption_for_preview(file: &Path, contents: &str) -> Result<String, String
 #[cfg(test)]
 mod tests {
     use super::{docket_of, resolve_case_number};
+
+    #[test]
+    fn a_missing_bar_number_is_filled_only_for_the_named_counsel() {
+        let mut counsel = word::matter::Counsel {
+            name: "TEST COUNSEL".into(),
+            ..Default::default()
+        };
+        assert!(!super::apply_bar_admission(
+            &mut counsel,
+            "OTHER COUNSEL",
+            "Washington",
+            "00001"
+        ));
+        assert!(counsel.bar_number.is_empty());
+        assert!(super::apply_bar_admission(
+            &mut counsel,
+            "Test Counsel",
+            "Washington",
+            "00002"
+        ));
+        assert_eq!(counsel.bar_number, "00002");
+        assert_eq!(counsel.bar_jurisdiction, "Washington");
+        assert!(!super::apply_bar_admission(
+            &mut counsel,
+            "Test Counsel",
+            "Washington",
+            "00003"
+        ));
+        assert_eq!(counsel.bar_number, "00002");
+    }
 
     fn matter() -> word::matter::Matter {
         word::matter::Matter {

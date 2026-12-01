@@ -13,6 +13,7 @@ pub mod authorities;
 pub mod billing;
 pub mod closing_trailer;
 pub mod commands;
+mod counsel;
 pub mod credentials;
 pub mod document_deletion;
 pub mod document_layout;

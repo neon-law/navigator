@@ -128,8 +128,8 @@ pub fn run_logout(host: Option<&str>) -> ExitCode {
     }
 }
 
-/// `navigator site whoami [--host <h>]` — print the stored identity + how long
-/// the token has left, computed locally from the recorded expiry.
+/// `navigator site whoami [--host <h>]` — print the stored identity and expiry.
+/// A current lawyer-tier session also resolves the Person, Firm, and Brand.
 #[must_use]
 pub fn run_whoami(host: Option<&str>) -> ExitCode {
     let path = default_credentials_path();
@@ -168,6 +168,14 @@ pub fn run_whoami(host: Option<&str>) -> ExitCode {
         palette::highlight(email),
         humanize_remaining(remaining),
     );
+    if matches!(role, "lawyer" | "admin" | "owner") {
+        match crate::counsel::run_lookup(crate::counsel::identity(&base, &cred.token)) {
+            Ok(identity) => println!("{} · {} · {}", identity.name, identity.firm, identity.brand),
+            Err(error) => {
+                eprintln!("navigator site whoami: Counsel identity unavailable: {error:#}");
+            }
+        }
+    }
     ExitCode::SUCCESS
 }
 

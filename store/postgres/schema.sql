@@ -7199,3 +7199,7 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- Migration: 20261201110000_credential_status.sql
+ALTER TABLE credential ADD COLUMN status TEXT NOT NULL DEFAULT 'unknown' CHECK (status IN ('active', 'inactive', 'unknown'));
+ALTER TABLE credential ADD COLUMN license_url TEXT;

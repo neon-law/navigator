@@ -1482,6 +1482,15 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# Counsel identity and state-specific Credentials belong to the signed-in lawyer.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "counsel"
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
 # Reference data: the jurisdictions list and the entity-type vocabulary. Both
 # are firm-side authoring inputs — they populate the lawyer matter and entity
 # forms — and neither is reachable from a client surface, so they take the same

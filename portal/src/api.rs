@@ -173,6 +173,9 @@ impl FromRef<ApiState> for store::application_store::ApplicationStore {
 fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiState>)> {
     use axum::routing::{delete, get, patch, post, put};
     vec![
+        ("GET", "/app/api/counsel", get(crate::counsel_api::identity)),
+        ("GET", "/app/api/counsel/{state}", get(crate::counsel_api::block)),
+        ("PATCH", "/app/api/people/{id}/credentials/{state}", patch(crate::counsel_api::edit)),
         ("GET", "/app/api/people", get(list_people)),
         ("GET", "/app/api/ephemeris/sources", get(crate::ephemeris_reference::sources)),
         (
