@@ -4091,9 +4091,10 @@ async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-/// How long readiness waits on PostgreSQL. The web pod's readiness probe
-/// keeps the kubelet's one-second default timeout, so this stays under it.
-const POSTGRES_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+/// How long readiness waits on PostgreSQL. The ping shares the request pool,
+/// so a busy pool delays it; this stays under the web pod's five-second
+/// readiness probe timeout (`k8s/base/web/web.yaml`).
+const POSTGRES_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// `None` when PostgreSQL and its activation history answer in time;
 /// otherwise the readiness failure line naming it.
@@ -4189,7 +4190,10 @@ mod readyz_tests {
     #[tokio::test]
     async fn postgres_readiness_times_out_a_silent_database() {
         let failure = postgres_readiness(std::future::pending()).await;
-        assert_eq!(failure.as_deref(), Some("postgres: no answer within 750ms"));
+        assert_eq!(
+            failure.as_deref(),
+            Some("postgres: no answer within 3000ms")
+        );
     }
     use axum::body::Body;
     use axum::routing::get;

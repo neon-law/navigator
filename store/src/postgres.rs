@@ -327,7 +327,7 @@ impl PostgresDb {
         Ok(Self(
             PgPoolOptions::new()
                 .max_connections(10)
-                .acquire_timeout(std::time::Duration::from_secs(10))
+                .acquire_timeout(std::time::Duration::from_secs(5))
                 .connect_with(graph_session(options))
                 .await
                 .map_err(|_| PostgresError::Connection)?,
@@ -342,7 +342,11 @@ impl PostgresDb {
 /// `session_preload_libraries` setting (roles.sql), not by connection
 /// options: a non-superuser cannot set it at startup.
 fn graph_session(options: PgConnectOptions) -> PgConnectOptions {
-    options.options([("search_path", "public,ag_catalog")])
+    // An abandoned transaction otherwise holds a pooled connection forever.
+    options.options([
+        ("search_path", "public,ag_catalog"),
+        ("idle_in_transaction_session_timeout", "60000"),
+    ])
 }
 
 #[cfg(test)]
