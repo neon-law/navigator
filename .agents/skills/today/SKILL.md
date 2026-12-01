@@ -1,6 +1,6 @@
 ---
 name: today
-description: Give a read-only brief of today's Navigator deadlines, calendar, and priorities. Use for /today.
+description: Give a read-only brief of today's Navigator Deadlines, calendar events, and Tasks. Use for /today.
 ---
 
 # Today
@@ -19,6 +19,8 @@ Check the installed command's help before choosing flags.
   `navigator project deadline brief --due-by <YYYY-MM-DD> --timezone <zone> --host <host> --json`.
 - For a workspace-wide brief on older releases, use `navigator calendar events` with `--host`, `--start` and `--end`
   when supported. Pass consecutive local midnights in RFC 3339 for the bounds.
+- Check open Tasks due today or overdue in the agenda. If the agenda does not cover Tasks, use the Project's Tasks
+  tab or the workspace Tasks page at `/app/tasks` on the selected host.
 - Keep successful results when another read fails. A nonzero exit can come with useful JSON and incomplete coverage.
   Report unreadable hosts, Projects, and calendars. Say a category is empty only for the scope that was read.
 - Deduplicate Deadline IDs across hosts and preserve the original Project, Deadline and source links. Distinct rows
@@ -30,9 +32,9 @@ Lead with hearings and the Firm's court, statutory, and contract work due today 
 Flag unverified dates, placeholder times, and missing authority when relevant. Use recorded times and sources. Leave
 legal date calculations and confirmation to the lawyer. Label opponent obligations so the lawyer can see what to watch.
 
-Then list today's calendar events and internal work, followed by older open items. Group repeated operational work, such
-as release follow-ups, with a count and keep individual record links available. Show the date, time zone and coverage.
-Keep the brief in the lawyer's session.
+Then list today's calendar events and Tasks, followed by overdue Tasks. Group repeated operational work, such as release
+follow-ups, with a count and keep individual record links available. Show the date, time zone and coverage. Keep the
+brief in the lawyer's session.
 
 Keep `/today` read-only. The Gmail MCP connector is the only path for Gmail mailbox operations. Agents never send email.
 Every composed email remains an unsent draft for the lawyer to send personally.

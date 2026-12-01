@@ -1,12 +1,17 @@
 ---
 title: "Deadline"
-description: "A Deadline is a forward-dated obligation on a Project, such as a pleading or filing due date."
+description: "A Deadline is a dated obligation or scheduled event on a Project's docket."
 ---
 
-A forward-dated obligation on a [Project](project.md) — a pleading due, a filing due, a statutory window closing. This
-is the firm's docket: a missed deadline is a malpractice event, not a backlog item. Deadlines are the one
-forward-looking record in the schema. [Notation Event](notation-event.md) is an immutable journal and is past tense by
-construction, and [Filing](filing.md) names a workflow step that runs, not a date it is due by.
+A dated obligation or scheduled event on a [Project](project.md)'s docket. A motion due or a statutory window closing
+appears as an all-day event on its governing date. A hearing or client consultation occupies a timed slot. A
+[Task](task.md) records the work that prepares for the date, such as drafting the motion or preparing for the
+consultation.
+
+Review upcoming and overdue Deadlines daily and when new information changes the schedule. Verify and calculate the date
+from its source and trigger, obtain lawyer confirmation through Court date review for court dates, and record the
+confirmed result in Navigator. The portal and calendar use the recorded schedule. Use a Task to obtain a missing trigger
+and surface the confirmed date once it is known.
 
 The table is `project_deadlines`. [Matter](matter.md) is client-English for the same row, and lawyer-facing copy may say
 "matter deadline", but the schema speaks `project` without exception — every other table already does.

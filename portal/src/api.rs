@@ -822,6 +822,21 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::project_tasks_api::create),
         ),
         (
+            "GET",
+            "/app/api/projects/{id}/tasks/{task_id}",
+            get(crate::project_tasks_api::show),
+        ),
+        (
+            "PATCH",
+            "/app/api/projects/{id}/tasks/{task_id}",
+            patch(crate::project_tasks_api::update),
+        ),
+        (
+            "DELETE",
+            "/app/api/projects/{id}/tasks/{task_id}",
+            delete(crate::project_tasks_api::delete),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/tasks/{task_id}/assign",
             post(crate::project_tasks_api::assign),

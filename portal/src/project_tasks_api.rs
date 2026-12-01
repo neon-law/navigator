@@ -1,7 +1,6 @@
 //! Assignable matter work: reads and commands over the PostgreSQL task store.
 //!
-//! The matter's Task write surface — create, assign, transition — beside the
-//! project-costs doors. Route admission is lawyer tier (the `LawyerSession`
+//! Route admission is lawyer tier (the `LawyerSession`
 //! extractor plus an embedded-Rego `route_allow` rule); the matter-scope
 //! question is asked once through [`store::access::matter_viewer`], so a
 //! caller with no firm-side participation row — a client, a clerk, an
@@ -135,6 +134,75 @@ pub(crate) async fn create(
     match tasks::create(&pg, project_id, actor_id, &input).await {
         Ok(row) => Ok((StatusCode::CREATED, Json(row)).into_response()),
         Err(e) => Ok(error(&e, "create", project_id, None)),
+    }
+}
+
+/// Read one Task in the requested Project.
+pub(crate) async fn show(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, task_id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
+    let pg = match postgres("show", project_id, Some(task_id)).await {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    match tasks::find_by_id(&pg, task_id).await {
+        Ok(row) if row.project_id == project_id => Ok(Json(row).into_response()),
+        Ok(_) => Err(ApiError::NotFound),
+        Err(e) => Ok(error(&e, "show", project_id, Some(task_id))),
+    }
+}
+
+/// Edit the supplied Task details.
+pub(crate) async fn update(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, task_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<tasks::TaskUpdate>,
+) -> Result<Response, ApiError> {
+    let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
+    ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
+    let pg = match prepared_store(
+        &state.application_store,
+        "update",
+        project_id,
+        Some(task_id),
+    )
+    .await
+    {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    match tasks::update(&pg, project_id, task_id, actor_id, &input).await {
+        Ok(row) => Ok(Json(row).into_response()),
+        Err(e) => Ok(error(&e, "update", project_id, Some(task_id))),
+    }
+}
+
+/// Remove one Task from all working views while retaining its audit record.
+pub(crate) async fn delete(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, task_id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
+    ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
+    let pg = match prepared_store(
+        &state.application_store,
+        "delete",
+        project_id,
+        Some(task_id),
+    )
+    .await
+    {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    match tasks::delete(&pg, project_id, task_id, actor_id).await {
+        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(e) => Ok(error(&e, "delete", project_id, Some(task_id))),
     }
 }
 

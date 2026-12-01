@@ -1019,6 +1019,17 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: DeadlineCmd,
     },
+    /// List, create, update, or delete Project Tasks. Prints JSON.
+    Task {
+        /// Project code or UUID. Defaults to the checkout.
+        #[arg(long, global = true)]
+        project: Option<String>,
+        /// Navigator site. Defaults to the active session or checkout.
+        #[arg(long, global = true)]
+        host: Option<String>,
+        #[command(subcommand)]
+        action: projects::task::TaskCmd,
+    },
     /// File the documents a court's CM/ECF notices point at into this Project.
     Docket {
         #[command(subcommand)]
@@ -3594,6 +3605,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             } => projects::finance::show(host.host.as_deref(), project_code.as_deref(), json).await,
         },
         ProjectsCmd::Cost { action } => projects::cost::run(action).await,
+        ProjectsCmd::Task {
+            project,
+            host,
+            action,
+        } => projects::task::run(host.as_deref(), project.as_deref(), action).await,
         ProjectsCmd::Onboard {
             host,
             answers_from,

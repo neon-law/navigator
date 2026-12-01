@@ -10,10 +10,10 @@ record of what binds, and the calendar event is where the working day actually g
 the two from drifting apart silently.
 
 The mirror and ICS export put the Project code first, followed by a colon, a known category label, and the action. Civil
-dates appear as all-day events. The description shows any supplied cutoff and the internal submit-by target. A timed
-appearance reserves its scheduled duration plus the Firm buffer on both sides. The recorded start appears in the
-description and the supplied address appears in Location. An open timed Deadline holds one Busy minute so booking links
-skip that slot. Other Deadline events show as Free. Open court Deadlines carry popup reminders seven, three, and one day
+dates appear as all-day events. The description shows any supplied cutoff and the internal submit-by target. An open
+timed appearance holds Busy time for its scheduled duration plus the Firm buffer on both sides. The recorded start
+appears in the description and the supplied address appears in Location. An open timestamp-only due date can hold one
+Busy minute. All-day filing dates show as Free. Open court Deadlines carry popup reminders seven, three, and one day
 before, plus any distinct internal lead. Google reminder settings are personal to the calendar user.
 
 The mirror records the Deadline ID, a hash of its source fields, and a fingerprint of the event Google returned after

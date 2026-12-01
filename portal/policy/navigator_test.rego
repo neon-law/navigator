@@ -3472,9 +3472,18 @@ test_anonymous_denied_task_commands if {
 
 test_task_doors_are_shape_bound if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks"], "method": "DELETE", "session": lawyer_session}
-	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1"], "method": "GET", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1"], "method": "POST", "session": lawyer_session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "delete"], "method": "POST", "session": lawyer_session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "assign", "extra"], "method": "POST", "session": lawyer_session}
+}
+
+test_matter_task_item_methods_require_lawyer_tier if {
+	every verb in {"GET", "PATCH", "DELETE"} {
+		authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1"], "method": verb, "session": lawyer_session}
+		not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1"], "method": verb, "session": clerk_session}
+		not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1"], "method": verb, "session": client_session}
+		not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1"], "method": verb, "session": null}
+	}
 }
 
 # ---------- Matter stages under /app/api/projects/{id}/stages (lawyer tier) ----------

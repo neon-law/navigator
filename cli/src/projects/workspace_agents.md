@@ -38,6 +38,11 @@ Navigator defaults take precedence when a Firm skill uses the same name. Edits m
 
 ## Project calendar events
 
+Record a Deadline in Navigator for a filing or other obligation due on a fixed date, or for a scheduled appearance or
+appointment. Docket a motion due as an all-day event in the Project's time zone and record any verified local cutoff.
+Record a hearing or client consultation as a timed event. Use the confirmed duration or reserve one hour when it is
+unknown. Verify the date, time zone, and source. Follow Court date review for court dates.
+
 Start every event title with the exact Project code and a colon and space, as in `<code>: Hearing`. Apply this rule to
 every connector and CLI command. Before creating an event, list that day's events and reuse the one for the same
 Project, start, and end. Rename an unprefixed match in place.
@@ -57,3 +62,15 @@ unattributed meetings in the Firm's private intake until the Project is verified
 Use authorized transcripts as dated source material. Attribute statements to their speakers, label inferences, and
 confirm deadlines, commitments, and client instructions against the Project record before acting. Keep transcript text
 and private Notion addresses within their authorized Project audience and out of Git.
+
+## Project Tasks and daily review
+
+Record each action item in the Project's Tasks tab in Navigator or with `navigator project task create`. Give it a clear
+title, a due date, and an assignee when known. Drafting a motion and preparing for a consultation are Tasks. The filing
+date and the consultation itself go on the docket.
+
+Review open Tasks and Deadlines daily and whenever new information changes the plan. Recalculate work targets from the
+verified schedule and record changes in Navigator using the available controls. Use the Tasks and Deadlines views to
+check what's due today, overdue, and coming up. For a Deadline whose trigger is still unknown, create a Task to confirm
+the trigger and bring the resulting date to the lawyer for review. Complete Tasks and update docket status in Navigator
+as work and events conclude.
