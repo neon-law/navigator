@@ -138,7 +138,7 @@ pub enum ProjectReferenceError {
     Engine(String),
 }
 
-/// Participating staff Projects listing this contact as a participant or referenced Person.
+/// Projects in the lawyer’s workload listing this contact as a participant or referenced Person.
 pub async fn shared_contact_projects(
     db: &ApplicationStore,
     viewer: Option<Uuid>,

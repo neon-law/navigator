@@ -1,4 +1,4 @@
-//! Read-only Person profile from the staff Contacts directory.
+//! Read-only Person profile from the Contacts directory.
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 

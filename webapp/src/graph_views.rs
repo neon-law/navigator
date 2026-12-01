@@ -246,6 +246,8 @@ pub async fn get_project_graph_page() -> Result<GraphPageView, ServerFnError> {
     })
 }
 
+const BACK_TO_WORKBENCH: &str = "← Back to the workbench";
+
 /// `GET /app/people/{id}/graph` — one person's working neighborhood. The page
 /// renders the shell; the endpoint itself decides who may read which person's
 /// graph (the person themself or the firm directory) and answers the
@@ -270,22 +272,16 @@ pub async fn get_lawyer_graph_page() -> Result<GraphPageView, ServerFnError> {
     let depth = parse_depth(query.depth.as_deref());
 
     let (href_person, href_firm, href_entity) = href_templates(frame.role);
-    let own_graph = crate::admin_listing::injected_person_id().await == Some(id);
+    let (back_text, back_href) = if crate::admin_listing::injected_person_id().await == Some(id) {
+        (BACK_TO_WORKBENCH, "/app/lawyer")
+    } else {
+        ("← Back to the directory", "/app/admin/people")
+    };
     Ok(GraphPageView {
         role: frame.role,
         heading: "Working neighborhood".to_string(),
-        back_text: if own_graph {
-            "← Back to the workbench"
-        } else {
-            "← Back to the directory"
-        }
-        .into(),
-        back_href: if own_graph {
-            "/app/lawyer"
-        } else {
-            "/app/admin/people"
-        }
-        .into(),
+        back_text: back_text.into(),
+        back_href: back_href.into(),
         endpoint: format!("/app/api/graph/lawyer/{id}?depth={depth}"),
         depth,
         tokens_href: frame.tokens_href,
@@ -313,7 +309,7 @@ pub async fn get_firm_graph_page() -> Result<GraphPageView, ServerFnError> {
     Ok(GraphPageView {
         role: frame.role,
         heading: "Firm graph".to_string(),
-        back_text: "← Back to the workbench".to_string(),
+        back_text: BACK_TO_WORKBENCH.to_string(),
         back_href: "/app/lawyer".to_string(),
         endpoint: format!("/app/api/graph/firm/{id}"),
         depth: MAX_GRAPH_DEPTH,
