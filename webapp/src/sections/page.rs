@@ -378,7 +378,20 @@ pub async fn stored_page_tabs(
             .await
             .map(|stored| stored.into_iter().map(|page| page.entry).collect())
             .unwrap_or_default();
-    matter_tabs(code, &entries, viewer)
+    let mut tabs = matter_tabs(code, &entries, viewer);
+    if viewer != store::access::MatterViewer::Clerk
+        && store::projects::find_by_id(application_store, project_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|project| store::matter_workspace::offered_for_brand(&project.brand))
+    {
+        tabs.push(PageTab {
+            label: "Workspace".into(),
+            href: store::matter_workspace::path(code),
+        });
+    }
+    tabs
 }
 
 /// The sections `slug` shows on `lens`, in declared order, or `None` when the

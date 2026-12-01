@@ -1,0 +1,640 @@
+//! The [Matter Workspace](../../docs/glossary/matter-workspace.md): a client
+//! asks an AI model about their own matter, grounded in the documents the firm
+//! has shared with them, and pays the model's usage at the provider's price.
+//!
+//! `GET /app/projects/{code}/workspace` renders the Project's transcript and
+//! the month's charges. `POST .../workspace/messages` runs one exchange and
+//! redirects back (PRG). Both ride the session boundary and the CSRF check;
+//! the policy admits any signed-in caller to `/app/projects/*`, so this module
+//! decides the rest from the participation ledger:
+//!
+//! - a non-participant, or a matter whose Brand does not offer the workspace,
+//!   gets `404`, as for a matter that does not exist;
+//! - a client-side participant reads the transcript and asks;
+//! - a firm-side participant reads the transcript and does not ask, because
+//!   every question is billed to the client.
+//!
+//! The model sees only what the client may: its two tools list and read the
+//! Project's client-visible documents, the same set the client's document
+//! download ships, and nothing internal.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use axum::extract::{Extension, Form, Path, RawQuery, State};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use chrono::Datelike;
+use gateway::ModelProvider;
+use serde::Deserialize;
+use store::access::MatterViewer;
+use store::application_store::ApplicationStore;
+use store::matter_workspace::{self as ledger, NewWorkspaceTurn, NewWorkspaceUsage, TurnKind};
+use store::postgres::PostgresDb;
+use store::projects::Project;
+use uuid::Uuid;
+
+use crate::{gated, AppState, SessionData};
+
+/// The page route.
+pub const WORKSPACE_PATH: &str = "/app/projects/{project_code}/workspace";
+/// The composer's POST route.
+pub const MESSAGES_PATH: &str = "/app/projects/{project_code}/workspace/messages";
+
+/// The bounded number of model passes one question may spend on tool calls
+/// before the loop stops and says so.
+const MAX_PASSES: usize = 4;
+
+/// The most document text one tool result returns, in characters. A long
+/// filing is cut here and the model is told so.
+const MAX_DOCUMENT_CHARS: usize = 60_000;
+
+/// What the model is told about its job.
+const SYSTEM: &str = "You answer a client's questions about their own legal matter for the \
+law firm that represents them. Use list_matter_documents and read_matter_document to ground \
+every answer in the documents the firm has shared, and say which document an answer comes \
+from. If the documents do not answer the question, say so. You are not the client's lawyer \
+and your answers are not legal advice: for any decision, deadline, or step that could affect \
+the case, tell the client to confirm it with their lawyer first. Never advise contacting a \
+person protected by a court order. Write plainly and briefly.";
+
+/// The state the workspace routes read. Cheap to clone.
+#[derive(Clone)]
+pub struct WorkspaceState {
+    application_store: ApplicationStore,
+    storage: Arc<dyn cloud::StorageService>,
+    /// The transcript's database; `None` resolves the environment's per
+    /// request.
+    pg: Option<PostgresDb>,
+    /// The model; `None` selects the production Vertex provider.
+    model: Option<Arc<dyn ModelProvider>>,
+}
+
+/// The gated workspace routes.
+pub fn routes(state: &AppState) -> Router {
+    routes_with(state, None, None)
+}
+
+/// [`routes`] with an injected database and model, for tests.
+pub fn routes_with(
+    state: &AppState,
+    pg: Option<PostgresDb>,
+    model: Option<Arc<dyn ModelProvider>>,
+) -> Router {
+    let workspace = WorkspaceState {
+        application_store: state.application_store.clone(),
+        storage: state.storage.clone(),
+        pg,
+        model,
+    };
+    gated(
+        state,
+        Router::new()
+            .route(WORKSPACE_PATH, get(page))
+            .route(MESSAGES_PATH, post(message))
+            .layer(axum::middleware::from_fn_with_state(
+                (state.sessions.clone(), crate::csrf::CsrfMode::Form),
+                crate::csrf::require_csrf,
+            ))
+            .with_state(workspace),
+    )
+}
+
+/// A caller the workspace admitted on one matter.
+struct Admitted {
+    project: Project,
+    person_id: Uuid,
+    viewer: MatterViewer,
+}
+
+impl Admitted {
+    fn can_ask(&self) -> bool {
+        matches!(self.viewer, MatterViewer::Client | MatterViewer::ClientDri)
+    }
+}
+
+async fn admit(
+    state: &WorkspaceState,
+    session: Option<&SessionData>,
+    code: &str,
+) -> Result<Admitted, Response> {
+    let session = session.ok_or_else(not_found)?;
+    let person_id = session.person_id.ok_or_else(not_found)?;
+    if !store::projects::is_valid_code(code) {
+        return Err(not_found());
+    }
+    let project = store::projects::find_by_code(&state.application_store, code)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "workspace: Project lookup failed");
+            internal_error()
+        })?
+        .ok_or_else(not_found)?;
+    if !ledger::offered_for_brand(&project.brand) {
+        return Err(not_found());
+    }
+    let viewer = store::access::matter_viewer(
+        &state.application_store,
+        Some(person_id),
+        session.role,
+        project.id,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "workspace: matter viewer failed");
+        internal_error()
+    })?
+    .ok_or_else(not_found)?;
+    // A Clerk's rendering of a matter never carries its documents or legal
+    // work; the workspace is both.
+    if viewer == MatterViewer::Clerk {
+        return Err(not_found());
+    }
+    Ok(Admitted {
+        project,
+        person_id,
+        viewer,
+    })
+}
+
+async fn database(state: &WorkspaceState) -> Option<PostgresDb> {
+    if let Some(pg) = &state.pg {
+        return Some(pg.clone());
+    }
+    PostgresDb::application().await.ok()
+}
+
+fn current_period() -> String {
+    let now = chrono::Utc::now().date_naive();
+    store::sandbox_usage::billing_period(now.year(), now.month())
+}
+
+async fn model(state: &WorkspaceState) -> Option<Arc<dyn ModelProvider>> {
+    match &state.model {
+        Some(model) => Some(model.clone()),
+        None => crate::legal_sandbox::production_model().await,
+    }
+}
+
+/// `GET /app/projects/{code}/workspace`.
+async fn page(
+    State(state): State<WorkspaceState>,
+    Path(code): Path<String>,
+    session: Option<Extension<SessionData>>,
+    query: RawQuery,
+) -> Response {
+    let session = session.as_deref();
+    let admitted = match admit(&state, session, &code).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
+    let Some(pg) = database(&state).await else {
+        return internal_error();
+    };
+    let period = current_period();
+    let (turns, statement) = match (
+        ledger::history(&pg, admitted.project.id).await,
+        ledger::statement(&pg, admitted.project.id, &period).await,
+    ) {
+        (Ok(turns), Ok(statement)) => (turns, statement),
+        (Err(error), _) | (_, Err(error)) => {
+            tracing::error!(%error, "workspace: transcript unreadable");
+            return internal_error();
+        }
+    };
+    let model_name = model(&state)
+        .await
+        .map_or_else(|| "the AI model".to_string(), |m| m.model_id().to_string());
+    let view = webapp::matter_workspace::WorkspaceView {
+        tokens_href: crate::site_brand::current().tokens_href,
+        project_code: admitted.project.code.clone(),
+        project_name: admitted.project.name.clone(),
+        csrf_token: session.map(|s| s.csrf_token.clone()).unwrap_or_default(),
+        turns: turns.iter().filter_map(page_turn).collect(),
+        usage: webapp::matter_workspace::WorkspaceUsage {
+            period,
+            completions: statement.completions,
+            input_tokens: statement.input_tokens,
+            output_tokens: statement.output_tokens,
+            cents: statement.cents,
+            model: model_name,
+        },
+        can_ask: admitted.can_ask(),
+        completion_failed: query
+            .0
+            .as_deref()
+            .is_some_and(|q| q.contains("error=completion")),
+    };
+    Html(webapp::matter_workspace::page_html(&view)).into_response()
+}
+
+fn page_turn(turn: &ledger::WorkspaceTurn) -> Option<webapp::matter_workspace::WorkspaceTurn> {
+    use webapp::matter_workspace::WorkspaceTurn as Page;
+    Some(match turn.kind {
+        TurnKind::Prompt => Page::Prompt {
+            content: turn.content.clone(),
+        },
+        TurnKind::Reply => Page::Reply {
+            content: turn.content.clone(),
+        },
+        TurnKind::ToolCall => Page::ToolCall {
+            tool: turn.tool_name.clone().unwrap_or_default(),
+            arguments: turn.content.clone(),
+        },
+        // What a document said is already in the file; the page shows the
+        // question, the answer, and which documents were opened.
+        TurnKind::ToolResult => return None,
+    })
+}
+
+#[derive(Deserialize)]
+struct PromptForm {
+    prompt: String,
+}
+
+/// `POST /app/projects/{code}/workspace/messages`.
+async fn message(
+    State(state): State<WorkspaceState>,
+    Path(code): Path<String>,
+    session: Option<Extension<SessionData>>,
+    Form(form): Form<PromptForm>,
+) -> Response {
+    let admitted = match admit(&state, session.as_deref(), &code).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
+    let home = ledger::path(&admitted.project.code);
+    if !admitted.can_ask() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let prompt = form.prompt.trim();
+    if prompt.is_empty() {
+        return Redirect::to(&home).into_response();
+    }
+    match exchange(&state, &admitted, prompt).await {
+        Ok(()) => Redirect::to(&home).into_response(),
+        Err(error) => {
+            tracing::warn!(project = %admitted.project.id, %error, "workspace: exchange failed");
+            Redirect::to(&format!("{home}?error=completion")).into_response()
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ExchangeError {
+    #[error("no model backend is configured")]
+    NoModel,
+    #[error("no database is configured")]
+    NoDatabase,
+    #[error(transparent)]
+    Provider(#[from] anyhow::Error),
+    #[error(transparent)]
+    Ledger(#[from] ledger::MatterWorkspaceError),
+}
+
+async fn exchange(
+    state: &WorkspaceState,
+    admitted: &Admitted,
+    prompt: &str,
+) -> Result<(), ExchangeError> {
+    let pg = database(state).await.ok_or(ExchangeError::NoDatabase)?;
+    let project_id = admitted.project.id;
+    let person_id = admitted.person_id;
+    let append = |kind: TurnKind, content: String, tool_name: Option<String>| {
+        let pg = pg.clone();
+        async move {
+            ledger::append(
+                &pg,
+                &NewWorkspaceTurn {
+                    project_id,
+                    person_id,
+                    kind,
+                    content,
+                    tool_name,
+                },
+            )
+            .await
+        }
+    };
+    // The question is kept even when no answer comes back.
+    append(TurnKind::Prompt, prompt.to_string(), None).await?;
+    let provider = model(state).await.ok_or(ExchangeError::NoModel)?;
+    let period = current_period();
+    let documents = DocumentShelf::new(state, project_id).await;
+
+    for pass in 0..MAX_PASSES {
+        let turns = ledger::history(&pg, project_id).await?;
+        let request = gateway::CompletionRequest {
+            system: format!("{SYSTEM}\n\nThe matter is \"{}\".", admitted.project.name),
+            messages: request_messages(&turns),
+            active_skills: Vec::new(),
+            tools: tool_specs(),
+        };
+        // Billed only on success: a failed completion records no usage.
+        let result = provider.complete(request).await?;
+        let rates = provider.rates();
+        ledger::record_usage(
+            &pg,
+            &NewWorkspaceUsage {
+                project_id,
+                person_id,
+                period: period.clone(),
+                model: provider.model_id().to_string(),
+                input_tokens: result.input_tokens,
+                output_tokens: result.output_tokens,
+                input_rate_cents_per_mtok: rates.input_cents_per_mtok,
+                output_rate_cents_per_mtok: rates.output_cents_per_mtok,
+            },
+        )
+        .await?;
+
+        if result.tool_calls.is_empty() || pass + 1 == MAX_PASSES {
+            let reply = result
+                .messages
+                .iter()
+                .filter(|m| m.role == gateway::Role::Assistant)
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let reply = if reply.is_empty() {
+                "I couldn't finish an answer to that. Try a narrower question, or ask your lawyer."
+                    .to_string()
+            } else {
+                reply
+            };
+            append(TurnKind::Reply, reply, None).await?;
+            return Ok(());
+        }
+        for call in &result.tool_calls {
+            let arguments = serde_json::to_string(&call.input).unwrap_or_else(|_| "{}".into());
+            append(TurnKind::ToolCall, arguments, Some(call.name.clone())).await?;
+            let payload = documents.call(call).await;
+            append(TurnKind::ToolResult, payload, Some(call.name.clone())).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The transcript as the model reads it: questions and tool results are user
+/// turns, answers are assistant turns, and consecutive user text is folded so
+/// the wire alternates.
+fn request_messages(turns: &[ledger::WorkspaceTurn]) -> Vec<gateway::Message> {
+    let mut messages: Vec<gateway::Message> = Vec::new();
+    for turn in turns {
+        let (role, content) = match turn.kind {
+            TurnKind::Prompt => (gateway::Role::User, turn.content.clone()),
+            TurnKind::Reply => (gateway::Role::Assistant, turn.content.clone()),
+            TurnKind::ToolCall => continue,
+            TurnKind::ToolResult => (
+                gateway::Role::User,
+                format!(
+                    "[{}] {}",
+                    turn.tool_name.as_deref().unwrap_or("tool"),
+                    turn.content
+                ),
+            ),
+        };
+        match messages.last_mut() {
+            Some(last) if last.role == role => {
+                last.content.push_str("\n\n");
+                last.content.push_str(&content);
+            }
+            _ => messages.push(gateway::Message { role, content }),
+        }
+    }
+    messages
+}
+
+fn tool_specs() -> Vec<gateway::ToolSpec> {
+    vec![
+        gateway::ToolSpec {
+            name: "list_matter_documents".into(),
+            description: "List the documents the firm has shared with the client on this \
+                          matter: id, file name, kind, and description."
+                .into(),
+            input_schema: serde_json::json!({"type": "object", "properties": {}}),
+        },
+        gateway::ToolSpec {
+            name: "read_matter_document".into(),
+            description: "Read the text of one shared document by the id \
+                          list_matter_documents returned."
+                .into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {"document_id": {"type": "string"}},
+                "required": ["document_id"]
+            }),
+        },
+    ]
+}
+
+/// The Project's client-visible documents, newest revision of each.
+struct DocumentShelf {
+    storage: Arc<dyn cloud::StorageService>,
+    documents: Vec<store::assets::Asset>,
+}
+
+impl DocumentShelf {
+    async fn new(state: &WorkspaceState, project_id: Uuid) -> Self {
+        let rows = store::assets::for_project(&state.application_store, project_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "workspace: document list unreadable");
+                Vec::new()
+            });
+        Self {
+            storage: state.storage.clone(),
+            documents: client_visible(rows),
+        }
+    }
+
+    async fn call(&self, call: &gateway::ToolCall) -> String {
+        match call.name.as_str() {
+            "list_matter_documents" => self.list(),
+            "read_matter_document" => {
+                let id = call
+                    .input
+                    .get("document_id")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|id| id.parse::<Uuid>().ok());
+                match id {
+                    Some(id) => self.read(id).await,
+                    None => error_payload("document_id must be an id from list_matter_documents"),
+                }
+            }
+            other => error_payload(&format!("no workspace tool named {other}")),
+        }
+    }
+
+    fn list(&self) -> String {
+        let documents: Vec<_> = self
+            .documents
+            .iter()
+            .map(|d| {
+                serde_json::json!({
+                    "document_id": d.id,
+                    "filename": d.filename,
+                    "kind": d.kind,
+                    "description": d.description,
+                    "received_at": d.received_at,
+                })
+            })
+            .collect();
+        serde_json::json!({ "documents": documents }).to_string()
+    }
+
+    async fn read(&self, id: Uuid) -> String {
+        // Only an id from the shelf resolves; any other id, including an
+        // internal document's, reads as not found.
+        let Some(document) = self.documents.iter().find(|d| d.id == id) else {
+            return error_payload("no shared document has that id");
+        };
+        let bytes = match self.storage.get(&document.storage_key).await {
+            Ok(object) => object.bytes,
+            Err(error) => {
+                tracing::warn!(%error, document = %id, "workspace: document bytes unreadable");
+                return error_payload("that document could not be opened");
+            }
+        };
+        let text = extract_text(&document.content_type, bytes).await;
+        if text.trim().is_empty() {
+            return error_payload(
+                "that document has no readable text, such as a scanned image; ask the lawyer",
+            );
+        }
+        let (text, truncated) = truncate(&text, MAX_DOCUMENT_CHARS);
+        serde_json::json!({
+            "document_id": id,
+            "filename": document.filename,
+            "text": text,
+            "truncated": truncated,
+        })
+        .to_string()
+    }
+}
+
+/// The documents a client may see: client visibility, and the newest
+/// revision of a slugged chain. `rows` arrive newest first.
+fn client_visible(rows: Vec<store::assets::Asset>) -> Vec<store::assets::Asset> {
+    let mut slugs = HashSet::new();
+    rows.into_iter()
+        .filter(|a| a.visibility == store::documents::visibility::CLIENT)
+        .filter(|a| {
+            a.slug
+                .as_ref()
+                .is_none_or(|slug| slugs.insert(slug.clone()))
+        })
+        .collect()
+}
+
+async fn extract_text(content_type: &str, bytes: Vec<u8>) -> String {
+    if content_type == "application/pdf" {
+        // The extractor can panic on malformed PDFs; it stays off the
+        // request's task and a failure reads as no text.
+        return tokio::task::spawn_blocking(move || {
+            std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(&bytes))
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
+    }
+    if content_type.starts_with("text/") || content_type == "message/rfc822" {
+        return String::from_utf8_lossy(&bytes).into_owned();
+    }
+    String::new()
+}
+
+fn truncate(text: &str, limit: usize) -> (String, bool) {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => (text[..end].to_string(), true),
+        None => (text.to_string(), false),
+    }
+}
+
+fn error_payload(message: &str) -> String {
+    serde_json::json!({ "error": message }).to_string()
+}
+
+fn not_found() -> Response {
+    StatusCode::NOT_FOUND.into_response()
+}
+
+fn internal_error() -> Response {
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(kind: TurnKind, content: &str, tool: Option<&str>) -> ledger::WorkspaceTurn {
+        ledger::WorkspaceTurn {
+            id: Uuid::now_v7(),
+            project_id: Uuid::nil(),
+            person_id: Uuid::nil(),
+            kind,
+            content: content.into(),
+            tool_name: tool.map(str::to_string),
+            inserted_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn tool_results_fold_into_the_user_turn_and_calls_drop() {
+        let messages = request_messages(&[
+            turn(TurnKind::Prompt, "When is my hearing?", None),
+            turn(TurnKind::ToolCall, "{}", Some("list_matter_documents")),
+            turn(
+                TurnKind::ToolResult,
+                r#"{"documents":[]}"#,
+                Some("list_matter_documents"),
+            ),
+            turn(TurnKind::Reply, "No document says.", None),
+        ]);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, gateway::Role::User);
+        assert!(messages[0].content.starts_with("When is my hearing?"));
+        assert!(messages[0]
+            .content
+            .contains("[list_matter_documents] {\"documents\":[]}"));
+        assert_eq!(messages[1].role, gateway::Role::Assistant);
+    }
+
+    fn asset(visibility: &str, slug: Option<&str>) -> store::assets::Asset {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(),
+            "storage_key": "k",
+            "content_type": "application/pdf",
+            "byte_size": 1,
+            "sha256_hex": "00",
+            "visibility": visibility,
+            "slug": slug,
+            "inserted_at": chrono::Utc::now(),
+            "updated_at": chrono::Utc::now(),
+        }))
+        .expect("asset fixture")
+    }
+
+    #[test]
+    fn only_the_newest_client_visible_revision_reaches_the_model() {
+        let newest = asset(store::documents::visibility::CLIENT, Some("order"));
+        let older = asset(store::documents::visibility::CLIENT, Some("order"));
+        let internal = asset("internal", None);
+        let loose = asset(store::documents::visibility::CLIENT, None);
+        let shelf = client_visible(vec![newest.clone(), older, internal, loose.clone()]);
+        assert_eq!(
+            shelf.iter().map(|a| a.id).collect::<Vec<_>>(),
+            [newest.id, loose.id]
+        );
+    }
+
+    #[test]
+    fn long_text_is_cut_on_a_character_boundary() {
+        assert_eq!(truncate("héllo", 2), ("hé".to_string(), true));
+        assert_eq!(truncate("hi", 5), ("hi".to_string(), false));
+    }
+}

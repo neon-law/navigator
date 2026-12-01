@@ -197,7 +197,12 @@ impl VertexProvider {
             "max_tokens": self.max_tokens,
             "messages": messages,
         });
-        let system = sandbox_skills::render_system_context(&req.active_skills);
+        let skills = sandbox_skills::render_system_context(&req.active_skills);
+        let system = [req.system.as_str(), skills.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
         if !system.is_empty() {
             body["system"] = serde_json::Value::String(system);
         }
@@ -334,6 +339,17 @@ impl ModelProvider for VertexProvider {
             self.output_rate_cents_per_mtok,
         )
     }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn rates(&self) -> crate::TokenRates {
+        crate::TokenRates {
+            input_cents_per_mtok: self.input_rate_cents_per_mtok,
+            output_cents_per_mtok: self.output_rate_cents_per_mtok,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -421,6 +437,7 @@ mod tests {
     async fn the_wire_request_carries_skills_system_tools_and_mapped_roles() {
         let server = MockServer::start().await;
         let request = CompletionRequest {
+            system: String::new(),
             messages: vec![
                 Message {
                     role: Role::User,
@@ -492,6 +509,24 @@ mod tests {
         let sent = &server.received_requests().await.unwrap()[0];
         let body: serde_json::Value = serde_json::from_slice(&sent.body).unwrap();
         assert!(body.get("system").is_none());
+    }
+
+    #[tokio::test]
+    async fn session_instructions_alone_become_the_system_block() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(a_reply()))
+            .mount(&server)
+            .await;
+        let request = CompletionRequest {
+            system: "Answer from the matter's documents.".into(),
+            ..a_request()
+        };
+        a_provider(server.uri()).complete(request).await.unwrap();
+
+        let sent = &server.received_requests().await.unwrap()[0];
+        let body: serde_json::Value = serde_json::from_slice(&sent.body).unwrap();
+        assert_eq!(body["system"], "Answer from the matter's documents.");
     }
 
     #[tokio::test]

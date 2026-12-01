@@ -1340,6 +1340,27 @@ erDiagram
         datetime synced_at
         string title
     }
+    matter_workspace_turn {
+        string content
+        uuid id
+        datetime inserted_at
+        string kind
+        uuid person_id
+        uuid project_id
+        string tool_name
+    }
+    matter_workspace_usage {
+        uuid id
+        int input_rate_cents_per_mtok
+        int input_tokens
+        datetime inserted_at
+        string model
+        int output_rate_cents_per_mtok
+        int output_tokens
+        string period
+        uuid person_id
+        uuid project_id
+    }
     mcp_authorization_code {
         int authenticated_at_micros
         string challenge
@@ -2640,6 +2661,10 @@ erDiagram
     project }o--|| matter_outcome : references
     firm }o--|| matter_page : references
     project }o--|| matter_page : references
+    person }o--|| matter_workspace_turn : references
+    project }o--|| matter_workspace_turn : references
+    person }o--|| matter_workspace_usage : references
+    project }o--|| matter_workspace_usage : references
     person }o--|| mcp_authorization_code : references
     project }o--|| mcp_authorization_code : references
     asset }o--|| message : references

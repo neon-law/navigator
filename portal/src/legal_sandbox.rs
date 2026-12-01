@@ -520,6 +520,7 @@ async fn run_exchange(
     for pass in 0..MAX_TOOL_PASSES {
         let turns = assistant_turns::history(&db, person_id).await?;
         let request = gateway::CompletionRequest {
+            system: String::new(),
             messages: request_messages(&turns),
             active_skills: session_skills(),
             tools: search_tool_specs(),
@@ -617,24 +618,33 @@ async fn append_turn(
 async fn model_backend(
     state: &SandboxGateState,
 ) -> Result<Arc<dyn ModelProvider>, SandboxExchangeError> {
-    static VERTEX: tokio::sync::OnceCell<Option<Arc<dyn ModelProvider>>> =
-        tokio::sync::OnceCell::const_new();
     if let Some(model) = &state.model {
         return Ok(model.clone());
     }
-    let provider = VERTEX
+    production_model()
+        .await
+        .ok_or(SandboxExchangeError::NoModelBackend)
+}
+
+/// The production Vertex provider, minted once per process from the
+/// environment and memoized. `None` when the deployment names no GCP project
+/// or has no Application Default Credentials. The Matter Workspace completes
+/// against the same provider.
+pub(crate) async fn production_model() -> Option<Arc<dyn ModelProvider>> {
+    // A failed mint is not cached: the next exchange tries again.
+    static VERTEX: tokio::sync::OnceCell<Arc<dyn ModelProvider>> =
+        tokio::sync::OnceCell::const_new();
+    VERTEX
         .get_or_try_init(|| async {
-            let project = std::env::var("GOOGLE_CLOUD_PROJECT")
-                .map_err(|_| SandboxExchangeError::NoModelBackend)?;
-            let token = gateway::adc_token_provider()
-                .await
-                .map_err(|_| SandboxExchangeError::NoModelBackend)?;
-            Ok::<_, SandboxExchangeError>(Some(Arc::new(gateway::VertexProvider::new(
-                project, token,
-            )) as Arc<dyn ModelProvider>))
+            let project = std::env::var("GOOGLE_CLOUD_PROJECT").map_err(|_| ())?;
+            let token = gateway::adc_token_provider().await.map_err(|_| ())?;
+            Ok::<_, ()>(
+                Arc::new(gateway::VertexProvider::new(project, token)) as Arc<dyn ModelProvider>
+            )
         })
-        .await?;
-    provider.clone().ok_or(SandboxExchangeError::NoModelBackend)
+        .await
+        .ok()
+        .cloned()
 }
 
 /// The completion request's messages, built from the stored transcript:

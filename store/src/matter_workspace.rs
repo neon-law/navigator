@@ -1,0 +1,391 @@
+//! The [Matter Workspace](../../docs/glossary/matter-workspace.md): a
+//! Project's shared transcript with the assistant and the model usage it
+//! passes through to the client.
+//!
+//! The transcript belongs to the Project, not to the Person who typed: every
+//! participant on the matter reads the same conversation, which is how the
+//! lawyer sees what the client asked and corrects what the model got wrong.
+//! The caller decides who may read it (`store::access::matter_viewer`); this
+//! module only scopes every read and write to one Project.
+//!
+//! Usage is one row per completion, carrying the rates the provider charged.
+//! [`statement`] prices a month's summed usage and rounds to the whole cent
+//! once, so the client pays the provider's price for the month rather than a
+//! rounded-up cent on every answer.
+
+use chrono::{DateTime, Utc};
+use sqlx::{postgres::PgRow, Row};
+use std::str::FromStr;
+use uuid::Uuid;
+
+pub use crate::assistant_turns::TurnKind;
+use crate::postgres::PostgresDb;
+
+/// How many turns a page and a completion read back, newest kept.
+pub const HISTORY_LIMIT: i64 = 200;
+
+/// The Brands whose matters offer a Matter Workspace. The workspace is a
+/// term of the Brand's engagement letter, so it is on for every matter of an
+/// offering Brand and off for every other.
+pub const WORKSPACE_BRANDS: [&str; 1] = ["daybridge"];
+
+/// Whether a Project of `brand` offers the workspace.
+#[must_use]
+pub fn offered_for_brand(brand: &str) -> bool {
+    WORKSPACE_BRANDS.contains(&brand)
+}
+
+/// The workspace's address on matter `code`.
+#[must_use]
+pub fn path(code: &str) -> String {
+    format!("/app/projects/{code}/workspace")
+}
+
+/// Errors reading or writing a Matter Workspace.
+#[derive(Debug, thiserror::Error)]
+pub enum MatterWorkspaceError {
+    #[error("PostgreSQL: {0}")]
+    Postgres(#[from] crate::postgres::PostgresError),
+    #[error("PostgreSQL query: {0}")]
+    Sql(#[from] sqlx::Error),
+    #[error("token usage does not fit the ledger")]
+    UsageOverflow,
+}
+
+/// One entry in a Project's workspace transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceTurn {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    /// Who typed the prompt, or who the assistant answered.
+    pub person_id: Uuid,
+    pub kind: TurnKind,
+    pub content: String,
+    pub tool_name: Option<String>,
+    pub inserted_at: DateTime<Utc>,
+}
+
+/// A turn to append.
+#[derive(Clone, Debug)]
+pub struct NewWorkspaceTurn {
+    pub project_id: Uuid,
+    pub person_id: Uuid,
+    pub kind: TurnKind,
+    pub content: String,
+    pub tool_name: Option<String>,
+}
+
+/// One completion's usage, at the rates the provider charged for it.
+#[derive(Clone, Debug)]
+pub struct NewWorkspaceUsage {
+    pub project_id: Uuid,
+    pub person_id: Uuid,
+    /// The billing month, `YYYY-MM` (`sandbox_usage::billing_period`).
+    pub period: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub input_rate_cents_per_mtok: u64,
+    pub output_rate_cents_per_mtok: u64,
+}
+
+/// A Project's model usage for one billing month.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsageStatement {
+    pub completions: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    /// The month's pass-through cost: summed usage at each completion's
+    /// rates, rounded up to the whole cent once.
+    pub cents: i64,
+}
+
+fn turn(row: &PgRow) -> Result<Option<WorkspaceTurn>, sqlx::Error> {
+    let kind: String = row.try_get("kind")?;
+    let Ok(kind) = TurnKind::from_str(&kind) else {
+        return Ok(None);
+    };
+    Ok(Some(WorkspaceTurn {
+        id: row.try_get("id")?,
+        project_id: row.try_get("project_id")?,
+        person_id: row.try_get("person_id")?,
+        kind,
+        content: row.try_get("content")?,
+        tool_name: row.try_get("tool_name")?,
+        inserted_at: row.try_get("inserted_at")?,
+    }))
+}
+
+const SELECT: &str = "id, project_id, person_id, kind, content, tool_name, inserted_at";
+
+/// Append one turn to a Project's transcript.
+///
+/// # Errors
+///
+/// [`MatterWorkspaceError::Sql`] when the insert fails.
+pub async fn append(
+    pg: &PostgresDb,
+    new: &NewWorkspaceTurn,
+) -> Result<WorkspaceTurn, MatterWorkspaceError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO matter_workspace_turn (id, project_id, person_id, kind, content, tool_name) \
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING {SELECT}"
+    )))
+    .bind(Uuid::now_v7())
+    .bind(new.project_id)
+    .bind(new.person_id)
+    .bind(new.kind.to_string())
+    .bind(&new.content)
+    .bind(&new.tool_name)
+    .fetch_one(&pg.0)
+    .await?;
+    Ok(turn(&row)?.expect("the table's check admits only known kinds"))
+}
+
+/// A Project's transcript, oldest first, capped at [`HISTORY_LIMIT`] of the
+/// newest turns.
+///
+/// # Errors
+///
+/// [`MatterWorkspaceError::Sql`] when the read fails.
+pub async fn history(
+    pg: &PostgresDb,
+    project_id: Uuid,
+) -> Result<Vec<WorkspaceTurn>, MatterWorkspaceError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {SELECT} FROM matter_workspace_turn WHERE project_id = $1 \
+         ORDER BY id DESC LIMIT $2"
+    )))
+    .bind(project_id)
+    .bind(HISTORY_LIMIT)
+    .fetch_all(&pg.0)
+    .await?;
+    let mut turns = Vec::with_capacity(rows.len());
+    for row in rows.iter().rev() {
+        turns.extend(turn(row)?);
+    }
+    Ok(turns)
+}
+
+/// Record one completion's usage.
+///
+/// # Errors
+///
+/// [`MatterWorkspaceError::UsageOverflow`] when a count exceeds the column;
+/// [`MatterWorkspaceError::Sql`] when the insert fails, including a period
+/// that is not `YYYY-MM`.
+pub async fn record_usage(
+    pg: &PostgresDb,
+    usage: &NewWorkspaceUsage,
+) -> Result<(), MatterWorkspaceError> {
+    let big = |value: u64| i64::try_from(value).map_err(|_| MatterWorkspaceError::UsageOverflow);
+    sqlx::query(
+        "INSERT INTO matter_workspace_usage (id, project_id, person_id, period, model, \
+         input_tokens, output_tokens, input_rate_cents_per_mtok, output_rate_cents_per_mtok) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(usage.project_id)
+    .bind(usage.person_id)
+    .bind(&usage.period)
+    .bind(&usage.model)
+    .bind(big(usage.input_tokens)?)
+    .bind(big(usage.output_tokens)?)
+    .bind(big(usage.input_rate_cents_per_mtok)?)
+    .bind(big(usage.output_rate_cents_per_mtok)?)
+    .execute(&pg.0)
+    .await?;
+    Ok(())
+}
+
+/// A Project's usage for `period`, priced once.
+///
+/// # Errors
+///
+/// [`MatterWorkspaceError::Sql`] when the read fails.
+pub async fn statement(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    period: &str,
+) -> Result<UsageStatement, MatterWorkspaceError> {
+    // NUMERIC keeps the token-times-rate products exact before the one
+    // rounding; a million micro-cents is one cent.
+    let row = sqlx::query(
+        "SELECT count(*) AS completions, \
+                coalesce(sum(input_tokens), 0)::BIGINT AS input_tokens, \
+                coalesce(sum(output_tokens), 0)::BIGINT AS output_tokens, \
+                ceil(coalesce(sum(input_tokens::NUMERIC * input_rate_cents_per_mtok \
+                                + output_tokens::NUMERIC * output_rate_cents_per_mtok), 0) \
+                     / 1000000)::BIGINT AS cents \
+         FROM matter_workspace_usage WHERE project_id = $1 AND period = $2",
+    )
+    .bind(project_id)
+    .bind(period)
+    .fetch_one(&pg.0)
+    .await?;
+    Ok(UsageStatement {
+        completions: row.try_get("completions")?,
+        input_tokens: row.try_get("input_tokens")?,
+        output_tokens: row.try_get("output_tokens")?,
+        cents: row.try_get("cents")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::postgres::fixtures::{connect, fresh_schema};
+
+    async fn database() -> Option<PostgresDb> {
+        let (options, database) = fresh_schema().await?;
+        Some(connect(&options, &database).await)
+    }
+
+    async fn person(pg: &PostgresDb) -> Uuid {
+        crate::assistant_turns::postgres_tests::person(pg).await
+    }
+
+    async fn project(pg: &PostgresDb) -> Uuid {
+        let tag = Uuid::new_v4().simple().to_string();
+        let jurisdiction: Uuid = sqlx::query_scalar(
+            "INSERT INTO jurisdiction (id, name, code) VALUES ($1, $2, $3) RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(format!("Synthetic Jurisdiction {tag}"))
+        .bind(&tag[..6])
+        .fetch_one(&pg.0)
+        .await
+        .unwrap();
+        let entity_type: Uuid =
+            sqlx::query_scalar("INSERT INTO entity_type (id, name) VALUES ($1, $2) RETURNING id")
+                .bind(Uuid::new_v4())
+                .bind(format!("Synthetic Type {tag}"))
+                .fetch_one(&pg.0)
+                .await
+                .unwrap();
+        let entity: Uuid = sqlx::query_scalar(
+            "INSERT INTO entity (id, name, entity_type_id, jurisdiction_id) \
+             VALUES ($1, 'Synthetic Entity', $2, $3) RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(entity_type)
+        .bind(jurisdiction)
+        .fetch_one(&pg.0)
+        .await
+        .unwrap();
+        sqlx::query_scalar(
+            "INSERT INTO project (id, code, name, status, entity_id) \
+             VALUES ($1, $2, 'Synthetic Matter', 'open', $3) RETURNING id",
+        )
+        .bind(Uuid::now_v7())
+        .bind(format!("synthetic-{tag}"))
+        .bind(entity)
+        .fetch_one(&pg.0)
+        .await
+        .unwrap()
+    }
+
+    fn usage(project_id: Uuid, person_id: Uuid, input: u64, output: u64) -> NewWorkspaceUsage {
+        NewWorkspaceUsage {
+            project_id,
+            person_id,
+            period: "2026-12".into(),
+            model: "stub-model".into(),
+            input_tokens: input,
+            output_tokens: output,
+            input_rate_cents_per_mtok: 200,
+            output_rate_cents_per_mtok: 1_000,
+        }
+    }
+
+    #[tokio::test]
+    async fn history_reads_only_its_projects_turns_in_order() {
+        let Some(pg) = database().await else { return };
+        let client = person(&pg).await;
+        let matter = project(&pg).await;
+        let other = project(&pg).await;
+        for (kind, content) in [
+            (TurnKind::Prompt, "When is my hearing?"),
+            (TurnKind::Reply, "The order sets it."),
+        ] {
+            append(
+                &pg,
+                &NewWorkspaceTurn {
+                    project_id: matter,
+                    person_id: client,
+                    kind,
+                    content: content.into(),
+                    tool_name: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        append(
+            &pg,
+            &NewWorkspaceTurn {
+                project_id: other,
+                person_id: client,
+                kind: TurnKind::Prompt,
+                content: "elsewhere".into(),
+                tool_name: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let turns = history(&pg, matter).await.unwrap();
+        assert_eq!(
+            turns
+                .iter()
+                .map(|t| (t.kind, t.content.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (TurnKind::Prompt, "When is my hearing?"),
+                (TurnKind::Reply, "The order sets it.")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_statement_rounds_the_month_once() {
+        let Some(pg) = database().await else { return };
+        let client = person(&pg).await;
+        let matter = project(&pg).await;
+        // Each completion alone costs 0.4¢ and would round up to 1¢;
+        // three of them cost 1.2¢ and round up to 2¢, not 3¢.
+        for _ in 0..3 {
+            record_usage(&pg, &usage(matter, client, 2_000, 0))
+                .await
+                .unwrap();
+        }
+        let mut stray = usage(matter, client, 9_000_000, 0);
+        stray.period = "2026-11".into();
+        record_usage(&pg, &stray).await.unwrap();
+
+        let month = statement(&pg, matter, "2026-12").await.unwrap();
+        assert_eq!(
+            month,
+            UsageStatement {
+                completions: 3,
+                input_tokens: 6_000,
+                output_tokens: 0,
+                cents: 2
+            }
+        );
+        assert_eq!(
+            statement(&pg, matter, "2027-01").await.unwrap(),
+            UsageStatement::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_period_is_refused() {
+        let Some(pg) = database().await else { return };
+        let client = person(&pg).await;
+        let matter = project(&pg).await;
+        let mut bad = usage(matter, client, 1, 1);
+        bad.period = "2026-13".into();
+        assert!(record_usage(&pg, &bad).await.is_err());
+    }
+}

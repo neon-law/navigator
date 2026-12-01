@@ -8025,6 +8025,7 @@ dependencies = [
  "p256",
  "parquet 60.2.0",
  "pdf",
+ "pdf-extract",
  "project-scaffold",
  "pulldown-cmark",
  "rand 0.10.4",
