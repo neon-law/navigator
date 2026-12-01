@@ -172,7 +172,7 @@ pub async fn run_whoami(host: Option<&str>) -> ExitCode {
         match crate::counsel::identity(&base, &cred.token).await {
             Ok(identity) => println!("{} · {} · {}", identity.name, identity.firm, identity.brand),
             Err(error) => {
-                eprintln!("navigator site whoami: Counsel identity unavailable: {error:#}")
+                eprintln!("navigator site whoami: Counsel identity unavailable: {error:#}");
             }
         }
     }

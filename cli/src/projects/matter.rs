@@ -153,8 +153,8 @@ fn apply_bar_admission(
     {
         return false;
     }
-    counsel.bar_number = number.to_owned();
-    counsel.bar_jurisdiction = jurisdiction.to_owned();
+    number.clone_into(&mut counsel.bar_number);
+    jurisdiction.clone_into(&mut counsel.bar_jurisdiction);
     true
 }
 
