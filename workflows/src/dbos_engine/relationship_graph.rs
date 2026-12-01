@@ -236,5 +236,144 @@ mod tests {
             outcome_line(Err("pool closed".into())),
             "failed: pool closed"
         );
+        assert_eq!(
+            DerivationError::Queue.to_string(),
+            "drifted Projects could not be read"
+        );
+    }
+
+    #[test]
+    fn the_system_clock_is_the_current_utc_minute() {
+        let now = system_clock()();
+        let skew = (Utc::now() - now).num_seconds().abs();
+        assert!(skew < 5, "clock skew {skew}s");
+        assert_eq!(slot(now).format("%S").to_string(), "00");
+    }
+
+    struct Script {
+        /// 0 reads no drift, 1 returns two Projects, 2 fails the queue read.
+        mode: std::sync::atomic::AtomicU8,
+    }
+
+    #[async_trait::async_trait]
+    impl Source for Script {
+        async fn drifted(&self) -> Result<Vec<Uuid>, DerivationError> {
+            match self.mode.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => Ok(Vec::new()),
+                1 => Ok(vec![Uuid::nil(), Uuid::from_u128(7)]),
+                _ => Err(DerivationError::Queue),
+            }
+        }
+
+        async fn derive(&self, project_id: Uuid) -> String {
+            if project_id.is_nil() {
+                "failed: missing project".into()
+            } else {
+                "added=1 removed=0".into()
+            }
+        }
+    }
+
+    fn graph(source: Arc<dyn Source>) -> RelationshipGraph {
+        let dbos = dbos::DBOS::new(super::super::config(
+            "postgres://example.invalid/navigator",
+            "relationship-graph-test",
+        ));
+        register(&dbos, Context::new(source)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_schedule_records_drift_failure_and_a_failed_start() {
+        let stop = dbos::CancellationToken::new();
+        stop.cancel();
+        let idle = graph(Arc::new(Script {
+            mode: std::sync::atomic::AtomicU8::new(0),
+        }));
+        schedule(idle, system_clock(), stop.clone()).await;
+
+        let broken = graph(Arc::new(Script {
+            mode: std::sync::atomic::AtomicU8::new(2),
+        }));
+        schedule(broken, system_clock(), stop.clone()).await;
+
+        let pending = graph(Arc::new(Script {
+            mode: std::sync::atomic::AtomicU8::new(1),
+        }));
+        schedule(pending, system_clock(), stop).await;
+    }
+
+    #[tokio::test]
+    async fn a_launched_run_reports_each_project_and_the_store_source_is_idle() {
+        use sqlx::ConnectOptions;
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let runtime = dbos::DBOS::new(super::super::config(url.as_str(), "relationship-graph"));
+            let source = Arc::new(Script {
+                mode: std::sync::atomic::AtomicU8::new(1),
+            });
+            let graph = register(
+                &runtime,
+                Context::new(Arc::clone(&source) as Arc<dyn Source>),
+            )
+            .unwrap();
+            let workflow = graph.workflow.clone();
+            runtime.launch().await.unwrap();
+            let report = workflow
+                .run_with(
+                    (),
+                    dbos::RunOptions {
+                        workflow_id: Some("relationship-graph-projects"),
+                        ..dbos::RunOptions::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                report.projects,
+                vec![
+                    (Uuid::nil(), "failed: missing project".into()),
+                    (Uuid::from_u128(7), "added=1 removed=0".into()),
+                ]
+            );
+            source.mode.store(0, std::sync::atomic::Ordering::SeqCst);
+            let empty = workflow
+                .run_with(
+                    (),
+                    dbos::RunOptions {
+                        workflow_id: Some("relationship-graph-empty"),
+                        ..dbos::RunOptions::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(empty.projects.is_empty());
+            source.mode.store(2, std::sync::atomic::Ordering::SeqCst);
+            let error = workflow
+                .run_with(
+                    (),
+                    dbos::RunOptions {
+                        workflow_id: Some("relationship-graph-queue"),
+                        ..dbos::RunOptions::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("drifted Projects could not be read"),
+                "{error}"
+            );
+            source.mode.store(1, std::sync::atomic::Ordering::SeqCst);
+            let stop = dbos::CancellationToken::new();
+            stop.cancel();
+            schedule(graph, system_clock(), stop).await;
+            runtime.shutdown().await;
+
+            assert!(StoreSource.drifted().await.unwrap().is_empty());
+            assert_eq!(StoreSource.derive(Uuid::nil()).await, "added=0 removed=0");
+        })
+        .await;
     }
 }

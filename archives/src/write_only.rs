@@ -230,7 +230,7 @@ fn object_content_type(key: &str) -> Result<&'static str> {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub(crate) struct ObjectDigest {
     pub key: String,
     pub bytes: usize,
@@ -479,4 +479,517 @@ async fn sync_object_directories(
         tokio::fs::File::open(directory).await?.sync_all().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod behavior {
+    use super::*;
+    use cloud::{ImmutableObject, ObjectListing, StorageError, StoredObject};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn probe() -> Capture {
+        let rows = [serde_json::json!({"id": "synthetic", "name": "frozen"})];
+        let batch = crate::batch_from_rows(&rows).unwrap().unwrap();
+        Capture(
+            crate::postgres::Extracted {
+                cutoff_at: chrono::Utc::now(),
+                snapshot: "synthetic-unit-snapshot".into(),
+                server_version: "synthetic-unit-version".into(),
+                tables: vec![("probe".into(), 1, crate::encode_parquet(&batch).unwrap())],
+            },
+            None,
+        )
+    }
+
+    struct FixedAck {
+        generation: u64,
+        size: Option<u64>,
+    }
+
+    #[async_trait::async_trait]
+    impl StorageService for FixedAck {
+        async fn put(&self, _: &str, _: &[u8], _: &str) -> Result<(), StorageError> {
+            Err(StorageError::Unsupported(
+                "synthetic writer must not overwrite",
+            ))
+        }
+        async fn get(&self, _: &str) -> Result<StoredObject, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not read"))
+        }
+        async fn head(&self, _: &str) -> Result<Option<cloud::ObjectHead>, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not head"))
+        }
+        async fn exists(&self, _: &str) -> Result<bool, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not probe"))
+        }
+        async fn get_generation(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<cloud::VersionedObject, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not read"))
+        }
+        async fn list(&self, _: &str) -> Result<Vec<ObjectListing>, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not list"))
+        }
+        async fn delete(&self, _: &str) -> Result<(), StorageError> {
+            Err(StorageError::Unsupported(
+                "synthetic writer must not delete",
+            ))
+        }
+        async fn signed_url(
+            &self,
+            _: &str,
+            _: std::time::Duration,
+        ) -> Result<String, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not sign"))
+        }
+        async fn retention_locked(&self) -> Result<bool, StorageError> {
+            Err(StorageError::Unsupported(
+                "synthetic writer must not read policy",
+            ))
+        }
+        async fn bucket_project_number(&self) -> Result<i64, StorageError> {
+            Err(StorageError::Unsupported(
+                "synthetic writer must not read project",
+            ))
+        }
+        async fn put_immutable(
+            &self,
+            _: &str,
+            bytes: &[u8],
+            _: &str,
+        ) -> Result<ImmutableObject, StorageError> {
+            Ok(ImmutableObject {
+                generation: self.generation,
+                size_bytes: self.size.unwrap_or(bytes.len() as u64),
+            })
+        }
+    }
+
+    struct NthBad {
+        calls: AtomicUsize,
+        bad_at: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl StorageService for NthBad {
+        async fn put(&self, _: &str, _: &[u8], _: &str) -> Result<(), StorageError> {
+            Err(StorageError::Unsupported(
+                "synthetic writer must not overwrite",
+            ))
+        }
+        async fn get(&self, _: &str) -> Result<StoredObject, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not read"))
+        }
+        async fn head(&self, _: &str) -> Result<Option<cloud::ObjectHead>, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not head"))
+        }
+        async fn exists(&self, _: &str) -> Result<bool, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not probe"))
+        }
+        async fn get_generation(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<cloud::VersionedObject, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not read"))
+        }
+        async fn list(&self, _: &str) -> Result<Vec<ObjectListing>, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not list"))
+        }
+        async fn delete(&self, _: &str) -> Result<(), StorageError> {
+            Err(StorageError::Unsupported(
+                "synthetic writer must not delete",
+            ))
+        }
+        async fn signed_url(
+            &self,
+            _: &str,
+            _: std::time::Duration,
+        ) -> Result<String, StorageError> {
+            Err(StorageError::Unsupported("synthetic writer must not sign"))
+        }
+        async fn retention_locked(&self) -> Result<bool, StorageError> {
+            Err(StorageError::Unsupported(
+                "synthetic writer must not read policy",
+            ))
+        }
+        async fn bucket_project_number(&self) -> Result<i64, StorageError> {
+            Err(StorageError::Unsupported(
+                "synthetic writer must not read project",
+            ))
+        }
+        async fn put_immutable(
+            &self,
+            _: &str,
+            bytes: &[u8],
+            _: &str,
+        ) -> Result<ImmutableObject, StorageError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call == self.bad_at {
+                return Ok(ImmutableObject {
+                    generation: 0,
+                    size_bytes: bytes.len() as u64,
+                });
+            }
+            Ok(ImmutableObject {
+                generation: u64::try_from(call).unwrap_or(1) + 1,
+                size_bytes: bytes.len() as u64,
+            })
+        }
+    }
+
+    #[test]
+    fn content_type_and_bucket_rules_refuse_unnamed_objects() {
+        assert_eq!(
+            object_content_type("snapshot.parquet").unwrap(),
+            "application/vnd.apache.parquet"
+        );
+        assert_eq!(
+            object_content_type("manifest.avro").unwrap(),
+            "application/avro"
+        );
+        assert_eq!(
+            object_content_type("inventory.json").unwrap(),
+            "application/json"
+        );
+        assert!(object_content_type("notes.txt").is_err());
+        assert!(object_content_type("no-extension").is_err());
+        assert!(safe_bucket("example-backup-one"));
+        assert!(!safe_bucket("ab"));
+        assert!(!safe_bucket("-example"));
+        assert!(!safe_bucket("example-"));
+        assert!(!safe_bucket("Example"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn bundle_roots_partial_directories_and_zero_acks_fail_closed() {
+        let capture = probe();
+        for root in [
+            "http://example-bucket",
+            "gs://example-bucket/",
+            "gs://example-bucket/../outside",
+            "gs://example-bucket?generation=1",
+            "file://relative",
+        ] {
+            assert!(capture.bundle(root).await.is_err(), "{root}");
+        }
+        assert!(capture
+            .bundle_at("gs://example-bucket", "..")
+            .await
+            .is_err());
+        assert!(capture
+            .bundle_at("gs://example-bucket", "attempts/../outside")
+            .await
+            .is_err());
+
+        let bundle = capture.bundle("gs://example-bound-bucket").await.unwrap();
+        let err = bundle
+            .upload(&FixedAck {
+                generation: 0,
+                size: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.acknowledged, 0);
+        let err = bundle
+            .upload(&FixedAck {
+                generation: 1,
+                size: Some(0),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.acknowledged, 0);
+        let files = bundle.files.len();
+        let err = bundle
+            .upload(&NthBad {
+                calls: AtomicUsize::new(0),
+                bad_at: files,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.acknowledged, files);
+
+        let root = tempfile::tempdir().unwrap();
+        let canonical = root.path().canonicalize().unwrap();
+        let local = capture
+            .bundle(&format!("file://{}", canonical.display()))
+            .await
+            .unwrap();
+        tokio::fs::create_dir(canonical.join("attempts"))
+            .await
+            .unwrap();
+        let attempt = local.descriptor.strip_suffix("/inventory.json").unwrap();
+        tokio::fs::write(canonical.join(attempt), b"not-a-directory")
+            .await
+            .unwrap();
+        assert!(local.write_files(&canonical).await.is_err());
+        assert!(!canonical.join(&local.descriptor).exists());
+
+        let linked = tempfile::tempdir().unwrap();
+        let linked_root = linked.path().canonicalize().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), linked_root.join("attempts")).unwrap();
+        let linked_bundle = capture
+            .bundle(&format!("file://{}", linked_root.display()))
+            .await
+            .unwrap();
+        assert!(linked_bundle
+            .write_files(&linked_root)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("symlink"));
+
+        let blocker = canonical.join("blocker");
+        tokio::fs::write(&blocker, b"file").await.unwrap();
+        assert!(local_object(&blocker.join("child"), b"bytes")
+            .await
+            .is_err());
+        assert!(sync_parents(canonical.as_path(), Path::new("/etc/passwd"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("escapes"));
+        assert!(
+            sync_parents(&canonical, &canonical.join("missing/file.parquet"))
+                .await
+                .is_err()
+        );
+        assert!(sync_object_directories(
+            &canonical,
+            &[("/etc/passwd".into(), vec![], "application/json")]
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("escapes"));
+        let idle = sqlx::PgPool::connect_lazy("postgres://postgres@127.0.0.1/unused").unwrap();
+        let coverage = crate::coverage::CoverageManifest { relations: vec![] };
+        assert!(Capture::paired_with_bounds(
+            crate::coverage::DatabaseSource {
+                name: "application",
+                pool: &idle,
+                coverage: &coverage,
+            },
+            crate::coverage::DatabaseSource {
+                name: "forgejo",
+                pool: &idle,
+                coverage: &coverage,
+            },
+            None,
+        )
+        .await
+        .err()
+        .expect("expected error")
+        .to_string()
+        .contains("invalid paired source names"));
+    }
+
+    async fn reviewed(pool: &sqlx::PgPool) -> crate::coverage::CoverageManifest {
+        let mut tx = pool.begin().await.unwrap();
+        let observed = crate::coverage::inventory(&mut tx).await.unwrap();
+        tx.rollback().await.unwrap();
+        crate::coverage::CoverageManifest {
+            relations: observed
+                .into_iter()
+                .map(|relation| {
+                    if relation.kind == crate::coverage::RelationKind::View {
+                        crate::coverage::Rule::Derived {
+                            relation,
+                            reason: "ordinary view rebuilt from base tables".into(),
+                        }
+                    } else {
+                        crate::coverage::Rule::Export(relation)
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn paired_capture_binds_two_databases_and_refuses_a_shared_name_or_tight_budget() {
+        store::test_support::with_postgres(async {
+            let port = store::test_support::postgres_test_port();
+            let options = sqlx::postgres::PgConnectOptions::new()
+                .host("127.0.0.1")
+                .port(port)
+                .username("postgres")
+                .password("synthetic")
+                .ssl_mode(sqlx::postgres::PgSslMode::Disable);
+            let admin = sqlx::PgPool::connect_with(
+                options.clone().database(
+                    &std::env::var("NAVIGATOR_TEST_POSTGRES_DATABASE")
+                        .unwrap_or_else(|_| "smoke".into()),
+                ),
+            )
+            .await
+            .unwrap();
+            let open_empty = |name: String| {
+                let options = options.clone();
+                let admin = admin.clone();
+                async move {
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+                        .execute(&admin)
+                        .await
+                        .unwrap();
+                    let pool = sqlx::PgPool::connect_with(options.database(&name))
+                        .await
+                        .unwrap();
+                    sqlx::raw_sql("CREATE TABLE public.probe (id int)")
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                    pool
+                }
+            };
+            let nav_name = format!("paired_nav_{}", uuid::Uuid::new_v4().simple());
+            let forge_name = format!("paired_forge_{}", uuid::Uuid::new_v4().simple());
+            let nav = open_empty(nav_name.clone()).await;
+            let forge = open_empty(forge_name.clone()).await;
+            let configured = crate::coverage::ConfiguredCoverage {
+                navigator: reviewed(&nav).await,
+                forgejo: reviewed(&forge).await,
+            };
+            let capture = Capture::paired_with_bounds(
+                crate::coverage::DatabaseSource {
+                    name: "navigator",
+                    pool: &nav,
+                    coverage: &configured.navigator,
+                },
+                crate::coverage::DatabaseSource {
+                    name: "forgejo",
+                    pool: &forge,
+                    coverage: &configured.forgejo,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+            let paired = capture.1.as_ref().unwrap();
+            assert_eq!(paired.databases.len(), 2);
+            assert!(!paired.cross_database_atomic);
+            assert_ne!(
+                paired.databases[0].database_name,
+                paired.databases[1].database_name
+            );
+            let total: usize = capture
+                .0
+                .tables
+                .iter()
+                .map(|(_, _, bytes)| bytes.len())
+                .sum();
+            assert!(total > 1);
+            let max_object = capture
+                .0
+                .tables
+                .iter()
+                .map(|(_, _, bytes)| bytes.len())
+                .max()
+                .unwrap();
+            let max_rows = capture
+                .0
+                .tables
+                .iter()
+                .map(|(_, rows, _)| *rows)
+                .max()
+                .unwrap()
+                .max(1);
+            let bounds = crate::postgres::ExportBounds {
+                generation_bytes: total - 1,
+                object_bytes: max_object,
+                rows_per_table: max_rows,
+            };
+            assert!(Capture::paired_with_bounds(
+                crate::coverage::DatabaseSource {
+                    name: "navigator",
+                    pool: &nav,
+                    coverage: &configured.navigator,
+                },
+                crate::coverage::DatabaseSource {
+                    name: "forgejo",
+                    pool: &forge,
+                    coverage: &configured.forgejo,
+                },
+                Some(&bounds),
+            )
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("byte bound"));
+            assert!(Capture::paired(
+                crate::coverage::DatabaseSource {
+                    name: "navigator",
+                    pool: &nav,
+                    coverage: &configured.navigator,
+                },
+                crate::coverage::DatabaseSource {
+                    name: "forgejo",
+                    pool: &nav,
+                    coverage: &configured.navigator,
+                },
+            )
+            .await
+            .err()
+            .expect("expected error")
+            .to_string()
+            .contains("must differ"));
+
+            let root = tempfile::tempdir().unwrap();
+            let canonical = root.path().canonicalize().unwrap();
+            let mut bundle = capture
+                .bundle(&format!("file://{}", canonical.display()))
+                .await
+                .unwrap();
+            assert!(bundle.inventory.paired.is_some());
+            assert!(bundle
+                .files
+                .iter()
+                .any(|(key, _, _)| key.ends_with(".parquet")));
+            let forge_sha = "cd".repeat(32);
+            let mut archive = operations::Config {
+                format_version: 1,
+                object_store: None,
+                local_root: canonical.clone(),
+                source_project_number: None,
+                source_identity_sha256: "ab".repeat(32),
+                capture: operations::CaptureScope::Paired {
+                    coverage: configured.clone(),
+                    forgejo_identity_sha256: forge_sha.clone(),
+                },
+                destinations: vec![],
+            };
+            operations::bind_sources(&mut bundle, &archive);
+            operations::validate_sources(&bundle.inventory, &archive).unwrap();
+            archive.capture = operations::CaptureScope::RegisteredNavigator;
+            assert!(operations::validate_sources(&bundle.inventory, &archive)
+                .unwrap_err()
+                .to_string()
+                .contains("scope differs"));
+            bundle.write_local(&canonical).await.unwrap();
+            bundle.verify_local(&canonical).await.unwrap();
+            let frozen = operations::frozen_bundle(bundle).unwrap();
+            assert!(!frozen.0.tables.is_empty());
+            nav.close().await;
+            forge.close().await;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE {nav_name} WITH (FORCE)"
+            )))
+            .execute(&admin)
+            .await
+            .unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE {forge_name} WITH (FORCE)"
+            )))
+            .execute(&admin)
+            .await
+            .unwrap();
+            admin.close().await;
+        })
+        .await;
+    }
 }

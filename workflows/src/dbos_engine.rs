@@ -1133,6 +1133,60 @@ mod tests {
         loopback.push((HOST_ENV, "127.0.0.1"));
         assert!(Settings::from_lookup(lookup(&loopback)).is_ok());
     }
+
+    #[test]
+    fn an_unparseable_database_url_is_left_unchanged() {
+        let config = super::config_with_executor_id("not a url", "26.10.13", "local");
+        assert_eq!(config.database_url, "not a url");
+        assert_eq!(config.executor_id.as_deref(), Some("local"));
+    }
+
+    #[test]
+    fn executor_ids_accept_the_three_separators_and_loopback_plaintext() {
+        assert!(Settings::from_lookup(lookup(&with(EXECUTOR_ID_ENV, "a-b_c.d"))).is_ok());
+        let mut pairs = with(SSLMODE_ENV, "disable");
+        pairs.retain(|(name, _)| *name != HOST_ENV);
+        pairs.push((HOST_ENV, "localhost"));
+        assert!(Settings::from_lookup(lookup(&pairs)).is_ok());
+        pairs.retain(|(name, _)| *name != HOST_ENV);
+        pairs.push((HOST_ENV, "::1"));
+        assert_eq!(
+            Settings::from_lookup(lookup(&pairs)).err(),
+            Some(SettingsError::Invalid(HOST_ENV))
+        );
+    }
+
+    #[test]
+    fn messages_channel_selects_the_deployment_channel() {
+        let staging = super::messages_channel(
+            |key| (key == "SLACK_STAGING_MESSAGES_CHANNEL_ID").then(|| "CSTAGE".into()),
+            true,
+        )
+        .expect("staging channel");
+        assert_eq!(staging, "CSTAGE");
+        let live = super::messages_channel(
+            |key| (key == "SLACK_MESSAGES_CHANNEL_ID").then(|| "  CLIVE  ".into()),
+            false,
+        )
+        .expect("live channel");
+        assert_eq!(live, "CLIVE");
+        assert_eq!(
+            super::messages_channel(|_| Some("  ".into()), false).err(),
+            Some(SettingsError::Missing("SLACK_MESSAGES_CHANNEL_ID"))
+        );
+        assert_eq!(
+            super::messages_channel(|_| None, true).err(),
+            Some(SettingsError::Missing("SLACK_STAGING_MESSAGES_CHANNEL_ID"))
+        );
+    }
+
+    #[tokio::test]
+    async fn post_once_does_nothing_outside_a_step() {
+        let slack = crate::CapturingSlackBot::new();
+        let posted = super::post_once(&slack, "C1", "hello", chrono::Utc::now()).await;
+        assert!(!posted);
+        assert!(slack.posted_messages().is_empty());
+    }
 }
 
 #[cfg(test)]

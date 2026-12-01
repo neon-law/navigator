@@ -849,7 +849,7 @@ pub async fn forgejo_source_identity(
     result.map_err(|_| crate::write_only::Error::Source)
 }
 
-fn validate_sources(inventory: &Inventory, config: &Config) -> Result<()> {
+pub(super) fn validate_sources(inventory: &Inventory, config: &Config) -> Result<()> {
     ensure!(
         inventory.source_identity_sha256.as_ref() == Some(&config.source_identity_sha256),
         "sealed Navigator source identity differs from request"

@@ -11,14 +11,18 @@ use chrono::Utc;
 
 async fn billing_matter(pg: &PostgresDb) -> (crate::firm_side::tests::Matter, Project) {
     let fixture = crate::firm_side::tests::matter(pg).await;
+    let brand_key = format!("bill-{}", &fixture.project_id.simple().to_string()[..12]);
+    let brand_name = format!("Synthetic Billing {brand_key}");
     sqlx::query(
         "WITH owner AS (INSERT INTO brand(name,brand_key,firm_id)
-         SELECT 'Synthetic Billing Brand', 'billing-fixture', firm_id FROM project WHERE id=$1
+         SELECT $2, $3, firm_id FROM project WHERE id=$1
          RETURNING firm_id,brand_key), attached AS (
             INSERT INTO firm_brand(firm_id,brand_key) SELECT firm_id,brand_key FROM owner RETURNING brand_key)
          UPDATE project SET brand=attached.brand_key FROM attached WHERE project.id=$1",
     )
     .bind(fixture.project_id)
+    .bind(&brand_name)
+    .bind(&brand_key)
     .execute(pg.pool())
     .await
     .unwrap();
@@ -789,4 +793,534 @@ async fn configured_plan_keeps_benefit_filing_and_deadlines_independent() {
     assert_eq!(completed_deadlines.len(), 1);
     assert_eq!(completed_deadlines[0].0, "complete");
     assert_eq!(completed_deadlines[0].1, saved[0].1);
+}
+
+#[tokio::test]
+async fn pending_proposals_are_the_timekeepers_review_action() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let (fixture, project) = billing_matter(&pg).await;
+    sqlx::query("INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')")
+        .bind(fixture.outside_lawyer)
+        .bind(project.id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let on = Utc::now().date_naive();
+    let earlier = on.pred_opt().unwrap();
+    for (attorney, narrative) in [
+        (fixture.lawyer, "Synthetic proposal"),
+        (fixture.outside_lawyer, "Colleague proposal"),
+    ] {
+        sqlx::query(
+            "INSERT INTO time_entry_proposal (id, project_id, timekeeper_id, performed_on, minutes, narrative, source_kind, request_id, status, created_by)
+             VALUES ($1,$2,$3,$4,12,$5,'lawyer',$6,'pending_review',$3)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(project.id)
+        .bind(attorney)
+        .bind(earlier)
+        .bind(narrative)
+        .bind(Uuid::new_v4())
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    }
+    let mut mine = BillingReport::default();
+    add_project(
+        &mut mine,
+        &pg,
+        &project,
+        fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: true,
+            project_view: false,
+            claims_firm: project.firm_id,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(mine.my_time.len(), 1);
+    assert!(mine.my_time[0].backfilled);
+    assert_eq!(mine.my_time[0].minutes, 12);
+    assert_eq!(mine.my_time[0].description, "Synthetic proposal");
+    assert_eq!(mine.my_time[0].status, "pending_review");
+    assert!(matches!(
+        &mine.needs_my_action[..],
+        [BillingAction::PendingProposals { pending_proposals: 1, project: code, .. }] if code == &project.code
+    ));
+    let mut shared = BillingReport::default();
+    add_project(
+        &mut shared,
+        &pg,
+        &project,
+        fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: true,
+            project_view: true,
+            claims_firm: project.firm_id,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(shared.project_time.unwrap().len(), 2);
+    pg.pool().close().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn hybrid_estimates_price_matching_time_and_a_recorded_outcome_is_cash() {
+    use crate::matter_outcomes::{MatterResult, NewMatterOutcome};
+    use crate::outcome_estimates::{NewOutcomeEstimate, OutcomeOdds, OutcomeSet};
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let (fixture, project) = billing_matter(&pg).await;
+    let on = Utc::now().date_naive();
+    let agreement = fee_agreement(&pg, &fixture).await;
+    let mut term = standard(&fixture, agreement, on);
+    term.rate_cents_per_hour = Some(12_500);
+    contingency_terms::record(&pg, project.id, fixture.lawyer, &term)
+        .await
+        .unwrap();
+    for (minutes, rate) in [(60, 12_500), (30, 9_000)] {
+        time_entries::create(
+            &pg,
+            project.id,
+            fixture.lawyer,
+            &NewTimeEntry {
+                attorney_id: fixture.lawyer,
+                performed_on: on,
+                minutes,
+                description: format!("Synthetic hybrid {minutes}"),
+                billable: true,
+                rate_cents_per_hour: rate,
+                source: TimeEntrySource::Manual,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    crate::outcome_estimates::record(
+        &pg,
+        project.id,
+        fixture.lawyer,
+        &NewOutcomeEstimate {
+            expected_resolution_on: on,
+            note: None,
+            outcomes: OutcomeSet {
+                win_at_trial: OutcomeOdds {
+                    probability_bps: 5_000,
+                    gross_recovery_cents: 100_000,
+                },
+                settle: OutcomeOdds {
+                    probability_bps: 5_000,
+                    gross_recovery_cents: 40_000,
+                },
+                lose: OutcomeOdds {
+                    probability_bps: 0,
+                    gross_recovery_cents: 0,
+                },
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let mut estimated = BillingReport::default();
+    add_project(
+        &mut estimated,
+        &pg,
+        &project,
+        fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: true,
+            project_view: false,
+            claims_firm: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        estimated.verified_projected_fees[0].projected_fee_cents,
+        12_500
+    );
+    assert_eq!(estimated.unverified_fees.len(), 1);
+    let contingency = &estimated.contingency[0];
+    assert_eq!(contingency.recovery_basis, "Outcome Estimate");
+    assert!(contingency.projected_fee_cents.is_some());
+    assert!(contingency.expected_cash_cents.is_some());
+    assert!(contingency.outcomes.len() >= 2);
+    assert!(contingency.fee_received_cents.is_none());
+
+    crate::matter_outcomes::record(
+        &pg,
+        project.id,
+        fixture.lawyer,
+        &NewMatterOutcome {
+            result: MatterResult::Settled,
+            resolved_on: on,
+            gross_recovery_cents: 40_000,
+            fee_received_cents: 12_000,
+            costs_recovered_cents: 1_500,
+            iolta_allocation_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut settled = BillingReport::default();
+    add_project(
+        &mut settled,
+        &pg,
+        &project,
+        fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: false,
+            project_view: true,
+            claims_firm: None,
+        },
+    )
+    .await
+    .unwrap();
+    let settled_term = &settled.contingency[0];
+    assert_eq!(settled_term.recovery_basis, "Matter Outcome");
+    assert_eq!(settled_term.fee_received_cents, Some(12_000));
+    assert_eq!(settled_term.costs_recovered_cents, Some(1_500));
+    assert!(settled_term.projected_fee_cents.is_none());
+    pg.pool().close().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn hourly_zero_rates_and_flat_fees_without_a_remainder_stay_unverifiable() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let (fixture, mut project) = billing_matter(&pg).await;
+    let on = Utc::now().date_naive();
+    for rate in [15_000, 0] {
+        time_entries::create(
+            &pg,
+            project.id,
+            fixture.lawyer,
+            &NewTimeEntry {
+                attorney_id: fixture.lawyer,
+                performed_on: on,
+                minutes: 60,
+                description: format!("Synthetic rate {rate}"),
+                billable: true,
+                rate_cents_per_hour: rate,
+                source: TimeEntrySource::Manual,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let mut hourly = BillingReport::default();
+    add_project(
+        &mut hourly,
+        &pg,
+        &project,
+        fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: true,
+            project_view: false,
+            claims_firm: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hourly.verified_projected_fees[0].projected_fee_cents,
+        15_000
+    );
+    assert_eq!(hourly.unverified_fees.len(), 1);
+
+    attorney_rates::set_flat_fee(&pg, project.id, 0)
+        .await
+        .unwrap();
+    project.status = "closed".into();
+    project.closure_reason = Some(
+        model::projects::ClosureReason::EngagementCompleted
+            .as_str()
+            .into(),
+    );
+    let mut closed = BillingReport::default();
+    add_project(
+        &mut closed,
+        &pg,
+        &project,
+        fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: true,
+            project_view: false,
+            claims_firm: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(closed.verified_projected_fees.is_empty());
+    assert!(closed.unverified_fees.is_empty());
+
+    let (idle_fixture, idle) = billing_matter(&pg).await;
+    attorney_rates::set_flat_fee(&pg, idle.id, 50_000)
+        .await
+        .unwrap();
+    let mut waiting = BillingReport::default();
+    add_project(
+        &mut waiting,
+        &pg,
+        &idle,
+        idle_fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: true,
+            project_view: false,
+            claims_firm: idle.firm_id,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(waiting.verified_projected_fees.is_empty());
+    assert!(waiting.unverified_fees.is_empty());
+    time_entries::create(
+        &pg,
+        idle.id,
+        idle_fixture.lawyer,
+        &NewTimeEntry {
+            attorney_id: idle_fixture.lawyer,
+            performed_on: on,
+            minutes: 30,
+            description: "Synthetic open flat-fee work".into(),
+            billable: true,
+            rate_cents_per_hour: 10_000,
+            source: TimeEntrySource::Manual,
+        },
+    )
+    .await
+    .unwrap();
+    let mut open_fee = BillingReport::default();
+    add_project(
+        &mut open_fee,
+        &pg,
+        &idle,
+        idle_fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: true,
+            project_view: false,
+            claims_firm: idle.firm_id,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(open_fee.verified_projected_fees.is_empty());
+    assert_eq!(
+        open_fee.unverified_fees[0].basis,
+        "Agreed flat fee needs confirmation of completed scope"
+    );
+    pg.pool().close().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn plan_claims_without_a_fee_or_a_firm_scope_stay_out_of_verified_fees() {
+    use plan_claims::{Authorization, Change, Event, Service, Work};
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let (fixture, mut project) = billing_matter(&pg).await;
+    let on = Utc::now().date_naive();
+    let firm = project.firm_id.unwrap();
+    let plan_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO legal_plan (firm_id,name,acceptance_sla_hours,turnaround_sla_days) VALUES ($1,'ARAG',24,7) RETURNING id",
+    )
+    .bind(firm)
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE project SET legal_plan_id=$1, plan_case_number='SYNTHETIC' WHERE id=$2")
+        .bind(plan_id)
+        .bind(project.id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    project.legal_plan_id = Some(plan_id);
+    time_entries::create(
+        &pg,
+        project.id,
+        fixture.lawyer,
+        &NewTimeEntry {
+            attorney_id: fixture.lawyer,
+            performed_on: on,
+            minutes: 30,
+            description: "Synthetic unallocated plan time".into(),
+            billable: true,
+            rate_cents_per_hour: 10_000,
+            source: TimeEntrySource::Manual,
+        },
+    )
+    .await
+    .unwrap();
+    let mut hidden = BillingReport::default();
+    add_project(
+        &mut hidden,
+        &pg,
+        &project,
+        fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: true,
+            project_view: false,
+            claims_firm: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hidden.unverified_fees[0].basis,
+        "Fee terms for completed billable time need verification"
+    );
+
+    let work = |benefit: &str, authorization| Work {
+        service: Service::AragRepresentation,
+        benefit: benefit.into(),
+        performed_on: on,
+        attorney_minutes: Some(30),
+        time_entry_ids: Vec::new(),
+        authorization,
+    };
+    let record = |claim_id, event| {
+        plan_claims::record(
+            &pg,
+            project.id,
+            firm,
+            fixture.lawyer,
+            chrono_tz::UTC,
+            Change {
+                claim_id,
+                event_id: Uuid::new_v4(),
+                occurred_on: on,
+                event,
+            },
+        )
+    };
+    let unpriced = Uuid::new_v4();
+    record(
+        unpriced,
+        Event::WorkRecorded {
+            work: work("Unpriced benefit", None),
+        },
+    )
+    .await
+    .unwrap();
+    let approved = Uuid::new_v4();
+    record(
+        approved,
+        Event::WorkRecorded {
+            work: work("Approved without a fee", None),
+        },
+    )
+    .await
+    .unwrap();
+    record(
+        approved,
+        Event::Submission {
+            provider_reference: Some("approved-receipt".into()),
+            sent_message_id: None,
+            claimed_cents: None,
+        },
+    )
+    .await
+    .unwrap();
+    record(
+        approved,
+        Event::Approval {
+            reference: "approved".into(),
+            cents: 1_000,
+        },
+    )
+    .await
+    .unwrap();
+    let denied = Uuid::new_v4();
+    record(
+        denied,
+        Event::WorkRecorded {
+            work: work(
+                "Denied benefit",
+                Some(Authorization::FixedFee {
+                    reference: "verified-benefit".into(),
+                    cents: 8_000,
+                }),
+            ),
+        },
+    )
+    .await
+    .unwrap();
+    record(denied, Event::Prepared).await.unwrap();
+    record(
+        denied,
+        Event::Submission {
+            provider_reference: Some("denied-receipt".into()),
+            sent_message_id: None,
+            claimed_cents: Some(8_000),
+        },
+    )
+    .await
+    .unwrap();
+    record(
+        denied,
+        Event::Denial {
+            reference: "denial".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut report = BillingReport::default();
+    add_project(
+        &mut report,
+        &pg,
+        &project,
+        fixture.lawyer,
+        on,
+        ProjectScope {
+            responsible: true,
+            project_view: false,
+            claims_firm: Some(firm),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(report.verified_projected_fees.is_empty());
+    assert!(report
+        .unverified_fees
+        .iter()
+        .any(|fee| fee.basis.contains(&unpriced.to_string())));
+    assert!(report
+        .unverified_fees
+        .iter()
+        .all(|fee| !fee.basis.contains(&approved.to_string())));
+    let actions = report
+        .needs_my_action
+        .iter()
+        .filter_map(|action| match action {
+            BillingAction::Claim(claim) => Some(claim.status.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(actions.contains(&"denied"));
+    assert!(actions.contains(&"completed"));
+    assert!(actions.contains(&"approved"));
+    pg.pool().close().await;
 }

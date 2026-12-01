@@ -553,4 +553,180 @@ mod tests {
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("to-stdout") && text.contains("to-stderr"));
     }
+
+    #[test]
+    fn an_empty_actions_id_falls_back_and_the_child_keeps_every_ship_flag() {
+        let empty_run = |key: &str| (key == "GITHUB_RUN_ID").then(String::new);
+        assert_eq!(correlation_id(empty_run, 9), "local-9");
+        let empty_attempt = |key: &str| match key {
+            "GITHUB_RUN_ID" => Some("4".to_string()),
+            "GITHUB_RUN_ATTEMPT" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(correlation_id(empty_attempt, 9), "4-1");
+
+        let mut options = ShipOpts {
+            deployment: "example-prod".into(),
+            dry_run: true,
+            restart_only: true,
+            image_only: true,
+            certificate_timeout_minutes: 5,
+            ..ShipOpts::default()
+        };
+        options.tag = None;
+        let args = child_args(&options);
+        assert_eq!(
+            args,
+            [
+                "ops",
+                "ship",
+                "--deployment",
+                "example-prod",
+                "--dry-run",
+                "--restart-only",
+                "--image-only",
+                "--certificate-timeout-minutes",
+                "5",
+            ]
+        );
+
+        assert_eq!(
+            SinkTarget::parse("gs://example-logs///ci//").unwrap(),
+            SinkTarget::Gcs {
+                bucket: "example-logs".into(),
+                prefix: "ci".into(),
+            }
+        );
+        assert!(SinkTarget::parse("file://").is_err());
+    }
+
+    #[test]
+    fn a_child_that_never_starts_or_never_writes_still_has_a_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = SinkTarget::Dir(dir.path().to_path_buf());
+        let refused = quiet_run(&target, "example-prod", "7-1", |_| {
+            anyhow::bail!("child refused")
+        })
+        .unwrap_err();
+        assert!(refused.to_string().contains("child refused"), "{refused}");
+
+        let verdict = quiet_run(&target, "example-prod", "8-1", |_| Ok(0))
+            .expect("missing transcript is empty");
+        assert!(verdict.ok());
+        assert_eq!(verdict.bytes, 0);
+        assert!(verdict.saved);
+        let line = verdict.render();
+        assert!(line.contains("ship ok"), "{line}");
+        assert!(
+            line.contains("transcript saved to the private sink"),
+            "{line}"
+        );
+
+        let log = dir.path().join("missing.log");
+        let missing = run_captured(Path::new("/no/such/ship-binary"), &[], &log).unwrap_err();
+        assert!(
+            missing.to_string().contains("starting the ship"),
+            "{missing}"
+        );
+        assert_eq!(std::fs::read(&log).expect("transcript file"), b"");
+    }
+
+    #[tokio::test]
+    async fn the_operator_reader_names_a_bad_run_id_and_a_missing_transcript() {
+        let untouched = SinkTarget::Dir(PathBuf::from("/does/not/matter"));
+        for (deployment, id, label) in [
+            ("", "run-1", "invalid deployment"),
+            ("example-prod", "", "invalid run id"),
+            ("example-prod", "run/1", "invalid run id"),
+        ] {
+            let error = get_transcript(&untouched, deployment, id)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(label), "{error}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = SinkTarget::Dir(dir.path().to_path_buf());
+        let missing = get_transcript(&target, "example-prod", "missing")
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{missing:#}").contains("read ship transcript for example-prod run missing"),
+            "{missing:#}"
+        );
+    }
+
+    #[test]
+    fn quiet_mode_refuses_a_plan_a_missing_sink_and_an_unknown_deployment_log() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("deployments")).unwrap();
+        let mut options = opts();
+        options.dry_run = true;
+        options.deployments_dir = Some(root.path().to_path_buf());
+        let plan = run_quiet(&options).unwrap_err();
+        assert_eq!(
+            plan.to_string(),
+            "ship plan failed validation (details suppressed in quiet mode)"
+        );
+
+        options.dry_run = false;
+        options.log_sink = None;
+        let sink = run_quiet(&options).unwrap_err();
+        assert!(
+            sink.to_string().contains("--quiet needs --log-sink"),
+            "{sink}"
+        );
+
+        options.log_sink = Some("not-a-sink".into());
+        let bad = run_quiet(&options).unwrap_err();
+        assert!(bad.to_string().contains("unsupported --log-sink"), "{bad}");
+        assert!(!bad.to_string().contains("not-a-sink"));
+
+        let conflict = run_logs(
+            "example-prod",
+            "run-1",
+            "ci/",
+            Some(root.path()),
+            Some("example-project"),
+        )
+        .unwrap_err();
+        assert!(
+            conflict
+                .to_string()
+                .contains("--project-id conflicts with --deployments-dir"),
+            "{conflict}"
+        );
+
+        let project = run_logs("example-prod", "run-1", "", None, Some("NOPE")).unwrap_err();
+        assert!(
+            project
+                .to_string()
+                .contains("--project-id must be a GCP project ID"),
+            "{project}"
+        );
+
+        let unknown = run_logs("missing-row", "run_1", "ci/", Some(root.path()), None).unwrap_err();
+        assert!(unknown.to_string().contains("no deployment"), "{unknown}");
+
+        let row = root.path().join("deployments/example-prod");
+        std::fs::create_dir(&row).unwrap();
+        std::fs::write(
+            row.join("config.toml"),
+            "kms_key = \"projects/example/locations/us/keyRings/r/cryptoKeys/k\"\n\
+             provisioned = false\n\
+             [env]\n\
+             NAVIGATOR_GCP_PROJECT_ID = \"example-project\"\n",
+        )
+        .unwrap();
+        let bucket = run_logs("example-prod", "run-1", "ci/", Some(root.path()), None).unwrap_err();
+        assert!(
+            bucket
+                .to_string()
+                .contains("NAVIGATOR_LOGS_BUCKET must be set for deployment example-prod"),
+            "{bucket}"
+        );
+
+        let id = run_logs("example-prod", "bad id", "", None, None).unwrap_err();
+        assert!(id.to_string().contains("invalid run id"), "{id}");
+    }
 }

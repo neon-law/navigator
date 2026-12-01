@@ -1170,6 +1170,79 @@ mod tests {
             assert_eq!(row["status"], verb);
         }
     }
+
+    #[test]
+    fn effort_is_a_whole_duration_and_a_deposition_proposal_names_the_deponent() {
+        use model::project_deadlines::{DeponentRole, Hearing, TakenBy};
+        use std::num::NonZeroU32;
+
+        assert_eq!(super::effort_minutes("0").unwrap(), 0);
+        assert_eq!(super::effort_minutes("30m").unwrap(), 30);
+        assert_eq!(super::effort_minutes("4h").unwrap(), 240);
+        assert_eq!(super::effort_minutes("3d").unwrap(), 1440);
+        assert!(super::effort_minutes("2w")
+            .unwrap_err()
+            .contains("nonnegative whole duration"));
+        assert!(super::effort_minutes("-1m").is_err());
+
+        let refused = super::prepare_deposition(
+            super::DepositionOptions {
+                role: Some(DeponentRole::Party),
+                ..super::DepositionOptions::default()
+            },
+            &mut None,
+            None,
+            Some("hearing"),
+        )
+        .unwrap_err();
+        assert!(refused.to_string().contains("use deposition options"));
+
+        let mut hearing = Some(Hearing {
+            duration_minutes: NonZeroU32::new(90),
+            location: Some("Zoom".into()),
+            ..Hearing::default()
+        });
+        let proposed = super::prepare_deposition(
+            super::DepositionOptions {
+                role: Some(DeponentRole::Party),
+                taken_by: Some(TakenBy::Firm),
+                confirm: false,
+                prep_file: None,
+            },
+            &mut hearing,
+            Some("2026-06-01T15:00:00Z"),
+            Some("deposition"),
+        )
+        .unwrap()
+        .expect("proposal");
+        assert_eq!(proposed["status"], "proposed");
+        assert!(proposed["hearing"]["prep"]
+            .as_array()
+            .is_some_and(|prep| !prep.is_empty()));
+
+        let prep = tempfile::NamedTempFile::new().expect("prep file");
+        std::fs::write(
+            prep.path(),
+            r#"[{"title":"Outline","due_at":"2026-05-01T15:00:00Z","effort_minutes":30}]"#,
+        )
+        .expect("write prep");
+        let saved = super::prepare_deposition(
+            super::DepositionOptions {
+                role: Some(DeponentRole::Expert),
+                taken_by: Some(TakenBy::Opponent),
+                confirm: true,
+                prep_file: Some(prep.path().to_path_buf()),
+            },
+            &mut hearing,
+            Some("2026-06-01T15:00:00Z"),
+            Some("deposition"),
+        )
+        .unwrap();
+        assert!(saved.is_none());
+        let details = hearing.expect("hearing");
+        assert_eq!(details.prep.expect("prep")[0].title, "Outline");
+    }
+
     #[test]
     fn row_export_preserves_the_event_and_ephemeral_location() {
         let row = serde_json::json!({"id":"deadline-1", "due_at":"2026-11-02T17:00:00-08:00", "updated_at":"2026-10-26T00:00:00Z", "status":"open", "title":"Response"});

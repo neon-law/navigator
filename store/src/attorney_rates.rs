@@ -595,5 +595,113 @@ mod tests {
                 Err(FeeStructureError::Invalid("fee_cents"))
             ));
         }
+
+        #[tokio::test]
+        #[allow(clippy::too_many_lines)]
+        async fn importing_a_project_seed_is_insert_only_and_lists_rate_history() {
+            use super::super::{import_project_seed, rates_for_person, resolve_hourly_rates_cents};
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let email: String = sqlx::query_scalar("SELECT email FROM person WHERE id=$1")
+                .bind(seed.attorney)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            let document = format!(
+                "lookup_fields: [person.email, effective_on]\nrecords:\n  - person: {{ email: {email} }}\n    hourly_rate_cents: 50000\n    effective_on: 2026-11-25\n"
+            );
+            assert!(matches!(
+                import_project_seed(&pg, seed.project_id, "records: [", false).await,
+                Err(FeeStructureError::Invalid("attorney_rate seed"))
+            ));
+            assert!(matches!(
+                import_project_seed(
+                    &pg,
+                    seed.project_id,
+                    &document.replace(&email, "missing@example.com"),
+                    false,
+                )
+                .await,
+                Err(FeeStructureError::Invalid("project attorney"))
+            ));
+            let client: Uuid = sqlx::query_scalar(
+                "INSERT INTO person (id, name, email, role) VALUES ($1, 'Synthetic Client', $2, 'client') RETURNING id",
+            )
+            .bind(Uuid::new_v4())
+            .bind(format!("client-{}@example.com", Uuid::new_v4().simple()))
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO person_project_role (person_id, project_id, participation) VALUES ($1, $2, 'client')",
+            )
+            .bind(client)
+            .bind(seed.project_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let client_email: String = sqlx::query_scalar("SELECT email FROM person WHERE id=$1")
+                .bind(client)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert!(matches!(
+                import_project_seed(
+                    &pg,
+                    seed.project_id,
+                    &document.replace(&email, &client_email),
+                    false,
+                )
+                .await,
+                Err(FeeStructureError::Invalid("project attorney"))
+            ));
+            let preview = import_project_seed(&pg, seed.project_id, &document, true)
+                .await
+                .unwrap();
+            assert_eq!((preview.created, preview.unchanged), (1, 0));
+            assert!(rates_for_person(&pg, seed.attorney)
+                .await
+                .unwrap()
+                .is_empty());
+            let imported = import_project_seed(&pg, seed.project_id, &document, false)
+                .await
+                .unwrap();
+            assert_eq!((imported.created, imported.unchanged), (1, 0));
+            let again = import_project_seed(&pg, seed.project_id, &document, false)
+                .await
+                .unwrap();
+            assert_eq!((again.created, again.unchanged), (0, 1));
+            let changed = document.replace("50000", "60000");
+            assert!(matches!(
+                import_project_seed(&pg, seed.project_id, &changed, false).await,
+                Err(FeeStructureError::Conflict)
+            ));
+            let on = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+            set_hourly_rate(&pg, rate(seed.attorney, None, 20_000, on))
+                .await
+                .unwrap();
+            let history = rates_for_person(&pg, seed.attorney).await.unwrap();
+            assert_eq!(
+                history
+                    .iter()
+                    .map(|row| (row.project_id, row.hourly_rate_cents))
+                    .collect::<Vec<_>>(),
+                vec![(None, 20_000), (Some(seed.project_id), 50_000)]
+            );
+            let other = Uuid::new_v4();
+            let resolved =
+                resolve_hourly_rates_cents(&pg, seed.attorney, &[seed.project_id, other], on)
+                    .await
+                    .unwrap();
+            assert_eq!(resolved.get(&seed.project_id), Some(&50_000));
+            assert_eq!(resolved.get(&other), Some(&20_000));
+            assert!(resolve_hourly_rates_cents(&pg, seed.attorney, &[], on)
+                .await
+                .unwrap()
+                .is_empty());
+        }
     }
 }

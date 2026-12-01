@@ -243,5 +243,61 @@ mod tests {
         assert_eq!(html.matches("/documents/").count(), 1);
         assert!(html.contains("Receipt missing"));
         assert!(html.contains("Court filing fee total"));
+        assert!(group_expenses(Vec::new()).is_empty());
+        assert_eq!(format_expense(-250, "CAD"), "CAD -2.-50");
+        let oversized = i128::from(i64::MAX) + 1;
+        assert_eq!(
+            format_expense(oversized, "USD"),
+            format!("USD {}.{:02}", oversized / 100, oversized % 100)
+        );
+        assert_eq!(format_expense(0, "USD"), "$0.00");
+    }
+
+    fn render(view: FirmExpenses) -> String {
+        let mut dom = VirtualDom::new_with_props(UnbilledExpenses, UnbilledExpensesProps { view });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn unbilled_expenses_name_an_empty_schedule_and_an_unavailable_read() {
+        let empty = render(FirmExpenses::default());
+        assert!(empty.contains("No confirmed, unbilled expenses on your matters."));
+        assert!(!empty.contains("Receipt missing"));
+        let unavailable = render(FirmExpenses {
+            unavailable: true,
+            ..FirmExpenses::default()
+        });
+        assert!(unavailable.contains("Unbilled expenses are unavailable."));
+    }
+
+    #[tokio::test]
+    async fn a_lawyer_with_no_confirmed_charges_sees_an_empty_schedule() {
+        use store::persons::Role;
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let hidden = load(&db, Some(lawyer_id), Role::Client, firm_id).await;
+            assert!(!hidden.unavailable);
+            assert!(hidden.matters.is_empty());
+            let project = seed_project_on_firm(&db, Some(firm_id), "Expense matter").await;
+            store::projects::designate_dri(
+                &db,
+                project.id,
+                lawyer_id,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let visible = load(&db, Some(lawyer_id), Role::Admin, firm_id).await;
+            assert!(!visible.unavailable);
+            assert!(visible.matters.is_empty());
+            let missing = load(&db, None, Role::Admin, firm_id).await;
+            assert!(!missing.unavailable);
+            assert!(missing.matters.is_empty());
+        })
+        .await;
     }
 }

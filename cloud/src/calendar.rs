@@ -3303,7 +3303,7 @@ mod tests {
         let error = GoogleCalendar::from_lookup(|_| None)
             .await
             .err()
-            .expect("no configuration is refused");
+            .expect("missing calendar configuration");
         let message = error.to_string();
         assert!(message.contains(super::CALENDAR_OWNER_ENV), "{message}");
         assert!(
@@ -4693,5 +4693,414 @@ mod tests {
             .unwrap();
         assert_eq!(denied[0].gap, Some(super::CalendarGap::Scope));
         assert!(denied[0].busy.is_empty());
+    }
+
+    fn restore_env(keys: &[&str]) -> Vec<(String, Option<String>)> {
+        keys.iter()
+            .map(|key| {
+                let saved = std::env::var(key).ok();
+                std::env::set_var(key, " ");
+                ((*key).to_string(), saved)
+            })
+            .collect()
+    }
+
+    fn put_env_back(saved: Vec<(String, Option<String>)>) {
+        for (key, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn calendar_clients_refuse_an_empty_environment() {
+        let saved = restore_env(&[
+            super::CALENDAR_OWNER_ENV,
+            "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT",
+            "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER",
+        ]);
+        let owner = GoogleCalendar::from_env()
+            .await
+            .err()
+            .expect("missing calendar configuration");
+        let attorney = super::GoogleAttorneyCalendars::from_env()
+            .err()
+            .expect("missing attorney calendar configuration");
+        put_env_back(saved);
+        for error in [owner, attorney] {
+            let message = error.to_string();
+            assert!(
+                message.contains("NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn freebusy_rejects_a_bad_document_and_names_each_permission_gap() {
+        let error = super::parse_free_busy("{", &["first".into()]).unwrap_err();
+        assert!(matches!(
+            error,
+            CalendarError::Api {
+                action: "reading free/busy",
+                status: 200
+            }
+        ));
+        let personal = format!("{}@{}", "personal", "example.test");
+        let closed = format!("{}@{}", "closed", "example.test");
+        let auth = format!("{}@{}", "auth", "example.test");
+        let unnamed = format!("{}@{}", "unnamed", "example.test");
+        let body = serde_json::json!({
+            "calendars": {
+                personal.clone(): {"errors": [{"reason": "insufficientPermissions"}]},
+                closed.clone(): {"errors": [{"reason": "authError"}, {"reason": "notFound"}]},
+                auth.clone(): {"errors": [{}]},
+                unnamed.clone(): {"busy": null}
+            }
+        });
+        let windows = super::parse_free_busy(
+            &body.to_string(),
+            &[
+                personal.clone(),
+                closed.clone(),
+                auth.clone(),
+                unnamed.clone(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(windows[0].gap, Some(super::CalendarGap::Scope));
+        assert_eq!(windows[1].gap, Some(super::CalendarGap::Scope));
+        assert_eq!(windows[2].gap, Some(super::CalendarGap::Share));
+        assert_eq!(windows[3].gap, Some(super::CalendarGap::InvalidResponse));
+        assert!(windows.iter().all(|window| window.busy.is_empty()));
+    }
+
+    #[test]
+    fn role_names_round_trip_and_an_unknown_role_is_absent() {
+        for (role, name) in [
+            (CalendarRole::FreeBusyReader, "freeBusyReader"),
+            (CalendarRole::Reader, "reader"),
+            (CalendarRole::Writer, "writer"),
+            (CalendarRole::Owner, "owner"),
+        ] {
+            assert_eq!(role.api_value(), name);
+            assert_eq!(CalendarRole::from_api(name), Some(role));
+        }
+        assert_eq!(
+            CalendarRole::from_api("writerWithoutPrivateAccess"),
+            Some(CalendarRole::Writer)
+        );
+        assert_eq!(CalendarRole::from_api("none"), None);
+    }
+
+    #[test]
+    fn an_event_without_an_id_or_a_usable_etag_cannot_be_written() {
+        assert!(matches!(
+            super::stored_event(&serde_json::json!({})),
+            Err(CalendarError::MissingEventId)
+        ));
+        let mut resource = super::fake_event_resource("evt", &event());
+        resource["extendedProperties"]["private"][super::BASELINE] =
+            super::event_fingerprint(&resource).into();
+        for etag in ["", "*", "  "] {
+            resource["etag"] = etag.into();
+            assert!(super::stored_event(&resource)
+                .unwrap()
+                .writable_etag
+                .is_none());
+        }
+        resource["etag"] = "one".into();
+        resource["hangoutLink"] = "https://meet.example".into();
+        assert!(super::stored_event(&resource)
+            .unwrap()
+            .writable_etag
+            .is_none());
+        resource["hangoutLink"] = serde_json::Value::Null;
+        resource["attendeesOmitted"] = true.into();
+        assert!(super::stored_event(&resource)
+            .unwrap()
+            .writable_etag
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_group_calendar_id_is_required_before_any_booking_read() {
+        let server = MockServer::start().await;
+        let error = google(&server)
+            .verify_booking_calendar("calendar-id")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, CalendarError::UnverifiedCalendarMetadata));
+        assert!(server
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn fake_calendar_mutations_cover_sharing_backups_and_windows() {
+        let calendar = FakeCalendar::default();
+        assert!(calendar.sharing("missing").is_empty());
+        assert!(calendar.timezone("missing").is_none());
+        assert!(calendar.calendars().is_empty());
+        assert_eq!(calendar.created(), 0);
+        let first = calendar
+            .create_calendar("matter-42", "America/Chicago")
+            .await
+            .unwrap();
+        let second = calendar
+            .create_calendar("matter-42", "America/Denver")
+            .await
+            .unwrap();
+        assert_eq!(calendar.created(), 2);
+        assert_eq!(calendar.calendars().len(), 2);
+        assert_eq!(
+            calendar.timezone(&first.id).as_deref(),
+            Some("America/Chicago")
+        );
+        assert!(matches!(
+            calendar.find_calendar("matter-42").await,
+            Err(CalendarError::AmbiguousSummary { count: 2 })
+        ));
+        assert!(matches!(
+            calendar.event_backups("missing").await,
+            Err(CalendarError::InvalidEventBackup)
+        ));
+        calendar.set_event_backups(
+            &first.id,
+            vec![super::CalendarEventBackup {
+                href: "/events/1.ics".into(),
+                etag: "\"1\"".into(),
+                ics: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".into(),
+            }],
+        );
+        assert_eq!(calendar.event_backups(&first.id).await.unwrap().len(), 1);
+
+        let lawyer = format!("{}@{}", "lawyer", "example.test");
+        let reader = format!("{}@{}", "reader", "example.test");
+        calendar
+            .set_member_role(&first.id, &lawyer, CalendarRole::Writer)
+            .await
+            .unwrap();
+        assert!(calendar.grant_reader(&first.id, &reader).await.unwrap());
+        assert!(!calendar.grant_reader(&first.id, &reader).await.unwrap());
+        assert!(calendar
+            .ensure_reader_calendar(&first.id, &lawyer)
+            .await
+            .unwrap());
+        assert!(calendar
+            .ensure_reader_calendar(&first.id, &reader)
+            .await
+            .unwrap());
+        calendar
+            .set_member_role(&first.id, &reader, CalendarRole::FreeBusyReader)
+            .await
+            .unwrap();
+        assert!(!calendar
+            .ensure_reader_calendar(&first.id, &reader)
+            .await
+            .unwrap());
+        assert!(calendar
+            .ensure_reader_calendar(&first.id, super::FAKE_CALENDAR_OWNER)
+            .await
+            .unwrap());
+        calendar.revoke_reader(&first.id, &reader).await.unwrap();
+        calendar
+            .revoke_reader(&first.id, super::FAKE_CALENDAR_OWNER)
+            .await
+            .unwrap();
+        assert_eq!(
+            calendar.sharing(&first.id).get(&reader),
+            Some(&CalendarRole::FreeBusyReader)
+        );
+        assert_eq!(
+            calendar.sharing(&first.id).get(super::FAKE_CALENDAR_OWNER),
+            Some(&CalendarRole::Owner)
+        );
+        assert!(calendar.members(&first.id).await.unwrap().len() >= 2);
+        assert!(matches!(
+            calendar.grant_reader("missing", &reader).await,
+            Err(CalendarError::Api { status: 404, .. })
+        ));
+        assert!(calendar
+            .verify_retirement_acl(&first.id, super::FAKE_CALENDAR_OWNER)
+            .await
+            .is_err());
+        calendar.revoke_reader(&first.id, &lawyer).await.unwrap();
+        calendar
+            .set_member_role(&first.id, &lawyer, CalendarRole::Reader)
+            .await
+            .unwrap();
+        calendar
+            .verify_retirement_acl(&first.id, super::FAKE_CALENDAR_OWNER)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            calendar
+                .reconcile_calendar_timezone("other", &first.id, "UTC")
+                .await,
+            Err(CalendarError::UnverifiedCalendarMetadata)
+        ));
+        calendar
+            .reconcile_calendar_timezone("matter-42", &first.id, "UTC")
+            .await
+            .unwrap();
+        assert_eq!(calendar.timezone(&first.id).as_deref(), Some("UTC"));
+        assert!(calendar.calendar_exists(&first.id).await.unwrap());
+        assert_eq!(
+            calendar.calendar_etag(&first.id).await.unwrap().as_deref(),
+            Some(first.id.as_str())
+        );
+        assert!(matches!(
+            calendar.delete_calendar(&first.id, "stale").await,
+            Err(CalendarError::Api { status: 412, .. })
+        ));
+        calendar
+            .delete_calendar(&second.id, &second.id)
+            .await
+            .unwrap();
+        assert!(calendar.find_calendar("matter-42").await.unwrap().is_some());
+        calendar.delete(&first.id);
+        assert!(calendar.find_calendar("matter-42").await.unwrap().is_none());
+        assert_eq!(calendar.owned_calendar_codes().await.unwrap().len(), 0);
+
+        let restored = calendar
+            .create_calendar("matter-7", "America/Chicago")
+            .await
+            .unwrap();
+        calendar
+            .reconcile_project_events(&restored.id, None, &BTreeSet::new(), &BTreeSet::new())
+            .await
+            .unwrap();
+        let mut held = event();
+        held.timing = super::EventTiming::Hearing(60);
+        let stored = calendar.insert_event(&restored.id, &held).await.unwrap();
+        calendar
+            .reconcile_project_events(
+                &restored.id,
+                Some("matter-7"),
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+            )
+            .await
+            .unwrap();
+        let start = DateTime::parse_from_rfc3339("2026-11-02T16:30:00-08:00").unwrap();
+        let end = DateTime::parse_from_rfc3339("2026-11-02T18:00:00-08:00").unwrap();
+        let visible = calendar
+            .events_in_window(&restored.id, start, end)
+            .await
+            .unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].private_property("missing"), None);
+        let mut stale = stored.clone();
+        stale.writable_etag = Some("stale".into());
+        assert!(matches!(
+            calendar.patch_event(&restored.id, &stale, &held).await,
+            Err(CalendarError::Api { status: 412, .. })
+        ));
+        let mut cancelled = held.clone();
+        cancelled.cancelled = true;
+        cancelled.timing = super::EventTiming::AllDay("2026-11-02".parse().unwrap());
+        calendar.put_event(&restored.id, &stored.id, cancelled);
+        assert!(calendar
+            .events_in_window(&restored.id, start, end)
+            .await
+            .unwrap()
+            .is_empty());
+        calendar.remove_event(&restored.id, &stored.id);
+        calendar.remove_event("missing", &stored.id);
+        calendar.put_event("missing", &stored.id, held.clone());
+        let mut due = held.clone();
+        due.timing = super::EventTiming::Due;
+        calendar.insert_event(&restored.id, &due).await.unwrap();
+        let mut busy_until = held.clone();
+        busy_until.timing = super::EventTiming::BusyUntil(
+            DateTime::parse_from_rfc3339("2026-11-02T18:30:00-08:00").unwrap(),
+        );
+        calendar
+            .insert_event(&restored.id, &busy_until)
+            .await
+            .unwrap();
+        assert_eq!(
+            calendar
+                .events_in_window(&restored.id, start, end)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn attorney_fake_reads_events_and_a_zero_length_block() {
+        let calendars = super::FakeAttorneyCalendars::default();
+        let start = DateTime::parse_from_rfc3339("2026-11-01T15:00:00Z").unwrap();
+        let end = start;
+        let window_end = DateTime::parse_from_rfc3339("2026-11-01T16:00:00Z").unwrap();
+        let calendar_id = format!("{}@{}", "ada", "example.test");
+        calendars.record(&calendar_id, start, end, None);
+        let windows = calendars
+            .free_busy(
+                &calendar_id,
+                std::slice::from_ref(&calendar_id),
+                start,
+                window_end,
+            )
+            .await
+            .unwrap();
+        assert_eq!(windows[0].busy.len(), 1);
+        let read = calendars
+            .events(&calendar_id, &calendar_id, start, window_end)
+            .await
+            .unwrap();
+        assert!(matches!(read, super::EventRead::Events(events) if events.len() == 1));
+        calendars.hide(&calendar_id);
+        assert!(matches!(
+            calendars
+                .events(&calendar_id, &calendar_id, start, window_end)
+                .await
+                .unwrap(),
+            super::EventRead::Gap(super::CalendarGap::Share)
+        ));
+        let blocked = format!("{}@{}", "blocked", "example.test");
+        calendars.deny_scope(&blocked);
+        assert!(matches!(
+            calendars
+                .events(&blocked, &calendar_id, start, window_end)
+                .await
+                .unwrap(),
+            super::EventRead::Gap(super::CalendarGap::Scope)
+        ));
+        assert_eq!(super::scope_gaps(&[calendar_id]).len(), 1);
+        assert!(super::urlencoding_path("a/b c").contains("a%2F"));
+    }
+
+    #[test]
+    fn a_locked_membership_patch_cannot_drop_a_marked_guest() {
+        let guest = format!("{}@{}", "former", "example.test");
+        let event: super::MembershipEvent = serde_json::from_value(serde_json::json!({
+            "id": "locked",
+            "etag": "one",
+            "locked": true,
+            "organizer": {"self": true, "email": format!("{}@{}", "owner", "example.test")},
+            "extendedProperties": {"private": {"nv_invited_old": guest}},
+            "attendees": [{"email": guest}]
+        }))
+        .expect("membership fixture");
+        let error = event
+            .membership_patch(Some("sample"), &BTreeSet::new(), None)
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            CalendarError::Api {
+                action: "revoking expired Project event access",
+                status: 409
+            }
+        ));
     }
 }

@@ -992,4 +992,153 @@ mod tests {
         assert!(filled.contains("&lt;script&gt;"), "{filled}");
         assert!(!filled.contains("<script>"), "{filled}");
     }
+
+    #[test]
+    fn helpers_cover_choice_labels_schedule_cells_and_unclosed_tokens() {
+        let yes = interactive("custom_yes_no", "Counsel?", vec![]);
+        let choice = interactive("custom_single_choice", "State?", vec![("nv", "Nevada")]);
+        let entity = DemoQuestion {
+            code: "entity__firm".into(),
+            answer_type: "entity".into(),
+            interactive: false,
+            ..DemoQuestion::default()
+        };
+        let answers = BTreeMap::from([
+            (yes.code.clone(), "true".into()),
+            (choice.code.clone(), "nv".into()),
+            (entity.code.clone(), "Acme".into()),
+            ("quoted".into(), "say \"hi\"".into()),
+        ]);
+        let rendered = render_live_template(
+            "{{custom_yes_no__demo}} {{custom_single_choice__demo}} {{entity__firm.name}} {{open",
+            &[yes.clone(), choice, entity],
+            &answers,
+            None,
+        );
+        assert!(rendered.contains("Yes"), "{rendered}");
+        assert!(rendered.contains("Nevada"), "{rendered}");
+        assert!(rendered.contains("Acme"), "{rendered}");
+        assert!(rendered.contains("{{open"), "{rendered}");
+        assert_eq!(escape_html("a<'&"), "a&lt;&#39;&amp;");
+        let columns = vec![DemoColumn {
+            name: "day".into(),
+            label: "Day".into(),
+            value_type: "date".into(),
+        }];
+        assert_eq!(schedule_input_type("date"), "date");
+        assert_eq!(schedule_input_type("note"), "text");
+        assert_eq!(schedule_rows("not-json", &columns).len(), 1);
+        assert_eq!(
+            schedule_rows(r#"[{"day":"2026-01-02"}]"#, &columns)[0]["day"],
+            "2026-01-02"
+        );
+        let escaped = escaped_schedule_json(r#"[{"day":"<b>","n":1}]"#).expect("schedule json");
+        assert!(escaped.contains("&lt;b&gt;"), "{escaped}");
+        assert!(escaped_schedule_json("not-json").is_none());
+        assert!(!is_answered(&yes, &BTreeMap::new()));
+        assert!(is_answered(
+            &yes,
+            &BTreeMap::from([(yes.code.clone(), "true".into())])
+        ));
+        assert!(!is_answered(
+            &yes,
+            &BTreeMap::from([(yes.code.clone(), "   ".into())])
+        ));
+        assert!(!is_answered(
+            &yes,
+            &BTreeMap::from([(yes.code.clone(), "[]".into())])
+        ));
+    }
+
+    #[component]
+    fn ErrorHarness(message: String) -> Element {
+        questionnaire_error_panel(&message)
+    }
+
+    fn page(questions: Vec<DemoQuestion>, embed_document: bool) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            QuestionnaireDemo,
+            QuestionnaireDemoProps {
+                questions,
+                template_html: "<p>Hidden body</p>".into(),
+                embed_document,
+                firm_legal_name: None,
+            },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn typed_inputs_a_closed_document_and_a_parse_alert_render() {
+        let mut alert = VirtualDom::new_with_props(
+            ErrorHarness,
+            ErrorHarnessProps {
+                message: "missing choice".into(),
+            },
+        );
+        alert.rebuild_in_place();
+        let alert = dioxus_ssr::render(&alert);
+        assert!(alert.contains("role=\"alert\""), "{alert}");
+        assert!(alert.contains("missing choice"), "{alert}");
+
+        let mut currency = interactive("custom_usd", "Fee?", vec![]);
+        currency.group = "Money".into();
+        let currency = page(vec![currency], false);
+        assert!(currency.contains("type=\"number\""), "{currency}");
+        assert!(currency.contains("step=\"0.01\""), "{currency}");
+        assert!(currency.contains(">Money<"), "{currency}");
+        assert!(!currency.contains("Hidden body"), "{currency}");
+
+        let phone = page(vec![interactive("custom_phone", "Phone?", vec![])], true);
+        assert!(phone.contains("type=\"tel\""), "{phone}");
+        assert!(phone.contains("Hidden body"), "{phone}");
+
+        let when = page(vec![interactive("custom_datetime", "When?", vec![])], false);
+        assert!(when.contains("type=\"date\""), "{when}");
+
+        let address = page(
+            vec![DemoQuestion {
+                code: "address__office".into(),
+                answer_type: "address".into(),
+                prompt: "Office?".into(),
+                interactive: false,
+                ..DemoQuestion::default()
+            }],
+            false,
+        );
+        assert!(address.contains("Office?"), "{address}");
+        assert!(address.contains("<input"), "{address}");
+
+        let explanation = page(
+            vec![DemoQuestion {
+                code: "custom_text__note".into(),
+                answer_type: "custom_text".into(),
+                prompt: "Recorded elsewhere.".into(),
+                interactive: false,
+                ..DemoQuestion::default()
+            }],
+            false,
+        );
+        assert!(explanation.contains("Recorded elsewhere."), "{explanation}");
+        assert!(!explanation.contains("<textarea"), "{explanation}");
+
+        let schedule = page(
+            vec![DemoQuestion {
+                code: "schedule__items".into(),
+                answer_type: "schedule".into(),
+                prompt: "Items?".into(),
+                interactive: true,
+                columns: vec![DemoColumn {
+                    name: "day".into(),
+                    label: "Day".into(),
+                    value_type: "date".into(),
+                }],
+                ..DemoQuestion::default()
+            }],
+            false,
+        );
+        assert!(schedule.contains("Add row"), "{schedule}");
+        assert!(schedule.contains("Day"), "{schedule}");
+    }
 }

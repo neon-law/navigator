@@ -1890,7 +1890,7 @@ mod tests {
         download, embedded_asset_refs, fetch_asset, fetch_referenced_content, fetch_report_exit,
         font_family_refs, gallery_variant_keys, join_public_url, orphan_keys, orphan_report,
         parse_image_refs, placeholder_bytes_for, published_asset_refs, reachable_image_keys,
-        report_exit, resolve_public_origin, run_fetch_referenced, run_orphans, run_pull,
+        report_exit, resolve_public_origin, run_build, run_fetch_referenced, run_orphans, run_pull,
         run_upload, run_upload_desktop_fonts, run_upload_fonts, select, stub_referenced_content,
         upload, upload_font_family, upload_gorp_otf_zip, verify_content,
         verify_public_asset_origin, verify_public_asset_origin_embedded, verify_refs,
@@ -1907,6 +1907,33 @@ mod tests {
     use views::assets::{GALLERY, WIDTHS};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// One manifest photo encodes every width as AVIF, WebP, and JPEG.
+    #[test]
+    fn one_gallery_photo_encodes_every_width_and_an_unknown_slug_is_refused() {
+        use image::codecs::jpeg::JpegEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+
+        let src = tempfile::tempdir().expect("source");
+        let rgb = image::RgbImage::from_pixel(8, 8, image::Rgb([12, 34, 56]));
+        let source = src.path().join(GALLERY[0].source);
+        let file = fs::File::create(&source).expect("source file");
+        JpegEncoder::new_with_quality(file, 80)
+            .write_image(rgb.as_raw(), 8, 8, ExtendedColorType::Rgb8)
+            .expect("encode source");
+        let out = tempfile::tempdir().expect("output");
+        let code = run_build(src.path(), out.path(), &[GALLERY[0].slug.to_string()]);
+        assert_eq!(code, ExitCode::SUCCESS);
+        let dir = out.path().join("img").join(GALLERY[0].slug);
+        for width in WIDTHS {
+            for ext in ["avif", "webp", "jpg"] {
+                let variant = dir.join(format!("{}-{width}w.{ext}", GALLERY[0].slug));
+                assert!(variant.is_file(), "{}", variant.display());
+            }
+        }
+        let missing = run_build(src.path(), out.path(), &["not-a-gallery-slug".into()]);
+        assert_eq!(missing, ExitCode::from(2));
+    }
 
     struct ListingOnlyStorage {
         keys: Vec<String>,

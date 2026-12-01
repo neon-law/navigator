@@ -108,10 +108,41 @@ mod tests {
     use super::*;
     #[test]
     fn production_only_accepts_canonical_published_date_tags() {
-        assert!(stable_date("26.11.24").is_some());
+        assert_eq!(
+            stable_date("26.11.24"),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 24).unwrap())
+        );
         assert_eq!(release_baseline("v26.11.24-rc.1"), stable_date("26.11.23"));
-        for tag in ["26.11.24-rc.1", "26.02.31", "latest", "26.1.1/other"] {
-            assert!(stable_date(tag).is_none());
+        assert_eq!(release_baseline("26.11.24"), stable_date("26.11.24"));
+        assert_eq!(release_baseline("v26.11.4"), stable_date("26.11.4"));
+        for tag in [
+            "26.11.24-rc.1",
+            "26.02.31",
+            "latest",
+            "26.1.1/other",
+            "ab.1.2",
+            "26",
+            "26.11",
+            "26.11.24.1",
+            "26.11.04",
+            "",
+        ] {
+            assert!(stable_date(tag).is_none(), "{tag}");
         }
+        for pin in ["v26.11.24-rc.", "26.11.24-rc.x", "v26.02.31-rc.1", "latest"] {
+            assert!(release_baseline(pin).is_none(), "{pin}");
+        }
+        let job = Job {
+            project: uuid::Uuid::nil(),
+            code: "sample".into(),
+            primary: "main".into(),
+            mirror: "origin".into(),
+            base: "abc".into(),
+            release: "26.11.24".into(),
+        };
+        assert_eq!(
+            job.key("release"),
+            "release:00000000-0000-0000-0000-000000000000:26.11.24:abc"
+        );
     }
 }

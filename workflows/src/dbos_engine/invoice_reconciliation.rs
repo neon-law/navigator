@@ -116,5 +116,107 @@ mod tests {
             workflow_id(first),
             workflow_id(first + chrono::TimeDelta::days(1))
         );
+        assert_eq!(
+            ReconcileError.to_string(),
+            "could not load invoices for Stripe reconciliation"
+        );
+    }
+
+    struct Listed {
+        rows: Vec<(Uuid, Uuid)>,
+        failing: Option<Uuid>,
+        reject: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Source for Listed {
+        async fn invoices(&self) -> Result<Vec<(Uuid, Uuid)>, ReconcileError> {
+            if self.reject {
+                Err(ReconcileError)
+            } else {
+                Ok(self.rows.clone())
+            }
+        }
+
+        async fn refresh(&self, _project: Uuid, invoice: Uuid) -> bool {
+            Some(invoice) != self.failing
+        }
+    }
+
+    fn unlaunched(source: Arc<dyn Source>) -> InvoiceReconciliation {
+        let dbos = dbos::DBOS::new(super::super::config(
+            "postgres://example.invalid/navigator",
+            "invoice-reconciliation-test",
+        ));
+        register(&dbos, source).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_schedule_stops_after_an_unlaunched_start() {
+        let workflow = unlaunched(Arc::new(Listed {
+            rows: Vec::new(),
+            failing: None,
+            reject: false,
+        }));
+        let stop = dbos::CancellationToken::new();
+        stop.cancel();
+        schedule(workflow, stop).await;
+    }
+
+    #[tokio::test]
+    async fn one_run_counts_a_refreshed_invoice_and_a_failed_refresh() {
+        use sqlx::ConnectOptions;
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let project = Uuid::from_u128(3);
+            let refreshed = Uuid::from_u128(4);
+            let failed = Uuid::from_u128(5);
+            let runtime = dbos::DBOS::new(super::super::config(url.as_str(), "invoice-counts"));
+            let workflow = register(
+                &runtime,
+                Arc::new(Listed {
+                    rows: vec![(project, refreshed), (project, failed)],
+                    failing: Some(failed),
+                    reject: false,
+                }),
+            )
+            .unwrap();
+            runtime.launch().await.unwrap();
+            let report = workflow
+                .run_with((), dbos::RunOptions::default())
+                .await
+                .unwrap();
+            assert_eq!(report.refreshed, 1);
+            assert_eq!(report.failed, 1);
+            let stop = dbos::CancellationToken::new();
+            stop.cancel();
+            schedule(workflow, stop).await;
+            runtime.shutdown().await;
+
+            let runtime = dbos::DBOS::new(super::super::config(url.as_str(), "invoice-list-error"));
+            let workflow = register(
+                &runtime,
+                Arc::new(Listed {
+                    rows: Vec::new(),
+                    failing: None,
+                    reject: true,
+                }),
+            )
+            .unwrap();
+            runtime.launch().await.unwrap();
+            let error = workflow
+                .run_with((), dbos::RunOptions::default())
+                .await
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("could not load invoices for Stripe reconciliation"),
+                "{error}"
+            );
+            runtime.shutdown().await;
+        })
+        .await;
     }
 }

@@ -617,5 +617,48 @@ mod tests {
             assert!(!html.contains("<form") && !html.contains("<input"));
         }
         assert!(render(ChartSectionView::ReadOnly).contains("read-only"));
+        assert!(render(ChartSectionView::Unavailable).contains("unavailable in this view"));
+        let blank = ChartSectionView::Available {
+            project_id: Uuid::nil(),
+            csrf_token: String::new(),
+        };
+        assert!(render(blank).contains("unavailable in this view"));
+    }
+
+    #[test]
+    fn editing_precision_clears_the_clock_fields_that_no_longer_apply() {
+        let mut draft = super::draft::Draft {
+            time: "12:00".into(),
+            offset_seconds: "0".into(),
+            uncertainty_seconds: "30".into(),
+            houses: "equal".into(),
+            ..super::draft::Draft::default()
+        };
+        Input::Precision.set(&mut draft, "unknown".into());
+        assert_eq!(draft.precision, "unknown");
+        assert!(draft.time.is_empty());
+        assert!(draft.offset_seconds.is_empty());
+        assert!(draft.uncertainty_seconds.is_empty());
+        assert_eq!(draft.houses, "none");
+        Input::Precision.set(&mut draft, "approximate".into());
+        Input::Uncertainty.set(&mut draft, "45".into());
+        Input::Time.set(&mut draft, "01:02".into());
+        Input::Offset.set(&mut draft, "3600".into());
+        assert_eq!(draft.uncertainty_seconds, "45");
+        assert_eq!(draft.time, "01:02");
+        assert_eq!(draft.offset_seconds, "3600");
+        Input::Precision.set(&mut draft, "exact".into());
+        assert!(draft.uncertainty_seconds.is_empty());
+        assert_eq!(draft.time, "01:02");
+        Input::Date.set(&mut draft, "2000-01-01".into());
+        Input::Zone.set(&mut draft, "UTC".into());
+        Input::Longitude.set(&mut draft, "-122.3".into());
+        Input::Latitude.set(&mut draft, "47.6".into());
+        Input::Houses.set(&mut draft, "whole_sign".into());
+        assert_eq!(draft.date, "2000-01-01");
+        assert_eq!(draft.zone, "UTC");
+        assert_eq!(draft.longitude, "-122.3");
+        assert_eq!(draft.latitude, "47.6");
+        assert_eq!(draft.houses, "whole_sign");
     }
 }

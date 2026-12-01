@@ -465,3 +465,147 @@ fn the_checked_in_manifest_never_excludes_a_license_instrument() {
         );
     }
 }
+
+#[test]
+fn refusals_name_the_precondition_the_operator_has_to_fix() {
+    assert_eq!(
+        Refusal::NotARepository.to_string(),
+        "--repo is not a Git worktree"
+    );
+    assert!(Refusal::DirtyWorktree.to_string().contains("uncommitted"));
+    assert!(Refusal::UnknownRef
+        .to_string()
+        .contains("does not name a commit"));
+    assert!(Refusal::RefNotCheckedOut
+        .to_string()
+        .contains("not the checked-out commit"));
+    assert!(Refusal::MissingBase.to_string().contains(PUBLISHED_BASE));
+    assert!(Refusal::NotOnBase.to_string().contains("not reachable"));
+    assert_eq!(
+        Refusal::OutNotEmpty.to_string(),
+        "--out must be a new or empty directory"
+    );
+    assert!(Refusal::ValidateFailed("audit finding".into())
+        .to_string()
+        .contains("audit finding"));
+    assert!(Refusal::MissingManifest
+        .to_string()
+        .contains(EXCLUDE_MANIFEST));
+    let bad = Refusal::BadManifestEntry("../x".into());
+    assert!(bad.to_string().contains("../x"));
+    assert!(bad.to_string().contains(EXCLUDE_MANIFEST));
+}
+
+#[test]
+fn the_summary_prints_the_snapshot_without_changing_it() {
+    let snapshot = Snapshot {
+        commit: "a".repeat(40),
+        tree: "b".repeat(40),
+        source_tree: "c".repeat(40),
+        excluded_paths: 2,
+        unmatched: vec!["not/here".into()],
+    };
+    let before = snapshot.clone();
+    report(&snapshot, false);
+    report(&snapshot, true);
+    assert_eq!(snapshot, before);
+}
+
+#[test]
+fn the_command_exits_2_when_the_source_or_destination_cannot_be_used() {
+    let scratch = tempfile::tempdir().unwrap();
+    let missing = scratch.path().join("missing");
+    let out = scratch.path().join("out");
+    assert_eq!(run(&request(&missing, &out)), ExitCode::from(2));
+    assert!(!out.exists());
+
+    let source = source_repo();
+    fs::write(&out, b"keep").unwrap();
+    assert_eq!(run(&request(source.path(), &out)), ExitCode::from(2));
+    assert_eq!(fs::read(&out).unwrap(), b"keep");
+}
+
+#[test]
+fn an_empty_out_directory_is_a_valid_destination() {
+    let source = source_repo();
+    let scratch = tempfile::tempdir().unwrap();
+    let out = scratch.path().join("public");
+    fs::create_dir(&out).unwrap();
+    let snapshot = prepare(&request(source.path(), &out), passes).unwrap();
+    assert_eq!(sh(&out, &["rev-parse", "HEAD"]), snapshot.commit);
+    assert_eq!(sh(&out, &["rev-list", "--count", "HEAD"]), "1");
+}
+
+#[test]
+fn a_committed_manifest_entry_outside_the_tree_is_refused() {
+    let source = source_repo();
+    write(source.path(), EXCLUDE_MANIFEST, "../secret\n");
+    sh(source.path(), &["commit", "--quiet", "-am", "bad manifest"]);
+    sh(
+        source.path(),
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let out = scratch.path().join("public");
+    assert!(matches!(
+        refusal(prepare(&request(source.path(), &out), passes)),
+        Refusal::BadManifestEntry(_)
+    ));
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_non_utf8_path_fails_before_a_snapshot_repository_is_written() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let source = source_repo();
+    let name = std::ffi::OsStr::from_bytes(b"bad-\xff.txt");
+    fs::write(source.path().join(name), b"x\n").unwrap();
+    let added = Command::new("git")
+        .arg("-C")
+        .arg(source.path())
+        .args(["add", "--"])
+        .arg(name)
+        .status()
+        .expect("git add");
+    assert!(added.success(), "git add accepted the path");
+    sh(source.path(), &["commit", "--quiet", "-m", "non-utf8 path"]);
+    sh(
+        source.path(),
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let out = scratch.path().join("public");
+    match prepare(&request(source.path(), &out), passes) {
+        Err(Failure::Failed(error)) => {
+            assert!(format!("{error:#}").contains("non-UTF-8"), "{error:#}");
+        }
+        other => panic!("expected an operational failure, got {other:?}"),
+    }
+    assert!(!out.exists());
+}
+
+#[test]
+fn signing_does_not_add_a_remote_or_leave_a_partial_repository() {
+    let source = source_repo();
+    let scratch = tempfile::tempdir().unwrap();
+    let out = scratch.path().join("public");
+    let mut req = request(source.path(), &out);
+    req.sign = true;
+    match prepare(&req, passes) {
+        Ok(snapshot) => {
+            let header = sh(&out, &["cat-file", "commit", "HEAD"]);
+            assert!(header.contains("gpgsig"), "{header}");
+            assert_eq!(sh(&out, &["rev-list", "--count", "HEAD"]), "1");
+            assert_eq!(sh(&out, &["remote"]), "");
+            assert_eq!(snapshot.commit, sh(&out, &["rev-parse", "HEAD"]));
+            report(&snapshot, true);
+        }
+        Err(Failure::Failed(error)) => {
+            let text = format!("{error:#}");
+            assert!(text.contains("commit-tree"), "{text}");
+            assert!(!out.exists());
+        }
+        Err(Failure::Refused(refusal)) => panic!("{refusal}"),
+    }
+}

@@ -183,4 +183,139 @@ mod tests {
         assert!(tasks_of_run(&tasks, 5).is_empty());
         assert_eq!(tasks_of_run(&tasks, 4).len(), 50);
     }
+
+    #[test]
+    fn tasks_without_an_id_are_skipped_and_a_missing_name_is_a_job() {
+        let tasks = vec![
+            json!({"name": "gate", "run_number": 4}),
+            json!({"id": "nope", "name": "gate", "run_number": 4}),
+            json!({"id": 8, "run_number": 4}),
+            json!({"id": 9, "name": "seeds", "run_number": "4"}),
+            json!({"id": 2, "name": "older", "run_number": 1}),
+        ];
+        assert_eq!(tasks_of_run(&tasks, 4), vec![(8, "job".to_owned())]);
+        assert!(tasks_of_run(&[], 4).is_empty());
+    }
+
+    #[test]
+    fn a_truncated_zstd_frame_is_rejected_and_non_utf8_bytes_are_replaced() {
+        let truncated = [0x28, 0xb5, 0x2f, 0xfd, 0x00];
+        let error = decode(&truncated).unwrap_err();
+        assert!(
+            error.to_string().contains("decompress the job log"),
+            "{error}"
+        );
+        assert_eq!(decode(&[0xff, 0xfe]).unwrap(), "\u{FFFD}\u{FFFD}");
+    }
+
+    #[tokio::test]
+    async fn a_short_or_empty_task_page_ends_the_listing() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/o/a/actions/tasks"))
+            .and(query_param("page", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "workflow_runs": [{"id": 3, "name": "gate", "run_number": 2}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/o/a/actions/tasks"))
+            .and(query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let forgejo = Forgejo::new(&server.uri(), "operator".into()).unwrap();
+        let tasks = listed_tasks(&forgejo, "o/a", 2).await.unwrap();
+        assert_eq!(tasks_of_run(&tasks, 2), vec![(3, "gate".to_owned())]);
+
+        let empty = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/o/a/actions/tasks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&empty)
+            .await;
+        let forgejo = Forgejo::new(&empty.uri(), "operator".into()).unwrap();
+        assert!(listed_tasks(&forgejo, "o/a", 2).await.unwrap().is_empty());
+
+        let refused = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/o/a/actions/tasks"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&refused)
+            .await;
+        let forgejo = Forgejo::new(&refused.uri(), "operator".into()).unwrap();
+        let error = listed_tasks(&forgejo, "o/a", 2).await.unwrap_err();
+        assert!(
+            error.to_string().contains("Forgejo API read refused"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn task_pages_stop_after_ten_full_pages_of_newer_runs() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let body = json!({"workflow_runs": (0..50)
+            .map(|id| json!({"id": id, "name": "gate", "run_number": 9}))
+            .collect::<Vec<_>>()});
+        for page in 1..=10 {
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/o/a/actions/tasks"))
+                .and(query_param("page", page.to_string()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/o/a/actions/tasks"))
+            .and(query_param("page", "11"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let forgejo = Forgejo::new(&server.uri(), "operator".into()).unwrap();
+        let tasks = listed_tasks(&forgejo, "o/a", 5).await.unwrap();
+        assert_eq!(tasks.len(), 500);
+        assert!(tasks_of_run(&tasks, 5).is_empty());
+    }
+
+    #[test]
+    fn printing_logs_requires_one_repository_and_a_context_before_the_cluster() {
+        let error = run("firm", 4, "http://127.0.0.1:9", "kind", "navigator").unwrap_err();
+        assert!(error.to_string().contains("owner/repository"), "{error}");
+        let error = run(
+            "firm/repo/extra",
+            4,
+            "http://127.0.0.1:9",
+            "kind",
+            "navigator",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("owner/repository"), "{error}");
+        let error = run("firm/repo", 4, "http://127.0.0.1:9", " \n", "navigator").unwrap_err();
+        assert!(
+            error.to_string().contains("Kubernetes context is required"),
+            "{error}"
+        );
+        if std::env::var_os("FORGEJO_TOKEN").is_none() {
+            let error = run("firm/repo", 4, "http://127.0.0.1:9", "kind", "navigator").unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("sign in using the Git OAuth helper"),
+                "{error}"
+            );
+        }
+    }
 }

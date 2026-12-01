@@ -373,6 +373,98 @@ mod tests {
     fn ci_runs_without_opening_a_browser() {
         assert!(opens_browser(&env(&[])));
         assert!(opens_browser(&env(&[("CI", "false")])));
+        assert!(opens_browser(&env(&[("CI", "")])));
         assert!(!opens_browser(&env(&[("CI", "true")])));
+        assert!(!opens_browser(&env(&[("CI", "0")])));
+        assert!(!opens_browser(&env(&[("CI", "FALSE")])));
+    }
+
+    #[test]
+    fn repeated_formulas_are_installed_once() {
+        let kind = Tool {
+            command: "kind",
+            formula: "kind",
+        };
+        let hint = install_hint(&[&kind, &kind]);
+        assert!(hint.starts_with("missing required tools: kind, kind\n"));
+        assert!(hint.contains("  brew install kind\n"));
+        assert_eq!(hint.matches("brew install").count(), 1);
+        let cmake = Tool {
+            command: "cmake",
+            formula: "cmake",
+        };
+        let hint = install_hint(&[&cmake]);
+        assert!(hint.contains("  brew install cmake\n"));
+        assert!(!hint.contains("rustup-init"));
+        assert!(!hint.contains("orbstack"));
+        assert_eq!(
+            install_hint(&[]),
+            "missing required tools: \nThen run `hudson quickstart` again."
+        );
+    }
+
+    #[test]
+    fn blank_overrides_fall_back_and_the_summary_quotes_the_checkout_path() {
+        assert!(clone_directory(&env(&[("HOME", "  \t")])).is_err());
+        assert_eq!(
+            clone_directory(&env(&[("HOME", "/Users/someone"), (DIRECTORY_ENV, " \n")])).unwrap(),
+            Path::new("/Users/someone/.navigator/quickstart")
+        );
+        assert_eq!(
+            repository(&env(&[(REPOSITORY_ENV, "  ")])),
+            DEFAULT_REPOSITORY
+        );
+        let mut cfg = KindConfig::from_env();
+        cfg.web_port = 20_637;
+        cfg.delete_your_data_web_port = 20_337;
+        cfg.forgejo_port = 21_437;
+        cfg.postgres_port = 21_537;
+        cfg.rauthy_port = 20_437;
+        let text = summary(&cfg, Path::new("/Users/o'brien/my nav"));
+        assert!(text.contains("hudson dev worktree-env down --path '/Users/o'\\''brien/my nav'"));
+    }
+
+    #[test]
+    fn preflight_names_every_absent_tool_and_does_not_ask_for_docker() {
+        assert!(on_path("sh"));
+        assert!(!on_path("navigator-quickstart-missing-tool"));
+        let missing = missing_tools(&on_path);
+        if missing.is_empty() {
+            return;
+        }
+        let text = preflight().unwrap_err().to_string();
+        assert!(text.starts_with("missing required tools:"), "{text}");
+        for tool in &missing {
+            assert!(
+                text.contains(tool.command),
+                "{} missing from {text}",
+                tool.command
+            );
+        }
+        assert!(text.contains("Then run `hudson quickstart` again."));
+        assert!(!text.contains("Docker runtime is not running"));
+    }
+
+    #[test]
+    fn hand_off_stops_when_the_checkout_parent_cannot_be_created() {
+        struct Restore(Option<String>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var(DIRECTORY_ENV, value),
+                    None => std::env::remove_var(DIRECTORY_ENV),
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"x").unwrap();
+        let destination = blocker.join("checkout");
+        let _restore = Restore(std::env::var(DIRECTORY_ENV).ok());
+        std::env::set_var(DIRECTORY_ENV, &destination);
+        let error = hand_off().unwrap_err();
+        assert!(error.to_string().contains("create"), "{error}");
+        assert_eq!(std::fs::read(&blocker).unwrap(), b"x");
+        assert!(!destination.exists());
     }
 }

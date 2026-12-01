@@ -4600,6 +4600,278 @@ mod tests {
         super::restore_pointer_after_source_change(&pointer, None, false).unwrap();
         assert!(!pointer.exists());
     }
+
+    fn bare_plan(decision: Decision) -> ProjectSyncPlan {
+        ProjectSyncPlan {
+            label: "memos/note.pdf".into(),
+            slug: Some("memos/note.pdf".into()),
+            pointer: onboarding_pointer(None),
+            committed: Some(onboarding_pointer(Some(Uuid::now_v7()))),
+            pointer_target: std::path::PathBuf::from("missing.yaml"),
+            document_target: std::path::PathBuf::from("documents/memos/note.pdf"),
+            previous_document_target: None,
+            pointer_changed: true,
+            local: Some(super::LocalCopy {
+                sha256: "a".repeat(64),
+                size: 4,
+            }),
+            live_revision: 2,
+            live_size: 4,
+            live_folder: None,
+            decision,
+            removed_in: Some("abcdef1234567890".into()),
+            dropped_keys: vec!["signing"],
+        }
+    }
+
+    #[test]
+    fn dry_run_lines_prompts_and_refusals_name_each_decision() {
+        let mut plan = bare_plan(Decision::Nothing);
+        assert_eq!(super::dry_run_line(&plan), "skip memos/note.pdf");
+        plan.decision = Decision::UploadNew;
+        assert!(super::dry_run_line(&plan).starts_with("skip "));
+        plan.decision = Decision::RewritePointer;
+        assert!(super::dry_run_line(&plan).contains("would rewrite pointer"));
+        plan.decision = Decision::Download;
+        assert!(super::dry_run_line(&plan).contains("would add"));
+        plan.pointer_target = std::env::temp_dir();
+        assert!(super::dry_run_line(&plan).contains("would download"));
+        plan.decision = Decision::ReplaceLocal;
+        assert!(super::dry_run_line(&plan).contains("overwrite the local copy"));
+        plan.decision = Decision::Upload;
+        assert!(super::dry_run_line(&plan).contains("upload local edits"));
+        plan.slug = None;
+        plan.decision = Decision::Conflict;
+        assert!(super::dry_run_line(&plan).contains("which side wins"));
+        plan.decision = Decision::SoftDelete;
+        assert!(super::dry_run_line(&plan).contains("soft-delete"));
+        plan.decision = Decision::CouldNotReconcile("the live row is gone");
+        assert!(super::dry_run_line(&plan).contains("cannot reconcile"));
+        assert!(super::dropped_keys_note(&plan).contains("omits it"));
+        plan.dropped_keys = vec!["signing", "service"];
+        assert!(super::dropped_keys_note(&plan).contains("omits them"));
+        let evidence = super::evidence(&plan);
+        assert!(evidence.contains("local    sha256"));
+        assert!(evidence.contains("pointer  revision"));
+        plan.local = None;
+        plan.committed = None;
+        plan.dropped_keys.clear();
+        assert!(super::evidence(&plan).contains("local    absent"));
+        for (decision, needle) in [
+            (Decision::SoftDelete, "yes at a terminal"),
+            (Decision::Conflict, "choose a side"),
+            (Decision::Upload, "uploading local edits"),
+            (Decision::ReplaceLocal, "overwriting the local copy"),
+        ] {
+            plan.decision = decision;
+            assert!(super::refusal(&plan, decision).contains(needle), "{needle}");
+        }
+        let mut asker =
+            crate::document_reconcile::Asker::new(crate::document_reconcile::Approval::Yes);
+        let mut step = |decision, yes_delete| {
+            plan.decision = decision;
+            super::resolve_plan(&plan, &mut asker, yes_delete).expect("resolve")
+        };
+        assert!(matches!(
+            step(Decision::Nothing, false),
+            super::Step::Nothing
+        ));
+        assert!(matches!(
+            step(Decision::UploadNew, false),
+            super::Step::Nothing
+        ));
+        assert!(matches!(
+            step(Decision::RewritePointer, false),
+            super::Step::Pointer
+        ));
+        assert!(matches!(
+            step(Decision::Download, false),
+            super::Step::Fetch
+        ));
+        assert!(matches!(
+            step(Decision::ReplaceLocal, false),
+            super::Step::Fetch
+        ));
+        assert!(matches!(step(Decision::Upload, false), super::Step::Upload));
+        assert!(matches!(
+            step(Decision::Conflict, false),
+            super::Step::Refused
+        ));
+        assert!(matches!(
+            step(Decision::SoftDelete, false),
+            super::Step::Refused
+        ));
+        assert!(matches!(
+            step(Decision::SoftDelete, true),
+            super::Step::Delete
+        ));
+        assert!(matches!(
+            step(Decision::CouldNotReconcile("gone"), false),
+            super::Step::Unreconciled
+        ));
+    }
+
+    #[test]
+    fn paths_slugs_and_authority_sidecars_report_their_edge_cases() {
+        let root = tempfile::tempdir().expect("temp");
+        assert_eq!(
+            super::document_path_for_slug(root.path(), Path::new("memos/note.pdf")),
+            root.path().join("documents/memos/note.pdf")
+        );
+        assert_eq!(
+            super::slash_path(Path::new("memos/note.pdf")).expect("slash"),
+            "memos/note.pdf"
+        );
+        assert!(
+            super::propose_conventional_slug(root.path(), "2026.10.14_complaint.pdf").is_none()
+        );
+        assert!(super::propose_conventional_slug(root.path(), "complaint.pdf").is_none());
+        std::fs::write(
+            root.path().join("navigator.yaml"),
+            "matter:\n  filed_on: 2026-10-14\n",
+        )
+        .expect("matter");
+        let proposed = super::propose_conventional_slug(root.path(), "Work Product/complaint.pdf")
+            .expect("proposal");
+        assert!(proposed.ends_with("2026.10.14_complaint.pdf"), "{proposed}");
+        for (name, expected) in [
+            ("a.pdf", "application/pdf"),
+            ("a.PDF", "application/pdf"),
+            ("a.png", "image/png"),
+            ("a.jpg", "image/jpeg"),
+            ("a.jpeg", "image/jpeg"),
+            ("a.txt", "text/plain"),
+            (
+                "a.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+            ("a.gif", "application/octet-stream"),
+        ] {
+            assert_eq!(content_type(Path::new(name)), expected, "{name}");
+        }
+        assert!(super::validate_invoice_filename(Path::new("INV-7.pdf")).is_ok());
+        let error = super::validate_invoice_filename(Path::new("invoice.pdf")).unwrap_err();
+        assert!(error.to_string().contains("INV-<digits>"));
+        let error = super::validate_invoice_filename(Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("has no filename"));
+        assert!(!authority_class_belongs_in_folder("case_law", "invoices"));
+        let capture = root.path().join("documents/cases/roe.html");
+        std::fs::create_dir_all(capture.parent().expect("parent")).expect("cases");
+        let error = super::read_authority_sidecar(&capture, "cases").unwrap_err();
+        assert!(format!("{error:#}").contains("needs a sidecar"));
+        std::fs::write(
+            format!("{}.authority.yaml", capture.display()),
+            "class: [\n",
+        )
+        .expect("bad");
+        let error = super::read_authority_sidecar(&capture, "cases").unwrap_err();
+        assert!(format!("{error:#}").contains("parse"));
+        std::fs::write(
+            format!("{}.authority.yaml", capture.display()),
+            "class: statute\ncitation: RCW 1\ntitle: A statute\n",
+        )
+        .expect("statute");
+        let error = super::read_authority_sidecar(&capture, "cases").unwrap_err();
+        assert!(error.to_string().contains("belongs under documents/rules/"));
+        super::read_authority_sidecar(&capture, "rules").expect("rules");
+        let pointer = root.path().join("blobs/note.pdf.yaml");
+        super::write_pointer_atomically(&pointer, "kind: memo\n").expect("write");
+        assert_eq!(
+            std::fs::read_to_string(&pointer).expect("bytes"),
+            "kind: memo\n"
+        );
+        assert!(super::read_pointer(&root.path().join("blobs/absent.yaml"))
+            .expect("missing")
+            .is_none());
+        let error = super::read_pointer(root.path()).unwrap_err();
+        assert!(format!("{error:#}").contains("read"));
+        assert_eq!(
+            super::describe_legacy_layout(0, true),
+            "the retired documents/.gitignore"
+        );
+        assert_eq!(super::describe_legacy_layout(2, false), "2 pointer(s)");
+        assert!(super::describe_legacy_layout(1, true).contains("and the retired"));
+        super::refuse_legacy_layout(root.path()).expect("no legacy layout");
+        std::fs::create_dir_all(root.path().join("documents")).expect("documents");
+        std::fs::write(root.path().join("documents/.gitignore"), "*\n").expect("guard");
+        let error = super::refuse_legacy_layout(root.path()).unwrap_err();
+        assert!(error.to_string().contains("retired documents/.gitignore"));
+        for line in ["/documents/", "documents/", "/documents", "documents"] {
+            std::fs::write(root.path().join(".gitignore"), format!("{line}\n")).expect("ignore");
+            assert!(super::root_ignores_documents(root.path()), "{line}");
+        }
+        std::fs::write(root.path().join(".gitignore"), "*.pdf\n").expect("other");
+        assert!(!super::root_ignores_documents(root.path()));
+    }
+
+    #[test]
+    fn provider_placement_inventory_and_recorded_keys_have_explicit_edges() {
+        let root = tempfile::tempdir().expect("temp");
+        let placed = |path: &str| format!("checkout_path: \"{path}\"\n{}", memo_yaml(None));
+        write_under(
+            root.path(),
+            "blobs/a/one.pdf.yaml",
+            &placed("provider/note.pdf"),
+        );
+        write_under(
+            root.path(),
+            "blobs/b/two.pdf.yaml",
+            &placed("provider/note.pdf"),
+        );
+        let error =
+            super::slug_of_document_bytes(root.path(), Path::new("provider/note.pdf")).unwrap_err();
+        assert!(error.to_string().contains("multiple identities"));
+        std::fs::remove_file(root.path().join("blobs/b/two.pdf.yaml")).expect("one identity");
+        let (slug, folder) =
+            super::slug_of_document_bytes(root.path(), Path::new("provider/note.pdf"))
+                .expect("one");
+        assert_eq!(slug, Path::new("a/one.pdf"));
+        assert!(folder.is_none());
+        let (slug, _) = super::slug_of_document_bytes(root.path(), Path::new("notes/plain.pdf"))
+            .expect("bytes");
+        assert_eq!(slug, Path::new("notes/plain.pdf"));
+        let id = Uuid::now_v7();
+        let mut document = live_signed_letter(id);
+        document.slug = None;
+        document.filename = None;
+        let error = super::inventory_relative_path(&document).unwrap_err();
+        assert!(error.to_string().contains("no safe filename"));
+        document.filename = Some("../note.pdf".into());
+        assert!(super::inventory_filename(&document).is_err());
+        document.slug = Some("../outside.pdf".into());
+        let error = super::inventory_relative_path(&document).unwrap_err();
+        assert!(error.to_string().contains("unsafe slug"));
+        assert!(super::read_local_copy(&root.path().join("absent.pdf"))
+            .expect("missing copy")
+            .is_none());
+        std::fs::write(root.path().join("note.pdf"), b"bytes").expect("bytes");
+        let copy = super::read_local_copy(&root.path().join("note.pdf"))
+            .expect("copy")
+            .expect("present");
+        assert_eq!(copy.size, 5);
+        let error = super::read_local_copy(root.path()).unwrap_err();
+        assert!(format!("{error:#}").contains("read"));
+        let mut fresh = onboarding_pointer(None);
+        fresh.kind = "receipt".into();
+        let mut recorded = onboarding_pointer(Some(Uuid::now_v7()));
+        recorded.external_id = Some("100".into());
+        recorded.stripe_invoice_id = Some("in_synthetic".into());
+        recorded.kind = "receipt".into();
+        super::carry_recorded_keys(&mut fresh, &recorded);
+        assert_eq!(fresh.external_id.as_deref(), Some("100"));
+        assert_eq!(fresh.docusign_envelope_id, recorded.docusign_envelope_id);
+        let keys = super::recorded_external_keys(&recorded);
+        assert!(keys.contains(&"docusign_envelope_id"));
+        assert!(keys.contains(&"stripe_invoice_id"));
+        assert!(keys.contains(&"external_id"));
+        let retired = root.path().join("blobs/memos/note.pdf.yml");
+        std::fs::create_dir_all(retired.parent().expect("parent")).expect("memos");
+        std::fs::write(&retired, "retired\n").expect("yml");
+        let error =
+            write_uploaded_pointer(root.path(), "memos/note.pdf", &onboarding_pointer(None))
+                .unwrap_err();
+        assert!(error.to_string().contains("retired pointer suffix"));
+    }
 }
 
 #[cfg(test)]

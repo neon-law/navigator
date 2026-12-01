@@ -150,3 +150,48 @@ async fn restore_person(
     );
     target.close().await.unwrap();
 }
+
+#[test]
+fn a_checksum_mismatch_or_empty_manifest_refuses_before_any_database_opens() {
+    let bytes = b"not-a-real-parquet".to_vec();
+    let key = "attempts/example/probe/data/snapshot.parquet".to_string();
+    let inventory = Inventory {
+        format_version: 1,
+        cutoff_at: chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 1, 2, 0, 0, 0).unwrap(),
+        snapshot: "synthetic".into(),
+        source_identity_sha256: None,
+        forgejo_identity_sha256: None,
+        local_generation_sha256: None,
+        server_version: "synthetic".into(),
+        objects: vec![crate::write_only::ObjectDigest {
+            key: key.clone(),
+            bytes: bytes.len(),
+            sha256: "ab".repeat(32),
+        }],
+        metadata: vec![
+            "gs://example-independent-one/attempts/example/probe/metadata/v1.metadata.json".into(),
+        ],
+        paired: None,
+        dependencies: crate::write_only::payloads::Dependencies::required(),
+    };
+    let err = crate::write_only::closure::validate(
+        &inventory,
+        "gs://example-independent-one",
+        "attempts/example/inventory.json",
+        &[(key, bytes, "application/vnd.apache.parquet")],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("integrity mismatch"), "{err}");
+
+    let mut empty = inventory;
+    empty.metadata.clear();
+    empty.objects.clear();
+    let err = crate::write_only::closure::validate(
+        &empty,
+        "gs://example-independent-one",
+        "attempts/example/inventory.json",
+        &[],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("incomplete"), "{err}");
+}

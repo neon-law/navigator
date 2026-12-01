@@ -791,4 +791,281 @@ mod tests {
         assert!(message.contains("<https://example.test/app/projects/example|Open matter>"));
         assert!(message.contains(&deadline.id.to_string()));
     }
+
+    #[test]
+    fn deadline_slack_classifies_authority_lead_and_weekday_edges() {
+        let mut row = deadline();
+        row.category = None;
+        row.calendar_role = "hearing".into();
+        assert!(eligible(&row));
+        row.calendar_role = "firm".into();
+        for kind in ["court_order", "court_rule", "case_law", "statute"] {
+            row.authority_kind = kind.into();
+            assert!(eligible(&row), "{kind}");
+        }
+        row.authority_kind = "contract".into();
+        assert!(!eligible(&row));
+
+        row = deadline();
+        row.internal_lead_days = None;
+        assert_eq!(stage(&row, at("2026-11-30T16:00:00Z")), None);
+        row.internal_lead_days = Some(-1);
+        assert_eq!(stage(&row, at("2026-11-30T16:00:00Z")), None);
+
+        row.due_on.as_mut().unwrap().date = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        row.due_at = "2026-12-07T01:00:00Z".into();
+        assert_eq!(
+            stage(&row, at("2026-12-04T16:00:00Z")),
+            Some(Stage::BusinessDayBefore)
+        );
+        assert_eq!(stage(&row, at("2026-12-05T16:00:00Z")), None);
+
+        row.due_on = None;
+        row.due_at = "not-a-date".into();
+        assert!(due_instant(&row).is_none());
+        let instant = at("2026-12-08T01:00:00Z").fixed_offset();
+        let timed = slack_due(&row, instant);
+        assert!(timed.contains("Dec"));
+        assert!(timed.contains("<!date^"));
+
+        row = deadline();
+        row.title = None;
+        row.authority = "x".repeat(301);
+        let text = message(Stage::Lead, &row, "", "/matter");
+        assert!(text.contains("*Deadline reminder* — Matter deadline"));
+        assert!(!text.contains(&"x".repeat(301)));
+        assert!(text.matches('x').count() <= 300);
+
+        let reminder = Reminder {
+            project_id: Uuid::nil(),
+            deadline_id: Uuid::nil(),
+            revision: None,
+            stage: Stage::Overdue,
+        };
+        assert_eq!(
+            reminder.key(),
+            "DeadlineSlackReminder:00000000-0000-0000-0000-000000000000:0:Overdue"
+        );
+        assert_eq!(Stage::BusinessDayBefore.label(), "Upcoming deadline");
+    }
+
+    #[test]
+    fn review_links_keep_http_origins_and_split_only_overflow_sections() {
+        assert_eq!(
+            review_url(Some("http://example.test/old?x=1#frag"), "matter").as_deref(),
+            Some("http://example.test/app/projects/matter/deadlines?review=court-dates")
+        );
+        assert!(review_url(Some("file:///tmp/packet"), "matter").is_none());
+        assert_eq!(review_blocks("", "https://example.test/review").len(), 1);
+        assert_eq!(
+            review_blocks("\n\n", "https://example.test/review").len(),
+            1
+        );
+        let exact = "a".repeat(3_000);
+        assert_eq!(
+            review_blocks(&exact, "https://example.test/review").len(),
+            2
+        );
+        let overflow = "b".repeat(3_001);
+        assert_eq!(
+            review_blocks(&overflow, "https://example.test/review").len(),
+            3
+        );
+        let split = format!("{}\n{}", "a".repeat(2_990), "b".repeat(20));
+        let blocks = review_blocks(&split, "https://example.test/review");
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks[0]["text"]["text"].as_str().unwrap().ends_with('a'));
+        assert!(blocks[1]["text"]["text"].as_str().unwrap().starts_with('b'));
+        let boundary = format!("{}é{}", "c".repeat(2_999), "d".repeat(10));
+        assert_eq!(
+            review_blocks(&boundary, "https://example.test/review").len(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn a_review_notice_posts_once_and_plain_text_when_the_origin_is_unusable() {
+        let slack = workflows::CapturingSlackBot::new();
+        post_review_notice(
+            &slack,
+            "CPRIVATE",
+            "corr-1",
+            "File the motion",
+            None,
+            "example",
+        )
+        .await
+        .unwrap();
+        post_review_notice(
+            &slack,
+            "CPRIVATE",
+            "corr-1",
+            "File the motion",
+            Some("https://example.test"),
+            "example",
+        )
+        .await
+        .unwrap();
+        let posted = slack.posted_messages();
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0].1, "File the motion");
+    }
+
+    struct ScriptedBots {
+        error: Option<LaneError>,
+    }
+
+    #[async_trait::async_trait]
+    impl ProjectSlackBots for ScriptedBots {
+        async fn for_project(
+            &self,
+            _: &ApplicationStore,
+            _: Uuid,
+        ) -> Result<Arc<dyn SlackBot>, LaneError> {
+            match &self.error {
+                Some(LaneError::Store(message)) => Err(LaneError::Store(message.clone())),
+                Some(LaneError::ProjectGone(message)) => {
+                    Err(LaneError::ProjectGone(message.clone()))
+                }
+                Some(LaneError::Refused(message)) => Err(LaneError::Refused(message.clone())),
+                Some(_) => Err(LaneError::Store("unscripted".into())),
+                None => Ok(Arc::new(workflows::CapturingSlackBot::new())),
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn deadline_slack_selects_one_overdue_court_date_and_stops_the_sweep() {
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        let dbos = dbos::DBOS::new(workflows::dbos_engine::config(
+            "postgres://example.invalid/navigator",
+            "deadline-slack-test",
+        ));
+        let starter = register(
+            &dbos,
+            ApplicationStore::uninitialized(),
+            Arc::new(ScriptedBots { error: None }),
+            Some("https://example.test".into()),
+        )
+        .unwrap();
+        let stop = dbos::CancellationToken::new();
+        let task = starter(stop.clone());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Slack deadline sweep").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CPRIVATE")
+                .await
+                .unwrap();
+            let due = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+            let deadline = project_deadlines::create(
+                &db,
+                &project_deadlines::NewDeadline {
+                    project_id: project.id,
+                    title: None,
+                    description: None,
+                    due_at: due.clone(),
+                    due_on: None,
+                    hearing: None,
+                    effort_minutes: None,
+                    authority_kind: "court_order".into(),
+                    authority: "Scheduling order".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: Some(lawyer_id),
+                    calendar_role: "firm".into(),
+                    category: Some("court".into()),
+                    internal_lead_days: None,
+                    client_lead_days: None,
+                    replay_key: None,
+                },
+            )
+            .await
+            .unwrap();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query("UPDATE project_deadlines SET calendar_review_pending=false WHERE id=$1")
+                .bind(deadline.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            project_deadlines::create(
+                &db,
+                &project_deadlines::NewDeadline {
+                    project_id: project.id,
+                    title: Some("Internal only".into()),
+                    description: None,
+                    due_at: due,
+                    due_on: None,
+                    hearing: None,
+                    effort_minutes: None,
+                    authority_kind: "internal".into(),
+                    authority: "Chambers".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: None,
+                    calendar_role: "firm".into(),
+                    category: Some("internal".into()),
+                    internal_lead_days: None,
+                    client_lead_days: None,
+                    replay_key: None,
+                },
+            )
+            .await
+            .unwrap();
+            let selected = candidates(&db, Utc::now()).await.unwrap();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].deadline_id, deadline.id);
+            assert_eq!(selected[0].stage, Stage::Overdue);
+            assert!(selected[0].key().ends_with(":Overdue"));
+
+            let request = Reminder {
+                project_id: project.id,
+                deadline_id: deadline.id,
+                revision: deadline.calendar_sequence,
+                stage: Stage::Overdue,
+            };
+            let mut delivery = Delivery {
+                store: db,
+                bots: Arc::new(ScriptedBots {
+                    error: Some(LaneError::Store("synthetic outage".into())),
+                }),
+                portal_origin: None,
+            };
+            assert!(matches!(
+                delivery.send(&request).await,
+                Err(ReminderError::Delivery)
+            ));
+            delivery.bots = Arc::new(ScriptedBots {
+                error: Some(LaneError::ProjectGone("gone".into())),
+            });
+            delivery.send(&request).await.unwrap();
+            delivery.bots = Arc::new(ScriptedBots {
+                error: Some(LaneError::Refused("refused".into())),
+            });
+            delivery.send(&request).await.unwrap();
+            let mut stale = request.clone();
+            stale.revision = Some(i64::MAX);
+            delivery.bots = Arc::new(ScriptedBots { error: None });
+            delivery.send(&stale).await.unwrap();
+            delivery
+                .send(&Reminder {
+                    project_id: Uuid::nil(),
+                    deadline_id: Uuid::nil(),
+                    revision: None,
+                    stage: Stage::Lead,
+                })
+                .await
+                .unwrap();
+        })
+        .await;
+    }
 }

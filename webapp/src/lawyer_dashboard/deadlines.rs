@@ -238,4 +238,152 @@ mod tests {
         } });
         assert!(html.contains("No upcoming Deadlines on your open matters."));
     }
+
+    #[test]
+    fn a_civil_label_replaces_the_timestamp_and_a_huge_page_stays_in_range() {
+        let mut row = entry("c", "2028-05-06T17:00:00-07:00");
+        row.civil_label = Some("Wednesday, 6 May 2028".into());
+        assert_eq!(row.due_label(), "Wednesday, 6 May 2028");
+        let html = dioxus_ssr::render_element(rsx! {
+            WorkbenchDeadlines {
+                entries: vec![row],
+                page: u64::from(u32::MAX) + 1,
+                total_pages: u64::from(u32::MAX) + 1,
+                status: "open".to_string(),
+                sort: "date".to_string(),
+                dir: "asc".to_string(),
+                project_page: u64::MAX,
+            }
+        });
+        assert!(html.contains("Wednesday, 6 May 2028"));
+        assert!(html.contains("Page 4294967295 of 4294967295"));
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn proposal_notes_keep_the_lawyer_text_and_leave_other_descriptions_alone() {
+        assert_eq!(notes("Moves to May 6.".into()), "Moves to May 6.");
+        assert_eq!(
+            notes(r#"{"deadline_proposal":true,"notes":"Lawyer note"}"#.into()),
+            "Lawyer note"
+        );
+        assert_eq!(notes(r#"{"deadline_proposal":true}"#.into()), "");
+        assert_eq!(notes(r#"{"other":1}"#.into()), r#"{"other":1}"#);
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn the_workbench_page_names_hearings_blank_authority_and_proposal_notes() {
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let (empty, offset, total) = load(
+                &[],
+                chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                99,
+            )
+            .await
+            .unwrap();
+            assert!(empty.is_empty());
+            assert_eq!((offset, total), (0, 0));
+
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm_id, _) = seed_firm_with_new_brand(&db, "neon").await;
+            let open = seed_project_on_firm(&db, Some(firm_id), "Open deadlines").await;
+            let mut closed = seed_project_on_firm(&db, Some(firm_id), "Closed deadlines").await;
+            closed.status = "closed".into();
+            store::project_deadlines::create(
+                &db,
+                &store::project_deadlines::NewDeadline {
+                    project_id: open.id,
+                    title: None,
+                    description: Some(
+                        r#"{"deadline_proposal":true,"notes":"Confirm the call"}"#.into(),
+                    ),
+                    due_at: "2028-05-06T15:00:00Z".into(),
+                    due_on: None,
+                    hearing: None,
+                    effort_minutes: None,
+                    authority_kind: "court_order".into(),
+                    authority: "   ".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: None,
+                    calendar_role: "hearing".into(),
+                    category: Some("hearing".into()),
+                    internal_lead_days: None,
+                    client_lead_days: None,
+                    replay_key: None,
+                },
+            )
+            .await
+            .unwrap();
+            store::project_deadlines::create(
+                &db,
+                &store::project_deadlines::NewDeadline {
+                    project_id: open.id,
+                    title: None,
+                    description: None,
+                    due_at: "2028-06-01T15:00:00Z".into(),
+                    due_on: None,
+                    hearing: None,
+                    effort_minutes: None,
+                    authority_kind: "court_order".into(),
+                    authority: "Standing order".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: None,
+                    calendar_role: "firm".into(),
+                    category: Some("court".into()),
+                    internal_lead_days: None,
+                    client_lead_days: None,
+                    replay_key: None,
+                },
+            )
+            .await
+            .unwrap();
+            let named = store::project_deadlines::create(
+                &db,
+                &store::project_deadlines::NewDeadline {
+                    project_id: open.id,
+                    title: Some("File the response".into()),
+                    description: Some("Bring the exhibit.".into()),
+                    due_at: "2028-05-20T15:00:00Z".into(),
+                    due_on: None,
+                    hearing: None,
+                    effort_minutes: None,
+                    authority_kind: "statute".into(),
+                    authority: "RCW 4.16".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: None,
+                    calendar_role: "firm".into(),
+                    category: Some("court".into()),
+                    internal_lead_days: None,
+                    client_lead_days: None,
+                    replay_key: None,
+                },
+            )
+            .await
+            .unwrap();
+            let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+            let (entries, offset, total) = load(&[open.clone(), closed], today, 0).await.unwrap();
+            assert_eq!(total, 3);
+            assert_eq!(offset, 0);
+            assert_eq!(entries[0].title, "Hearing");
+            assert_eq!(entries[0].authority, "Court order");
+            assert_eq!(entries[0].notes, "Confirm the call");
+            assert_eq!(entries[0].project_code, open.code);
+            assert!(entries[0].civil_label.is_none());
+            assert_eq!(entries[1].id, named.id.to_string());
+            assert_eq!(entries[1].title, "File the response");
+            assert_eq!(entries[1].notes, "Bring the exhibit.");
+            assert_eq!(entries[1].authority, "RCW 4.16");
+            assert_eq!(entries[2].title, "Deadline");
+            assert_eq!(entries[2].authority, "Standing order");
+            assert!(entries.iter().all(|entry| entry.project_code == open.code));
+        })
+        .await;
+    }
 }

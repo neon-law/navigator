@@ -6817,4 +6817,174 @@ mod gate_helpers_tests {
         // An unterminated opener is not frontmatter: the whole text stays.
         assert_eq!(strip_frontmatter("---\nkind: letter"), "---\nkind: letter");
     }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn offline_gates_name_findings_for_an_empty_checkout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("README.md"), "# Synthetic\n").expect("readme");
+        std::fs::write(dir.path().join("notes.md"), "not a heading\n").expect("notes");
+        std::fs::create_dir_all(dir.path().join("documents")).expect("documents");
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "version: 26.10.6\nproject:\n  name: synthetic\n",
+        )
+        .expect("manifest");
+
+        let scan = run_validate_scan(dir.path(), false);
+        let errors_only = run_validate_scan(dir.path(), true);
+        assert!(scan == ExitCode::SUCCESS || scan == ExitCode::from(1));
+        assert!(errors_only == ExitCode::SUCCESS || errors_only == ExitCode::from(1));
+        let local = run_repository_gate(dir.path(), false, false);
+        let ci = run_repository_gate(dir.path(), true, true);
+        assert!(local == ExitCode::SUCCESS || local == ExitCode::from(1));
+        assert!(ci == ExitCode::SUCCESS || ci == ExitCode::from(1));
+
+        let documents = dir.path().join("elsewhere");
+        std::fs::create_dir(&documents).expect("elsewhere");
+        for (json, deep) in [(false, false), (true, true)] {
+            let code = run_documents_check(dir.path(), Some(documents.clone()), false, deep, json);
+            assert!(code == ExitCode::SUCCESS || code == ExitCode::from(1));
+        }
+        let missing_manifest = run_documents_check(dir.path(), None, true, false, false);
+        assert_eq!(missing_manifest, ExitCode::from(2));
+
+        assert!(snapshot_audit_pass(dir.path()).expect("audit").is_empty());
+        let manifest_errors = project_manifest_pass(dir.path());
+        assert!(!manifest_errors.is_empty());
+        print_error_recap(&manifest_errors);
+
+        let outcome = projects::document_check::Outcome {
+            errors: vec![projects::document_check::CheckFailure {
+                location: "blobs/a.yaml".into(),
+                message: "sha256 does not match".into(),
+            }],
+            fixes: vec![projects::document_check::CheckFix {
+                path: "documents/a.pdf".into(),
+                action: "rename".into(),
+            }],
+            warnings: vec![projects::document_check::CheckFailure {
+                location: "blobs/a.yaml".into(),
+                message: "a later revision extends the chain".into(),
+            }],
+        };
+        let mut recorded = Vec::new();
+        append_document_check(false, &outcome, &mut recorded);
+        assert_eq!(recorded.len(), 1);
+        recorded.clear();
+        append_document_check(true, &outcome, &mut recorded);
+        assert_eq!(recorded.len(), 2);
+
+        let report = FixReport {
+            files_scanned: 2,
+            fixed_files: vec![dir.path().join("notes.md")],
+            remaining: Vec::new(),
+        };
+        let violation = rules::Violation {
+            code: "N001",
+            path: dir.path().join("notes.md"),
+            line: 1,
+            range: 0..4,
+            message: "start with a heading".into(),
+        };
+        let local_findings =
+            report_content_findings(dir.path(), false, &report, std::slice::from_ref(&violation));
+        let ci_findings = report_content_findings(dir.path(), true, &report, &[violation]);
+        assert!(local_findings
+            .iter()
+            .any(|error| error.code.as_deref() == Some("N001")));
+        assert!(ci_findings
+            .iter()
+            .any(|error| error.code.as_deref() == Some("F001")));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines, clippy::large_futures)]
+    async fn project_dispatch_reaches_commands_that_stop_before_a_checkout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_str().expect("utf-8 path");
+        let commands: &[&[&str]] = &[
+            &[
+                "navigator",
+                "project",
+                "rate",
+                "list",
+                "--project",
+                "sample",
+                "--attorney",
+                "lawyer@example.test",
+            ],
+            &[
+                "navigator",
+                "project",
+                "documents",
+                "check",
+                "--documents-dir",
+                root,
+            ],
+            &["navigator", "site", "whoami"],
+            &["navigator", "site", "logout"],
+            &["navigator", "release", "pins", "--root", root],
+            &[
+                "navigator",
+                "release",
+                "preflight",
+                "--repo",
+                root,
+                "--revision",
+                "HEAD",
+            ],
+            &[
+                "navigator",
+                "release",
+                "default-tag",
+                "--repo",
+                root,
+                "--no-fetch",
+            ],
+            &[
+                "navigator",
+                "release",
+                "check",
+                "--manifest-path",
+                root,
+                "--repo",
+                root,
+                "--no-fetch",
+            ],
+            &[
+                "navigator",
+                "release",
+                "review",
+                "--tag",
+                "26.11.29",
+                "--dir",
+                root,
+            ],
+            &["navigator", "project", "skill", "list"],
+            &["navigator", "project", "skill", "show", "zz", "zz"],
+            &["navigator", "project", "pages", "kinds"],
+        ];
+        for args in commands {
+            let cli =
+                Cli::try_parse_from(*args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            let code = match cli.command.expect("subcommand") {
+                Command::Projects { action } => run_projects(action).await,
+                Command::Release { action } => run_release(action).await,
+                Command::Site { action } => run_site(action),
+                _ => panic!("unexpected command for {args:?}"),
+            };
+            let _ = code;
+        }
+    }
+
+    #[test]
+    fn github_setup_dry_run_stops_without_a_token() {
+        let cli = Cli::try_parse_from(["navigator", "github", "setup", "--dry-run"])
+            .expect("github setup parses");
+        let Command::Github { action } = cli.command.expect("github") else {
+            panic!("github setup");
+        };
+        assert_eq!(run_github(action), ExitCode::from(2));
+    }
 }

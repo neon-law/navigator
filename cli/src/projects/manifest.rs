@@ -2216,4 +2216,179 @@ mod tests {
             .unwrap_err();
         assert!(half.contains("manifest firm none, brand vesta"), "{half}");
     }
+
+    fn handles(extra: &str) -> String {
+        let lawyer = format!("{}@{}", "lawyer", "example.test");
+        let client = format!("{}@{}", "client", "example.test");
+        format!(
+            "version: 26.9.14\nproject:\n  host: staging.neonlaw.com\n  name: acme\n  \
+             lawyer_dri: {lawyer}\n  client_dri: {client}\n  \
+             private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n{extra}"
+        )
+    }
+
+    #[test]
+    fn optional_handles_reject_the_wrong_shape_and_blank_allowlist_reasons() {
+        let http = format!("http://{}/room", "slack.example.test");
+        let findings = lint_contents(
+            Path::new(FILE),
+            &handles(&format!(
+                "  shared_slack_channel: {http}\n  jurisdiction: nv\n  drive_folder_id: has space\n  \
+                 legal_plan: \"   \"\n  nickname: extra\n"
+            )),
+        );
+        for needle in [
+            "`project.shared_slack_channel` has the wrong shape",
+            "`project.jurisdiction` has the wrong shape",
+            "`project.drive_folder_id` has the wrong shape",
+            "`project.legal_plan` must be non-empty text",
+            "unknown project key `nickname`",
+        ] {
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.message.contains(needle)),
+                "{needle}: {findings:?}"
+            );
+        }
+        assert!(lint_contents(
+            Path::new(FILE),
+            &handles(
+                "  jurisdiction: NV\n  drive_folder_id: folder_1\n  legal_plan: Sample Panel\n"
+            ),
+        )
+        .iter()
+        .all(
+            |finding| !finding.message.contains("`project.jurisdiction`")
+                && !finding.message.contains("`project.drive_folder_id`")
+                && !finding.message.contains("`project.legal_plan`")
+        ));
+        let long = "n".repeat(201);
+        assert!(lint_contents(
+            Path::new(FILE),
+            &handles(&format!("  legal_plan: {long}\n"))
+        )
+        .iter()
+        .any(|finding| finding
+            .message
+            .contains("`project.legal_plan` must be non-empty text")));
+        let yaml = format!(
+            "{NESTED}allowed_hosts:\n  example.test: \"  \"\nallowed_prefixes:\n  /docs: \"\"\n\
+             allowed_links:\n  example.test: \" \"\n"
+        );
+        let reasons = lint_contents(Path::new(FILE), &yaml);
+        assert!(
+            reasons
+                .iter()
+                .any(|finding| finding.message.contains("value must be non-empty text")),
+            "{reasons:?}"
+        );
+        let mut parsed = parse(&handles("")).expect("a complete project manifest");
+        parsed
+            .allowed_hosts
+            .insert("example.test".into(), "  ".into());
+        parsed
+            .allowed_prefixes
+            .insert("/docs".into(), String::new());
+        parsed
+            .allowed_links
+            .insert("https://example.test/room".into(), " ".into());
+        let reasons = lint_allowlists(Path::new(FILE), &parsed);
+        for key in ["allowed_hosts", "allowed_prefixes", "allowed_links"] {
+            assert!(
+                reasons.iter().any(|finding| finding.message.contains(key)
+                    && finding.message.contains("must give a reason")),
+                "{key}: {reasons:?}"
+            );
+        }
+        assert!(reasons
+            .iter()
+            .any(|finding| finding.message.contains("is a URL; list its host")));
+        assert!(is_not_provisioned("  Not Provisioned  "));
+        assert!(!is_not_provisioned("todo"));
+        assert_eq!(non_empty(Some("  ")), None);
+        assert_eq!(non_empty(Some(" acme ")).as_deref(), Some("acme"));
+        assert!(parse("[]").unwrap_err().contains("must be a mapping"));
+        assert!(read(Path::new("missing-manifest-dir")).is_none());
+        assert!(!is_hostname(&format!("{}.com", "a".repeat(64))));
+        assert!(!is_hostname("example.test."));
+        assert!(!is_hostname("exam ple.test"));
+        assert!(!is_hostname("-example.test"));
+        assert!(!is_hostname(&"a".repeat(254)));
+    }
+
+    #[test]
+    fn comments_respect_folds_escapes_and_crlf_and_skills_skip_a_non_map() {
+        let folded = "host: staging.neonlaw.com\nproject: acme\nno_live_row: >\n  hash # stays\nhost_note: x\n";
+        assert!(!codes(folded).contains(&COMMENT_CODE), "{folded}");
+        let header =
+            "no_live_row: | # header comment\n  body\nhost: staging.neonlaw.com\nproject: acme\n";
+        assert!(codes(header).contains(&COMMENT_CODE));
+        let crlf = "# note\r\nhost: staging.neonlaw.com\r\nproject: acme\n";
+        let lines = lint_contents(Path::new(FILE), crlf);
+        assert!(lines
+            .iter()
+            .any(|finding| finding.code == COMMENT_CODE && finding.line == 1));
+        let escaped = "project: \"line\\\nmore\"\n# after\nhost: staging.neonlaw.com\n";
+        assert!(codes(escaped).contains(&COMMENT_CODE));
+        let doubled = "project: 'it''s fine'\n# after\nhost: staging.neonlaw.com\n";
+        assert!(codes(doubled).contains(&COMMENT_CODE));
+        assert!(!codes("project: \"never ends").contains(&COMMENT_CODE));
+        let skills = "host: staging.neonlaw.com\nproject: acme\nskills:\n  - plain\n";
+        assert!(lint_contents(Path::new(FILE), skills)
+            .iter()
+            .any(
+                |finding| finding.code == SKILLS_CODE && finding.message.contains("must be a map")
+            ));
+        assert!(pin_skill("[1]", "NV", "estates", "1").is_err());
+        assert!(pin_skill("skills: nv\n", "NV", "estates", "1").is_err());
+        let (rewritten, changed) = pin_skill(
+            "host: staging.neonlaw.com\nskills:\n  - plain\n",
+            "NV",
+            "estates",
+            "1",
+        )
+        .expect("non-map entry is skipped");
+        assert!(changed);
+        assert!(rewritten.contains("practice_area"));
+    }
+
+    #[test]
+    fn a_page_draft_must_be_a_tracked_file_under_drafts_or_templates() {
+        let root = tempfile::tempdir().expect("temp");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root.path())
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(output.status.success(), "{args:?}");
+        };
+        git(&["init", "-b", "main"]);
+        let email = format!("{}@{}", "fixture", "example.test");
+        git(&["config", "user.email", &email]);
+        git(&["config", "user.name", "Fixture"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir(root.path().join("drafts")).expect("drafts");
+        std::fs::write(root.path().join("drafts/engagement.md"), "draft\n").expect("draft");
+        let yaml = pages_fixture("valid.yaml");
+        std::fs::write(root.path().join(FILE), &yaml).expect("manifest");
+        git(&["add", "drafts/engagement.md", FILE]);
+        git(&["commit", "-m", "draft"]);
+        assert!(lint(root.path())
+            .iter()
+            .all(|finding| finding.code != "Y026"));
+        std::fs::write(
+            root.path().join(FILE),
+            yaml.replace("drafts/engagement.md", "notes/nope.md"),
+        )
+        .expect("retarget");
+        let drafts: Vec<_> = lint(root.path())
+            .into_iter()
+            .filter(|finding| finding.code == "Y026")
+            .collect();
+        assert_eq!(drafts.len(), 1, "{drafts:?}");
+        assert!(drafts[0].message.contains("notes/nope.md"));
+    }
 }

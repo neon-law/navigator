@@ -340,4 +340,658 @@ mod tests {
             Err(StatusCode::BAD_REQUEST)
         );
     }
+
+    #[test]
+    fn a_signature_without_a_timestamp_or_outside_five_minutes_is_rejected() {
+        let owned = test_webhook_secret();
+        let secret = owned.as_str();
+        assert!(!valid_signature(secret, "v1=00", b"{}", 1_000));
+        assert!(!valid_signature(secret, "t=nope,v1=00", b"{}", 1_000));
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(b"700.{}");
+        let header = format!("t=700,v1={}", hex::encode(mac.finalize().into_bytes()));
+        assert!(valid_signature(secret, &header, b"{}", 1_000));
+        assert!(!valid_signature(secret, &header, b"{}", 1_001));
+    }
+
+    #[test]
+    fn each_invoice_notification_names_an_invoice_or_is_ignored() {
+        let mut event = serde_json::json!({
+            "type": "invoice.sent",
+            "account": null,
+            "livemode": false,
+            "data": { "object": { "id": "in_sample" } }
+        });
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Ok(Some(("in_sample", true)))
+        );
+        for kind in [
+            "invoice.created",
+            "invoice.finalized",
+            "invoice.paid",
+            "invoice.voided",
+            "invoice.marked_uncollectible",
+            "invoice.payment_failed",
+            "invoice.payment_succeeded",
+        ] {
+            event["type"] = Value::from(kind);
+            assert_eq!(
+                matching_invoice(&event, "acct_sample", false),
+                Ok(Some(("in_sample", false))),
+                "{kind}"
+            );
+        }
+        event["type"] = Value::Null;
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Err(StatusCode::BAD_REQUEST)
+        );
+        event["type"] = Value::from("invoice.created");
+        event["data"]["object"] = serde_json::json!({});
+        assert_eq!(
+            matching_invoice(&event, "acct_sample", false),
+            Err(StatusCode::BAD_REQUEST)
+        );
+        event["type"] = Value::from("invoice_payment.paid");
+        event["data"]["object"] = serde_json::json!({"id": "inpay_sample", "invoice": null});
+        assert_eq!(matching_invoice(&event, "acct_sample", false), Ok(None));
+        event["type"] = Value::from("customer.created");
+        event["data"]["object"] = serde_json::json!({"id": "cus_sample"});
+        assert_eq!(matching_invoice(&event, "acct_sample", false), Ok(None));
+    }
+
+    fn test_webhook_secret() -> String {
+        format!("whsec_{}", uuid::Uuid::now_v7().simple())
+    }
+
+    fn sign(secret: &str, body: &[u8], timestamp: i64) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{timestamp}.").as_bytes());
+        mac.update(body);
+        format!(
+            "t={timestamp},v1={}",
+            hex::encode(mac.finalize().into_bytes())
+        )
+    }
+
+    fn livemode() -> bool {
+        store::firm_secrets::stripe_mode().expect("stripe mode reads")
+            == store::firm_secrets::Mode::Live
+    }
+
+    async fn post(
+        state: &crate::AppState,
+        firm: uuid::Uuid,
+        account: &str,
+        body: &[u8],
+        signature: Option<&str>,
+    ) -> StatusCode {
+        let mut headers = HeaderMap::new();
+        if let Some(signature) = signature {
+            headers.insert(
+                "stripe-signature",
+                signature.parse().expect("signature header"),
+            );
+        }
+        webhook(
+            State(state.clone()),
+            Path((firm, account.to_string())),
+            headers,
+            Bytes::copy_from_slice(body),
+        )
+        .await
+    }
+
+    async fn state_with_webhook_secret(
+        db: store::application_store::ApplicationStore,
+        firm: uuid::Uuid,
+        secret: &str,
+    ) -> crate::AppState {
+        let dri = store::firms::memberships_for_firm(&db, firm)
+            .await
+            .expect("firm memberships")
+            .into_iter()
+            .find(|row| row.is_dri && row.membership == store::firms::FirmMembership::Admin)
+            .expect("fixture firm has an admin DRI");
+        let kms = cloud::FakeKms::new("stripe-webhook-coverage");
+        store::firm_secrets::put(
+            &db,
+            store::firm_secrets::SecretPutRequest {
+                actor_role: store::persons::Role::Admin,
+                actor_person_id: Some(dri.person_id),
+                firm_id: firm,
+                provider: store::firm_secrets::IntegrationProvider::Stripe,
+                kind: store::firm_secrets::IntegrationSecretKind::stripe(
+                    model::stripe_keys::Account::Operating,
+                    model::stripe_keys::KeyKind::Webhook,
+                ),
+                value: secret,
+            },
+            &kms,
+        )
+        .await
+        .expect("store the webhook secret");
+        let mut state = crate::test_support::app_state(db).await;
+        state.runtime_kms = std::sync::Arc::new(kms);
+        state
+    }
+
+    async fn seeded_firm(
+        db: &store::application_store::ApplicationStore,
+        name: &str,
+    ) -> (store::projects::Project, uuid::Uuid) {
+        store::test_support::seed_compiled_brands_postgres(db).await;
+        let firm = store::firms::firm_id_for_brand_key(db, store::firms::CLOSED_BRAND_KEYS[0])
+            .await
+            .expect("brand firm lookup")
+            .expect("fixture brand belongs to a firm");
+        let project = store::test_support::seed_project_on_firm(db, Some(firm), name).await;
+        (project, firm)
+    }
+
+    #[tokio::test]
+    async fn the_webhook_refuses_an_oversized_unsigned_or_unreadable_body() {
+        let account = "acct_sample";
+        let firm = uuid::Uuid::now_v7();
+        let bare = crate::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        let huge = vec![b'{'; MAX_EVENT_BYTES + 1];
+        assert_eq!(
+            post(&bare, firm, account, &huge, None).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            post(&bare, firm, account, b"{}", None).await,
+            StatusCode::NOT_FOUND
+        );
+        signed_webhook_bodies_are_refused(account).await;
+    }
+
+    async fn signed_webhook_bodies_are_refused(account: &str) {
+        let account = account.to_string();
+        store::test_support::with_postgres(async move {
+            let owned = test_webhook_secret();
+            let secret = owned.as_str();
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (_project, firm) = seeded_firm(&db, "stripe webhook refusal").await;
+            let state = state_with_webhook_secret(db, firm, secret).await;
+            let body = b"{}";
+            assert_eq!(
+                post(&state, firm, &account, body, Some("t=1,v1=00")).await,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                post(&state, firm, &account, body, None).await,
+                StatusCode::UNAUTHORIZED
+            );
+
+            let now = Utc::now().timestamp();
+            assert_eq!(
+                post(&state, firm, &account, b"{", Some(&sign(secret, b"{", now))).await,
+                StatusCode::BAD_REQUEST
+            );
+            let trailing = b"{}{}";
+            assert_eq!(
+                post(
+                    &state,
+                    firm,
+                    &account,
+                    trailing,
+                    Some(&sign(secret, trailing, now))
+                )
+                .await,
+                StatusCode::BAD_REQUEST
+            );
+
+            let live = livemode();
+            let ignored = serde_json::to_vec(&serde_json::json!({
+                "type": "customer.created",
+                "account": account,
+                "livemode": live,
+                "data": { "object": { "id": "cus_sample" } }
+            }))
+            .unwrap();
+            assert_eq!(
+                post(
+                    &state,
+                    firm,
+                    &account,
+                    &ignored,
+                    Some(&sign(secret, &ignored, now))
+                )
+                .await,
+                StatusCode::NO_CONTENT
+            );
+            let mismatch = serde_json::to_vec(&serde_json::json!({
+                "type": "invoice.created",
+                "account": "acct_other",
+                "livemode": live,
+                "data": { "object": { "id": "in_sample" } }
+            }))
+            .unwrap();
+            assert_eq!(
+                post(
+                    &state,
+                    firm,
+                    &account,
+                    &mismatch,
+                    Some(&sign(secret, &mismatch, now))
+                )
+                .await,
+                StatusCode::BAD_REQUEST
+            );
+            let missing_type = serde_json::to_vec(&serde_json::json!({
+                "account": account,
+                "livemode": live,
+                "data": { "object": { "id": "in_sample" } }
+            }))
+            .unwrap();
+            assert_eq!(
+                post(
+                    &state,
+                    firm,
+                    &account,
+                    &missing_type,
+                    Some(&sign(secret, &missing_type, now))
+                )
+                .await,
+                StatusCode::BAD_REQUEST
+            );
+        })
+        .await;
+    }
+
+    async fn ledger_invoice(
+        project: uuid::Uuid,
+        external_id: &str,
+        status: Status,
+    ) -> MatterInvoice {
+        matter_invoices::record(
+            project,
+            None,
+            &matter_invoices::NewRecord {
+                source: Source::Stripe,
+                external_id: external_id.to_string(),
+                amount_cents: 2_500,
+                currency: "USD".into(),
+                status,
+                reference: None,
+                issued_on: None,
+                due_on: None,
+                payer: None,
+                memo: None,
+                client_visible: false,
+                receipt_document_id: None,
+            },
+        )
+        .await
+        .expect("record invoice")
+    }
+
+    fn snapshot(
+        id: &str,
+        status: &str,
+        total: i64,
+        amount_paid: i64,
+    ) -> billing::stripe::SentInvoice {
+        billing::stripe::SentInvoice {
+            id: id.to_string(),
+            livemode: false,
+            status: status.to_string(),
+            currency: "usd".to_string(),
+            total,
+            amount_paid,
+            hosted_invoice_url: None,
+        }
+    }
+
+    struct Restore(Vec<(&'static str, Option<String>)>);
+
+    impl Restore {
+        fn set(pairs: &[(&'static str, &str)]) -> Self {
+            let saved = pairs
+                .iter()
+                .map(|(key, value)| {
+                    let previous = std::env::var(key).ok();
+                    std::env::set_var(key, value);
+                    (*key, previous)
+                })
+                .collect();
+            Self(saved)
+        }
+    }
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, previous) in &self.0 {
+                match previous {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    static STRIPE_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn a_snapshot_updates_the_ledger_or_refuses_a_different_total() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let project = store::test_support::seed_project(&db, "stripe snapshot").await;
+            let stripe = billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false)
+                .expect("sandbox client");
+            let project_id = project.id;
+            let mismatch = ledger_invoice(project_id, "in_mismatch", Status::Draft).await;
+            let err = apply_snapshot(
+                &stripe,
+                &mismatch,
+                &snapshot("in_mismatch", "open", 1, 0),
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(
+                err,
+                InvoiceError::Ledger(matter_invoices::MatterInvoiceError::Conflict(_))
+            ));
+            let unknown = ledger_invoice(project_id, "in_unknown", Status::Draft).await;
+            let err = apply_snapshot(
+                &stripe,
+                &unknown,
+                &snapshot("in_unknown", "weird", 2_500, 0),
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, InvoiceError::Billing(_)));
+
+            for (external_id, provider, confirmed, paid, expect) in [
+                ("in_draft", "draft", false, 0, Status::Draft),
+                ("in_openhold", "open", false, 0, Status::Draft),
+                ("in_opensent", "open", true, 0, Status::Sent),
+                ("in_void", "void", false, 0, Status::Void),
+                (
+                    "in_uncollect",
+                    "uncollectible",
+                    false,
+                    0,
+                    Status::Uncollectible,
+                ),
+                ("in_paidzero", "paid", false, 0, Status::Paid),
+            ] {
+                let invoice = ledger_invoice(project_id, external_id, Status::Draft).await;
+                apply_snapshot(
+                    &stripe,
+                    &invoice,
+                    &snapshot(external_id, provider, 2_500, paid),
+                    confirmed,
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{external_id}: {error}"));
+                let stored = matter_invoices::find(project.id, invoice.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.status, expect, "{external_id}");
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_paid_snapshot_records_stripe_payments_and_skips_blank_ones() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = Restore::set(&[("NAVIGATOR_STRIPE_API_BASE", &server.uri())]);
+            let stripe = billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false)
+                .expect("sandbox client");
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let project = store::test_support::seed_project(&db, "stripe payments").await;
+            let invoice = matter_invoices::record(
+                project.id,
+                None,
+                &matter_invoices::NewRecord {
+                    source: Source::Stripe,
+                    external_id: "in_paid".into(),
+                    amount_cents: 2_500,
+                    currency: "USD".into(),
+                    status: Status::Sent,
+                    reference: None,
+                    issued_on: None,
+                    due_on: None,
+                    payer: None,
+                    memo: None,
+                    client_visible: true,
+                    receipt_document_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            let payment = |id: &str,
+                           amount: i64,
+                           intent: Option<&str>,
+                           charge: Option<&str>,
+                           paid_at: i64| {
+                serde_json::json!({
+                    "id": id,
+                    "amount_paid": amount,
+                    "status_transitions": { "paid_at": paid_at },
+                    "payment": { "payment_intent": intent, "charge": charge },
+                    "invoice": "in_paid",
+                    "livemode": false,
+                    "currency": "usd",
+                    "status": "paid"
+                })
+            };
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/v1/invoice_payments"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({
+                        "data": [
+                            payment("inpay_blank", 100, None, None, 1_700_000_000),
+                            payment("inpay_zero", 0, Some("pi_zero"), None, 1_700_000_000),
+                            payment("inpay_ok", 1_000, Some("pi_ok"), None, 1_700_000_000),
+                            payment("inpay_charge", 500, None, Some("ch_ok"), 1_700_000_000)
+                        ],
+                        "has_more": false
+                    }),
+                ))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            apply_snapshot(
+                &stripe,
+                &invoice,
+                &snapshot("in_paid", "paid", 2_500, 1_500),
+                true,
+            )
+            .await
+            .unwrap();
+            let payments = matter_invoices::payments(invoice.id).await.unwrap();
+            let ids: Vec<_> = payments
+                .iter()
+                .filter_map(|row| row.external_id.clone())
+                .collect();
+            assert_eq!(ids, ["inpay_ok", "inpay_charge"]);
+            assert_eq!(
+                matter_invoices::find(project.id, invoice.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                Status::Paid
+            );
+
+            matter_invoices::record_payment(
+                project.id,
+                invoice.id,
+                None,
+                &matter_invoices::NewPayment {
+                    amount_cents: 200,
+                    received_on: chrono::NaiveDate::from_ymd_opt(2023, 11, 14).unwrap(),
+                    source: Source::Stripe,
+                    external_id: Some("pi_again".into()),
+                    payer: None,
+                    memo: None,
+                    client_visible: true,
+                },
+            )
+            .await
+            .unwrap();
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/v1/invoice_payments"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "data": [payment("inpay_again", 200, Some("pi_again"), None, 1_700_000_000)],
+                    "has_more": false
+                })))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            let stored = matter_invoices::find(project.id, invoice.id)
+                .await
+                .unwrap()
+                .unwrap();
+            apply_snapshot(
+                &stripe,
+                &stored,
+                &snapshot("in_paid", "paid", 2_500, 200),
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                matter_invoices::payments(invoice.id)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row.external_id.as_deref() == Some("pi_again"))
+                    .count(),
+                1
+            );
+
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/v1/invoice_payments"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({
+                        "data": [payment("inpay_bad", 100, Some("pi_bad"), None, i64::MAX)],
+                        "has_more": false
+                    }),
+                ))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            let err = apply_snapshot(
+                &stripe,
+                &stored,
+                &snapshot("in_paid", "paid", 2_500, 100),
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, InvoiceError::Billing(_)), "{err}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::items_after_statements)]
+    async fn a_stored_invoice_refreshes_or_the_queue_skips_a_missing_one() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (project, firm) = seeded_firm(&db, "stripe webhook").await;
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Webhook Lawyer", "webhook-lawyer@example.com"),
+            )
+            .await
+            .unwrap();
+            let invoice = matter_invoices::record_verified_stripe(
+                project.id,
+                person.id,
+                &matter_invoices::NewRecord {
+                    source: Source::Stripe,
+                    external_id: "in_queue".into(),
+                    amount_cents: 2_500,
+                    currency: "USD".into(),
+                    status: Status::Sent,
+                    reference: None,
+                    issued_on: None,
+                    due_on: None,
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                    receipt_document_id: None,
+                },
+                "acct_sample",
+            )
+            .await
+            .unwrap();
+            let owned = test_webhook_secret();
+            let secret = owned.as_str();
+            let state = state_with_webhook_secret(db, firm, secret).await;
+            let now = Utc::now().timestamp();
+            let live = livemode();
+            let body = serde_json::to_vec(&serde_json::json!({
+                "type": "invoice.paid",
+                "account": "acct_sample",
+                "livemode": live,
+                "data": { "object": { "id": "in_queue" } }
+            }))
+            .unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "stripe-signature",
+                sign(secret, &body, now).parse().unwrap(),
+            );
+            assert_eq!(
+                webhook(
+                    State(state.clone()),
+                    Path((firm, "acct_sample".to_string())),
+                    headers,
+                    Bytes::from(body)
+                )
+                .await,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            let absent = serde_json::to_vec(&serde_json::json!({
+                "type": "invoice.created",
+                "account": null,
+                "livemode": live,
+                "data": { "object": { "id": "in_absent" } }
+            }))
+            .unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "stripe-signature",
+                sign(secret, &absent, now).parse().unwrap(),
+            );
+            assert_eq!(
+                webhook(
+                    State(state.clone()),
+                    Path((firm, "acct_sample".to_string())),
+                    headers,
+                    Bytes::from(absent)
+                )
+                .await,
+                StatusCode::NO_CONTENT
+            );
+
+            use workflows::dbos_engine::invoice_reconciliation::Source as InvoiceSource;
+            let source = NightlySource(state);
+            let queued = InvoiceSource::invoices(&source).await.unwrap();
+            assert!(queued.contains(&(project.id, invoice.id)));
+            assert!(!InvoiceSource::refresh(&source, project.id, uuid::Uuid::now_v7()).await);
+            assert!(!InvoiceSource::refresh(&source, project.id, invoice.id).await);
+        })
+        .await;
+    }
 }

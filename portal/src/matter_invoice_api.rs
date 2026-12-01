@@ -1049,5 +1049,856 @@ mod tests {
         assert_eq!(with(serde_json::json!({"due_on": day})).unwrap(), day);
         assert!(with(serde_json::json!({"due_on": "2026-11-01"})).is_err());
         assert!(with(serde_json::json!({"due_on": day, "terms": "net_15"})).is_err());
+        assert_eq!(
+            with(serde_json::json!({"terms": "net_15"})).unwrap(),
+            today + chrono::Days::new(15)
+        );
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn base_input(extra: serde_json::Value) -> DraftInput {
+        let mut value = serde_json::json!({
+            "request_id": Uuid::nil(),
+            "lines": [{"description": "Advice", "unit_amount_cents": 10_000}],
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        input(value)
+    }
+
+    #[test]
+    fn a_draft_rejects_a_bad_line_discount_credit_or_memo() {
+        let rejected = |extra: serde_json::Value, message: &str| {
+            let err = compose(&base_input(extra)).unwrap_err();
+            assert_eq!(err.to_string(), message, "{err}");
+        };
+        rejected(
+            serde_json::json!({"lines": []}),
+            "an invoice has 1 to 100 lines",
+        );
+        let mut many = Vec::new();
+        for _ in 0..101 {
+            many.push(serde_json::json!({"description": "Line", "unit_amount_cents": 100}));
+        }
+        rejected(
+            serde_json::json!({"lines": many}),
+            "an invoice has 1 to 100 lines",
+        );
+        for line in [
+            serde_json::json!({"description": " ", "unit_amount_cents": 100}),
+            serde_json::json!({"description": "a".repeat(501), "unit_amount_cents": 100}),
+            serde_json::json!({"description": "Line", "quantity": 0, "unit_amount_cents": 100}),
+            serde_json::json!({"description": "Line", "quantity": 10_001, "unit_amount_cents": 100}),
+            serde_json::json!({"description": "Line", "unit_amount_cents": 0}),
+            serde_json::json!({"description": "Line", "unit_amount_cents": 100_000_001}),
+        ] {
+            rejected(
+                serde_json::json!({"lines": [line]}),
+                "a line has a description, a quantity of 1 to 10,000, and a unit price above $0",
+            );
+        }
+        let discount =
+            "a discount is a percent from 0.01% to 100% or an amount up to what it discounts";
+        for extra in [
+            serde_json::json!({"discount": {"percent_bps": 0, "reason": "x"}}),
+            serde_json::json!({"discount": {"amount_cents": 0, "reason": "x"}}),
+            serde_json::json!({"discount": {"amount_cents": 10_001, "reason": "x"}}),
+            serde_json::json!({"discount": {"percent_bps": 100, "amount_cents": 100, "reason": "x"}}),
+        ] {
+            rejected(extra, discount);
+        }
+        rejected(
+            serde_json::json!({"discount": {"percent_bps": 100, "reason": "a".repeat(301)}}),
+            "a discount or credit needs a reason of 1 to 300 characters",
+        );
+        let (lines, total) = compose(&base_input(serde_json::json!({
+            "lines": [{"description": "Filing", "quantity": 2, "unit_amount_cents": 150}],
+            "discount": {"amount_cents": 100, "reason": "a".repeat(300)}
+        })))
+        .unwrap();
+        assert_eq!(lines[0].description, "Filing (2 × $1.50)");
+        assert_eq!(total, 200);
+        rejected(
+            serde_json::json!({"credit": {"amount_cents": 100, "reason": "x"}}),
+            "Select one payment or cleared trust transfer",
+        );
+        rejected(
+            serde_json::json!({"credit": {"payment_id": Uuid::nil(), "transfer_entry_id": Uuid::nil(), "amount_cents": 100, "reason": "x"}}),
+            "Select one payment or cleared trust transfer",
+        );
+        rejected(
+            serde_json::json!({"credit": {"payment_id": Uuid::nil(), "amount_cents": 0, "reason": "x"}}),
+            "a credit is above $0 and no more than the balance",
+        );
+        rejected(
+            serde_json::json!({"credit": {"payment_id": Uuid::nil(), "amount_cents": 10_001, "reason": "x"}}),
+            "a credit is above $0 and no more than the balance",
+        );
+        rejected(
+            serde_json::json!({"credit": {"payment_id": Uuid::nil(), "amount_cents": 100, "reason": " "}}),
+            "a discount or credit needs a reason of 1 to 300 characters",
+        );
+
+        assert!(memo(&base_input(serde_json::json!({}))).unwrap().is_none());
+        assert!(memo(&base_input(serde_json::json!({"memo": "  "})))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            memo(&base_input(serde_json::json!({"memo": " Please pay "}))).unwrap(),
+            Some("Please pay")
+        );
+        assert!(matches!(
+            memo(&base_input(serde_json::json!({"memo": "m".repeat(1001)}))),
+            Err(InvoiceError::Invalid(_))
+        ));
+    }
+
+    fn route() -> store::firm_secrets::TrustRoute {
+        serde_json::from_value(serde_json::json!({
+            "firm": Uuid::nil(),
+            "state": "NV",
+            "account": "acct_Nevada"
+        }))
+        .unwrap()
+    }
+
+    fn sample_invoice(destination_name: &str) -> MatterInvoice {
+        let now = Utc::now();
+        MatterInvoice {
+            id: Uuid::now_v7(),
+            project_id: Uuid::now_v7(),
+            source: Source::Stripe,
+            external_id: Some("in_sample".into()),
+            reference: "INV".into(),
+            status: Status::Draft,
+            amount_cents: 10_000,
+            amount_paid_cents: 0,
+            carried_payment_cents: 0,
+            replacement_state: None,
+            currency: "USD".into(),
+            issued_on: None,
+            due_on: None,
+            payer: None,
+            memo: None,
+            status_reason: None,
+            client_visible: false,
+            stripe_account_id: Some("acct_Nevada".into()),
+            destination: Some(destination_name.to_string()),
+            inserted_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn destination_keeps_a_frozen_account_and_refuses_a_mismatched_reason() {
+        let trust = base_input(serde_json::json!({}));
+        let operating = base_input(serde_json::json!({
+            "account": "operating",
+            "operating_reason": "Earned fees for finished work"
+        }));
+        let with_reason = base_input(serde_json::json!({"operating_reason": "not operating"}));
+        assert!(destination(None, &with_reason, Some(route()), true).is_err());
+        let (chosen, request) = destination(None, &trust, Some(route()), false).unwrap();
+        assert!(chosen.is_some());
+        assert!(request.is_none());
+        assert!(destination(None, &trust, None, true).is_err());
+        let (chosen, request) = destination(None, &operating, None, true).unwrap();
+        assert!(chosen.is_none());
+        assert!(request.is_some());
+        assert!(matches!(
+            destination(None, &operating, None, false),
+            Err(InvoiceError::Destination(
+                DestinationError::NotResponsibleLawyer
+            ))
+        ));
+        let advance = base_input(serde_json::json!({
+            "account": "operating",
+            "advance": true,
+            "operating_reason": "Retainer"
+        }));
+        assert!(matches!(
+            destination(None, &advance, Some(route()), true),
+            Err(InvoiceError::Destination(DestinationError::NotEligible))
+        ));
+        let existing = sample_invoice("operating");
+        let (chosen, _) = destination(Some(&existing), &operating, Some(route()), false).unwrap();
+        assert!(chosen.is_none());
+        let existing = sample_invoice("trust");
+        assert!(destination(Some(&existing), &trust, Some(route()), false)
+            .unwrap()
+            .0
+            .is_some());
+        assert!(matches!(
+            destination(Some(&existing), &trust, None, true),
+            Err(InvoiceError::Destination(
+                DestinationError::TrustRouteMissing
+            ))
+        ));
+    }
+
+    #[test]
+    fn refusals_use_the_status_for_each_failure() {
+        let cases = [
+            (
+                InvoiceError::Invalid("no"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                InvoiceError::Ledger(MatterInvoiceError::Invalid("no")),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                InvoiceError::Destination(DestinationError::TrustRouteMissing),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                InvoiceError::Destination(DestinationError::NotEligible),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                InvoiceError::Destination(DestinationError::Invalid("no")),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                InvoiceError::Destination(DestinationError::NotResponsibleLawyer),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                InvoiceError::Ledger(MatterInvoiceError::NotFound),
+                StatusCode::NOT_FOUND,
+            ),
+            (InvoiceError::DestinationChanged, StatusCode::CONFLICT),
+            (
+                InvoiceError::Ledger(MatterInvoiceError::Conflict("invoice")),
+                StatusCode::CONFLICT,
+            ),
+            (
+                InvoiceError::Generation(InvoiceGenerationError::NoMatter),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                InvoiceError::Generation(InvoiceGenerationError::StripeUnavailable),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                InvoiceError::Billing(crate::billing::BillingError::Provider("down".into())),
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                InvoiceError::Destination(DestinationError::Database(sqlx::Error::RowNotFound)),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                store::projects::ProjectStoreError::CodeTaken.into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                InvoiceError::Ledger(MatterInvoiceError::Projects(
+                    store::projects::ProjectStoreError::CodeTaken,
+                )),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ];
+        for (error, status) in cases {
+            assert_eq!(
+                refusal(&error, "op", Uuid::nil()).status(),
+                status,
+                "the refusal status matches the error"
+            );
+        }
+        let created = reply::<u8>(Ok(1), true, "op", Uuid::nil());
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let ok = reply::<u8>(Ok(1), false, "op", Uuid::nil());
+        assert_eq!(ok.status(), StatusCode::OK);
+        let lines = vec![line("Advice".into(), 10_000)];
+        let preview = ReplacementPreview {
+            original_invoice_id: Uuid::nil(),
+            original_total_cents: 10_000,
+            carried_cents: 4_000,
+            replacement_due_cents: 6_000,
+        };
+        let composition = draft_composition(
+            &base_input(serde_json::json!({
+                "credit": {"payment_id": Uuid::nil(), "amount_cents": 1, "reason": "deposit"}
+            })),
+            &lines,
+            Some(&preview),
+        );
+        assert_eq!(composition["carried_cents"], 4_000);
+        assert!(composition.get("credit").is_some());
+        assert!(
+            draft_composition(&base_input(serde_json::json!({})), &lines, None)
+                .get("credit")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn replacement_preview_keeps_the_original_total() {
+        let mut lines = vec![line("Advice".into(), 10_000)];
+        let mut total = 10_000;
+        let credited = base_input(serde_json::json!({
+            "replaces_invoice_id": Uuid::nil(),
+            "credit": {"payment_id": Uuid::nil(), "amount_cents": 1, "reason": "deposit"}
+        }));
+        assert!(
+            replacement_preview(Uuid::nil(), &credited, &mut lines, &mut total)
+                .await
+                .is_err()
+        );
+        let coupon = base_input(serde_json::json!({
+            "replaces_invoice_id": Uuid::nil(),
+            "coupon": "SAVE"
+        }));
+        let advance = base_input(serde_json::json!({
+            "replaces_invoice_id": Uuid::nil(),
+            "advance": true
+        }));
+        assert!(
+            replacement_preview(Uuid::nil(), &coupon, &mut lines, &mut total)
+                .await
+                .is_err()
+        );
+        assert!(
+            replacement_preview(Uuid::nil(), &advance, &mut lines, &mut total)
+                .await
+                .is_err()
+        );
+        assert!(replacement_preview(
+            Uuid::nil(),
+            &base_input(serde_json::json!({})),
+            &mut lines,
+            &mut total
+        )
+        .await
+        .unwrap()
+        .is_none());
+        store::test_support::with_postgres(async {
+            let mut lines = vec![line("Advice".into(), 10_000)];
+            let mut total = 10_000;
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let project = store::test_support::seed_project(&db, "replacement").await;
+            let missing = base_input(serde_json::json!({"replaces_invoice_id": Uuid::now_v7()}));
+            assert!(matches!(
+                replacement_preview(project.id, &missing, &mut lines, &mut total)
+                    .await
+                    .unwrap_err(),
+                InvoiceError::Ledger(MatterInvoiceError::NotFound)
+            ));
+            let original = matter_invoices::record(
+                project.id,
+                None,
+                &matter_invoices::NewRecord {
+                    source: Source::Check,
+                    external_id: "check-1".into(),
+                    amount_cents: 10_000,
+                    currency: "USD".into(),
+                    status: Status::Sent,
+                    reference: None,
+                    issued_on: None,
+                    due_on: None,
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                    receipt_document_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            let mut total = 9_000;
+            let wrong = base_input(serde_json::json!({"replaces_invoice_id": original.id}));
+            assert!(
+                replacement_preview(project.id, &wrong, &mut lines, &mut total)
+                    .await
+                    .is_err()
+            );
+            let mut total = 10_000;
+            matter_invoices::record_payment(
+                project.id,
+                original.id,
+                None,
+                &matter_invoices::NewPayment {
+                    amount_cents: 4_000,
+                    received_on: Utc::now().date_naive(),
+                    source: Source::Check,
+                    external_id: None,
+                    payer: None,
+                    memo: Some("consult".into()),
+                    client_visible: true,
+                },
+            )
+            .await
+            .unwrap();
+            let preview = replacement_preview(
+                project.id,
+                &base_input(serde_json::json!({"replaces_invoice_id": original.id})),
+                &mut lines,
+                &mut total,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(preview.carried_cents, 4_000);
+            assert_eq!(preview.replacement_due_cents, 6_000);
+            assert_eq!(total, 6_000);
+        })
+        .await;
+    }
+
+    async fn api_state(db: store::application_store::ApplicationStore) -> ApiState {
+        let app = crate::test_support::app_state(db).await;
+        ApiState {
+            jev: None,
+            application_store: app.application_store,
+            email: app.email,
+            bootstrap_owner_email: app.bootstrap_owner_email,
+            bootstrap_company: "Synthetic Firm".into(),
+            questionnaire_runtime: app.questionnaire_runtime,
+            storage: app.storage,
+            workflow_runtime: app.workflow_runtime,
+            assets_storage: app.assets_storage,
+            forms_registry: app.forms_registry,
+            signature_provider: app.signature_provider,
+            contract_reviewer: app.contract_reviewer,
+            integration_providers: app.integration_providers,
+            billing_provider: app.billing_provider,
+            canonical_base_url: None,
+        }
+    }
+
+    fn lawyer(person: Option<Uuid>, viewing: bool) -> LawyerSession {
+        let mut session =
+            crate::session::SessionData::fresh("lawyer", store::persons::Role::Lawyer);
+        session.person_id = person;
+        if viewing {
+            session.viewing_as_dri = Some(crate::session::DriView {
+                actor_sub: "actor".into(),
+                actor_email: None,
+                actor_person_id: None,
+                target_name: "Client".into(),
+                target_email: "client@example.com".into(),
+            });
+        }
+        LawyerSession(session)
+    }
+
+    async fn participants() -> (ApiState, Uuid, Uuid, Uuid) {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        store::test_support::seed_compiled_brands_postgres(&db).await;
+        let project = store::test_support::seed_project(&db, "invoice commands").await;
+        let lawyer = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Responsible Lawyer",
+                "invoice-lawyer@example.com",
+                store::persons::Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        let associate = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Associate",
+                "invoice-associate@example.com",
+                store::persons::Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        store::participation::add_participant(
+            &db,
+            &store::participation::AddParticipantCommand {
+                project_id: project.id,
+                person_id: lawyer.id,
+                dri: store::participation::DriRequest::Designate(store::projects::DriSide::Lawyer),
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        store::participation::add_participant(
+            &db,
+            &store::participation::AddParticipantCommand {
+                project_id: project.id,
+                person_id: associate.id,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        (
+            api_state(db.clone()).await,
+            project.id,
+            lawyer.id,
+            associate.id,
+        )
+    }
+
+    fn kms() -> Extension<Arc<dyn cloud::RuntimeKms>> {
+        Extension(Arc::new(cloud::NoRuntimeKms))
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn invoice_commands_read_record_and_refuse() {
+        store::test_support::with_postgres(async {
+            let (state, project, lawyer_id, associate_id) = participants().await;
+            let err = list(State(state.clone()), lawyer(None, false), Path(project))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, ApiError::Forbidden));
+            let err = payment(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), true),
+                Path((project, Uuid::now_v7())),
+                Json(PaymentInput {
+                    amount_cents: 100,
+                    received_on: Utc::now().date_naive(),
+                    source: Source::Check,
+                    external_id: None,
+                    payer: None,
+                    reason: "cash".into(),
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, ApiError::Forbidden));
+            let outsider = store::persons::create(
+                &state.application_store,
+                &store::persons::NewPerson::with_role(
+                    "Outsider",
+                    "invoice-outsider@example.com",
+                    store::persons::Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            let err = list(
+                State(state.clone()),
+                lawyer(Some(outsider.id), false),
+                Path(project),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, ApiError::NotFound));
+
+            let listed = list(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                Path(project),
+            )
+            .await
+            .unwrap();
+            assert_eq!(listed.status(), StatusCode::OK);
+
+            let err = stripe_invoice(project, Uuid::now_v7()).await.unwrap_err();
+            assert!(matches!(
+                err,
+                InvoiceError::Ledger(MatterInvoiceError::NotFound)
+            ));
+            let check = matter_invoices::record(
+                project,
+                Some(lawyer_id),
+                &matter_invoices::NewRecord {
+                    source: Source::Check,
+                    external_id: "check-9".into(),
+                    amount_cents: 5_000,
+                    currency: "USD".into(),
+                    status: Status::Draft,
+                    reference: None,
+                    issued_on: None,
+                    due_on: None,
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                    receipt_document_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                stripe_invoice(project, check.id).await.unwrap_err(),
+                InvoiceError::Invalid(_)
+            ));
+            let stripe = matter_invoices::record(
+                project,
+                Some(lawyer_id),
+                &matter_invoices::NewRecord {
+                    source: Source::Stripe,
+                    external_id: "in_command".into(),
+                    amount_cents: 5_000,
+                    currency: "USD".into(),
+                    status: Status::Draft,
+                    reference: None,
+                    issued_on: None,
+                    due_on: None,
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                    receipt_document_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                stripe_invoice(project, stripe.id).await.unwrap().1,
+                "in_command"
+            );
+
+            let missing = payments(
+                State(state.clone()),
+                lawyer(Some(associate_id), false),
+                Path((project, Uuid::now_v7())),
+            )
+            .await
+            .unwrap();
+            assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+            let listed_payments = payments(
+                State(state.clone()),
+                lawyer(Some(associate_id), false),
+                Path((project, check.id)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(listed_payments.status(), StatusCode::OK);
+
+            let bad_source = payment(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                Path((project, check.id)),
+                Json(PaymentInput {
+                    amount_cents: 100,
+                    received_on: Utc::now().date_naive(),
+                    source: Source::Stripe,
+                    external_id: None,
+                    payer: None,
+                    reason: "stripe".into(),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(bad_source.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let blank = payment(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                Path((project, check.id)),
+                Json(PaymentInput {
+                    amount_cents: 100,
+                    received_on: Utc::now().date_naive(),
+                    source: Source::Check,
+                    external_id: None,
+                    payer: None,
+                    reason: " ".into(),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(blank.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let paid = payment(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                Path((project, check.id)),
+                Json(PaymentInput {
+                    amount_cents: 100,
+                    received_on: Utc::now().date_naive(),
+                    source: Source::Check,
+                    external_id: Some("chk".into()),
+                    payer: Some("Client".into()),
+                    reason: "Paid at the consult".into(),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(paid.status(), StatusCode::CREATED);
+
+            let recorded = record(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                Path(project),
+                Json(matter_invoices::NewRecord {
+                    source: Source::Wire,
+                    external_id: "wire-1".into(),
+                    amount_cents: 2_000,
+                    currency: "USD".into(),
+                    status: Status::Sent,
+                    reference: None,
+                    issued_on: None,
+                    due_on: None,
+                    payer: None,
+                    memo: None,
+                    client_visible: false,
+                    receipt_document_id: None,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(recorded.status(), StatusCode::CREATED);
+
+            let err = close(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                kms(),
+                Path((project, check.id, "archive".into())),
+                Json(CloseInput {
+                    reason: "done".into(),
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, ApiError::NotFound));
+            let blank_reason = close(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                kms(),
+                Path((project, check.id, "void".into())),
+                Json(CloseInput { reason: " ".into() }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(blank_reason.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let voided = close(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                kms(),
+                Path((project, check.id, "void".into())),
+                Json(CloseInput {
+                    reason: "Issued in error".into(),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(voided.status(), StatusCode::OK);
+
+            let send_missing = send(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                kms(),
+                Path((project, Uuid::now_v7())),
+            )
+            .await
+            .unwrap();
+            assert_eq!(send_missing.status(), StatusCode::NOT_FOUND);
+            let send_check = send(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                kms(),
+                Path((project, check.id)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(send_check.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let send_stripe = send(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                kms(),
+                Path((project, stripe.id)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(send_stripe.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+            matter_invoices::set_status(project, stripe.id, Status::Sent, None)
+                .await
+                .unwrap();
+            let provider = close(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                kms(),
+                Path((project, stripe.id, "uncollectible".into())),
+                Json(CloseInput {
+                    reason: "Uncollectible after notice".into(),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(provider.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+            let refused = approve_replacement(
+                State(state.clone()),
+                lawyer(Some(associate_id), false),
+                Path((project, stripe.id)),
+                Json(ReplacementApproval {
+                    original_inactive: true,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+            let missing_replacement = approve_replacement(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                Path((project, stripe.id)),
+                Json(ReplacementApproval {
+                    original_inactive: false,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(missing_replacement.status(), StatusCode::NOT_FOUND);
+
+            let imported = import_stripe(
+                State(state.clone()),
+                lawyer(Some(lawyer_id), false),
+                kms(),
+                Path(project),
+                Json(StripeImport {
+                    external_id: " in_import ".into(),
+                    operating: true,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(imported.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+            let mut key = None;
+            let err = client_for(
+                &state.application_store,
+                &cloud::NoRuntimeKms,
+                &mut key,
+                Uuid::now_v7(),
+                &sample_invoice("trust"),
+            )
+            .await
+            .err()
+            .expect("expected error");
+            assert!(matches!(
+                err,
+                InvoiceError::Generation(InvoiceGenerationError::NoMatter)
+            ));
+            let err = client_for(
+                &state.application_store,
+                &cloud::NoRuntimeKms,
+                &mut key,
+                project,
+                &sample_invoice("trust"),
+            )
+            .await
+            .err()
+            .expect("expected error");
+            assert!(matches!(
+                err,
+                InvoiceError::Generation(InvoiceGenerationError::StripeUnavailable)
+            ));
+
+            let app = crate::test_support::app_state(state.application_store.clone()).await;
+            let err = draft(
+                &state,
+                app.runtime_kms.as_ref(),
+                project,
+                lawyer_id,
+                true,
+                &base_input(serde_json::json!({"lines": []})),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, InvoiceError::Invalid(_)));
+        })
+        .await;
     }
 }

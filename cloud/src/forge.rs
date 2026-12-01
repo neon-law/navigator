@@ -1777,4 +1777,355 @@ mod tests {
         .expect("configured forge");
         forge.delete_repository("acme").await.unwrap();
     }
+
+    #[test]
+    fn a_commit_message_binds_only_its_own_tree_digest() {
+        assert!(super::message_binds_tree(
+            "Import\n\nSource-Tree: abc\n",
+            "abc"
+        ));
+        assert!(!super::message_binds_tree("Source-Tree: other", "abc"));
+        assert!(!super::message_binds_tree("no trailer", "abc"));
+    }
+
+    #[test]
+    fn github_forge_from_env_fails_without_a_deployment() {
+        let key = NAVIGATOR_GCP_PROJECT_ID;
+        let saved = std::env::var(key).ok();
+        std::env::set_var(key, " ");
+        let error = GitHubForge::from_env().unwrap_err();
+        match saved {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+        assert!(error.to_string().contains(key), "{error}");
+    }
+
+    #[test]
+    fn blank_tokens_and_non_numeric_app_ids_are_refused() {
+        let error = GitHubForge::from_lookup(lookup(&[
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (NAVIGATOR_GITHUB_TOKEN_ENV, "   "),
+        ]))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains(NAVIGATOR_GITHUB_TOKEN_ENV),
+            "{error}"
+        );
+
+        let (_key_files, private_key, _) = generate_github_app_keypair();
+        let private_key = String::from_utf8(private_key).expect("OpenSSL emits UTF-8 PEM");
+        let pairs = [
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (NAVIGATOR_GITHUB_APP_ID_ENV, "not-a-number"),
+            (NAVIGATOR_GITHUB_INSTALLATION_ID_ENV, "67890"),
+            (NAVIGATOR_GITHUB_APP_PRIVATE_KEY_ENV, private_key.as_str()),
+        ];
+        let error = GitHubForge::from_lookup(lookup(&pairs)).unwrap_err();
+        assert!(matches!(
+            error,
+            super::ForgeError::InvalidConfig(NAVIGATOR_GITHUB_APP_ID_ENV)
+        ));
+    }
+
+    #[test]
+    fn github_forge_debug_names_the_authentication_mode_only() {
+        let forge = GitHubForge::new(
+            "an-organization".into(),
+            "synthetic-token".into(),
+            "https://forge.example",
+        );
+        let rendered = format!("{forge:?}");
+        assert!(rendered.contains("token"), "{rendered}");
+        assert!(!rendered.contains("synthetic-token"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn the_default_source_initializer_refuses_the_call() {
+        let forge = GitHubForge::new(
+            "an-organization".into(),
+            "synthetic-token".into(),
+            "https://forge.example",
+        );
+        let error = forge
+            .initialize_source(
+                "acme",
+                &std::collections::BTreeMap::new(),
+                "digest",
+                "Import",
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            super::ForgeError::Unsupported("initialize Project source")
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_fake_initializes_once_and_replays_a_bound_tree() {
+        use std::collections::BTreeMap;
+        let forge = FakeForge::default();
+        let missing = forge
+            .initialize_source("acme", &BTreeMap::new(), "abc", "Import")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            missing,
+            super::ForgeError::ProjectRepositoryMissing { .. }
+        ));
+        forge.ensure_repository("acme").await.unwrap();
+        let files = BTreeMap::from([("navigator.yaml".into(), "version: 1\n".into())]);
+        forge.lose_next_write_reply();
+        let lost = forge
+            .initialize_source("acme", &files, "abc", "Import")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            lost,
+            super::ForgeError::Api {
+                action: "writing initial source",
+                status: 504
+            }
+        ));
+        assert_eq!(forge.initialize_writes(), 1);
+        assert_eq!(
+            forge.committed_paths("acme"),
+            vec!["navigator.yaml".to_string()]
+        );
+        let replay = forge
+            .initialize_source("acme", &files, "abc", "Import")
+            .await
+            .unwrap();
+        assert_eq!(replay.len(), 40);
+        assert_eq!(forge.initialize_writes(), 1);
+        let occupied = forge
+            .initialize_source("acme", &files, "other", "Import")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            occupied,
+            super::ForgeError::RepositoryNotEmpty { .. }
+        ));
+        assert_eq!(
+            forge.call_log(),
+            vec![
+                ("initialize", "acme".into()),
+                ("ensure", "acme".into()),
+                ("initialize", "acme".into()),
+                ("initialize", "acme".into()),
+                ("initialize", "acme".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fake_repairs_governance_and_reuses_an_update_pull() {
+        use crate::forgejo_governance::{FileUpdate, RepositoryGovernance, UpdateProposal};
+        let forge = FakeForge::new();
+        forge.set_governance_drift("acme", &["branch-protection"]);
+        assert_eq!(
+            forge.reconcile_governance("acme").await.unwrap(),
+            vec!["branch-protection".to_string()]
+        );
+        assert!(forge.reconcile_governance("acme").await.unwrap().is_empty());
+        assert_eq!(forge.governance_reconciles(), 2);
+        let update = FileUpdate {
+            branch: "refresh-pin",
+            path: "navigator.yaml",
+            content: "version: 2\n",
+            expected_content: None,
+            message: "Refresh the pin",
+            title: "Refresh the pin",
+            body: "Synthetic",
+        };
+        assert!(forge.propose_file_update("acme", &update).await.is_err());
+        forge.ensure_repository("acme").await.unwrap();
+        assert_eq!(
+            forge.propose_file_update("acme", &update).await.unwrap(),
+            UpdateProposal::Opened
+        );
+        assert_eq!(
+            forge.propose_file_update("acme", &update).await.unwrap(),
+            UpdateProposal::Pending
+        );
+        forge.close_update_pull("acme", "refresh-pin");
+        forge.close_update_pull("acme", "missing");
+        assert_eq!(
+            forge.propose_file_update("acme", &update).await.unwrap(),
+            UpdateProposal::Declined
+        );
+        assert!(!forge.update_pulls("acme")["refresh-pin"].open);
+    }
+
+    #[tokio::test]
+    async fn github_forge_finds_a_public_repository_and_reads_one_revision() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "html_url": "https://forge.example/an-organization/acme",
+                "name": "acme",
+                "private": false
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme/contents/navigator.yaml"))
+            .and(wiremock::matchers::query_param("ref", "abc123"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("version: 1\n"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let forge = GitHubForge::from_lookup(lookup(&[
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (NAVIGATOR_GITHUB_TOKEN_ENV, "test-token"),
+            (GITHUB_API_BASE_ENV, server.uri().as_str()),
+        ]))
+        .expect("configured forge");
+        let found = forge.find_repository("acme").await.unwrap().unwrap();
+        assert_eq!(found.name, "acme");
+        assert_eq!(
+            forge
+                .read_file_at("acme", "navigator.yaml", Some("abc123"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("version: 1\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn private_main_accepts_only_the_recorded_private_repository() {
+        let server = MockServer::start().await;
+        let head = "a".repeat(40);
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "html_url": "https://github.com/an-organization/acme",
+                "name": "acme",
+                "private": true,
+                "archived": false
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme/git/ref/heads/main"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"object": {"sha": head}})),
+            )
+            .mount(&server)
+            .await;
+        let forge = GitHubForge::from_lookup(lookup(&[
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (NAVIGATOR_GITHUB_TOKEN_ENV, "test-token"),
+            (GITHUB_API_BASE_ENV, server.uri().as_str()),
+        ]))
+        .expect("configured forge");
+        let foreign = forge
+            .private_main_sha("acme", "https://example.test/an-organization/acme")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            foreign,
+            super::ForgeError::ForeignRepository { .. }
+        ));
+        let sha = forge
+            .private_main_sha("acme", "https://github.com/an-organization/acme")
+            .await
+            .unwrap();
+        assert_eq!(sha.as_deref(), Some(head.as_str()));
+    }
+
+    #[tokio::test]
+    async fn an_inactive_repository_and_a_missing_head_date_are_refused_or_empty() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "html_url": "https://github.com/an-organization/acme",
+                "name": "acme",
+                "private": true,
+                "archived": true,
+                "default_branch": "main"
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "html_url": "https://github.com/an-organization/acme",
+                "name": "acme",
+                "default_branch": "main"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/an-organization/acme/commits/main"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sha": "abc"})))
+            .mount(&server)
+            .await;
+        let forge = GitHubForge::from_lookup(lookup(&[
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (NAVIGATOR_GITHUB_TOKEN_ENV, "test-token"),
+            (GITHUB_API_BASE_ENV, server.uri().as_str()),
+        ]))
+        .expect("configured forge");
+        let archived = forge
+            .private_main_sha("acme", "ssh://git@github.com/an-organization/acme")
+            .await
+            .unwrap_err();
+        assert!(archived.to_string().contains("active"), "{archived}");
+        assert_eq!(forge.head_commit_committed_at("acme").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn authentication_failure_and_a_blank_installation_token_are_named() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/repos/an-organization/acme"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let forge = GitHubForge::from_lookup(lookup(&[
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (NAVIGATOR_GITHUB_TOKEN_ENV, "test-token"),
+            (GITHUB_API_BASE_ENV, server.uri().as_str()),
+        ]))
+        .expect("configured forge");
+        let error = forge.delete_repository("acme").await.unwrap_err();
+        assert!(matches!(error, super::ForgeError::Authentication));
+
+        let (_key_files, private_key, _) = generate_github_app_keypair();
+        let private_key = String::from_utf8(private_key).expect("OpenSSL emits UTF-8 PEM");
+        Mock::given(method("POST"))
+            .and(path("/app/installations/67890/access_tokens"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "token": "  ",
+                "expires_at": "2030-01-01T00:00:00Z"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let app = GitHubForge::from_lookup(lookup(&[
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (NAVIGATOR_GITHUB_APP_ID_ENV, "12345"),
+            (NAVIGATOR_GITHUB_INSTALLATION_ID_ENV, "67890"),
+            (NAVIGATOR_GITHUB_APP_PRIVATE_KEY_ENV, private_key.as_str()),
+            (GITHUB_API_BASE_ENV, server.uri().as_str()),
+        ]))
+        .expect("complete GitHub App configuration");
+        let error = app.find_repository("acme").await.unwrap_err();
+        assert!(matches!(error, super::ForgeError::MissingInstallationToken));
+    }
 }
