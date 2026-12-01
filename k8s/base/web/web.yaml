@@ -231,6 +231,11 @@ spec:
               path: /app/readyz
               port: 3001
             periodSeconds: 5
+            # A busy database pool delays the readiness ping. Tolerate a brief
+            # stall instead of pulling the pod and leaving one replica to
+            # carry all traffic.
+            timeoutSeconds: 5
+            failureThreshold: 6
           livenessProbe:
             httpGet:
               path: /app/health
