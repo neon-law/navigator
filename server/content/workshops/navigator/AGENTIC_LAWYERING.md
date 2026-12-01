@@ -647,35 +647,27 @@ another state, send them the repository. Every notation someone else writes is o
 Start at the workspace root when the question spans matters. Once Littlefoot calls, open the estate checkout and read
 the instructions and skills pinned there. Navigator checks which matters the signed-in lawyer can access.
 
-### Global Skills
+### Three scopes for Agent Skills
 
-- A Global Skill lives in the open-source Navigator repository.
-- Edit the procedure in `.agents/skills/<name>/SKILL.md`.
+| Agent Skill | Who uses it | Where it lives |
+| --- | --- | --- |
+| Global Skill | Any Firm | Public Navigator repo, `.agents/skills/<name>/SKILL.md` |
+| Firm Skill | One Firm | Its private Forgejo Firm Rules Repository, `skills/<name>/SKILL.md` |
+| Project Agent Skill | One matter | Its private Project repo, `.agents/skills/<name>/SKILL.md` |
+
+A **Project Skill** is a versioned jurisdiction and practice-area playbook pinned in `navigator.yaml`.
 
 ---
 
 A lawyer in any Firm can use the same steps to check a document against its sources. Navigator ships selected skills
 with the CLI so a lawyer can install them in the Projects folder with `navigator sync`.
 
-### Firm Skills
-
-- Keep procedures shared across the Firm in its private Forgejo Firm Rules Repository.
-- Add each procedure at `skills/<name>/SKILL.md`.
-
----
-
 A Firm can name the reviewer who handles discrepancies across its matters. Once the Firm binds its repository, a
 signed-in lawyer runs `navigator sync`. Each authorized Project checkout receives its owning Firm’s skills.
 
-### Project Agent Skills
-
-- Keep a procedure for one matter in its private Project repository.
-- Edit `.agents/skills/<name>/SKILL.md` inside that checkout.
-
----
-
 In the sample estate, the lawyer might record the order for reviewing a particular inventory. That procedure travels
-with the estate checkout. The separate Project Skill catalog supplies jurisdiction and practice-area playbooks.
+with the estate checkout. A Project Agent Skill takes precedence over a same-named workspace skill. Navigator defaults
+take precedence over same-named Firm Skills. Use `navigator project skill list` to show the playbook catalog.
 
 ### One matter, one Forgejo repository
 

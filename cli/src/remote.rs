@@ -4496,13 +4496,8 @@ pub async fn projects_create_named(
 /// scaffold creates contacts, Entities, or a Project. The server still owns
 /// uniqueness and closes a race between this read and the final open.
 pub async fn project_code_exists(host: Option<&str>, code: &str) -> Result<bool> {
-    let (base, token) = resolve(host)?;
-    let client = reqwest::Client::new();
-    let projects: Vec<serde_json::Value> =
-        get_json(&client, &base, &token, "/app/api/projects", "list Projects").await?;
-    Ok(projects
-        .iter()
-        .any(|project| project.get("code").and_then(serde_json::Value::as_str) == Some(code)))
+    let projects = visible_projects(host).await?;
+    Ok(projects.iter().any(|(_, visible)| visible == code))
 }
 
 /// Resolve an operator-entered Firm name from the caller's authorized
@@ -6242,6 +6237,17 @@ pub async fn fetch_project_list(
 pub async fn visible_projects(host: Option<&str>) -> Result<Vec<(Uuid, String)>> {
     let (base, token) = resolve(host)?;
     visible_projects_on(&base, &token).await
+}
+
+/// Every Project the stored login can see, with every field the site returns
+/// — `navigator project find` matches on the name and shows the status.
+pub async fn visible_project_rows(host: Option<&str>) -> Result<Vec<serde_json::Value>> {
+    let (base, token) = resolve(host)?;
+    let client = authenticated_client_builder(&base)?
+        .build()
+        .context("build Project list client")?;
+    let body = fetch_project_list(&client, &base, &token).await?;
+    serde_json::from_str(&body).context("parse GET /app/api/projects")
 }
 
 /// The same enumeration for a caller that already holds a login — `clean`

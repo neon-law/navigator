@@ -32,9 +32,10 @@ migration filed them there; no `kind` maps to them by default.
 
 The `Mail (Correspondence)` folder holds original .eml messages.
 
-The Project page shows the same layout. A lawyer sees every Matter Folder, empty ones included, with each document at
-its path below `documents/`. A client sees only the documents shared with them, each once as its newest shared revision,
-under only the folders that hold one. The page reads the live Document's folder and falls back to its kind's default.
+The Documents page shows folders that contain a Document the reader can see, directly or in a subfolder. Each Document
+appears at its path below `documents/`. The page reads the live Document's folder and falls back to its kind's default.
+The move form offers the valid Matter Folders, including empty destinations. A client sees each shared Document once as
+its newest shared revision.
 
 - Vocabulary: [`store::document_pointers::MatterFolder`](../../model/src/document_pointers.rs) · Layout:
   [`cli/src/document_layout.rs`](../../cli/src/document_layout.rs)

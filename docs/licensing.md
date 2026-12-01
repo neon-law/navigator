@@ -76,7 +76,7 @@ agreements are not rewritten by this document.
 
 ## Trademarks
 
-NEON LAW, U.S. Reg. No. 6,325,650, is owned by Neon Law IP LLC. DELETEYOURDATA.COM is a mark of Guieb & Shook PC.
+NEON LAW, U.S. Reg. No. 6,325,650, is owned by Neon Law IP LLC. DELETEYOURDATA.COM is a mark of Guieb & Shook P.C.
 Neither license grants general trademark permission; Apache-2.0 section 6 states that limit for the Apache option.
 Configure a fork's branding through `views::brand_bundle`; copyright permission does not authorize presenting a
 deployment as Neon Law.

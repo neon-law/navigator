@@ -21,8 +21,8 @@
 
 use dioxus::prelude::*;
 
-/// Guieb & Shook PC's closing footer lines, shown only when the operating
-/// Firm is Guieb & Shook PC.
+/// Guieb & Shook P.C.'s closing footer lines, shown only when the operating
+/// Firm is Guieb & Shook P.C.
 pub const FOOTER_TAGLINE: [&str; 2] = [
     "Everyone deserves access to justice.",
     "Made with ❤️ in 🗽.",
@@ -230,7 +230,7 @@ pub fn tel_href(phone: &str) -> String {
 /// handed in per request, so the component itself is pure presentation.
 ///
 /// - `copyright_holder`: the legal person that owns the site and the words on
-///   it — `Guieb & Shook PC` on the firm's deploy. It heads the legal strip, and
+///   it — `Guieb & Shook P.C.` on the firm's deploy. It heads the legal strip, and
 ///   it is the only line naming the entity behind the site. Deliberately a
 ///   separate dial from the wordmark the page trades under, even where a
 ///   deploy sets both to the same words: a copyright notice has to name an
@@ -280,7 +280,7 @@ pub fn SiteFooterLegal(
     #[props(default)] offices: Vec<FooterOffice>,
     #[props(default)] attorneys: Vec<FooterAttorney>,
     #[props(default)] brand_name: String,
-    /// "A practice of Guieb & Shook PC", rendered above the legal strip on a
+    /// "A practice of Guieb & Shook P.C.", rendered above the legal strip on a
     /// brand site.
     ///
     /// This is what keeps a trade name from being misleading. Nevada permits
@@ -304,7 +304,7 @@ pub fn SiteFooterLegal(
     #[props(default)]
     membership_badge_href: String,
     /// Close the legal strip with [`FOOTER_TAGLINE`]. The server sets it for
-    /// Guieb & Shook PC only.
+    /// Guieb & Shook P.C. only.
     #[props(default)]
     tagline: bool,
     /// The version this deployment is running, plain text right after the
@@ -1386,7 +1386,7 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteFooterLegal {
-                    copyright_holder: "Guieb & Shook PC".to_string(),
+                    copyright_holder: "Guieb & Shook P.C.".to_string(),
                     disclaimer: "This is an attorney advertisement.".to_string(),
                     copyright_year: 2026,
                     brand_name: "Neon Law".to_string(),
@@ -1713,7 +1713,7 @@ mod tests {
 
     // --- ENG-741: attribution and the JTA badge ---------------------------
 
-    /// "A practice of Guieb & Shook PC" is what keeps a trade name from being
+    /// "A practice of Guieb & Shook P.C." is what keeps a trade name from being
     /// misleading — disclosed affiliation is the thing Nevada's rule turns
     /// on — so it renders on a brand host, above the legal strip.
     #[test]
@@ -1721,17 +1721,17 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteFooterLegal {
-                    copyright_holder: "Guieb & Shook PC".to_string(),
+                    copyright_holder: "Guieb & Shook P.C.".to_string(),
                     disclaimer: "This is an attorney advertisement.".to_string(),
                     copyright_year: 2026,
-                    attribution: "A practice of Guieb & Shook PC".to_string(),
+                    attribution: "A practice of Guieb & Shook P.C.".to_string(),
                 }
             }
         }
         let out = ssr(app);
         assert!(
             out.contains(
-                r#"<p class="site-footer__attribution">A practice of Guieb &#38; Shook PC</p>"#
+                r#"<p class="site-footer__attribution">A practice of Guieb &#38; Shook P.C.</p>"#
             ),
             "{out}"
         );
@@ -1750,7 +1750,7 @@ mod tests {
         fn app() -> Element {
             rsx! {
                 SiteFooterLegal {
-                    copyright_holder: "Guieb & Shook PC".to_string(),
+                    copyright_holder: "Guieb & Shook P.C.".to_string(),
                     disclaimer: "This is an attorney advertisement.".to_string(),
                     copyright_year: 2026,
                 }

@@ -150,7 +150,7 @@ async fn each_firm_gets_its_own_child_and_the_model_sees_only_that_firms_figures
     let fixtures = vec![
         FirmFixture {
             firm_id: Uuid::new_v4(),
-            name: "Guieb & Shook PC",
+            name: "Guieb & Shook P.C.",
             owner_email: "owner@guiebshook.example.com",
             open_plan: 3,
             open_other: 1,
@@ -256,7 +256,7 @@ async fn the_alert_posts_once_on_a_weekday_and_stays_silent_on_a_weekend_or_empt
     };
     let fixture = FirmFixture {
         firm_id: Uuid::new_v4(),
-        name: "Guieb & Shook PC",
+        name: "Guieb & Shook P.C.",
         owner_email: "owner@guiebshook.example.com",
         open_plan: 3,
         open_other: 1,
@@ -316,7 +316,7 @@ async fn a_weekend_alert_slot_posts_nothing() {
     };
     let fixture = FirmFixture {
         firm_id: Uuid::new_v4(),
-        name: "Guieb & Shook PC",
+        name: "Guieb & Shook P.C.",
         owner_email: "owner@guiebshook.example.com",
         open_plan: 3,
         open_other: 1,

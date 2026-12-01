@@ -64,15 +64,15 @@ pub async fn get_legal_page() -> Result<LegalPageView, ServerFnError> {
 /// The document as the request's brand publishes it.
 ///
 /// The documents are written for Neon Law, the trade name of one Guieb & Shook
-/// PC brand. Every other Guieb & Shook PC brand publishes them under the firm's
+/// P.C. brand. Every other Guieb & Shook P.C. brand publishes them under the firm's
 /// own name: the trade name becomes the legal entity, the clause defining it
 /// and the Neon Law trademark section drop out, and the contact addresses are
 /// the brand's own.
 #[cfg(feature = "server")]
 fn firm_named_body(body_html: &str, chrome: &PublicChrome) -> String {
     const TRADE_NAME: &str = "Neon Law";
-    const FIRM: &str = "Guieb &amp; Shook PC";
-    if chrome.legal_entity != "Guieb & Shook PC" || chrome.brand_name == TRADE_NAME {
+    const FIRM: &str = "Guieb &amp; Shook P.C.";
+    if chrome.legal_entity != "Guieb & Shook P.C." || chrome.brand_name == TRADE_NAME {
         return body_html.to_string();
     }
     let body = match body_html.split_once("<h2>Trademarks</h2>") {
@@ -88,7 +88,8 @@ fn firm_named_body(body_html: &str, chrome: &PublicChrome) -> String {
     )
     .replace(&format!("{TRADE_NAME} ({FIRM})"), FIRM)
     .replace(
-        &format!("Every reference to \"{TRADE_NAME}\" in these Terms means {FIRM}."),
+        // `FIRM` ends in its own period, which closes this sentence.
+        &format!("Every reference to \"{TRADE_NAME}\" in these Terms means {FIRM}"),
         "",
     )
     .replace("contact@neonlaw.com", &chrome.firm_email)
@@ -199,8 +200,8 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn a_sibling_brand_publishes_the_document_under_the_firm_name() {
-        const BODY: &str = "<p><strong>Neon Law</strong> (Guieb &amp; Shook PC) serves you. \
-            Every reference to \"Neon Law\" in these Terms means Guieb &amp; Shook PC.</p>\
+        const BODY: &str = "<p><strong>Neon Law</strong> (Guieb &amp; Shook P.C.) serves you. \
+            Every reference to \"Neon Law\" in these Terms means Guieb &amp; Shook P.C.</p>\
             <h2>Trademarks</h2><p>Neon Law is a mark.</p>\
             <h2>Contact</h2><p>Neon Law answers contact@neonlaw.com and support@neonlaw.com.</p>";
         let chrome = |brand_name: &str, legal_entity: &str| PublicChrome {
@@ -210,9 +211,9 @@ mod tests {
             ..PublicChrome::default()
         };
 
-        let sibling = firm_named_body(BODY, &chrome("Sibling Practice", "Guieb & Shook PC"));
+        let sibling = firm_named_body(BODY, &chrome("Sibling Practice", "Guieb & Shook P.C."));
         assert!(
-            sibling.starts_with("<p><strong>Guieb &amp; Shook PC</strong> serves you. </p>"),
+            sibling.starts_with("<p><strong>Guieb &amp; Shook P.C.</strong> serves you. </p>"),
             "{sibling}"
         );
         assert!(!sibling.contains("Neon Law"), "{sibling}");
@@ -220,7 +221,7 @@ mod tests {
         assert!(!sibling.contains("neonlaw.com"), "{sibling}");
         assert!(
             sibling.ends_with(
-                "<h2>Contact</h2><p>Guieb &amp; Shook PC answers hello@sibling.example \
+                "<h2>Contact</h2><p>Guieb &amp; Shook P.C. answers hello@sibling.example \
                  and hello@sibling.example.</p>"
             ),
             "{sibling}"
@@ -229,14 +230,14 @@ mod tests {
         assert_eq!(
             firm_named_body(
                 "<p>Terms.</p><h2>Trademarks</h2><p>Neon Law is a mark.</p>",
-                &chrome("Sibling Practice", "Guieb & Shook PC"),
+                &chrome("Sibling Practice", "Guieb & Shook P.C."),
             ),
             "<p>Terms.</p>"
         );
 
         // The trade name's own host, and another legal entity, publish it as written.
         assert_eq!(
-            firm_named_body(BODY, &chrome("Neon Law", "Guieb & Shook PC")),
+            firm_named_body(BODY, &chrome("Neon Law", "Guieb & Shook P.C.")),
             BODY
         );
         assert_eq!(

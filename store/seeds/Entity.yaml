@@ -4,7 +4,7 @@ lookup_fields:
   - name
   - entity_type_id
 records:
-  - name: Guieb & Shook PC
+  - name: Guieb & Shook P.C.
     entity_type:
       name: Professional Corporation
       jurisdiction:

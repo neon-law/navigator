@@ -12,14 +12,36 @@ use serde::{Deserialize, Serialize};
 ///
 /// This is the professional corporation a client engages — the entity of record behind
 /// the Neon Law mark, which is why it is the row the application refuses to
-/// delete. `Neon Law` is what the site is signed with; `Guieb & Shook PC` is the
-/// legal person that renders the services and owns the mark, and only a legal
-/// person can anchor a client relationship. It is also the copyright holder in
-/// Navigator and the Licensor named in `LICENSE`. Moving this name is a data
-/// change as well as a code one: `seed_entities` reconciles
+/// delete. `Neon Law` is what the site is signed with; `Guieb & Shook P.C.` is
+/// the legal person that renders the services and owns the mark, and only a
+/// legal person can anchor a client relationship. It is also the copyright
+/// holder in Navigator and the Licensor named in `LICENSE`. Moving this name is
+/// a data change as well as a code one: `seed_entities` reconciles
 /// `entities.firm_anchor_key` on every boot, because the delete guard reads
-/// that column and not the name.
-pub const FIRM_ENTITY_NAME: &str = "Guieb & Shook PC";
+/// that column and not the name, and a respelling goes in
+/// [`RENAMED_FIRM_ENTITIES`] so the existing row is renamed rather than
+/// joined by a second anchor.
+pub const FIRM_ENTITY_NAME: &str = "Guieb & Shook P.C.";
+
+/// `(former, current)` spellings of a firm-anchor Entity's name. The seed
+/// renames a row still anchored under `former` to `current` in place —
+/// keeping its id, Firm, Brands, and every reference — before it looks the
+/// row up by name, so a respelling never inserts a second anchor row. A
+/// `NAVIGATOR_BOOTSTRAP_COMPANY` still set to `former` resolves to `current`
+/// ([`current_firm_entity_name`]), and the Project gate rewrites `former` in
+/// contract prose.
+pub const RENAMED_FIRM_ENTITIES: &[(&str, &str)] = &[("Guieb & Shook PC", FIRM_ENTITY_NAME)];
+
+/// The current spelling of a configured firm-anchor name: `configured`
+/// itself, or the name a [`RENAMED_FIRM_ENTITIES`] former spelling moved to.
+#[must_use]
+pub fn current_firm_entity_name(configured: &str) -> &str {
+    let trimmed = configured.trim();
+    RENAMED_FIRM_ENTITIES
+        .iter()
+        .find(|(former, _)| former.eq_ignore_ascii_case(trimmed))
+        .map_or(trimmed, |(_, current)| current)
+}
 
 /// The glossary-backed Surreal tables that may be reconciled from a seed
 /// document by an authenticated operator. This is deliberately a typed,
@@ -528,6 +550,33 @@ mod attorney_rate_tests {
 
         let duplicate = "lookup_fields: [person.email, effective_on]\nrecords:\n  - person: { email: lawyer@example.test }\n    hourly_rate_cents: 50000\n    effective_on: 2026-11-25\n  - person: { email: LAWYER@example.test }\n    hourly_rate_cents: 60000\n    effective_on: 2026-11-25\n";
         assert!(validate_yaml(SeedModel::AttorneyRate, duplicate).is_err());
+    }
+}
+
+#[cfg(test)]
+mod firm_entity_name_tests {
+    use super::{current_firm_entity_name, FIRM_ENTITY_NAME};
+
+    #[test]
+    fn a_former_spelling_resolves_to_the_current_firm_name() {
+        assert_eq!(FIRM_ENTITY_NAME, "Guieb & Shook P.C.");
+        assert_eq!(
+            current_firm_entity_name("Guieb & Shook PC"),
+            FIRM_ENTITY_NAME
+        );
+        assert_eq!(
+            current_firm_entity_name(" guieb & shook pc "),
+            FIRM_ENTITY_NAME
+        );
+        assert_eq!(current_firm_entity_name(FIRM_ENTITY_NAME), FIRM_ENTITY_NAME);
+        assert_eq!(
+            current_firm_entity_name("Lex Tecnica, Ltd."),
+            "Lex Tecnica, Ltd."
+        );
+        assert_eq!(
+            current_firm_entity_name("Example Law PLLC"),
+            "Example Law PLLC"
+        );
     }
 }
 

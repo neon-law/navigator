@@ -53,7 +53,7 @@ pub fn ViewAsClient(
     #[props(default)] icon: bool,
 ) -> Element {
     let class = if icon {
-        "nav-btn nav-btn--secondary lawyer-detail__resource-action"
+        "nav-btn nav-btn--secondary project-toolbar__control"
     } else {
         "nav-btn nav-btn--secondary"
     };
@@ -71,7 +71,15 @@ pub fn ViewAsClient(
         form { class: "lawyer-detail__resource-action-form", method: "post", action: "/app/projects/{code}/view-as-client",
             target: if new_tab { "_blank" },
             input { r#type: "hidden", name: "_csrf", value: csrf }
-            button { class, title, aria_label: "View as Client", r#type: "submit", {label} }
+            button {
+                class, title: (!icon).then_some(title), aria_label: "View as Client",
+                "aria-description": new_tab.then_some("Opens in a new tab"),
+                r#type: "submit",
+                {label}
+                if icon {
+                    span { class: "project-toolbar__tooltip", aria_hidden: "true", "{title}" }
+                }
+            }
         }
     }
 }

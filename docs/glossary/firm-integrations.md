@@ -20,7 +20,7 @@ With Google Workspace selected, an Owner can configure the following on the Firm
 - **Google Drive off:** Drive links and the Drive folder setting disappear from Project pages. A recorded folder id
   stays stored.
 
-A Firm without a saved Drive choice has Drive off. [Geuib & Shook P.C.](geuib--shook-pc.md) has both on.
+A Firm without a saved Drive choice has Drive off. [Guieb & Shook P.C.](guieb--shook-pc.md) has both on.
 
 `navigator project status <code> --json` reports the owning Firm's effective Google Calendar and Drive switches as
 `firm_integrations`, read inside the caller's own matter scope.

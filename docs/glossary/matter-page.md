@@ -13,8 +13,8 @@ One page of a [Matter](matter.md), declared as a `pages:` entry in the Project [
 A WhatsApp timeline names a `document_revision:` UUID for its filed text export. Its optional `media:` list names exact
 filed image revisions by `document_revision:`. Each item can declare an RFC 3339 `created_at:` timestamp. Navigator
 labels the filing time when the original creation time is unavailable. Declare each timeline with its own slug. The page
-has a lawyer lens and appears as a panel on the Project overview. An [Evidence Share](evidence-share.md) controls access
-granted to an invited recipient.
+has a lawyer lens and appears in the Project navigation. An [Evidence Share](evidence-share.md) controls access granted
+to an invited recipient.
 
 The page is composition, not code. The `kind` names a skeleton the gate checks the entry against (`Y021` for shape,
 `D001` through `D005` for composition); the renderer only ever sees sections, one component each. A Markdown file never
@@ -22,12 +22,11 @@ declares a page: a frontmatter `kind:` that names a page kind fails `S103`.
 
 `navigator project sync` stores the declared pages with the Project, replacing the whole set, so a render never reads
 git. The reader's lens comes from their participation on the matter, re-checked on every request; a non-participant, an
-unknown slug, and a page with no face for the reader are the same 404. A matter has one tab strip: the show page
-(Overview) first, each page with a face for the reader in declared order, then the reader's built-in sections — for a
-lawyer, the workbench includes the matter timeline, court docket, notes, calendar, questionnaire answers, tasks,
-communications, documents, finances, and participants. Clients can open Documents, and the client DRI can open
-Testimonial. Each built-in is its own path, `/app/projects/{code}/{section}`, never a query parameter, and `Y021`
-reserves its slug.
+unknown slug, and a page with no face for the reader are the same 404. Project navigation starts with Overview, then
+Deadlines and Tasks in the lawyer workbench or supervised court date proposals for Clerks. The declared pages available
+to the reader follow in order, then the remaining built-in sections. Clerks can open the Project Inbox. Clients can open
+Documents, and the client DRI can open Testimonial. Each built-in section has its own path,
+`/app/projects/{code}/{section}`, and `Y021` reserves its slug.
 
 - Rules: [`rules::pages`](../../rules/src/pages.rs) · Store: [`store::matter_pages`](../../store/src/matter_pages.rs) ·
   Schema: [`matter_page`](../../store/postgres/schema.sql) · Contract: [the gate](../gate.md#declaring-a-matter-page)

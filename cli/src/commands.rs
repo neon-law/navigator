@@ -1631,6 +1631,20 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: projects::jj_commands::JjCommand,
     },
+    /// Find a Project by a misspelled or partial client name, code word, or
+    /// name word, across the site's visible Projects and local checkouts.
+    Find {
+        /// Words to match, such as a client's surname.
+        query: String,
+        #[command(flatten)]
+        host: HostOpt,
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Emit matches as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Search extracted text in this Project's documents and notes.
     Search {
         /// Regex pattern to match in extracted text.
@@ -3980,6 +3994,12 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 json,
             ),
         },
+        ProjectsCmd::Find {
+            query,
+            host,
+            dir,
+            json,
+        } => projects::find::run(&query, host.host.as_deref(), dir.as_deref(), json).await,
         ProjectsCmd::Search {
             pattern,
             dir,

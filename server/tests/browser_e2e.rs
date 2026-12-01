@@ -1086,7 +1086,7 @@ async fn unverified_drive_shortcut_opens_the_working_folder_settings() {
             .unwrap();
         click_and_reach(
             &browser,
-            "nav[aria-label='Project actions'] a[aria-label='Configure private Google Drive folder']",
+            "nav[aria-label='Project resources'] a[aria-label='Configure private Google Drive folder']",
             &format!("{project}/edit#private-drive-folder"),
             Duration::from_secs(20),
         )
@@ -1159,7 +1159,7 @@ async fn project_description_saved_from_edit_appears_on_the_lawyer_overview() {
     .await;
     let rendered = browser
         .find(Locator::XPath(
-            "//main[@id='lawyer-project']/p[contains(., 'Organize the synthetic record.')]",
+            "//main[@id='lawyer-project']//p[contains(., 'Organize the synthetic record.')]",
         ))
         .await
         .unwrap();
@@ -1174,11 +1174,41 @@ async fn project_show_opens_and_exits_the_client_preview() {
         return;
     };
     login_as_lawyer(&browser).await;
+    browser.set_window_size(1280, 900).await.unwrap();
     browser
         .goto(&format!("{}/app/projects/sample-litigation", base_url()))
         .await
         .unwrap();
-    scroll_and_js_click(&browser, "button[aria-label='View as Client']").await;
+    for section in ["deadlines", "tasks"] {
+        let css = format!("#lawyer-project a[href='/app/projects/sample-litigation/{section}']");
+        let links = browser.find_all(Locator::Css(&css)).await.unwrap();
+        assert_eq!(links.len(), 1, "{section} has one destination");
+    }
+    let preview = "button[aria-label='View as Client']";
+    let tooltip = browser
+        .find(Locator::Css(&format!(
+            "{preview} .project-toolbar__tooltip"
+        )))
+        .await
+        .unwrap();
+    assert!(!tooltip.is_displayed().await.unwrap());
+    browser
+        .find(Locator::Css("a[aria-label='Relationship graph']"))
+        .await
+        .unwrap()
+        .send_keys(&Key::Tab.to_string())
+        .await
+        .unwrap();
+    assert!(tooltip.is_displayed().await.unwrap());
+    browser
+        .active_element()
+        .await
+        .unwrap()
+        .send_keys(&Key::Escape.to_string())
+        .await
+        .unwrap();
+    assert!(!tooltip.is_displayed().await.unwrap());
+    scroll_and_js_click(&browser, preview).await;
     wait_for_text(&browser, "Stop viewing as client", Duration::from_secs(20)).await;
     assert!(browser.find(Locator::Css("#portal-project")).await.is_ok());
     click_and_reach(
@@ -5185,6 +5215,11 @@ async fn lawyer_uploads_several_documents_at_once_from_the_project_page() {
     let root = format!("{}/app/projects/{project_code}/documents", base_url());
     c.goto(&format!("{root}?folder=")).await.unwrap();
 
+    wait_for_text(&c, "No documents yet.", Duration::from_secs(10)).await;
+    assert!(
+        c.find(Locator::Css(".document-folders")).await.is_err(),
+        "an empty Project should have no folder shortcuts"
+    );
     let picker = c
         .wait()
         .at_most(Duration::from_secs(10))

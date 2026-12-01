@@ -1039,7 +1039,6 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
     let has_documents = !view.documents.is_empty();
     let folder = crate::document_folder::Folder::open(
         &view.document_folder,
-        &[],
         view.documents
             .iter()
             .map(|doc| (doc.path.as_str(), &doc.id)),
@@ -1540,7 +1539,7 @@ mod render_tests {
             code: "abhaya-case".into(),
             name: "Sample Matter".into(),
             brand_name: "Abhaya Immigration".into(),
-            legal_entity: "Guieb & Shook PC".into(),
+            legal_entity: "Guieb & Shook P.C.".into(),
             copyright_year: 2026,
             logo: Some(crate::components::AppLogo {
                 src: "/public/brand/abhaya/logo.svg".into(),
@@ -1551,7 +1550,7 @@ mod render_tests {
         });
         assert!(html.contains("/public/brand/abhaya/logo.svg"), "{html}");
         assert!(
-            html.contains(r#"<p class="app-footer__copyright">© 2026 Guieb &#38; Shook PC</p>"#),
+            html.contains(r#"<p class="app-footer__copyright">© 2026 Guieb &#38; Shook P.C.</p>"#),
             "{html}"
         );
         assert!(!html.contains("powered by"), "{html}");

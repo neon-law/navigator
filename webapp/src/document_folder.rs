@@ -9,16 +9,10 @@ pub(crate) struct Folder<'a, T> {
 }
 
 impl<'a, T> Folder<'a, T> {
-    pub fn open(
-        requested: &'a str,
-        directories: &'a [String],
-        documents: impl Iterator<Item = (&'a str, T)> + Clone,
-    ) -> Self {
+    pub fn open(requested: &'a str, documents: impl Iterator<Item = (&'a str, T)> + Clone) -> Self {
         let prefix = format!("{requested}/");
-        let known = directories
-            .iter()
-            .any(|dir| dir == requested || dir.starts_with(&prefix))
-            || documents.clone().any(|(path, _)| path.starts_with(&prefix));
+        let known =
+            !requested.is_empty() && documents.clone().any(|(path, _)| path.starts_with(&prefix));
         let path = if known { requested } else { "" };
         let relative = |name: &'a str| {
             if path.is_empty() {
@@ -27,11 +21,7 @@ impl<'a, T> Folder<'a, T> {
                 name.strip_prefix(&prefix)
             }
         };
-        let mut dirs: Vec<_> = directories
-            .iter()
-            .filter_map(|d| relative(d))
-            .filter_map(|d| d.split('/').next())
-            .collect();
+        let mut dirs = Vec::new();
         let mut files = Vec::new();
         for (name, file) in documents {
             if let Some(name) = relative(name) {
@@ -67,11 +57,15 @@ impl<'a, T> Folder<'a, T> {
             })
             .collect();
         rsx! {
-            nav { class: "document-breadcrumb", aria_label: "Document folders",
-                a { href: "?folder=", "Documents" }
-                for (name, href) in crumbs {
-                    " › "
-                    a { href, "{name}" }
+            if let Some(((current, _), parents)) = crumbs.split_last() {
+                nav { class: "document-breadcrumb", aria_label: "Document folder path",
+                    a { href: "?folder=", "Documents" }
+                    for (name, href) in parents {
+                        span { aria_hidden: "true", " › " }
+                        a { href: "{href}", "{name}" }
+                    }
+                    span { aria_hidden: "true", " › " }
+                    span { aria_current: "page", "{current}" }
                 }
             }
             if !self.directories.is_empty() {

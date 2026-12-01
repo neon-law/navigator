@@ -48,6 +48,7 @@ sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+strsim.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
