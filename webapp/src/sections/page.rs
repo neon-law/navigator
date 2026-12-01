@@ -1116,11 +1116,18 @@ pub fn CaseNav(tabs: Vec<PageTab>, current: String) -> Element {
 
 /// Project title and shared navigation used by built-in and declared pages.
 #[component]
-pub fn MatterHeading(name: String, code: String, tabs: Vec<PageTab>, current: String) -> Element {
+pub fn MatterHeading(
+    name: String,
+    #[props(!optional)] code: Option<String>,
+    tabs: Vec<PageTab>,
+    current: String,
+) -> Element {
     rsx! {
         h1 { class: "project-heading",
             span { "{name}" }
-            span { class: "project-heading__code", "{code}" }
+            if let Some(code) = code {
+                span { class: "project-heading__code", "{code}" }
+            }
         }
         CaseNav { tabs, current }
     }
@@ -1163,6 +1170,7 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
         };
     }
     let current = format!("/app/projects/{}/{}", view.code, view.slug);
+    let heading_code = (view.lens != PageLens::Client).then(|| view.code.clone());
     rsx! {
         document::Title { "{view.matter_name} | {view.title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
@@ -1182,7 +1190,7 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
             "data-lens": view.lens.as_str(),
             crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
             header { class: "page-header",
-                MatterHeading { name: view.matter_name.clone(), code: view.code.clone(), tabs: view.tabs.clone(), current }
+                MatterHeading { name: view.matter_name.clone(), code: heading_code, tabs: view.tabs.clone(), current }
             }
             h2 { "{view.title}" }
             for section in view.sections.iter() {
@@ -1284,6 +1292,7 @@ mod tests {
         let note = html.find("data-section=\"boundary_note\"").unwrap();
         assert!(dates < note, "declared order: {html}");
         assert!(html.contains("data-lens=\"client\""), "{html}");
+        assert!(!html.contains("project-heading__code"), "{html}");
         assert!(html.contains("aria-current=\"page\""), "{html}");
         assert!(
             html.contains("href=\"/app/projects/sample-litigation\""),

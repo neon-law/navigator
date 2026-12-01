@@ -228,12 +228,6 @@ pub struct ProjectDetailView {
     /// The Project code, which keys both the matter page and Portal.
     pub code: String,
     pub name: String,
-    pub status: String,
-    /// The Project's onboarding status: optional, pitch, or official. A wasm-safe string — the store's `OnboardingStatus` enum
-    /// does not cross to the client build; `store::projects::OnboardingStatus::
-    /// label()` computes it server-side.
-    #[serde(default)]
-    pub onboarding_status: String,
     /// Every invoice mirrored for this matter, newest first — a matter may
     /// carry more than one over time (ENG-588). Empty until an invoice is recorded.
     pub invoices: Vec<InvoiceView>,
@@ -648,24 +642,11 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
     let page_tabs =
         crate::sections::page::stored_page_tabs(&application_store, id, &project.code, viewer)
             .await;
-    // The matter's execution reading, from the signature records — `official`
-    // only once the onboarding envelope completed a loop Navigator sent.
-    let onboarding_status =
-        store::projects::onboarding_status(&application_store, id, &project.code)
-            .await
-            .map_err(server_error)?;
     Ok(ProjectDetailView {
         page_tabs,
         id: project.id.to_string(),
-        status: store::projects::execution_lifecycle_label(
-            &project.code,
-            &project.status,
-            onboarding_status == store::projects::OnboardingStatus::Official,
-        )
-        .into(),
         code: project.code,
         name: project.name,
-        onboarding_status: onboarding_status.label().to_string(),
         invoices,
         trust,
         notations: notation_rows,
@@ -1051,15 +1032,6 @@ fn testimonial_fields(view: &ProjectDetailView) -> Vec<Field> {
     ]
 }
 
-/// A stored lifecycle word (`open`) as a client reads it (`Open`).
-fn capitalized(word: &str) -> String {
-    let mut chars = word.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
 /// The pure matter-detail page. Prop-driven so SSR tests can render it without
 /// a server future.
 #[component]
@@ -1093,24 +1065,11 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
             }
             crate::sections::page::MatterHeading {
                 name: view.name.clone(),
-                code: view.code.clone(),
+                code: None,
                 tabs: view.page_tabs.clone(),
                 current: view.selected_tab.href(&view.code),
             }
             if view.selected_tab != MatterTab::Documents {
-            p { class: "portal-detail__actions",
-                span { class: "status-chip", "{capitalized(&view.status)}" }
-                if matches!(view.onboarding_status.as_str(), "pitch" | "official") {
-                    span { class: "status-chip",
-                        if view.onboarding_status == "official" {
-                            "Engagement signed"
-                        } else {
-                            "Engagement not yet signed"
-                        }
-                    }
-                }
-            }
-
             // What the client is asked to do comes first: the intake to
             // finish, the agreements to sign, the drafts to review. What they
             // may only read follows.
@@ -1423,32 +1382,24 @@ mod render_tests {
         assert!(html.contains("Earlier notice"), "{html}");
     }
 
-    /// The client matter page renders the onboarding reading as a chip: the
-    /// loader's status text verbatim, pitch before the loop completes and
-    /// official after, with each state's hover title carrying the caveat.
     #[test]
-    fn the_onboarding_reading_renders_as_a_chip_in_both_states() {
-        let base = ProjectDetailView {
-            code: "acme".into(),
+    fn client_overview_shows_the_title_and_keeps_project_links() {
+        let html = render_page(ProjectDetailView {
+            code: "sample-matter".into(),
             name: "Sample Matter".into(),
+            documents: vec!["retainer.pdf".into()],
             ..ProjectDetailView::default()
-        };
-        // No status set (an older payload path) renders no chip at all.
-        let unset = render_page(base.clone());
-        assert!(!unset.contains("Engagement"), "{unset}");
-
-        let pitch = render_page(ProjectDetailView {
-            onboarding_status: "pitch".into(),
-            ..base.clone()
         });
-        assert!(pitch.contains("Engagement not yet signed"), "{pitch}");
-        assert!(!pitch.contains("Engagement signed"), "{pitch}");
 
-        let official = render_page(ProjectDetailView {
-            onboarding_status: "official".into(),
-            ..base
-        });
-        assert!(official.contains("Engagement signed"), "{official}");
+        assert!(
+            html.contains(r#"class="project-heading"><span>Sample Matter</span></h1>"#),
+            "{html}"
+        );
+        assert!(!html.contains("status-chip"), "{html}");
+        assert!(
+            html.contains(r#"href="/app/projects/sample-matter/documents.zip""#),
+            "{html}"
+        );
     }
 
     fn saved_testimonial_view() -> ProjectDetailView {
