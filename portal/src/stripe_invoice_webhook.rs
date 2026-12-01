@@ -343,7 +343,8 @@ mod tests {
 
     #[test]
     fn a_signature_without_a_timestamp_or_outside_five_minutes_is_rejected() {
-        let secret = "whsec_boundary";
+        let owned = test_webhook_secret();
+        let secret = owned.as_str();
         assert!(!valid_signature(secret, "v1=00", b"{}", 1_000));
         assert!(!valid_signature(secret, "t=nope,v1=00", b"{}", 1_000));
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
@@ -398,6 +399,10 @@ mod tests {
         event["type"] = Value::from("customer.created");
         event["data"]["object"] = serde_json::json!({"id": "cus_sample"});
         assert_eq!(matching_invoice(&event, "acct_sample", false), Ok(None));
+    }
+
+    fn test_webhook_secret() -> String {
+        format!("whsec_{}", uuid::Uuid::now_v7().simple())
     }
 
     fn sign(secret: &str, body: &[u8], timestamp: i64) -> String {
@@ -503,8 +508,9 @@ mod tests {
             StatusCode::NOT_FOUND
         );
 
-        let secret = "whsec_testsecret";
         store::test_support::with_postgres(async {
+            let owned = test_webhook_secret();
+            let secret = owned.as_str();
             let db = store::application_store::ApplicationStore::uninitialized();
             let (_project, firm) = seeded_firm(&db, "stripe webhook refusal").await;
             let state = state_with_webhook_secret(db, firm, secret).await;
@@ -925,7 +931,8 @@ mod tests {
             )
             .await
             .unwrap();
-            let secret = "whsec_queue";
+            let owned = test_webhook_secret();
+            let secret = owned.as_str();
             let state = state_with_webhook_secret(db, firm, secret).await;
             let now = Utc::now().timestamp();
             let live = livemode();

@@ -1305,7 +1305,7 @@ mod tests {
             assert_eq!(
                 refusal(&error, "op", Uuid::nil()).status(),
                 status,
-                "{error}"
+                "the refusal status matches the error"
             );
         }
         let created = reply::<u8>(Ok(1), true, "op", Uuid::nil());

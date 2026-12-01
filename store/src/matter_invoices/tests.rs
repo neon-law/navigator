@@ -558,7 +558,7 @@ async fn stripe_identity_refresh_status_and_hand_payments_follow_the_ledger() {
             duplicate_account
                 .to_string()
                 .contains("matter_invoice_stripe_identity"),
-            "{duplicate_account}"
+            "a repeated Stripe account is refused"
         );
 
         let aged = manual(Source::Stripe, "in_Aged", Status::Paid, 100);

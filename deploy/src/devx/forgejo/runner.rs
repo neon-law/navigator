@@ -1512,6 +1512,5 @@ mod tests {
         options.dns_ip = "127.0.0.1".into();
         let error = run(&options).unwrap_err().to_string();
         assert!(error.contains("cluster DNS"), "{error}");
-
     }
 }
