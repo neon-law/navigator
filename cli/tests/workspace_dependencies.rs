@@ -128,6 +128,7 @@ const WORKSPACE_DEPENDENCIES: &[&str] = &[
     "sha2",
     "sqlx",
     "store",
+    "strsim",
     "strum",
     "symphonia",
     "syntect",
