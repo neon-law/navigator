@@ -819,6 +819,8 @@ pub struct ImportResult {
     pub change: ImportChange,
     /// The projection's status after the import.
     pub status: String,
+    /// The publication time at the precision stored in PostgreSQL.
+    pub publish_at: DateTime<Utc>,
     /// True when the Post now waits on a future social publication.
     pub social_scheduled: bool,
     /// Declared accounts this deployment has not connected for the Brand.
@@ -1066,6 +1068,7 @@ pub async fn import_source(
         post_id: id,
         change,
         status: status.clone(),
+        publish_at,
         social_scheduled,
         unresolved_accounts,
     };
@@ -1843,6 +1846,10 @@ mod tests {
             future.publish_at = now + chrono::Duration::hours(2);
             let scheduled = import_source(&db, &future, now).await.unwrap();
             assert_eq!(scheduled.status, "scheduled");
+            let stored = find_by_id(&db, scheduled.post_id).await.unwrap().unwrap();
+            assert_eq!(stored.publish_at, Some(scheduled.publish_at));
+            assert_eq!(scheduled.publish_at, future.publish_at.trunc_subsecs(6));
+            assert_ne!(scheduled.publish_at, future.publish_at);
             assert!(published_for_brand(&db, "neon", now)
                 .await
                 .unwrap()

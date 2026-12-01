@@ -562,7 +562,7 @@ async fn prepare(
     }
     Ok(workflows::SocialPublishRequest {
         post_id: result.post_id,
-        publish_at,
+        publish_at: result.publish_at,
     })
 }
 
