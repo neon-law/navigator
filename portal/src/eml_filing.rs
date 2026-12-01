@@ -23,6 +23,7 @@ pub enum EmlParseError {
 }
 
 /// Compare the formatted From header used by reference filings with the mailbox.
+#[must_use]
 pub fn reference_sender_matches(from: &str, mailbox: &str) -> bool {
     let from = from.trim();
     let address = from
