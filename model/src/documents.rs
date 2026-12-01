@@ -12,6 +12,8 @@ pub enum ExpenseCategory {
     Transcript,
     CertifiedMailAndPostage,
     ProcessService,
+    /// AI model usage passed through from a [Matter Workspace](https://www.neonlaw.com/glossary/matter-workspace).
+    AiModelUsage,
     Other,
 }
 
@@ -25,6 +27,7 @@ impl ExpenseCategory {
             Self::Transcript => "Transcript",
             Self::CertifiedMailAndPostage => "Certified mail and postage",
             Self::ProcessService => "Process service",
+            Self::AiModelUsage => "AI model usage",
             Self::Other => "Other expense",
         }
     }

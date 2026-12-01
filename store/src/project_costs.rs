@@ -86,16 +86,35 @@ pub fn mercury_source_reference(transaction_id: Uuid) -> String {
     format!("mercury::{transaction_id}")
 }
 
-/// Accepts only the canonical form: `mercury::` plus a lowercase hyphenated UUID.
+/// The canonical source reference for one Project's Matter Workspace model
+/// usage in one billing month. The Firm pays the provider on its own bill, so
+/// the month's usage on the Project, not a bank transaction, is the source.
+#[must_use]
+pub fn vertex_usage_source_reference(project_id: Uuid, period: &str) -> String {
+    format!("vertex-usage::{project_id}::{period}")
+}
+
+/// Accepts only the canonical forms: `mercury::` plus a lowercase hyphenated
+/// UUID, or `vertex-usage::` plus a lowercase hyphenated Project UUID and a
+/// `YYYY-MM` billing month.
 #[must_use]
 pub fn validate_source_reference(value: &str) -> bool {
-    let Some(id) = value.strip_prefix("mercury::") else {
+    let canonical_uuid = |id: &str| {
+        id.parse::<Uuid>()
+            .is_ok_and(|parsed| parsed.to_string() == id)
+    };
+    if let Some(id) = value.strip_prefix("mercury::") {
+        // `Uuid`'s canonical form is lowercase hyphenated, so the round trip
+        // rejects uppercase or brace/urn spellings.
+        return canonical_uuid(id);
+    }
+    let Some((project, period)) = value
+        .strip_prefix("vertex-usage::")
+        .and_then(|rest| rest.split_once("::"))
+    else {
         return false;
     };
-    // `Uuid`'s canonical form is lowercase hyphenated, so the round trip
-    // rejects uppercase or brace/urn spellings.
-    id.parse::<Uuid>()
-        .is_ok_and(|parsed| parsed.to_string() == id)
+    canonical_uuid(project) && crate::sandbox_usage::is_billing_period(period)
 }
 
 fn from_row(row: &sqlx::postgres::PgRow) -> Result<ProjectCost, sqlx::Error> {
@@ -281,7 +300,7 @@ pub async fn create_from_receipt(
         .transaction_id
         .filter(|reference| validate_source_reference(reference))
         .ok_or(ProjectCostError::Invalid(
-            "receipt transaction_id must be a canonical mercury::<transaction-id>",
+            "receipt transaction_id must be a canonical Cost Source Reference",
         ))?;
     let input = NewProjectCost {
         receipt_document_id,
@@ -778,8 +797,8 @@ async fn fetch_on<'e>(
 mod tests {
     use super::{
         cents_from_exact_decimal, draft_mercury_cost, mercury_source_reference,
-        project_code_token_match, validate, validate_source_reference, MercuryCostDraft,
-        NewProjectCost, ProjectCostError,
+        project_code_token_match, validate, validate_source_reference,
+        vertex_usage_source_reference, MercuryCostDraft, NewProjectCost, ProjectCostError,
     };
     use chrono::NaiveDate;
     use uuid::Uuid;
@@ -845,6 +864,16 @@ mod tests {
         assert!(!validate_source_reference("mercury::"));
         assert!(!validate_source_reference("nv-estates"));
         assert!(!validate_source_reference("mercury::12"));
+        let usage = vertex_usage_source_reference(id, "2026-11");
+        assert_eq!(usage, format!("vertex-usage::{id}::2026-11"));
+        assert!(validate_source_reference(&usage));
+        assert!(!validate_source_reference(&format!(
+            "vertex-usage::{id}::2026-13"
+        )));
+        assert!(!validate_source_reference(&format!("vertex-usage::{id}")));
+        assert!(!validate_source_reference(
+            "vertex-usage::nv-estates::2026-11"
+        ));
     }
     #[test]
     fn project_codes_match_only_as_standalone_tokens() {
