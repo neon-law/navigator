@@ -4387,10 +4387,10 @@ async fn get_conversation_door(
         .await
         .map_err(ApiError::Db)?
         .ok_or(ApiError::NotFound)?;
-    let messages = if !viewer.is_firm_side() {
-        store::communications::for_project_client_visible(&state.application_store, id).await
-    } else {
+    let messages = if viewer.is_firm_side() {
         store::communications::for_project(&state.application_store, id).await
+    } else {
+        store::communications::for_project_client_visible(&state.application_store, id).await
     }
     .map_err(|e| ApiError::Db(e.to_string()))?;
     Ok((StatusCode::OK, Json(messages)).into_response())
