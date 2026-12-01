@@ -696,7 +696,7 @@ mod tests {
         let metadata = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "ya29.synthetic"
+                "access_token": "synthetic-token"
             })))
             .mount(&metadata)
             .await;
@@ -711,7 +711,7 @@ mod tests {
         assert!(endpoint.contains("synthetic-project"));
         assert!(endpoint.contains("us-west4-aiplatform.googleapis.com"));
         assert!(endpoint.contains("gemini-test-model"));
-        assert_eq!(reviewer.token().await.unwrap(), "ya29.synthetic");
+        assert_eq!(reviewer.token().await.unwrap(), "synthetic-token");
         drop(configured);
 
         let _defaults = Restore::set(&[
