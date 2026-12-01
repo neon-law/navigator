@@ -171,13 +171,12 @@ impl MatterTab {
         Self::Transactions,
     ];
 
-    /// The firm workbench's built-ins, in strip order after the declared
-    /// pages.
+    /// The firm workbench's built-ins, in navigation order after the declared pages.
     pub const WORKBENCH: [Self; 14] = [
-        Self::Onboarding,
         Self::Deadlines,
-        Self::Billing,
         Self::Tasks,
+        Self::Onboarding,
+        Self::Billing,
         Self::Communications,
         Self::Documents,
         Self::Participants,
@@ -295,9 +294,7 @@ pub async fn request_tab() -> Option<MatterTab> {
         .and_then(|uri| MatterTab::from_path(uri.path()))
 }
 
-/// The core tabs `viewer` reads after Overview. Lawyers have Onboarding,
-/// Deadlines, and Billing; Clerks have the Project Inbox, and the client DRI
-/// has the testimonial.
+/// The core sections available after Overview for each Project viewer.
 #[cfg(feature = "server")]
 #[must_use]
 pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<PageTab> {
@@ -316,13 +313,23 @@ pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<Page
                 tabs
             })
             .collect(),
-        MatterViewer::Clerk => vec![project_communications_tab(code)],
+        MatterViewer::Clerk => vec![
+            PageTab {
+                label: "Court date proposals".into(),
+                href: clerk_court_dates_href(code),
+            },
+            project_communications_tab(code),
+        ],
         MatterViewer::ClientDri => vec![
             MatterTab::Documents.page_tab(code),
             MatterTab::Testimonial.page_tab(code),
         ],
         MatterViewer::Client => vec![MatterTab::Documents.page_tab(code)],
     }
+}
+
+pub(crate) fn clerk_court_dates_href(code: &str) -> String {
+    format!("/app/projects/{code}?review=court-dates")
 }
 
 #[cfg(feature = "server")]
@@ -1133,30 +1140,6 @@ pub fn MatterHeading(
     }
 }
 
-/// Compact overview panels for the custom pages the current reader can open.
-#[component]
-pub fn CustomPagePanels(tabs: Vec<PageTab>) -> Element {
-    let pages: Vec<_> = tabs
-        .into_iter()
-        .filter(|tab| MatterTab::from_path(&tab.href).is_none() && !tab.href.ends_with("/inbox"))
-        .collect();
-    if pages.is_empty() {
-        return rsx! {};
-    }
-    rsx! {
-        section { class: "lawyer-detail__section", "aria-labelledby": "custom-pages-heading",
-            h2 { id: "custom-pages-heading", "Project views" }
-            div { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.75rem",
-                for page in pages {
-                    article { key: "{page.href}", class: "nav-card",
-                        h3 { a { class: "nav-link", href: "{page.href}", "{page.label}" } }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// The page body, prop-driven so SSR tests render it without a server future.
 #[component]
 pub fn MatterPageBody(view: MatterPageView) -> Element {
@@ -1217,36 +1200,6 @@ mod tests {
     use crate::people::ViewerRole;
     use crate::sections::{NoteView, PageLens, SectionView};
     use dioxus::prelude::*;
-
-    #[test]
-    fn overview_panels_offer_each_declared_view_without_duplicating_billing() {
-        let mut dom = VirtualDom::new_with_props(
-            super::CustomPagePanels,
-            super::CustomPagePanelsProps {
-                tabs: vec![
-                    super::MatterTab::Overview.page_tab("synthetic"),
-                    super::MatterTab::Billing.page_tab("synthetic"),
-                    PageTab {
-                        href: "/app/projects/synthetic/inbox".into(),
-                        label: "Communications".into(),
-                    },
-                    PageTab {
-                        href: "/app/projects/synthetic/chat".into(),
-                        label: "Chat timeline".into(),
-                    },
-                    PageTab {
-                        href: "/app/projects/synthetic/images".into(),
-                        label: "Image timeline".into(),
-                    },
-                ],
-            },
-        );
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("Chat timeline") && html.contains("Image timeline"));
-        assert!(!html.contains("Finances"), "{html}");
-        assert!(!html.contains("Communications"), "{html}");
-    }
 
     fn render(view: MatterPageView) -> String {
         let mut dom =
@@ -1495,10 +1448,10 @@ mod tests {
                 "/app/projects/m",
                 "/app/projects/m/timeline",
                 "/app/projects/m/engagement",
-                "/app/projects/m/onboarding",
                 "/app/projects/m/deadlines",
-                "/app/projects/m/finances",
                 "/app/projects/m/tasks",
+                "/app/projects/m/onboarding",
+                "/app/projects/m/finances",
                 "/app/projects/m/communications",
                 "/app/projects/m/documents",
                 "/app/contacts?project=m",
@@ -1513,10 +1466,13 @@ mod tests {
             ];
             assert_eq!(hrefs(MatterViewer::Lawyer), workbench);
             assert_eq!(hrefs(MatterViewer::LawyerDri), workbench);
-            // A Clerk has no workbench; their Communications is the inbox.
             assert_eq!(
                 hrefs(MatterViewer::Clerk),
-                ["/app/projects/m", "/app/projects/m/inbox"]
+                [
+                    "/app/projects/m",
+                    "/app/projects/m?review=court-dates",
+                    "/app/projects/m/inbox",
+                ]
             );
             assert_eq!(
                 hrefs(MatterViewer::ClientDri),

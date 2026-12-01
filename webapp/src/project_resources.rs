@@ -323,39 +323,72 @@ fn configured(value: Option<&String>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Toolbar links for the lawyer workbench, including folder settings until verification succeeds.
-pub(crate) fn resource_actions(view: &ProjectResourcesView) -> Element {
+/// A named action that stays readable when the icon is ambiguous.
+#[component]
+pub(crate) fn ProjectActionLink(
+    href: String,
+    label: String,
+    #[props(default)] external: bool,
+    resource: Option<&'static str>,
+    children: Element,
+) -> Element {
+    rsx! {
+        a {
+            class: "nav-btn nav-btn--secondary project-toolbar__control",
+            href,
+            "data-resource": resource,
+            aria_label: "{label}",
+            target: external.then_some("_blank"),
+            rel: external.then_some("noopener noreferrer"),
+            {children}
+            span { class: "project-toolbar__tooltip", aria_hidden: "true", "{label}" }
+        }
+    }
+}
+
+/// Connected services and their setup shortcuts for the lawyer workbench.
+pub(crate) fn resource_actions(view: &ProjectResourcesView, repository: Option<&str>) -> Element {
     let needs_drive_setup = view.can_configure
         && !view
             .resources
             .iter()
             .any(|resource| resource.kind == ResourceKind::PrivateDriveFolder);
+    if view.resources.is_empty() && !needs_drive_setup && repository.is_none() {
+        return rsx! {};
+    }
     rsx! {
-        for resource in &view.resources {
-            a {
-                key: "{resource.kind.name()}",
-                "data-resource": resource.kind.name(),
-                class: "nav-btn nav-btn--secondary lawyer-detail__resource-action",
-                href: "{resource.url}",
-                title: resource.kind.label(),
-                aria_label: resource.kind.label(),
-                target: "_blank",
-                rel: "noopener noreferrer",
-                ResourceMarkGlyph {
-                    mark: resource.kind.mark(),
-                    class: "project-resources__mark".to_string(),
+        nav { class: "project-toolbar__group", aria_label: "Project resources",
+            for resource in &view.resources {
+                ProjectActionLink {
+                    key: "{resource.kind.name()}",
+                    resource: resource.kind.name(),
+                    href: resource.url.clone(),
+                    label: resource.kind.label(),
+                    external: true,
+                    ResourceMarkGlyph {
+                        mark: resource.kind.mark(),
+                        class: "project-resources__mark".to_string(),
+                    }
                 }
             }
-        }
-        if needs_drive_setup {
-            a {
-                class: "nav-btn nav-btn--secondary lawyer-detail__resource-action",
-                href: "/app/projects/{view.project_code}/edit#private-drive-folder",
-                title: "Configure private Google Drive folder",
-                aria_label: "Configure private Google Drive folder",
-                ResourceMarkGlyph {
-                    mark: ResourceMark::GoogleDrive,
-                    class: "project-resources__mark".to_string(),
+            if needs_drive_setup {
+                ProjectActionLink {
+                    href: format!("/app/projects/{}/edit#private-drive-folder", view.project_code),
+                    label: "Configure private Google Drive folder",
+                    ResourceMarkGlyph {
+                        mark: ResourceMark::GoogleDrive,
+                        class: "project-resources__mark".to_string(),
+                    }
+                }
+            }
+            if let Some(href) = repository {
+                ProjectActionLink {
+                    href: href.to_string(),
+                    label: "Source repository",
+                    external: true,
+                    crate::components::resource_mark::GitRepositoryGlyph {
+                        class: "project-resources__mark".to_string(),
+                    }
                 }
             }
         }
@@ -461,8 +494,9 @@ mod tests {
             ..Default::default()
         };
         let settings = "/app/projects/sample-litigation/edit#private-drive-folder";
-        let toolbar =
-            |view: &ProjectResourcesView| dioxus_ssr::render_element(super::resource_actions(view));
+        let toolbar = |view: &ProjectResourcesView| {
+            dioxus_ssr::render_element(super::resource_actions(view, None))
+        };
         let pending = toolbar(&view);
         assert!(pending.contains(settings));
         assert!(pending.contains(r#"data-resource-mark="google-drive""#));

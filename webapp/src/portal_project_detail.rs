@@ -1039,7 +1039,6 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
     let has_documents = !view.documents.is_empty();
     let folder = crate::document_folder::Folder::open(
         &view.document_folder,
-        &[],
         view.documents
             .iter()
             .map(|doc| (doc.path.as_str(), &doc.id)),

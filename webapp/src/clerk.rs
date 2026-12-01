@@ -399,32 +399,38 @@ pub fn ClerkProjectDetail() -> Element {
                         span { "{project.name}" }
                         span { class: "project-heading__code", "{project.code}" }
                     }
-                    crate::sections::page::CaseNav {
-                        tabs: view.page_tabs.clone(),
-                        current: format!("/app/projects/{}", project.code),
-                    }
-                    p { class: "nav-muted", "Read-only coordination view for a supervised non-lawyer Clerk." }
-                    dl { class: "clerk-facts",
-                        dt { "Project status" }
-                        dd { "{project.status}" }
-                        dt { "Supervising lawyer" }
-                        dd { "{project.lawyer_dri}" }
-                    }
-                    crate::components::dri_view::ViewAsClient {
-                        code: project.code.clone(), csrf: view.csrf_token.clone(), new_tab: view.client_preview_new_tab,
-                    }
-                    if view.court_date_review {
-                        a { class: "nav-link", href: "/app/projects/{project.code}", "Back to Project" }
-                        crate::court_date_review::CourtDateReview {
-                            project_id: project.id.clone(), project_code: project.code.clone(), csrf: view.csrf_token.clone(), supervised: true,
+                    div { class: "project-workbench",
+                        crate::sections::page::CaseNav {
+                            tabs: view.page_tabs.clone(),
+                            current: if view.court_date_review {
+                                crate::sections::page::clerk_court_dates_href(&project.code)
+                            } else {
+                                crate::sections::page::MatterTab::Overview.href(&project.code)
+                            },
                         }
-                    } else {
-                        a { class: "nav-link", href: "/app/projects/{project.code}?review=court-dates", "Court date proposals" }
-                        crate::project_resources::ProjectResourcesPanel { view: view.resources.clone() }
-                    }
-                    div { class: "nav-form-notice", role: "note",
-                        strong { "Limited access. " }
-                        "Legal advice, drafting, approval, filing, Git, MCP, A2A, and conversations are not available on this surface."
+                        div { class: "project-workbench__content",
+                            p { class: "nav-muted", "Read-only coordination view for a supervised non-lawyer Clerk." }
+                            dl { class: "clerk-facts",
+                                dt { "Project status" }
+                                dd { "{project.status}" }
+                                dt { "Supervising lawyer" }
+                                dd { "{project.lawyer_dri}" }
+                            }
+                            crate::components::dri_view::ViewAsClient {
+                                code: project.code.clone(), csrf: view.csrf_token.clone(), new_tab: view.client_preview_new_tab,
+                            }
+                            if view.court_date_review {
+                                crate::court_date_review::CourtDateReview {
+                                    project_id: project.id.clone(), project_code: project.code.clone(), csrf: view.csrf_token.clone(), supervised: true,
+                                }
+                            } else {
+                                crate::project_resources::ProjectResourcesPanel { view: view.resources.clone() }
+                            }
+                            div { class: "nav-form-notice", role: "note",
+                                strong { "Limited access. " }
+                                "Legal advice, drafting, approval, filing, Git, MCP, A2A, and conversations are not available on this surface."
+                            }
+                        }
                     }
                 },
                 None => rsx! {
