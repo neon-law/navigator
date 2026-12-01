@@ -46,10 +46,10 @@ development harness uses synthetic email and signature providers.
 No `.env` is needed. When one exists it loads before `.devx/env` and wins on any shared key; copy
 [`.env.example`](../.env.example) to start one with your own provider credentials.
 
-The dev profile seeds the public firm facts and three synthetic sample matters. `dev up` also stages each sample
-matter's application bundle from its public, read-only `neon-law/sample-*` snapshot. When one is unreachable, for
-example offline, `dev up` prints which matters keep their previously staged source and continues, and `web` boots
-without that bundle.
+The dev profile seeds the public firm facts and the synthetic sample matters. `dev up` also stages each sample matter's
+application bundle from its public, read-only `neon-law/sample-*` snapshot. When one is unreachable, for example
+offline, `dev up` prints which matters keep their previously staged source and continues, and `web` boots without that
+bundle.
 
 Check the running web from another terminal after sourcing `.devx/env`:
 
@@ -103,8 +103,8 @@ cargo run -p hudson -- dev deploy
 ```
 
 `dev deploy` and `dev worktree-env up --demo` create an isolated KIND tier for a fresh checkout. Hudson applies the
-standard development seed to PostgreSQL, including the three sample projects, then starts the published web image with
-its cohosted DBOS worker. Open the localhost ingress URL printed after the rollout. Re-running the command reuses the
+standard development seed to PostgreSQL, including the sample projects, then starts the published web image with its
+cohosted DBOS worker. Open the localhost ingress URL printed after the rollout. Re-running the command reuses the
 worktree’s database. `dev undeploy` removes the disposable demo and its data.
 
 Worktrees with a recorded historical database use the compatibility deployment and its existing enrollment.

@@ -25,10 +25,10 @@ cargo run -p hudson -- quickstart
 
 `quickstart` takes no flags. It checks the host tools, including a running Docker runtime, and prints one `brew install`
 line for anything missing. It then brings up a KIND cluster for this checkout with PostgreSQL and Forgejo, and seeds the
-Guieb & Shook P.C. firm with three sample matters. Finally it builds the website and opens it. Every service gets its
-own port, and the closing summary lists them all with the sample sign-ins. The first run builds `hudson`, the operator
-CLI, from source and takes a while. `brew install neon-law/navigator/navigator` installs `navigator`, the everyday CLI,
-and `brew install neon-law/navigator/hudson` installs a prebuilt `hudson`.
+Guieb & Shook P.C. firm with sample matters. Finally it builds the website and opens it. Every service gets its own
+port, and the closing summary lists them all with the sample sign-ins. The first run builds `hudson`, the operator CLI,
+from source and takes a while. `brew install neon-law/navigator/navigator` installs `navigator`, the everyday CLI, and
+`brew install neon-law/navigator/hudson` installs a prebuilt `hudson`.
 
 You can see the omnichannel inbox, social scheduling, case management, notations, and several example websites. Copy
 `.env.example` to `.env` to add your own Meta, TikTok, or other provider keys, and use your own brand. To have Navigator
@@ -40,7 +40,7 @@ webhooks are HMAC-signed and verified fail-closed — set `DOCUSIGN_HMAC_KEY` to
 rehearse the REAL provider against DocuSign demo, run `script/ceremony-docusign.sh` after filling the `DOCUSIGN_*`
 block; it is the one credentialed piece and never runs in CI.
 
-The source and the three sample matters are cloned anonymously from public GitHub repositories:
+The source and the sample matters are cloned anonymously from public GitHub repositories:
 [`neon-law/navigator`](https://github.com/neon-law/navigator) and the read-only `neon-law/sample-*` snapshots. No GitHub
 account or token is needed.
 

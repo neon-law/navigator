@@ -1730,7 +1730,7 @@ pub(crate) async fn seed_notation_catalog(
 }
 
 /// Apply the compiled sample-matter fixture on top of the canonical seed.
-/// It gives an environment the three synthetic matters, their participants, and
+/// It gives an environment the synthetic matters, their participants, and
 /// the reference rows the portal walkthrough needs. Applied on a `dev` profile
 /// only. Idempotent: a second run inserts zero duplicates.
 pub async fn seed_sample_portfolio(
@@ -1955,8 +1955,8 @@ async fn seed_sample_portfolio_into(
 
 /// One trailing-30-day Stripe invoice per sample matter (ENG-591), invented
 /// exactly like every other row this table carries, so the local Firm show
-/// page's invoice graphs have something to draw. One is fully paid, one is
-/// partly paid, and one is unpaid, across the fixture's three house brands.
+/// page's invoice graphs have something to draw. One is fully paid, two are
+/// partly paid, and one is unpaid, one per matter's house brand.
 async fn seed_sample_invoices(application_store: &ApplicationStore) -> anyhow::Result<()> {
     use crate::matter_invoices::{self, NewPayment, NewRecord, Source, Status};
     let today = chrono::Utc::now().date_naive();
@@ -1964,6 +1964,7 @@ async fn seed_sample_invoices(application_store: &ApplicationStore) -> anyhow::R
         (&SAMPLE_MATTERS[0], 480_000_i64, 480_000_i64, 3_i64),
         (&SAMPLE_MATTERS[1], 250_000_i64, 0_i64, 10_i64),
         (&SAMPLE_MATTERS[2], 120_000_i64, 60_000_i64, 20_i64),
+        (&SAMPLE_MATTERS[3], 735_000_i64, 500_000_i64, 6_i64),
     ] {
         let Some(project) = crate::projects::find_by_name(application_store, matter.name).await?
         else {
@@ -2012,10 +2013,10 @@ async fn seed_sample_invoices(application_store: &ApplicationStore) -> anyhow::R
 
 /// One sample matter the development and staging fixture carries.
 ///
-/// Three of these ship. Each is a whole matter — a client Entity, a Project
+/// Four of these ship. Each is a whole matter — a client Entity, a Project
 /// code that is also its portal's URL segment, the practice it demonstrates,
 /// and the public repository whose Vite bundle mounts on it — so adding a
-/// fourth is a row here rather than a fourth branch through the seed.
+/// fifth is a row here rather than a fifth branch through the seed.
 ///
 /// **Everything in this table is invented.** No client, matter, dispute, or
 /// estate named here corresponds to a real one, which is the whole reason the
@@ -2049,7 +2050,7 @@ struct SampleMatter {
 /// Which seeded entity type a sample matter's client resolves to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SampleClientKind {
-    /// A natural person — the individual plaintiff and the individual testator.
+    /// A natural person — the individual plaintiff, the heir, and the spouse.
     Human,
     /// A Nevada C-Corp — the company that engages the firm as outside counsel.
     Company,
@@ -2065,13 +2066,14 @@ impl SampleClientKind {
     }
 }
 
-/// The three sample matters, in the order a reader meets them.
+/// The sample matters, in the order a reader meets them.
 ///
-/// They are three deliberately different shapes of legal work, because one
-/// matter could only ever demonstrate one: a dispute in front of a court, a
-/// company on a monthly retainer, and an estate plan. Each belongs to its own
-/// Brand. The fixture Client participates in all three and sees each matter
-/// on its Brand's portal.
+/// They are deliberately different shapes of legal work, because one matter
+/// could only ever demonstrate one: a dispute in front of a court, a company
+/// on a monthly retainer, an estate plan, and a contested divorce carried
+/// through decree into post-decree motion practice over retirement orders.
+/// Each belongs to its own Brand. The fixture Client participates in every
+/// one and sees each matter on its Brand's portal.
 const SAMPLE_MATTERS: &[SampleMatter] = &[
     SampleMatter {
         code: SAMPLE_LITIGATION_CODE,
@@ -2089,7 +2091,7 @@ const SAMPLE_MATTERS: &[SampleMatter] = &[
         client_kind: SampleClientKind::Company,
         description: "employment agreements and contract review on a monthly retainer",
         repository_url: "https://github.com/neon-law/sample-transactional",
-        brand: "delete-your-data",
+        brand: "guieb-shook",
     },
     SampleMatter {
         code: SAMPLE_ESTATE_CODE,
@@ -2099,6 +2101,16 @@ const SAMPLE_MATTERS: &[SampleMatter] = &[
         description: "probate of an estate with no will, brought by one of four children",
         repository_url: "https://github.com/neon-law/sample-estate",
         brand: "vesta",
+    },
+    SampleMatter {
+        code: SAMPLE_DIVORCE_CODE,
+        name: "Tansy v. Tansy",
+        client_entity: "Juniper Tansy",
+        client_kind: SampleClientKind::Human,
+        description: "a contested divorce with two children, past decree and set for an \
+                      evidentiary hearing on the orders dividing the retirement plans",
+        repository_url: "https://github.com/neon-law/sample-divorce",
+        brand: "daybridge",
     },
 ];
 
@@ -2138,6 +2150,9 @@ pub const SAMPLE_TRANSACTIONAL_CODE: &str = "sample-transactional";
 /// The estate matter's Project code.
 pub const SAMPLE_ESTATE_CODE: &str = "sample-estate";
 
+/// The divorce matter's Project code.
+pub const SAMPLE_DIVORCE_CODE: &str = "sample-divorce";
+
 /// Look up one sample matter by its Project code.
 #[must_use]
 pub fn sample_matter_codes() -> Vec<&'static str> {
@@ -2147,8 +2162,8 @@ pub fn sample_matter_codes() -> Vec<&'static str> {
 /// Every sample matter's caption, in table order.
 ///
 /// Exposed so a test asserting what a participant sees can derive the list
-/// rather than restate it: a fourth matter would otherwise silently narrow
-/// what those tests check to the three they were written against.
+/// rather than restate it: a new matter would otherwise silently narrow
+/// what those tests check to the ones they were written against.
 #[must_use]
 pub fn sample_matter_names() -> Vec<&'static str> {
     SAMPLE_MATTERS.iter().map(|matter| matter.name).collect()

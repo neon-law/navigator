@@ -1,19 +1,20 @@
 ---
 title: "Sample Matter Fixture"
-description: "A Sample Matter Fixture is one of the three synthetic matters applied alongside the canonical seed."
+description: "A Sample Matter Fixture is one of the synthetic matters applied alongside the canonical seed."
 ---
 
-The three synthetic matters a boot applies on top of the canonical seed wherever `NAVIGATOR_SIMULATED_MATTERS` resolves
-true. Written by [`store::seed::seed_sample_portfolio`](../../store/src/seed.rs), idempotent, and it keeps the local
-accounts and all three matters ready for the firm, clerk, and client surfaces.
+The synthetic matters a boot applies on top of the canonical seed wherever `NAVIGATOR_SIMULATED_MATTERS` resolves true.
+Written by [`store::seed::seed_sample_portfolio`](../../store/src/seed.rs), idempotent, and it keeps the local accounts
+and every matter ready for the firm, clerk, and client surfaces.
 
-The three are deliberately different shapes of legal work, because one matter can only demonstrate one:
+They are deliberately different shapes of legal work, because one matter can only demonstrate one:
 
-| Code | Matter | Practice | Client |
-| --- | --- | --- | --- |
-| `sample-litigation` | *Cruller v. Prine* | trespass and rescission | an individual plaintiff |
-| `sample-transactional` | *Widget Works — Outside Counsel* | employment and contract review | a Nevada C-Corp |
-| `sample-estate` | *Estate of Bigfoot* | a probate | an heir of the decedent |
+| Code | Matter | Brand | Practice | Client |
+| --- | --- | --- | --- | --- |
+| `sample-litigation` | *Cruller v. Prine* | Neon Law | trespass and rescission | a plaintiff |
+| `sample-transactional` | *Widget Works — Outside Counsel* | Guieb & Shook | contract review | a Nevada C-Corp |
+| `sample-estate` | *Estate of Bigfoot* | Vesta Estate Planning | estate planning | an heir |
+| `sample-divorce` | *Tansy v. Tansy* | Daybridge Divorce Law | divorce, post-decree QDROs | a spouse |
 
 Each Project names its own repository, and the seed reads its `pages:` and `drafts/` from it. Local development clones a
 public, read-only snapshot at `neon-law/<code>` on GitHub, so `hudson quickstart` clones it without credentials; the
@@ -30,5 +31,5 @@ leaves it alone and an unpublished portal answers 404 rather than a placeholder 
 That is the one place [Deployment Environment](deployment-environment.md) reaches past which rows get seeded and into
 what gets written to object storage.
 
-The fixture Client participates in all three matters and sees each one on its Brand's portal. The fixture Admin has no
+The fixture Client participates in every matter and sees each one on its Brand's portal. The fixture Admin has no
 Project participation. [Deployment Environment](deployment-environment.md) lists the deployments that use this seed.

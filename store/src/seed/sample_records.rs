@@ -1,12 +1,11 @@
 //! The store rows each sample matter's declared [Matter
 //! Pages](../../../docs/glossary/matter-page.md) read.
 //!
-//! The three sample repositories declare their pages in `navigator.yaml`
-//! and carry no Portal, so every fact a page shows is a row here: the
-//! litigation matter's Case, Docket Entries, Deadlines, discovery sets,
-//! E-Filing Transactions, adverse party, and Authorities; the estate
-//! matter's Authorities. Each fact is the one the sample repository's
-//! former Portal data stated, so a page shows what that Portal showed.
+//! The sample repositories declare their pages in `navigator.yaml` and
+//! carry no Portal, so every fact a page shows is a row here: each court
+//! matter's Case, Docket Entries, Deadlines, discovery sets, E-Filing
+//! Transactions, adverse party, and Authorities — *Cruller v. Prine* here,
+//! *Tansy v. Tansy* in [`divorce`] — and the estate matter's Authorities.
 //!
 //! Every write is idempotent: a re-seed finds the rows it wrote and leaves
 //! them alone, so a boot never doubles a docket.
@@ -31,9 +30,13 @@ use crate::application_store::ApplicationStore;
 use crate::cases::{Device, EntryKind};
 use crate::projects::Project;
 
-use super::{SAMPLE_ESTATE_CODE, SAMPLE_LITIGATION_CODE, SAMPLE_TRANSACTIONAL_CODE};
+use super::{
+    SAMPLE_DIVORCE_CODE, SAMPLE_ESTATE_CODE, SAMPLE_LITIGATION_CODE, SAMPLE_TRANSACTIONAL_CODE,
+};
 
-/// One Docket Entry of *Cruller v. Prine*, in date order.
+mod divorce;
+
+/// One Docket Entry of a sample case, in date order.
 struct Entry {
     on: &'static str,
     kind: EntryKind,
@@ -219,7 +222,8 @@ struct Interrogatory {
 struct LitAuthority {
     cite: &'static str,
     year: &'static str,
-    leaning: &'static str,
+    /// The Authority Use's position: `ours`, `adverse`, or `neutral`.
+    position: &'static str,
     quote: &'static str,
     application: &'static str,
     url: &'static str,
@@ -234,12 +238,12 @@ struct EstateAuthority {
 }
 
 const LITIGATION_AUTHORITIES: &[LitAuthority] = &[
-    LitAuthority { cite: "Sharp Elecs. Corp. v. Deutsche Fin. Servs. Corp., 216 F.3d 388 (4th Cir. 2000)", year: "2000", leaning: "neutral", quote: "When an offeree, who has performed partly, continues performance requested by the offer after learning of the offer, it accepts the offer by completing the requested performance, even if it did not know of the offer when it first began to perform.", application: "The closest authority to the two bites, and it cuts both ways. Acceptance lands on completion — the second bite, not the first. But the rule it states is about an offeree who completes *after learning*, and Dermot completed before he learned anything. Cite it for the timing; distinguish it on knowledge.", url: "https://app.midpage.ai/document/sharp-electronics-corporation-v-deutsche-769164" },
-    LitAuthority { cite: "Knight v. Seattle-First Nat’l Bank, 589 P.2d 1279 (Wash. Ct. App. 1979)", year: "1979", leaning: "dermot", quote: "If an offer for a unilateral contract is made, and part of the consideration requested in the offer is given or tendered by the offeree in response thereto, the offeror is bound by a contract, the duty of immediate performance of which is conditional on the full consideration being given or tendered within the time stated in the offer, or, if no time is stated therein, within a reasonable time.", application: "The formation argument in one sentence. A first bite is the beginning of a performance, not its completion — so nothing closed on 1 April 2025. Note the sting in the tail: § 45 conditions the deal on full consideration within a *reasonable time*, and Prine will argue a year in a refrigerator is not one.", url: "https://app.midpage.ai/document/knight-v-seattle-first-national-1418102" },
-    LitAuthority { cite: "D.R. Horton, Inc. v. Green, 120 Nev. 549, 96 P.3d 1159 (2004)", year: "2004", leaning: "dermot", quote: "Generally, both procedural and substantive unconscionability must be present in order for a court to exercise its discretion to refuse to enforce a . . . clause as unconscionable. . . . A clause is procedurally unconscionable when a party lacks a meaningful opportunity to agree to the clause terms either because of unequal bargaining power, as in an adhesion contract, or because the clause and its effects are not readily ascertainable upon a review of the contract.", application: "The unconscionability ground in the rescission notice needs this rather than instinct. A term for one doughnut placed where the offeree cannot read it before accepting is a textbook case for the procedural half — not ascertainable on review — and the sliding scale means the one-sidedness that follows from trading a soul for a doughnut does the rest.", url: "https://www.courtlistener.com/opinion/2623589/dr-horton-inc-v-green/" },
-    LitAuthority { cite: "Friendly Irishman, Inc. v. Ronnow, 330 P.2d 497 (Nev. 1958)", year: "1958", leaning: "dermot", quote: "Since rescission is sought upon the ground of fraud, knowledge of the material facts constituting the fraud must appear if the payments are to be held to constitute waiver or election.", application: "The case the count is built on, and it is binding Nevada authority. The buyer kept paying for the car and still rescinded, because she did not yet know the car was used. Dermot kept eating and still rescinds, because he did not yet know about the soul.", url: "https://app.midpage.ai/document/friendly-irishman-inc-v-ronnow-1127259" },
-    LitAuthority { cite: "Continental Ins. Co. v. Kingston, 114 P.3d 1158 (Utah Ct. App. 2005)", year: "2005", leaning: "prine", quote: "if the party[ ]defrauded continues to receive benefits under the contract after he had become aware of the fraud, or if he otherwise conducts himself with respect to it as though it were a subsisting and binding engagement, he will be deemed to have affirmed the contract and waived his right to rescind", application: "The best statement of the defense — and it carries its own answer. Every formulation of the rule is conditioned on awareness. Prine has to put knowledge in Dermot’s hands before 14 April 2026, and on the pleaded facts he cannot.", url: "https://app.midpage.ai/document/continental-insurance-co-v-kingston-2590758" },
-    LitAuthority { cite: "Nev. Rev. Stat. § 11.190(3)(d)", year: "in force", leaning: "dermot", quote: "an action for relief on the ground of fraud or mistake, but the cause of action in such a case shall be deemed to accrue upon the discovery by the aggrieved party of the facts constituting the fraud or mistake.", application: "Disposes of the limitations defense outright. Measured from the first bite the claim is a year and four months old; measured from discovery, four months. Either way it is inside three years — the gap is a ratification problem wearing a limitations costume.", url: "https://app.midpage.ai/laws/nv-nrs/t2/ch11/s11_190-a4d843" },
+    LitAuthority { cite: "Sharp Elecs. Corp. v. Deutsche Fin. Servs. Corp., 216 F.3d 388 (4th Cir. 2000)", year: "2000", position: "neutral", quote: "When an offeree, who has performed partly, continues performance requested by the offer after learning of the offer, it accepts the offer by completing the requested performance, even if it did not know of the offer when it first began to perform.", application: "The closest authority to the two bites, and it cuts both ways. Acceptance lands on completion — the second bite, not the first. But the rule it states is about an offeree who completes *after learning*, and Dermot completed before he learned anything. Cite it for the timing; distinguish it on knowledge.", url: "https://app.midpage.ai/document/sharp-electronics-corporation-v-deutsche-769164" },
+    LitAuthority { cite: "Knight v. Seattle-First Nat’l Bank, 589 P.2d 1279 (Wash. Ct. App. 1979)", year: "1979", position: "ours", quote: "If an offer for a unilateral contract is made, and part of the consideration requested in the offer is given or tendered by the offeree in response thereto, the offeror is bound by a contract, the duty of immediate performance of which is conditional on the full consideration being given or tendered within the time stated in the offer, or, if no time is stated therein, within a reasonable time.", application: "The formation argument in one sentence. A first bite is the beginning of a performance, not its completion — so nothing closed on 1 April 2025. Note the sting in the tail: § 45 conditions the deal on full consideration within a *reasonable time*, and Prine will argue a year in a refrigerator is not one.", url: "https://app.midpage.ai/document/knight-v-seattle-first-national-1418102" },
+    LitAuthority { cite: "D.R. Horton, Inc. v. Green, 120 Nev. 549, 96 P.3d 1159 (2004)", year: "2004", position: "ours", quote: "Generally, both procedural and substantive unconscionability must be present in order for a court to exercise its discretion to refuse to enforce a . . . clause as unconscionable. . . . A clause is procedurally unconscionable when a party lacks a meaningful opportunity to agree to the clause terms either because of unequal bargaining power, as in an adhesion contract, or because the clause and its effects are not readily ascertainable upon a review of the contract.", application: "The unconscionability ground in the rescission notice needs this rather than instinct. A term for one doughnut placed where the offeree cannot read it before accepting is a textbook case for the procedural half — not ascertainable on review — and the sliding scale means the one-sidedness that follows from trading a soul for a doughnut does the rest.", url: "https://www.courtlistener.com/opinion/2623589/dr-horton-inc-v-green/" },
+    LitAuthority { cite: "Friendly Irishman, Inc. v. Ronnow, 330 P.2d 497 (Nev. 1958)", year: "1958", position: "ours", quote: "Since rescission is sought upon the ground of fraud, knowledge of the material facts constituting the fraud must appear if the payments are to be held to constitute waiver or election.", application: "The case the count is built on, and it is binding Nevada authority. The buyer kept paying for the car and still rescinded, because she did not yet know the car was used. Dermot kept eating and still rescinds, because he did not yet know about the soul.", url: "https://app.midpage.ai/document/friendly-irishman-inc-v-ronnow-1127259" },
+    LitAuthority { cite: "Continental Ins. Co. v. Kingston, 114 P.3d 1158 (Utah Ct. App. 2005)", year: "2005", position: "adverse", quote: "if the party[ ]defrauded continues to receive benefits under the contract after he had become aware of the fraud, or if he otherwise conducts himself with respect to it as though it were a subsisting and binding engagement, he will be deemed to have affirmed the contract and waived his right to rescind", application: "The best statement of the defense — and it carries its own answer. Every formulation of the rule is conditioned on awareness. Prine has to put knowledge in Dermot’s hands before 14 April 2026, and on the pleaded facts he cannot.", url: "https://app.midpage.ai/document/continental-insurance-co-v-kingston-2590758" },
+    LitAuthority { cite: "Nev. Rev. Stat. § 11.190(3)(d)", year: "in force", position: "ours", quote: "an action for relief on the ground of fraud or mistake, but the cause of action in such a case shall be deemed to accrue upon the discovery by the aggrieved party of the facts constituting the fraud or mistake.", application: "Disposes of the limitations defense outright. Measured from the first bite the claim is a year and four months old; measured from discovery, four months. Either way it is inside three years — the gap is a ratification problem wearing a limitations costume.", url: "https://app.midpage.ai/laws/nv-nrs/t2/ch11/s11_190-a4d843" },
 ];
 
 const OUTBOUND_INTERROGATORIES: &[Interrogatory] = &[
@@ -283,7 +287,7 @@ const ESTATE_AUTHORITIES: &[EstateAuthority] = &[
 const LIBRARY: LitAuthority = LitAuthority {
     cite: "State v. Morros, 104 Nev. 709, 766 P.2d 263 (1988)",
     year: "1988",
-    leaning: "neutral",
+    position: "neutral",
     quote: "Accordingly, we conclude that no absolute diversion requirement precludes the \
             granting of an in situ water right to the water of Blue Lake.",
     application: "Nevada water law, not contract or rescission. A general reference, not an \
@@ -304,6 +308,7 @@ pub(super) async fn seed(
     match project.code.as_str() {
         SAMPLE_LITIGATION_CODE => litigation(application_store, project, jurisdiction_id).await?,
         SAMPLE_ESTATE_CODE => estate(application_store, project).await?,
+        SAMPLE_DIVORCE_CODE => divorce::seed(application_store, project, jurisdiction_id).await?,
         _ => {}
     }
     if let Some(root) = crate::sample_project::staged_source_dir(&project.code, get) {
@@ -314,55 +319,129 @@ pub(super) async fn seed(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
+/// A court matter's Case and the rows around it, as one value so each
+/// sample case is data rather than another pass through the same writes.
+struct CaseFixture {
+    caption: &'static str,
+    forum: &'static str,
+    docket_number: &'static str,
+    judge: &'static str,
+    posture: &'static str,
+    docket: &'static [Entry],
+    deadlines: &'static [Ahead],
+    /// The court papers the client filed, as `(transaction id, filed on, note)`.
+    filings: &'static [(&'static str, &'static str, &'static str)],
+    /// The person the client is adverse to.
+    adverse: &'static str,
+    authorities: &'static [LitAuthority],
+}
+
+const CRULLER: CaseFixture = CaseFixture {
+    caption: "Cruller v. Prine",
+    forum: "District Court, Clark County, Nevada",
+    docket_number: "A-26-874219-C",
+    judge: "Hon. Marisol T. Quell",
+    posture: "Plaintiff",
+    docket: DOCKET,
+    deadlines: DEADLINES,
+    filings: FILINGS,
+    adverse: "Wendell Prine",
+    authorities: LITIGATION_AUTHORITIES,
+};
+
 async fn litigation(
     application_store: &ApplicationStore,
     project: &Project,
     jurisdiction_id: Uuid,
 ) -> anyhow::Result<()> {
-    if crate::cases::for_project(application_store, project.id)
+    if let Some((case_id, served)) = open_docket(application_store, project, &CRULLER).await? {
+        discovery(application_store, case_id, &served).await?;
+    }
+    case_rows(application_store, project, jurisdiction_id, &CRULLER).await?;
+    lit_authority(
+        application_store,
+        project,
+        &LIBRARY,
+        Disposition::ReviewedNotUsed,
+    )
+    .await
+}
+
+/// Open the fixture's Case and record its docket, once. Returns the Case
+/// and the served discovery entries, in docket order, when this pass opened
+/// it; `None` when an earlier pass already had.
+async fn open_docket(
+    application_store: &ApplicationStore,
+    project: &Project,
+    fixture: &CaseFixture,
+) -> anyhow::Result<Option<(Uuid, Vec<Uuid>)>> {
+    if !crate::cases::for_project(application_store, project.id)
         .await?
         .is_empty()
     {
-        let case = crate::cases::open_case(
+        return Ok(None);
+    }
+    let case = crate::cases::open_case(
+        application_store,
+        &crate::cases::NewCase {
+            project_id: project.id,
+            caption: fixture.caption,
+            forum: Some(fixture.forum),
+            jurisdiction: Some("Nevada"),
+            docket_number: Some(fixture.docket_number),
+            judge: Some(fixture.judge),
+            posture: fixture.posture,
+        },
+    )
+    .await?;
+    let mut served = Vec::new();
+    for (index, entry) in fixture.docket.iter().enumerate() {
+        let number = (index + 1).to_string();
+        // A hearing or a trial day is scheduled, not filed or served.
+        // The fixture calls each one at 9:00 a.m. Pacific, recorded in UTC.
+        let scheduled = matches!(entry.kind, EntryKind::Hearing | EntryKind::Trial);
+        let scheduled_on = if scheduled {
+            Some(
+                NaiveDate::parse_from_str(entry.on, "%Y-%m-%d")?
+                    .and_hms_opt(17, 0, 0)
+                    .context("9 a.m. Pacific")?
+                    .and_utc(),
+            )
+        } else {
+            None
+        };
+        let recorded = crate::cases::record_entry(
             application_store,
-            &crate::cases::NewCase {
-                project_id: project.id,
-                caption: "Cruller v. Prine",
-                forum: Some("District Court, Clark County, Nevada"),
-                jurisdiction: Some("Nevada"),
-                docket_number: Some("A-26-874219-C"),
-                judge: Some("Hon. Marisol T. Quell"),
-                posture: "Plaintiff",
+            &crate::cases::NewDocketEntry {
+                case_id: case.id,
+                entry_number: &number,
+                kind: entry.kind,
+                title: entry.title,
+                party: entry.party,
+                filed_or_served_on: (!scheduled).then_some(entry.on),
+                scheduled_on,
+                supersedes: None,
+                document_asset_id: None,
+                notation_id: None,
             },
         )
         .await?;
-        let mut served = Vec::new();
-        for (index, entry) in DOCKET.iter().enumerate() {
-            let number = (index + 1).to_string();
-            let recorded = crate::cases::record_entry(
-                application_store,
-                &crate::cases::NewDocketEntry {
-                    case_id: case.id,
-                    entry_number: &number,
-                    kind: entry.kind,
-                    title: entry.title,
-                    party: entry.party,
-                    filed_or_served_on: Some(entry.on),
-                    scheduled_on: None,
-                    supersedes: None,
-                    document_asset_id: None,
-                    notation_id: None,
-                },
-            )
-            .await?;
-            if entry.kind == EntryKind::DiscoveryRequest {
-                served.push(recorded.id);
-            }
+        if entry.kind == EntryKind::DiscoveryRequest {
+            served.push(recorded.id);
         }
-        discovery(application_store, case.id, &served).await?;
     }
-    for ahead in DEADLINES {
+    Ok(Some((case.id, served)))
+}
+
+/// The fixture's Deadlines, E-Filing Transactions, adverse party, and relied-on
+/// Authorities. Each write is idempotent on its own natural key.
+async fn case_rows(
+    application_store: &ApplicationStore,
+    project: &Project,
+    jurisdiction_id: Uuid,
+    fixture: &CaseFixture,
+) -> anyhow::Result<()> {
+    for ahead in fixture.deadlines {
         crate::project_deadlines::create(
             application_store,
             &crate::project_deadlines::NewDeadline {
@@ -382,12 +461,12 @@ async fn litigation(
                 category: Some(ahead.category.to_string()),
                 internal_lead_days: Some(ahead.client_lead_days + 7),
                 client_lead_days: Some(ahead.client_lead_days),
-                replay_key: Some(format!("{SAMPLE_LITIGATION_CODE}:{}", ahead.key)),
+                replay_key: Some(format!("{}:{}", project.code, ahead.key)),
             },
         )
         .await?;
     }
-    for (transaction_id, filed_on, note) in FILINGS {
+    for (transaction_id, filed_on, note) in fixture.filings {
         let filed_on = NaiveDate::parse_from_str(filed_on, "%Y-%m-%d")?.to_string();
         crate::efiling_transactions::record(
             application_store,
@@ -396,8 +475,8 @@ async fn litigation(
                 transaction_id: (*transaction_id).to_string(),
                 status: crate::efiling_transactions::STATUS_ACCEPTED.to_string(),
                 efsp: None,
-                court: Some("District Court, Clark County, Nevada".to_string()),
-                case_number: Some("A-26-874219-C".to_string()),
+                court: Some(fixture.forum.to_string()),
+                case_number: Some(fixture.docket_number.to_string()),
                 submitted_document_id: None,
                 filed_on: Some(filed_on.clone()),
                 accepted_on: Some(filed_on),
@@ -408,17 +487,11 @@ async fn litigation(
         )
         .await?;
     }
-    adverse_party(application_store, project, jurisdiction_id).await?;
-    for authority in LITIGATION_AUTHORITIES {
+    adverse_party(application_store, project, jurisdiction_id, fixture.adverse).await?;
+    for authority in fixture.authorities {
         lit_authority(application_store, project, authority, Disposition::ReliedOn).await?;
     }
-    lit_authority(
-        application_store,
-        project,
-        &LIBRARY,
-        Disposition::ReviewedNotUsed,
-    )
-    .await
+    Ok(())
 }
 
 /// The two interrogatory sets: ours with the defendant's responses, and
@@ -478,21 +551,22 @@ async fn discovery(
     Ok(())
 }
 
-/// The defendant, as the party the client is adverse to: the edge the
-/// party roster and the relationship graph read.
+/// The party the client is adverse to: the edge the party roster and the
+/// relationship graph read.
 async fn adverse_party(
     application_store: &ApplicationStore,
     project: &Project,
     jurisdiction_id: Uuid,
+    name: &str,
 ) -> anyhow::Result<()> {
     let human = crate::entity_types::find_by_name(application_store, "Human")
         .await?
         .context("seed: entity_type `Human` must be seeded first")?;
     let mut report = super::SeedReport::default();
-    let prine = super::ensure_dev_entity(
+    let adverse = super::ensure_dev_entity(
         application_store,
         &mut report,
-        "Wendell Prine",
+        name,
         human.id,
         jurisdiction_id,
     )
@@ -500,7 +574,7 @@ async fn adverse_party(
     crate::project_references::reference(
         application_store,
         project.id,
-        crate::project_references::Party::entity(prine),
+        crate::project_references::Party::entity(adverse),
         crate::project_references::REASON_ADVERSE_PARTY,
     )
     .await?;
@@ -514,16 +588,12 @@ async fn lit_authority(
     authority: &LitAuthority,
     disposition: Disposition,
 ) -> anyhow::Result<()> {
-    let class = if authority.cite.starts_with("Nev. Rev. Stat.") {
-        AuthorityClass::Statute
-    } else {
-        AuthorityClass::CaseLaw
-    };
-    let position = match authority.leaning {
-        "dermot" => "ours",
-        "prine" => "adverse",
-        _ => "neutral",
-    };
+    let class =
+        if authority.cite.starts_with("Nev. Rev. Stat.") || authority.cite.contains("U.S.C.") {
+            AuthorityClass::Statute
+        } else {
+            AuthorityClass::CaseLaw
+        };
     let issued_on = authority.year.parse::<u16>().ok().map(|y| y.to_string());
     let row = crate::authorities::record(
         application_store,
@@ -544,7 +614,7 @@ async fn lit_authority(
         application_store,
         project.id,
         row.id,
-        position,
+        authority.position,
         disposition,
         None,
     )
@@ -608,7 +678,8 @@ async fn estate(application_store: &ApplicationStore, project: &Project) -> anyh
 
 /// The Drafts each sample matter has opened a Notation on: its engagement,
 /// and the instruments its former Portal listed. Every staged Draft is
-/// persisted; only these are activated.
+/// persisted; only these are activated, except on the divorce matter, where
+/// every Draft is a paper already filed and each is a Notation.
 const NOTATION_DRAFTS: &[(&str, &str)] = &[
     (SAMPLE_LITIGATION_CODE, "sample_litigation__engagement"),
     (
@@ -626,13 +697,20 @@ const NOTATION_DRAFTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The Draft whose Notation is signed, with the date it was signed: the
-/// sample litigation's engagement letter.
-const SIGNED_DRAFTS: &[(&str, &str, &str)] = &[(
-    SAMPLE_LITIGATION_CODE,
-    "sample_litigation__engagement",
-    "2026-04-20T00:00:00Z",
-)];
+/// The Drafts whose Notations are signed, with the date each was signed:
+/// the litigation and divorce engagement letters.
+const SIGNED_DRAFTS: &[(&str, &str, &str)] = &[
+    (
+        SAMPLE_LITIGATION_CODE,
+        "sample_litigation__engagement",
+        "2026-04-20T00:00:00Z",
+    ),
+    (
+        SAMPLE_DIVORCE_CODE,
+        "sample_divorce__engagement",
+        "2025-01-06T00:00:00Z",
+    ),
+];
 
 /// Store a staged source's pages, persist its Drafts, and open a Notation
 /// on each of [`NOTATION_DRAFTS`].
@@ -667,9 +745,10 @@ async fn staged(
                 continue;
             }
         };
-        let activated = NOTATION_DRAFTS
-            .iter()
-            .any(|(matter, draft)| *matter == project.code && draft == code);
+        let activated = project.code == SAMPLE_DIVORCE_CODE
+            || NOTATION_DRAFTS
+                .iter()
+                .any(|(matter, draft)| *matter == project.code && draft == code);
         if !activated {
             continue;
         }
@@ -774,7 +853,13 @@ mod tests {
 
     /// The canonical seed, then two passes of [`seed`] over the litigation
     /// and estate matters with a litigation source staged.
-    async fn seeded() -> (ApplicationStore, Project, Project, tempfile::TempDir) {
+    async fn seeded() -> (
+        ApplicationStore,
+        Project,
+        Project,
+        Project,
+        tempfile::TempDir,
+    ) {
         let application_store = ApplicationStore::uninitialized();
         let blobs = tempfile::tempdir().expect("tempdir");
         let storage: Arc<dyn cloud::StorageService> = Arc::new(
@@ -802,6 +887,7 @@ mod tests {
         .id;
         let litigation = project(&application_store, SAMPLE_LITIGATION_CODE).await;
         let estate = project(&application_store, SAMPLE_ESTATE_CODE).await;
+        let divorce = project(&application_store, SAMPLE_DIVORCE_CODE).await;
 
         let stage = tempfile::tempdir().expect("tempdir");
         let root = stage.path().join(SAMPLE_LITIGATION_CODE);
@@ -816,19 +902,35 @@ mod tests {
         write(&root, "drafts/sample_litigation__engagement.md", ENGAGEMENT);
         write(&root, "drafts/unlisted_memo.md", ENGAGEMENT);
         write(&root, "source-commit", "abc123\n");
+        let divorce_root = stage.path().join(SAMPLE_DIVORCE_CODE);
+        write(
+            &divorce_root,
+            "navigator.yaml",
+            "project:\n  host: h.example\n  name: sample-divorce\n",
+        );
+        write(
+            &divorce_root,
+            "drafts/sample_divorce__engagement.md",
+            ENGAGEMENT,
+        );
+        write(
+            &divorce_root,
+            "drafts/motion_to_compel__nevada.md",
+            ENGAGEMENT,
+        );
         let staged_root = stage.path().display().to_string();
         let get =
             |key: &str| (key == crate::sample_project::STAGE_ENV).then(|| staged_root.clone());
 
         for _ in 0..2 {
-            for matter in [&litigation, &estate] {
+            for matter in [&litigation, &estate, &divorce] {
                 seed(&application_store, &storage, matter, lawyer, nevada.id, get)
                     .await
                     .expect("seed");
             }
         }
 
-        (application_store, litigation, estate, blobs)
+        (application_store, litigation, estate, divorce, blobs)
     }
 
     /// Two passes over the sample matters write each row once: the litigation
@@ -839,7 +941,7 @@ mod tests {
     #[allow(clippy::too_many_lines)] // One fixture verifies the complete set of persisted records.
     async fn the_sample_records_seed_once_and_carry_the_staged_source() {
         crate::test_support::with_postgres(async {
-            let (application_store, litigation, estate, _blobs) = seeded().await;
+            let (application_store, litigation, estate, divorce, _blobs) = seeded().await;
             let docket = crate::cases::docket_for_project(&application_store, litigation.id)
                 .await
                 .expect("docket");
@@ -933,6 +1035,7 @@ mod tests {
                 signature.state,
                 crate::signatures::SignatureState::Completed
             );
+            assert_divorce(&application_store, &divorce).await;
             assert!(
                 crate::matter_pages::list_for_project(&application_store, estate.id)
                     .await
@@ -941,5 +1044,77 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// *Tansy v. Tansy* carries its whole case history once: every docket
+    /// entry, both of Plaintiff's first sets with their responses, the
+    /// hearing still ahead, every filing, the spouse, and the relied-on law.
+    async fn assert_divorce(application_store: &ApplicationStore, divorce: &Project) {
+        let docket = crate::cases::docket_for_project(application_store, divorce.id)
+            .await
+            .expect("docket");
+        assert_eq!(docket.len(), divorce::DOCKET.len());
+        for kind in [
+            EntryKind::Motion,
+            EntryKind::Opposition,
+            EntryKind::Reply,
+            EntryKind::Order,
+            EntryKind::Hearing,
+            EntryKind::Trial,
+            EntryKind::Subpoena,
+        ] {
+            assert!(
+                docket.iter().any(|e| e.kind == kind.as_str()),
+                "the case history records a {}",
+                kind.as_str()
+            );
+        }
+        let case = &crate::cases::for_project(application_store, divorce.id)
+            .await
+            .expect("cases")[0];
+        let sets = crate::cases::discovery_requests(application_store, case.id)
+            .await
+            .expect("sets");
+        assert_eq!(sets.len(), 2);
+        for set in &sets {
+            let items = crate::cases::items(application_store, set.id)
+                .await
+                .expect("items");
+            assert_eq!(items.len(), 8);
+        }
+        let deadlines = crate::project_deadlines::list(application_store, divorce.id)
+            .await
+            .expect("deadlines");
+        assert_eq!(deadlines.len(), divorce::DEADLINES.len());
+        let notations = crate::notations::list_by_project(application_store, divorce.id)
+            .await
+            .expect("notations");
+        assert_eq!(
+            notations.len(),
+            2,
+            "every staged divorce Draft is a Notation"
+        );
+        assert_eq!(
+            notations.iter().filter(|n| n.state == "END").count(),
+            1,
+            "only the engagement is signed"
+        );
+        assert!(deadlines
+            .iter()
+            .any(|d| d.authority.contains("Qualified Domestic Relations Order")));
+        assert_eq!(
+            crate::efiling_transactions::list(application_store, divorce.id)
+                .await
+                .expect("filings")
+                .len(),
+            divorce::FILINGS.len()
+        );
+        assert_eq!(
+            crate::authorities::uses_for_project(application_store, divorce.id)
+                .await
+                .expect("uses")
+                .len(),
+            divorce::AUTHORITIES.len()
+        );
     }
 }

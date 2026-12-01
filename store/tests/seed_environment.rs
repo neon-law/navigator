@@ -192,15 +192,15 @@ async fn the_profile_decides_when_nothing_says_otherwise() {
     );
 }
 
-/// The fixture opens all three sample matters, each with both DRIs, and
-/// nothing else.
+/// The fixture opens every sample matter, each with both DRIs, and nothing
+/// else.
 ///
-/// Three rather than one on purpose: one matter can only ever demonstrate one
-/// shape of legal work, and the participation-scoped project list is not worth
-/// looking at with a single row in it. The count is asserted exactly, so a
-/// fourth matter added to the table has to come here and say so.
+/// Several rather than one on purpose: one matter can only ever demonstrate
+/// one shape of legal work, and the participation-scoped project list is not
+/// worth looking at with a single row in it. The list is asserted exactly, so
+/// a matter added to the table has to come here and say so.
 #[tokio::test]
-async fn the_fixture_opens_the_three_sample_matters_with_dris() {
+async fn the_fixture_opens_the_sample_matters_with_dris() {
     store::test_support::with_postgres(async {
         let application_store = store::application_store::ApplicationStore::uninitialized();
         let storage = storage().await;
@@ -226,7 +226,12 @@ async fn the_fixture_opens_the_three_sample_matters_with_dris() {
         let codes = store::seed::sample_matter_codes();
         assert_eq!(
             codes,
-            ["sample-litigation", "sample-transactional", "sample-estate"]
+            [
+                "sample-litigation",
+                "sample-transactional",
+                "sample-estate",
+                "sample-divorce"
+            ]
         );
 
         let dri = persons::find_by_email_ci(

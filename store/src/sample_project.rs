@@ -1,7 +1,7 @@
 //! A staged **sample project**: the source a headless sample repository
 //! stages for a local boot ([`read_staged_source`]).
 //!
-//! The three sample repositories are headless. `navigator dev sample-project`
+//! The sample repositories are headless. `navigator dev sample-project`
 //! stages each one's `navigator.yaml`, its `drafts/`, and the commit it was
 //! cloned at under [`STAGE_ENV`]; the development seed reads that stage to
 //! store the matter's pages and open its Notations.

@@ -107,4 +107,4 @@ bands:
             code: true
           - text: >-
               . With Docker running, it brings up the full stack in KIND with a
-              seeded sample firm and three sample matters.
+              seeded sample firm and sample matters.

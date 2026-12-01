@@ -213,8 +213,8 @@ Navigator is running on this machine.
   Rauthy (sign-in)      {rauthy}
 
 Sign in at {web}/auth/login as owner@, lawyer@, clerk@, or client@neonlaw.com
-with the password `password`. The seeded firm is Guieb & Shook P.C. with three sample
-matters: Cruller v. Prine, Widget Works, and the Estate of Bigfoot.
+with the password `password`. The seeded firm is Guieb & Shook P.C. with sample matters:
+Cruller v. Prine, Widget Works, the Estate of Bigfoot, and Tansy v. Tansy.
 
 Make it yours: copy .env.example to .env and add your own Meta, TikTok, or other
 provider keys, then re-run `hudson quickstart`. Use your own brand, not ours.
