@@ -41,7 +41,7 @@ where
     F: Fn(&str) -> Option<String>,
 {
     get(store::seed::BOOTSTRAP_COMPANY_ENV)
-        .map(|value| value.trim().to_string())
+        .map(|value| store::seed::current_firm_entity_name(&value).to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_BOOTSTRAP_COMPANY.to_string())
 }
@@ -5590,6 +5590,11 @@ mod tests {
         assert_eq!(
             bootstrap_company_from_lookup(|_| Some("  Rebrand Law PLLC  ".to_string())),
             "Rebrand Law PLLC"
+        );
+        assert_eq!(
+            bootstrap_company_from_lookup(|_| Some("Guieb & Shook PC".to_string())),
+            super::DEFAULT_BOOTSTRAP_COMPANY,
+            "a former spelling follows the seed's in-place rename"
         );
     }
 

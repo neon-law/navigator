@@ -20,11 +20,11 @@ lookup_fields:
   - street
   - zip
 records:
-  # Guieb & Shook PC is the entity of record: the California professional corporation that renders
+  # Guieb & Shook P.C. is the entity of record: the California professional corporation that renders
   # the legal services, holds the copyright, and trades as Neon Law. Its box is
   # the letterhead address `views::brand::FIRM_OFFICES` publishes.
   - entity:
-      name: Guieb & Shook PC
+      name: Guieb & Shook P.C.
       entity_type:
         name: Professional Corporation
         jurisdiction:

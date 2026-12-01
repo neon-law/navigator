@@ -2602,7 +2602,7 @@ mod tests {
         fn app() -> Element {
             rsx! { FirmFooterShowcase {
                 chrome: PublicChrome {
-                    legal_entity: "Guieb & Shook PC".to_string(),
+                    legal_entity: "Guieb & Shook P.C.".to_string(),
                     copyright_year: 2026,
                     ..PublicChrome::default()
                 }
@@ -2612,7 +2612,7 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(
-            html.contains("© 2026 Guieb &#38; Shook PC"),
+            html.contains("© 2026 Guieb &#38; Shook P.C."),
             "the copyright line renders: {html}"
         );
         assert!(

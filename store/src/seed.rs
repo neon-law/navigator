@@ -22,6 +22,9 @@ mod sample_records;
 use crate::application_store::ApplicationStore;
 use crate::jurisdictions::{self, NewJurisdiction};
 pub use model::seed::{
+    current_firm_entity_name, EntityRec, JurisdictionRef, OperatorReferencedPersonRef,
+};
+pub use model::seed::{
     glossary_token, AddressEntityRef, EntityTypeRef, OperatorEntityNameRef, OperatorPersonRef,
     OperatorProjectRef, OperatorProjectReferenceRec, OperatorRelationshipLogRec, PhoneRec,
     SeedPhone, SeedRecords, PROJECT_REFERENCE_LOOKUP_FIELDS,
@@ -30,9 +33,8 @@ pub use model::seed::{
     parse_address_seed, parse_seed, require_unique, validate_project_references,
     validate_relationship_logs, validate_yaml, OperatorAddressRec, OperatorEntityRec,
     OperatorPersonEntityRoleRec, OperatorPersonProjectRoleRec, PersonRec, SeedModel,
-    FIRM_ENTITY_NAME,
+    FIRM_ENTITY_NAME, RENAMED_FIRM_ENTITIES,
 };
-pub use model::seed::{EntityRec, JurisdictionRef, OperatorReferencedPersonRef};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -3096,6 +3098,7 @@ async fn seed_entities(
             .ok_or_else(|| {
                 anyhow::anyhow!("Entity.yaml references unknown jurisdiction {jurisdiction_name:?}")
             })?;
+        rename_former_firm_anchor(application_store, &rec.name).await?;
         if let Some(row) =
             crate::entities::find_by_name_and_type(application_store, &rec.name, et.id).await?
         {
@@ -3144,6 +3147,32 @@ async fn seed_entities(
         match crate::entities::set_firm_anchor_key(application_store, id, Some(key)).await {
             Ok(_) | Err(crate::entities::EntityError::FirmAnchorTaken) => {}
             Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Move a firm anchor still held under a former spelling of `name`
+/// ([`RENAMED_FIRM_ENTITIES`]) onto `name` before the seed looks it up, so a
+/// respelling renames the existing row instead of creating a second anchor.
+async fn rename_former_firm_anchor(
+    application_store: &ApplicationStore,
+    name: &str,
+) -> anyhow::Result<()> {
+    for (former, _) in RENAMED_FIRM_ENTITIES
+        .iter()
+        .filter(|(_, current)| *current == name)
+    {
+        let former_key = former.trim().to_lowercase();
+        if crate::entities::rename_firm_anchor(application_store, &former_key, name)
+            .await?
+            .is_some()
+        {
+            tracing::info!(
+                from = former,
+                to = name,
+                "seed renamed the firm anchor Entity"
+            );
         }
     }
     Ok(())
@@ -7205,7 +7234,7 @@ records:
     /// index can refuse (ENG-120). The seed re-runs over a live database
     /// on every boot, so it has to survive losing that write.
     ///
-    /// Guieb & Shook PC holds its own private mailbox at the Ridgeview Mail
+    /// Guieb & Shook P.C. holds its own private mailbox at the Ridgeview Mail
     /// Center, and within that mail centre the box number is the whole address
     /// — every box shares a street, suite, and ZIP, so a wrong suffix delivers
     /// the firm's mail to another entity rather than bouncing. Only the box the

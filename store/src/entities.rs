@@ -430,6 +430,69 @@ pub async fn set_firm_anchor_key(
     Box::pin(pg_write(&pg, db, query)).await
 }
 
+/// Rename, in place, the firm-anchor Entity holding `former_key` to `name`,
+/// returning its id — or `None` when no row holds `former_key`.
+///
+/// A respelled firm name ([`crate::seed::RENAMED_FIRM_ENTITIES`]) must move
+/// the existing anchor rather than insert a second one beside it: the Firm,
+/// its Brands, and every Project reference point at this row's id. One
+/// transaction moves the name and its key, the anchored Firm's `name`, and
+/// that Firm's Brands' `legal_entity` — each only where it still carries
+/// the former spelling, so an operator's own Firm name survives. The row
+/// lock serializes concurrent boots; the loser finds no `former_key` and
+/// returns `None`.
+///
+/// # Errors
+///
+/// [`EntityError::FirmAnchorTaken`] when another row already holds the
+/// new key, and [`EntityError::Authority`] for anything else.
+pub async fn rename_firm_anchor(
+    _db: &ApplicationStore,
+    former_key: &str,
+    name: &str,
+) -> Result<Option<Uuid>, EntityError> {
+    let pg = authority::authority().await?;
+    let mut tx = pg.0.begin().await.map_err(pg_error)?;
+    let held: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT id, name FROM entity WHERE firm_anchor_key = $1 FOR UPDATE")
+            .bind(former_key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(pg_error)?;
+    let Some((id, former_name)) = held else {
+        return Ok(None);
+    };
+    let name = name.trim();
+    sqlx::query(
+        "UPDATE entity SET name = $2, firm_anchor_key = $3, updated_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(name.to_lowercase())
+    .execute(&mut *tx)
+    .await
+    .map_err(pg_error)?;
+    sqlx::query(
+        "UPDATE brand SET legal_entity = $3, updated_at = now() \
+         WHERE legal_entity = $2 AND firm_id IN (SELECT id FROM firm WHERE entity_id = $1)",
+    )
+    .bind(id)
+    .bind(&former_name)
+    .bind(name)
+    .execute(&mut *tx)
+    .await
+    .map_err(pg_error)?;
+    sqlx::query("UPDATE firm SET name = $3, updated_at = now() WHERE entity_id = $1 AND name = $2")
+        .bind(id)
+        .bind(&former_name)
+        .bind(name)
+        .execute(&mut *tx)
+        .await
+        .map_err(pg_error)?;
+    tx.commit().await.map_err(pg_error)?;
+    Ok(Some(id))
+}
+
 /// Whether any row already carries `key` as its firm-anchor key.
 ///
 /// The existence half of the guard `entity_commands` runs before a

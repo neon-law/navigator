@@ -674,7 +674,7 @@ mod tests {
             &mut runner,
             BrandKey::Summons,
             "www.summonsdefense.nyc",
-            "Guieb & Shook PC",
+            "Guieb & Shook P.C.",
             10,
         );
         assert_eq!(report.verdict, Verdict::WrongBrandContent);
@@ -684,13 +684,13 @@ mod tests {
     fn summons_answering_200_in_its_own_brand_is_ready() {
         let mut runner = ScriptedRunner::new(vec![ok_headers_and_body(
             200,
-            r#"<meta property="og:site_name" content="Guieb & Shook PC">"#,
+            r#"<meta property="og:site_name" content="Guieb & Shook P.C.">"#,
         )]);
         let report = check_host(
             &mut runner,
             BrandKey::Summons,
             "www.summonsdefense.nyc",
-            "Guieb & Shook PC",
+            "Guieb & Shook P.C.",
             10,
         );
         assert_eq!(report.verdict, Verdict::Ready);
@@ -703,7 +703,7 @@ mod tests {
             &mut runner,
             BrandKey::Summons,
             "www.summonsdefense.nyc",
-            "Guieb & Shook PC",
+            "Guieb & Shook P.C.",
             10,
         );
         assert_eq!(report.verdict, Verdict::WrongBrandContent);

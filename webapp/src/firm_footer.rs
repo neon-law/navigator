@@ -93,7 +93,7 @@ pub fn compiled_firm_footer_model(
         legal_entity: brand.legal_entity.to_string(),
         compiled_identity_allowed: true,
         copyright_year,
-        // The compiled firm brand's production home, for Guieb & Shook PC's
+        // The compiled firm brand's production home, for Guieb & Shook P.C.'s
         // own brands only: another firm's brand never links Guieb & Shook.
         firm_home_href: if current.is_guieb_shook() {
             views::brand::BrandKey::GuiebShook.public_home_href()
@@ -189,7 +189,7 @@ mod tests {
 
     fn model() -> FirmFooterModel {
         FirmFooterModel {
-            legal_entity: "Guieb & Shook PC".to_string(),
+            legal_entity: "Guieb & Shook P.C.".to_string(),
             compiled_identity_allowed: true,
             copyright_year: 2026,
             firm_home_href: "https://www.guiebshook.com".to_string(),
@@ -204,7 +204,7 @@ mod tests {
             }
         }
         let html = ssr(app);
-        assert!(html.contains("© 2026 Guieb &#38; Shook PC"), "{html}");
+        assert!(html.contains("© 2026 Guieb &#38; Shook P.C."), "{html}");
         assert!(html.contains("app-footer__copyright"), "{html}");
         assert!(html.starts_with("<footer"), "{html}");
     }
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn the_compiled_fallback_resolves_the_legal_entity_and_the_firm_home() {
         let model = compiled_firm_footer_model(views::brand::BrandKey::Neon, 2026);
-        assert_eq!(model.legal_entity, "Guieb & Shook PC");
+        assert_eq!(model.legal_entity, "Guieb & Shook P.C.");
         assert_eq!(
             model.firm_home_href,
             views::brand::BrandKey::GuiebShook.public_home_href(),

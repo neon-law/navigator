@@ -273,7 +273,7 @@ pub fn guieb_shook_letterhead_office(jurisdiction: &str) -> Option<&'static Firm
 
 /// The firm's published offices, rendered in the public footer.
 ///
-/// This is Guieb & Shook PC's address — the entity of record behind the Neon Law
+/// This is Guieb & Shook P.C.'s address — the entity of record behind the Neon Law
 /// mark, the legal person a client actually engages — kept in step with its row
 /// in `store/seeds/neon/Address.yaml`.
 ///
@@ -413,7 +413,7 @@ const FIRM_SOCIAL: &[FirmSocial] = &[
 /// site so a reader can check the relationship against the association's
 /// published guidance rather than trusting this page's word for it.
 ///
-/// An affiliation belongs to the firm, not to a brand: Guieb & Shook PC is the
+/// An affiliation belongs to the firm, not to a brand: Guieb & Shook P.C. is the
 /// organization represented here, so every house brand it trades under carries
 /// the same line. A bundle that renames the firm publishes none — see
 /// [`Branding::firm_memberships`].
@@ -465,7 +465,7 @@ pub struct Branding {
     pub firm_attorneys: &'static [FirmAttorney],
     /// The associations the firm has a public affiliation with, rendered as
     /// the footer's standing line on every page. See [`FIRM_MEMBERSHIPS`]. Empty on a
-    /// bundle that renames the firm: the affiliation is Guieb & Shook PC's, and
+    /// bundle that renames the firm: the affiliation is Guieb & Shook P.C.'s, and
     /// a renamed firm is a different firm whose affiliations this repository
     /// cannot vouch for.
     pub firm_memberships: &'static [FirmMembership],
@@ -503,14 +503,14 @@ pub static DEFAULT_BRANDING: Branding = Branding {
         // hires the firm rather than whoever happens to be listed first.
         //
         // Deliberately NOT [`SiteBrand::legal_entity`], which is Guieb & Shook
-        // PC. One is the signature the site is presented under; the other is
+        // P.C. One is the signature the site is presented under; the other is
         // the legal person the footer's copyright and the retainer must name.
         // A law firm may trade under a mark, but it may not obscure who the
         // client is actually engaging, which is why both are published.
         site_name: "Neon Law",
         home_href: "/",
         tagline: "Flat-fee legal services for emerging technology companies, with every price on the page.",
-        // Guieb & Shook PC's own box, the entity of record.
+        // Guieb & Shook P.C.'s own box, the entity of record.
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         // The NL mark, in teal.
         //
@@ -529,7 +529,7 @@ pub static DEFAULT_BRANDING: Branding = Branding {
         // matching it, what `store::seed::FIRM_ENTITY_NAME` protects as the
         // firm's Entity row. Never equal to `site_name` here: the site trades
         // as Neon Law, and a copyright notice has to name a legal person.
-        legal_entity: "Guieb & Shook PC",
+        legal_entity: "Guieb & Shook P.C.",
     },
     // The address the public site publishes, on the host `support_domain` names
     // below. The local part is `contact@`, not `support@`, which is the second
@@ -611,7 +611,7 @@ pub static GUIEB_SHOOK_BRANDING: Branding = Branding {
         social_image: "/assets/brand/guieb-shook/logo.png",
         nav: &[],
         is_law_firm: true,
-        legal_entity: "Guieb & Shook PC",
+        legal_entity: "Guieb & Shook P.C.",
     },
     firm_email: "info@guiebshook.com",
     support_domain: "guiebshook.com",
@@ -628,14 +628,14 @@ pub static GUIEB_SHOOK_BRANDING: Branding = Branding {
     primary_domain: "guiebshook.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
     // The `llms.txt` summary for this brand: the firm speaks as itself.
-    mission_description: "Guieb & Shook PC is an American law firm helping people and businesses face a dispute, plan a decision, or complete a defined legal task.",
-    service_description: "Legal services from Guieb & Shook PC, attorneys at law: dispute assessment, business counsel, and defined legal tasks. We discuss the work, check for conflicts, and explain the scope before an engagement begins.",
+    mission_description: "Guieb & Shook P.C. is an American law firm helping people and businesses face a dispute, plan a decision, or complete a defined legal task.",
+    service_description: "Legal services from Guieb & Shook P.C., attorneys at law: dispute assessment, business counsel, and defined legal tasks. We discuss the work, check for conflicts, and explain the scope before an engagement begins.",
     portal_only: false,
     brand_key: BrandKey::GuiebShook,
 };
 
 /// The Lex Tecnica firm site, at `lex-tecnica.neonlaw.com`. Lex Tecnica is a
-/// separate firm from Guieb & Shook PC, so this brand names its own legal
+/// separate firm from Guieb & Shook P.C., so this brand names its own legal
 /// entity and family and borrows none of Guieb & Shook's offices, bar
 /// memberships, or social profiles. Every value comes from lextecnica.com's
 /// public pages; the site publishes no postal address.
@@ -722,7 +722,7 @@ pub static SAME_DAY_LEGAL_BRANDING: Branding = Branding {
 pub const LEX_TECNICA_LEGAL_ENTITY: &str = "Lex Tecnica, Ltd.";
 
 /// Lex Tecnica's published terms, which every brand it trades under links:
-/// `/terms` on those hosts never renders Guieb & Shook PC's; their `/privacy` keeps the in-app page.
+/// `/terms` on those hosts never renders Guieb & Shook P.C.'s; their `/privacy` keeps the in-app page.
 pub const LEX_TECNICA_TERMS_URL: &str = "https://lextecnica.com/terms-conditions/";
 
 /// Lex Tecnica's public contact page; it publishes no booking calendar.
@@ -762,8 +762,8 @@ pub static VESTA_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "vestaestateplanning.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "Vesta Estate Planning is a practice of Guieb & Shook PC We create estate plans tailored to your life and assess whether Nevada asset protection planning fits. A licensed attorney prepares and reviews the work. Trust administration has separate written terms. Attorney advertisement.",
-    service_description: "Estate planning tailored to you from Vesta Estate Planning, a practice of Guieb & Shook PC We assess whether a Nevada asset protection trust fits your circumstances and applicable law. Contact us for trust administration; scope and fees are agreed separately in writing.",
+    mission_description: "Vesta Estate Planning is a practice of Guieb & Shook P.C. We create estate plans tailored to your life and assess whether Nevada asset protection planning fits. A licensed attorney prepares and reviews the work. Trust administration has separate written terms. Attorney advertisement.",
+    service_description: "Estate planning tailored to you from Vesta Estate Planning, a practice of Guieb & Shook P.C. We assess whether a Nevada asset protection trust fits your circumstances and applicable law. Contact us for trust administration; scope and fees are agreed separately in writing.",
     portal_only: false,
     brand_key: BrandKey::Vesta,
 };
@@ -798,8 +798,8 @@ pub static MISERICORDIA_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "misericordialaw.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "Misericordia Injury Law is a practice of Guieb & Shook PC A licensed attorney handles car, truck, motorcycle, pedestrian, premises, and wrongful death claims. The first conversation is free, and the fee is a percentage of what is recovered, agreed in writing beforehand. This is an attorney advertisement, not a promise about a result.",
-    service_description: "Injury claims from Misericordia Injury Law, a practice of Guieb & Shook PC Free consultation, contingency fee agreed in writing before work begins.",
+    mission_description: "Misericordia Injury Law is a practice of Guieb & Shook P.C. A licensed attorney handles car, truck, motorcycle, pedestrian, premises, and wrongful death claims. The first conversation is free, and the fee is a percentage of what is recovered, agreed in writing beforehand. This is an attorney advertisement, not a promise about a result.",
+    service_description: "Injury claims from Misericordia Injury Law, a practice of Guieb & Shook P.C. Free consultation, contingency fee agreed in writing before work begins.",
     portal_only: false,
     brand_key: BrandKey::Misericordia,
 };
@@ -834,8 +834,8 @@ pub static ABHAYA_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "abhayaimmigration.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "Abhaya Immigration is a practice of Guieb & Shook PC A licensed attorney handles work visas, family petitions, green cards, naturalization, consular processing, employer sponsorship, and USCIS notice responses for a flat fee quoted before work begins. Government filing fees are separate. We cannot promise approval or a government timeline; the relevant agency decides. This is an attorney advertisement.",
-    service_description: "Immigration work from Abhaya Immigration, a practice of Guieb & Shook PC Flat fees quoted before work begins, with USCIS filing fees separate and government-set.",
+    mission_description: "Abhaya Immigration is a practice of Guieb & Shook P.C. A licensed attorney handles work visas, family petitions, green cards, naturalization, consular processing, employer sponsorship, and USCIS notice responses for a flat fee quoted before work begins. Government filing fees are separate. We cannot promise approval or a government timeline; the relevant agency decides. This is an attorney advertisement.",
+    service_description: "Immigration work from Abhaya Immigration, a practice of Guieb & Shook P.C. Flat fees quoted before work begins, with USCIS filing fees separate and government-set.",
     portal_only: false,
     brand_key: BrandKey::Abhaya,
 };
@@ -870,7 +870,7 @@ pub static DELETE_YOUR_DEBT_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "deleteyourdebt.com",
     firm_disclaimer: "Attorney advertisement. Legal services are provided by PandA Law Firm. Nothing here is legal advice without a signed engagement with PandA Law Firm. Past results do not guarantee future outcomes.",
-    mission_description: "DeleteYourDebt.com is operated by Guieb & Shook PC; legal services are provided by PandA Law Firm. It connects people with PandA Law for debt relief in Nevada, Washington, New York, and California. Our team works across the country, with in-person meetings in Brooklyn. Attorney advertisement. No result is promised.",
+    mission_description: "DeleteYourDebt.com is operated by Guieb & Shook P.C.; legal services are provided by PandA Law Firm. It connects people with PandA Law for debt relief in Nevada, Washington, New York, and California. Our team works across the country, with in-person meetings in Brooklyn. Attorney advertisement. No result is promised.",
     service_description: "Work with PandA Law on debt relief in Nevada, Washington, New York, and California. Remote conversations and in-person meetings in Brooklyn. Scope and fees are agreed in writing before representation begins.",
     portal_only: false,
     brand_key: BrandKey::DeleteYourDebt,
@@ -882,7 +882,7 @@ pub static DELETE_YOUR_DEBT_BRANDING: Branding = Branding {
 /// status is decided.
 ///
 /// The public masthead and domain use the Summons Defense brand. The legal
-/// entity is Guieb & Shook PC in the legal footer and required notices.
+/// entity is Guieb & Shook P.C. in the legal footer and required notices.
 pub static SUMMONS_BRANDING: Branding = Branding {
     firm: SiteBrand {
         site_name: "Summons Defense",
@@ -943,8 +943,8 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "daybridgedivorce.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Past results do not guarantee future outcomes.",
-    mission_description: "Daybridge Divorce Law is operated by Guieb & Shook PC for people ending a marriage, whether they agree or not. Court fees and discovery expenses, including expert fees, are separate. Joint representation of an agreed divorce is subject to applicable rules, conflict review, and informed written consent. Attorney advertisement; no result is promised.",
-    service_description: "Divorce through Daybridge Divorce Law, operated by Guieb & Shook PC. Court fees and discovery expenses, including expert fees, are separate. The written retainer defines the work.",
+    mission_description: "Daybridge Divorce Law is operated by Guieb & Shook P.C. for people ending a marriage, whether they agree or not. Court fees and discovery expenses, including expert fees, are separate. Joint representation of an agreed divorce is subject to applicable rules, conflict review, and informed written consent. Attorney advertisement; no result is promised.",
+    service_description: "Divorce through Daybridge Divorce Law, operated by Guieb & Shook P.C. Court fees and discovery expenses, including expert fees, are separate. The written retainer defines the work.",
     portal_only: false,
     brand_key: BrandKey::Daybridge,
 };
@@ -988,7 +988,7 @@ pub const AEGIS_BRANDING: Branding = Branding {
     },
     primary_domain: "aegiscriminaldefense.com",
     support_domain: "aegiscriminaldefense.com",
-    mission_description: "Aegis Criminal Defense is a practice of Guieb & Shook PC Criminal defense. Scope, fees, and jurisdiction are confirmed before an engagement.",
+    mission_description: "Aegis Criminal Defense is a practice of Guieb & Shook P.C. Criminal defense. Scope, fees, and jurisdiction are confirmed before an engagement.",
     service_description: "Criminal defense. Scope, fees, and jurisdiction are confirmed before an engagement.",
     firm_social: SHARED_SOCIAL,
     firm_family: BrandKey::GUIEB_SHOOK_FAMILY,
@@ -1015,7 +1015,7 @@ pub const GROUNDWORK_BRANDING: Branding = Branding {
     },
     primary_domain: "groundworkrealestatelaw.com",
     support_domain: "groundworkrealestatelaw.com",
-    mission_description: "Groundwork Real Estate Law is a practice of Guieb & Shook PC Real estate legal services. Scope, fees, and jurisdiction are confirmed before an engagement.",
+    mission_description: "Groundwork Real Estate Law is a practice of Guieb & Shook P.C. Real estate legal services. Scope, fees, and jurisdiction are confirmed before an engagement.",
     service_description: "Real estate legal services. Scope, fees, and jurisdiction are confirmed before an engagement.",
     firm_social: SHARED_SOCIAL,
     firm_family: BrandKey::GUIEB_SHOOK_FAMILY,
@@ -1027,8 +1027,8 @@ pub const GROUNDWORK_BRANDING: Branding = Branding {
 
 /// The IEP Defenders brand — Lex Tecnica, Ltd.'s special-education practice.
 ///
-/// Lex Tecnica is a second firm alongside Guieb & Shook PC, so none of
-/// Guieb & Shook PC's offices, attorneys, memberships, socials, or postal
+/// Lex Tecnica is a second firm alongside Guieb & Shook P.C., so none of
+/// Guieb & Shook P.C.'s offices, attorneys, memberships, socials, or postal
 /// box are inherited here: those fields start empty until Lex's own
 /// verified public details exist. Served at `iep.neonlaw.com`.
 pub const IEP_DEFENDERS_BRANDING: Branding = Branding {
@@ -1063,7 +1063,7 @@ pub const IEP_DEFENDERS_BRANDING: Branding = Branding {
     consultation_url: "",
     // The brand's own published privacy policy. iepdefenders.com publishes
     // no terms page, so there is no terms link; `/privacy` and `/terms` on
-    // this host never render Guieb & Shook PC's documents.
+    // this host never render Guieb & Shook P.C.'s documents.
     terms_url: "",
     privacy_url: "https://iepdefenders.com/privacy-policy/",
     base_url: "",
@@ -1109,10 +1109,10 @@ pub enum BrandKey {
     Aegis,
     /// Real estate transactions and property disputes.
     Groundwork,
-    /// The Guieb & Shook PC holding page.
+    /// The Guieb & Shook P.C. holding page.
     GuiebShook,
     /// IEP Defenders — Lex Tecnica, Ltd.'s special-education practice.
-    /// Lex Tecnica is a second firm alongside Guieb & Shook PC, so this
+    /// Lex Tecnica is a second firm alongside Guieb & Shook P.C., so this
     /// key's brand row and `firm_brand` attachment seed under
     /// [`crate::seed`] differently from every house brand above.
     IepDefenders,
@@ -1146,7 +1146,7 @@ impl BrandKey {
         Self::SameDayLegal,
     ];
 
-    /// The brands Guieb & Shook PC trades under.
+    /// The brands Guieb & Shook P.C. trades under.
     pub const GUIEB_SHOOK_FAMILY: &'static [Self] = &[
         Self::Neon,
         Self::GuiebShook,
@@ -1187,7 +1187,7 @@ impl BrandKey {
         Self::SameDayLegal,
     ];
 
-    /// Whether Guieb & Shook PC is the firm behind this key. Lex Tecnica's
+    /// Whether Guieb & Shook P.C. is the firm behind this key. Lex Tecnica's
     /// brands are another firm's, so Guieb & Shook surfaces (its services
     /// directory, its portfolio, its family row) leave them out.
     #[must_use]
@@ -2028,7 +2028,7 @@ impl Branding {
         let service_description =
             Box::leak(format!("Flat-fee legal services from {firm_name}.").into_boxed_str());
         // The same rule for the firm's affiliations: the association
-        // affiliation and the house-brand family are Guieb & Shook PC's, so a
+        // affiliation and the house-brand family are Guieb & Shook P.C.'s, so a
         // bundle that renames the firm publishes neither — a footer claiming
         // another firm's affiliation, or borrowing its shared footer links,
         // is the wrong claim under the wrong name. The social profiles follow
@@ -2696,12 +2696,12 @@ mod tests {
         })
         .await;
         // The compiled default is unchanged.
-        assert_eq!(DEFAULT_BRANDING.firm.legal_entity, "Guieb & Shook PC");
+        assert_eq!(DEFAULT_BRANDING.firm.legal_entity, "Guieb & Shook P.C.");
     }
 
     /// The firm's affiliations stay with the firm: a bundle that
     /// renames the firm publishes no association affiliation and lists no
-    /// house-brand family, because both are Guieb & Shook PC's; a bundle that
+    /// house-brand family, because both are Guieb & Shook P.C.'s; a bundle that
     /// changes anything else keeps them. Guieb & Shook's own brand carries
     /// that family, as does DeleteYourData.
     #[tokio::test]
@@ -2870,7 +2870,7 @@ mod tests {
     /// This is the load-bearing assertion of the whole rename. A firm may trade
     /// under a mark, but a client has to be able to see which legal person they
     /// are engaging — the copyright, the retainer, and the delete-guarded
-    /// Entity row all name `Guieb & Shook PC` while the header reads `Neon Law`.
+    /// Entity row all name `Guieb & Shook P.C.` while the header reads `Neon Law`.
     /// Collapsing the two would either put a trade name on a binding instrument
     /// or put a lawyer's name back on the door the mark exists to replace.
     #[test]
@@ -2879,7 +2879,7 @@ mod tests {
         // The firm ALONE. The rendered copyright line is "© {year}
         // {copyright_holder}", composed straight from this field, so this
         // one must stay the single legal person the mark's registrant is.
-        assert_eq!(FIRM_BRAND.legal_entity, "Guieb & Shook PC");
+        assert_eq!(FIRM_BRAND.legal_entity, "Guieb & Shook P.C.");
         assert_ne!(
             FIRM_BRAND.site_name, FIRM_BRAND.legal_entity,
             "the mark is not the legal person; the footer must publish both"
@@ -2995,7 +2995,7 @@ mod tests {
         let branding = Branding::from_manifest(&manifest);
         scope(branding, async {
             assert_eq!(FIRM_BRAND.legal_entity, "Acme Law");
-            assert!(!FIRM_BRAND.legal_entity.contains("Guieb & Shook PC"));
+            assert!(!FIRM_BRAND.legal_entity.contains("Guieb & Shook P.C."));
         })
         .await;
     }
@@ -3008,7 +3008,7 @@ mod tests {
             serde_yaml::from_str("version: 1\nbrand:\n  firm_phone: +1 555 0100\n").unwrap();
         let branding = Branding::from_manifest(&manifest);
         scope(branding, async {
-            assert_eq!(FIRM_BRAND.legal_entity, "Guieb & Shook PC");
+            assert_eq!(FIRM_BRAND.legal_entity, "Guieb & Shook P.C.");
         })
         .await;
     }
@@ -3059,7 +3059,7 @@ mod tests {
     fn the_only_built_in_brand_is_the_firms() {
         assert_eq!(FIRM_BRAND.site_name, "Neon Law");
         assert!(FIRM_BRAND.is_law_firm);
-        assert_eq!(FIRM_BRAND.legal_entity, "Guieb & Shook PC");
+        assert_eq!(FIRM_BRAND.legal_entity, "Guieb & Shook P.C.");
         assert!(
             !FIRM_BRAND.site_name.contains("Foundation"),
             "the retired nonprofit wordmark is not the firm's: {}",
@@ -3100,13 +3100,13 @@ mod tests {
         }
     }
 
-    /// Every Brand Guieb & Shook PC stands behind publishes the firm's own Reno
+    /// Every Brand Guieb & Shook P.C. stands behind publishes the firm's own Reno
     /// box as its Nevada footer office, not just the default Brand.
     #[test]
     fn every_guieb_shook_brand_publishes_the_firm_nevada_box() {
         for key in BrandKey::ALL {
             let branding = key.resolve_branding(&DEFAULT_BRANDING);
-            if branding.firm.legal_entity != "Guieb & Shook PC" {
+            if branding.firm.legal_entity != "Guieb & Shook P.C." {
                 continue;
             }
             let nevada: Vec<&str> = branding
@@ -3862,7 +3862,10 @@ mod tests {
         assert!(!branding.firm.tagline.contains("Placeholder"));
         assert!(!branding.mission_description.contains("Placeholder"));
         assert!(!branding.service_description.contains("Placeholder"));
-        assert!(!branding.firm.tagline.contains("Guieb & Shook PC practice"));
+        assert!(!branding
+            .firm
+            .tagline
+            .contains("Guieb & Shook P.C. practice"));
         assert!(branding.mission_description.contains("non-legal service"));
         assert!(branding
             .service_description

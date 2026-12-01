@@ -6127,7 +6127,7 @@ mod tests {
             2026,
         );
         let footer = webapp::firm_footer::render_firm_footer(model);
-        assert!(footer.contains("Guieb &#38; Shook PC"), "{footer}");
+        assert!(footer.contains("Guieb &#38; Shook P.C."), "{footer}");
         assert!(footer.contains('©'), "{footer}");
     }
 
@@ -6693,10 +6693,10 @@ mod tests {
         let holding = stamp_document_title(
             "<html><head><title>Old title</title></head><body></body></html>",
             "/",
-            "Guieb & Shook PC",
+            "Guieb & Shook P.C.",
         );
         assert!(
-            holding.contains("<title>Guieb & Shook PC | Home</title>"),
+            holding.contains("<title>Guieb & Shook P.C. | Home</title>"),
             "{holding}"
         );
 

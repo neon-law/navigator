@@ -851,7 +851,7 @@ async fn the_dev_boot_seeds_the_practice_once() {
         let firms = store::firms::all(&application_store).await.unwrap();
         let mut names: Vec<_> = firms.iter().map(|firm| firm.name.as_str()).collect();
         names.sort_unstable();
-        assert_eq!(names, ["Guieb & Shook PC", "Lex Tecnica"]);
+        assert_eq!(names, ["Guieb & Shook P.C.", "Lex Tecnica"]);
         let firm = firms
             .iter()
             .find(|firm| firm.name == store::seed::FIRM_ENTITY_NAME)
@@ -899,6 +899,99 @@ async fn the_dev_boot_seeds_the_practice_once() {
                     .await
                     .unwrap();
             assert_eq!(membership.is_some(), should_belong, "{email} membership");
+        }
+    })
+    .await;
+}
+
+/// A respelled firm name renames the anchor a deployment already holds —
+/// same row, Firm, and Brands — rather than seeding a second anchor beside it.
+#[tokio::test]
+async fn a_respelled_firm_name_renames_the_existing_anchor_in_place() {
+    store::test_support::with_postgres(async {
+        let application_store = store::application_store::ApplicationStore::uninitialized();
+        let storage = storage().await;
+        let seed = || {
+            store::seed::seed_environment_with(
+                &application_store,
+                &storage,
+                DeploymentEnvironment::Production,
+                store::seed::BrandSeed::Neon,
+            )
+        };
+        seed().await.unwrap();
+        let (former, current) = store::seed::RENAMED_FIRM_ENTITIES[0];
+        assert_eq!(current, store::seed::FIRM_ENTITY_NAME);
+        let current_key = current.to_lowercase();
+        let anchor = store::entities::firm_anchor_holder(&application_store, &current_key)
+            .await
+            .unwrap()
+            .expect("the seed anchors the firm");
+        let firm = store::firms::find_by_entity_id(&application_store, anchor)
+            .await
+            .unwrap()
+            .expect("the anchor wears its Firm");
+
+        // Put the database back in the shape a deployment seeded under the
+        // former spelling holds.
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        sqlx::query("UPDATE entity SET name = $2, firm_anchor_key = $3 WHERE id = $1")
+            .bind(anchor)
+            .bind(former)
+            .bind(former.to_lowercase())
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE firm SET name = $2 WHERE id = $1")
+            .bind(firm.id)
+            .bind(former)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE brand SET legal_entity = $2 WHERE firm_id = $1")
+            .bind(firm.id)
+            .bind(former)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+
+        for _ in 0..2 {
+            seed().await.unwrap();
+            let named: Vec<(uuid::Uuid, String, Option<String>)> = sqlx::query_as(
+                "SELECT id, name, firm_anchor_key FROM entity WHERE name = $1 OR name = $2",
+            )
+            .bind(former)
+            .bind(current)
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(
+                named,
+                [(anchor, current.to_string(), Some(current_key.clone()))],
+                "one anchor row, renamed in place"
+            );
+            let renamed = store::firms::find_by_entity_id(&application_store, anchor)
+                .await
+                .unwrap()
+                .expect("the renamed anchor keeps its Firm");
+            assert_eq!((renamed.id, renamed.name.as_str()), (firm.id, current));
+            assert_eq!(
+                store::firms::all(&application_store).await.unwrap().len(),
+                store::seed::FIRM_ENTITY_NAMES.len()
+            );
+            let legal_entities: Vec<Option<String>> =
+                sqlx::query_scalar("SELECT legal_entity FROM brand WHERE firm_id = $1")
+                    .bind(firm.id)
+                    .fetch_all(pg.pool())
+                    .await
+                    .unwrap();
+            assert!(!legal_entities.is_empty());
+            assert!(
+                legal_entities
+                    .iter()
+                    .all(|name| name.as_deref() == Some(current)),
+                "{legal_entities:?}"
+            );
         }
     })
     .await;

@@ -124,7 +124,7 @@ pub struct PublicChrome {
     pub legal_entity: String,
     #[serde(default)]
     pub disclosure: crate::components::site_footer::FooterDisclosure,
-    /// "A practice of Guieb & Shook PC", when the name on the masthead is not
+    /// "A practice of Guieb & Shook P.C.", when the name on the masthead is not
     /// the name of the legal person behind it. Empty otherwise.
     ///
     /// Derived rather than listed. A trade name is permitted in Nevada
@@ -179,7 +179,7 @@ pub struct PublicChrome {
     #[serde(default)]
     pub membership_badge_href: String,
     /// Whether the legal strip closes with the firm's tagline
-    /// ([`crate::components::FOOTER_TAGLINE`]). Guieb & Shook PC only.
+    /// ([`crate::components::FOOTER_TAGLINE`]). Guieb & Shook P.C. only.
     #[serde(default)]
     pub tagline: bool,
     /// The request Brand's public profiles and the shared `YouTube` channel,
@@ -426,12 +426,12 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
         firm_home_href: FIRM_BRAND.home_href.to_string(),
         legal_entity: FIRM_BRAND.legal_entity.to_string(),
         disclosure: crate::components::site_footer::FooterDisclosure::default(),
-        membership_badge_href: if FIRM_BRAND.legal_entity == "Guieb & Shook PC" {
+        membership_badge_href: if FIRM_BRAND.legal_entity == "Guieb & Shook P.C." {
             views::assets::asset_url(views::assets::GUIEB_SHOOK_GVC_BADGE_KEY)
         } else {
             String::new()
         },
-        tagline: FIRM_BRAND.legal_entity == "Guieb & Shook PC",
+        tagline: FIRM_BRAND.legal_entity == "Guieb & Shook P.C.",
         attribution: firm_attribution(brand),
         disclaimer: views::brand::firm_disclaimer().to_string(),
         // The footer fixes the joint-copyright year too; a deploy-time
@@ -510,6 +510,31 @@ fn firm_attribution(brand: &views::brand::SiteBrand) -> String {
     }
 }
 
+/// `text` with each `old` legal name replaced by `new`. A name ending in a
+/// period (`Guieb & Shook P.C.`) also ends the sentence it closes, so where
+/// `new` has no period of its own that sentence keeps one.
+#[cfg(feature = "server")]
+fn replace_legal_entity(text: &str, old: &str, new: &str) -> String {
+    let carries_stop = old.ends_with('.') && !new.ends_with('.');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(old) {
+        out.push_str(&rest[..at]);
+        out.push_str(new);
+        rest = &rest[at + old.len()..];
+        let closes_sentence = rest.is_empty()
+            || rest
+                .strip_prefix(' ')
+                .and_then(|tail| tail.chars().next())
+                .is_some_and(char::is_uppercase);
+        if carries_stop && closes_sentence {
+            out.push('.');
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Overlay a resolved operator without inheriting another Entity's public credentials.
 #[cfg(feature = "server")]
 pub fn apply_resolved_firm_footer(
@@ -523,7 +548,8 @@ pub fn apply_resolved_firm_footer(
         chrome.disclosure.href.clear();
         let old_entity = chrome.legal_entity.clone();
         if !old_entity.is_empty() {
-            chrome.disclaimer = chrome.disclaimer.replace(&old_entity, &model.legal_entity);
+            chrome.disclaimer =
+                replace_legal_entity(&chrome.disclaimer, &old_entity, &model.legal_entity);
         }
         chrome.firm_name.clone_from(&model.legal_entity);
         chrome.firm_logo_href.clear();
@@ -615,12 +641,12 @@ mod tests {
             firm_name: "Neon Law".to_string(),
             firm_logo_href: "/public/logo.svg".to_string(),
             firm_home_href: "/".to_string(),
-            legal_entity: "Guieb & Shook PC".to_string(),
+            legal_entity: "Guieb & Shook P.C.".to_string(),
             membership_badge_href: views::assets::asset_url(
                 views::assets::GUIEB_SHOOK_GVC_BADGE_KEY,
             ),
             tagline: true,
-            attribution: "A practice of Guieb & Shook PC".to_string(),
+            attribution: "A practice of Guieb & Shook P.C.".to_string(),
             disclaimer: "This is an attorney advertisement.".to_string(),
             copyright_year: 2026,
             firm_email: "support@neonlaw.com".to_string(),
@@ -665,7 +691,7 @@ mod tests {
             rsx! { PublicFooter { chrome: firm_chrome() } }
         }
         let out = ssr(app);
-        assert!(out.contains("\u{a9} 2026 Guieb &#38; Shook PC"), "{out}");
+        assert!(out.contains("\u{a9} 2026 Guieb &#38; Shook P.C."), "{out}");
         assert!(out.contains("support@neonlaw.com"), "{out}");
         assert!(
             out.contains(r#"href="mailto:support@neonlaw.com""#),
@@ -835,7 +861,7 @@ mod tests {
             rsx! { PublicFooter { chrome: firm_chrome() } }
         }
         let out = ssr(app);
-        assert!(out.contains("© 2026 Guieb &#38; Shook PC"), "{out}");
+        assert!(out.contains("© 2026 Guieb &#38; Shook P.C."), "{out}");
     }
 
     /// A different header renders the one shared footer, byte-identical to the
@@ -1026,7 +1052,7 @@ mod tests {
             );
             if branding.firm.legal_entity == views::brand::LEX_TECNICA_LEGAL_ENTITY {
                 assert!(!out.contains("guiebshook.com"), "{name}: {out}");
-                assert!(!out.contains("Guieb &#38; Shook PC"), "{name}: {out}");
+                assert!(!out.contains("Guieb &#38; Shook P.C."), "{name}: {out}");
                 assert!(
                     out.contains(r#"<strong class="site-footer__wordmark">Lex Tecnica</strong>"#),
                     "{name}'s footer wordmark is the shared firm name: {out}"
@@ -1066,7 +1092,7 @@ mod tests {
     async fn guieb_shook_brands_never_credit_another_firm() {
         for key in views::brand::BrandKey::ALL {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
-            if branding.firm.legal_entity != "Guieb & Shook PC" {
+            if branding.firm.legal_entity != "Guieb & Shook P.C." {
                 continue;
             }
             let chrome =
@@ -1145,7 +1171,7 @@ mod tests {
                 _ => {}
             }
         }
-        // Dioxus writes a firm name's ampersand ("Guieb & Shook PC") as `&#38;`.
+        // Dioxus writes a firm name's ampersand ("Guieb & Shook P.C.") as `&#38;`.
         text.trim().replace("&#38;", "&")
     }
 
@@ -1175,7 +1201,7 @@ mod tests {
                     if *key == views::brand::BrandKey::Daybridge {
                         ""
                     } else {
-                        "A practice of Guieb & Shook PC"
+                        "A practice of Guieb & Shook P.C."
                     },
                     "{} has the expected attribution treatment",
                     key.as_str()
@@ -1204,7 +1230,7 @@ mod tests {
         let mut chrome = firm_chrome();
         let phone = chrome.firm_phone.clone();
         chrome.is_practice = true;
-        chrome.disclaimer = "Attorney advertisement. Guieb & Shook PC. Non-legal services do not create an attorney-client relationship.".into();
+        chrome.disclaimer = "Attorney advertisement. Guieb & Shook P.C. Non-legal services do not create an attorney-client relationship.".into();
         chrome.disclosure.provider = "Independent Provider".into();
         apply_resolved_firm_footer(
             &mut chrome,

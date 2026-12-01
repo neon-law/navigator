@@ -81,7 +81,7 @@ programs require confirmation of Abhaya's own offering before they can be advert
 
 DeleteYourDebt.com introduces PandA Law's debt-relief work in Nevada, Washington, New York, and California. Its primary
 action opens [PandA Law's contact page](https://www.pandalawfirm.com/contact/). The team works across the country and
-offers in-person meetings in Brooklyn. Guieb & Shook PC remains the site's operator; the written engagement identifies
+offers in-person meetings in Brooklyn. Guieb & Shook P.C. remains the site's operator; the written engagement identifies
 the lawyers, scope, and fees. The homepage, services catalog, Neon gateway, and brand descriptions share this scope and
 make no outcome promise. The two-column homepage uses Public Sans and the registered green palette.
 

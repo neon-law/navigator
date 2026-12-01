@@ -1403,6 +1403,9 @@ pub async fn anchor_firm(application_store: &ApplicationStore) -> Result<Option<
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| crate::seed::FIRM_ENTITY_NAME.to_string());
+    // A configuration still naming a former spelling follows the seed's
+    // in-place rename to the current one.
+    let configured = crate::seed::current_firm_entity_name(&configured);
     // The stored `firm_anchor` key is the anchor Entity's own name, lowercased
     // — never the configured string directly (`entity_commands::firm_anchor_key`).
     // The two are guaranteed to match: `is_firm_anchor` only let that Entity

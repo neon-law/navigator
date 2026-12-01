@@ -2210,7 +2210,7 @@ mod guieb_shook_home_tests {
         // page, not the holding notice — and the account invitation stays
         // closed on the firm's own site.
         assert!(content.signup.is_none());
-        assert_eq!(content.heading, "Guieb & Shook PC");
+        assert_eq!(content.heading, "Guieb & Shook P.C.");
         assert_eq!(content.tagline, "East Coast rigor, West Coast Vibes.");
         assert!(!content.practices.is_empty());
     }
