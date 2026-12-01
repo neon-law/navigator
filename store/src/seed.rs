@@ -4604,7 +4604,7 @@ mod tests {
                 .fetch_one(pg.pool())
                 .await
                 .unwrap();
-            assert_eq!(projects, 3);
+            assert_eq!(projects, 4);
         })
         .await;
     }
