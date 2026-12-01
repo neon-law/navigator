@@ -2019,7 +2019,7 @@ pub enum CommunicationCmd {
         #[command(flatten)]
         host: HostOpt,
     },
-    /// Publish a reviewed meeting summary in the client portal.
+    /// Publish a reviewed meeting summary on the client's matter page.
     ShareSummary {
         meeting: uuid::Uuid,
         #[arg(long)]

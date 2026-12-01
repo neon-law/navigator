@@ -175,7 +175,7 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
             h2 { "Logged communications" }
             form { method: "post", action: "/app/api/projects/{view.id}/communications/import-meetings",
                 input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
-                button { r#type: "submit", "Import Notion meetings for {view.code}" }
+                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Import Notion meetings for {view.code}" }
             }
             a { class: "nav-link", href: "/app/projects/{view.code}/inbox",
                 "Back to Communications inbox"
@@ -211,8 +211,10 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
                                 form { method: "post", action: "/app/api/projects/{view.id}/communications/share-summary",
                                     input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
                                     input { r#type: "hidden", name: "meeting", value: "{message.id}" }
-                                    label { "Client summary" textarea { name: "summary", required: true } }
-                                    button { r#type: "submit", "Share summary with client" }
+                                    label { class: "nav-field", "Client summary"
+                                        textarea { class: "nav-input", name: "summary", required: true }
+                                    }
+                                    button { class: "nav-btn nav-btn--primary", r#type: "submit", "Share summary with client" }
                                 }
                             }
                         } else {
