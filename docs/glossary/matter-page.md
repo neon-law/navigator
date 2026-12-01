@@ -23,10 +23,10 @@ declares a page: a frontmatter `kind:` that names a page kind fails `S103`.
 `navigator project sync` stores the declared pages with the Project, replacing the whole set, so a render never reads
 git. The reader's lens comes from their participation on the matter, re-checked on every request; a non-participant, an
 unknown slug, and a page with no face for the reader are the same 404. Project navigation starts with Overview, then
-shows the declared pages available to the reader in order, followed by the reader's built-in sections. The lawyer
-workbench lists Deadlines and Tasks separately. Clerks can open their supervised court date proposals and Project Inbox
-from the same navigation. Clients can open Documents, and the client DRI can open Testimonial. Each built-in section has
-its own path, `/app/projects/{code}/{section}`, and `Y021` reserves its slug.
+Deadlines and Tasks in the lawyer workbench or supervised court date proposals for Clerks. The declared pages available
+to the reader follow in order, then the remaining built-in sections. Clerks can open the Project Inbox. Clients can open
+Documents, and the client DRI can open Testimonial. Each built-in section has its own path,
+`/app/projects/{code}/{section}`, and `Y021` reserves its slug.
 
 - Rules: [`rules::pages`](../../rules/src/pages.rs) · Store: [`store::matter_pages`](../../store/src/matter_pages.rs) ·
   Schema: [`matter_page`](../../store/postgres/schema.sql) · Contract: [the gate](../gate.md#declaring-a-matter-page)

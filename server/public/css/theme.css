@@ -4887,6 +4887,14 @@ a.lawyer-detail__fact-value:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.project-workbench .nav-tabs__label {
+  flex-basis: 100%;
+  padding: 0.35rem 0.75rem;
+  color: var(--nav-color-text-muted);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
 .project-workbench > .nav-tabs .nav-tab {
   padding: 0.6rem 0.75rem;
 }
@@ -4916,6 +4924,10 @@ a.lawyer-detail__fact-value:focus-visible {
     gap: 0.15rem;
     border-inline-end: 1px solid var(--nav-color-border);
     padding-inline-end: 0.75rem;
+  }
+
+  .project-workbench .nav-tabs__label {
+    flex-basis: auto;
   }
 }
 

@@ -402,6 +402,7 @@ pub fn ClerkProjectDetail() -> Element {
                     div { class: "project-workbench",
                         crate::sections::page::CaseNav {
                             tabs: view.page_tabs.clone(),
+                            workbench: true,
                             current: if view.court_date_review {
                                 crate::sections::page::clerk_court_dates_href(&project.code)
                             } else {

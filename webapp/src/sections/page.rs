@@ -340,8 +340,8 @@ fn project_communications_tab(code: &str) -> PageTab {
     }
 }
 
-/// The one strip every matter surface renders: Overview, the reader's core
-/// tabs, then declared pages with a face for this reader.
+/// Project navigation starts with Overview and docket and work links. Declared
+/// pages retain their order before the remaining built-ins.
 #[cfg(feature = "server")]
 #[must_use]
 pub fn matter_tabs(
@@ -350,8 +350,17 @@ pub fn matter_tabs(
     viewer: store::access::MatterViewer,
 ) -> Vec<PageTab> {
     let mut tabs = vec![MatterTab::Overview.page_tab(code)];
+    let court_date_review = clerk_court_dates_href(code);
+    let (priority, remaining): (Vec<_>, Vec<_>) =
+        builtin_tabs(code, viewer).into_iter().partition(|tab| {
+            matches!(
+                MatterTab::from_path(&tab.href),
+                Some(MatterTab::Deadlines | MatterTab::Tasks)
+            ) || tab.href == court_date_review
+        });
+    tabs.extend(priority);
     tabs.extend(page_links(code, pages, lens_for_viewer(viewer)));
-    tabs.extend(builtin_tabs(code, viewer));
+    tabs.extend(remaining);
     tabs
 }
 
@@ -1107,7 +1116,7 @@ pub fn render_matter_page_body(view: MatterPageView) -> String {
 /// The matter's page strip. Renders nothing when the matter declares no page
 /// this reader has, so a matter without `pages:` keeps its show page as is.
 #[component]
-pub fn CaseNav(tabs: Vec<PageTab>, current: String) -> Element {
+pub fn CaseNav(tabs: Vec<PageTab>, current: String, #[props(default)] workbench: bool) -> Element {
     if tabs.len() < 2 {
         return rsx! {};
     }
@@ -1118,7 +1127,7 @@ pub fn CaseNav(tabs: Vec<PageTab>, current: String) -> Element {
             crate::components::Tab::new(tab.label, tab.href, selected)
         })
         .collect();
-    rsx! { crate::components::Tabs { aria_label: "Matter pages".to_string(), tabs } }
+    rsx! { crate::components::Tabs { aria_label: "Matter pages".to_string(), tabs, show_label: workbench } }
 }
 
 /// Project title and shared navigation used by built-in and declared pages.
@@ -1446,10 +1455,10 @@ mod tests {
             };
             let workbench = [
                 "/app/projects/m",
-                "/app/projects/m/timeline",
-                "/app/projects/m/engagement",
                 "/app/projects/m/deadlines",
                 "/app/projects/m/tasks",
+                "/app/projects/m/timeline",
+                "/app/projects/m/engagement",
                 "/app/projects/m/onboarding",
                 "/app/projects/m/finances",
                 "/app/projects/m/communications",

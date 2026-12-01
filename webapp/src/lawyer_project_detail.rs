@@ -1279,7 +1279,7 @@ pub fn LawyerProjectDetail() -> Element {
                 document::Script { src: "/public/js/project-tooltips.js", defer: true }
             }
             div { class: "project-workbench",
-                crate::sections::page::CaseNav { tabs: view.page_tabs.clone(), current: current_page.clone() }
+                crate::sections::page::CaseNav { tabs: view.page_tabs.clone(), current: current_page.clone(), workbench: true }
                 div { class: "project-workbench__content",
                     {project_toolbar(&view)}
                 // The reader's open Timer — on every tab, because time runs
