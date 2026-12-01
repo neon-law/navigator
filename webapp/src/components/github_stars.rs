@@ -76,6 +76,28 @@ pub fn GitHubStars(
     }
 }
 
+/// The "Star this Repo" call to action: a primary button that opens the
+/// public source repository, with the star count beside the label when one is
+/// known. Neon Law's header and home hero lead with it where other brands
+/// dial their voice line.
+#[component]
+pub fn StarRepoButton(class: String, #[props(default)] stars: Option<u64>) -> Element {
+    rsx! {
+        ExternalLink {
+            href: crate::source_repository::SOURCE_HREF.to_string(),
+            class: format!("star-repo {class}"),
+            Icon { name: IconName::Github }
+            " Star this Repo"
+            if let Some(count) = stars {
+                span { class: "star-repo__count",
+                    Icon { name: IconName::StarFill, label: "GitHub stars".to_string() }
+                    " {grouped(count)}"
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +202,27 @@ mod tests {
         assert_eq!(grouped(12_345), "12,345");
         assert_eq!(grouped(123_456), "123,456");
         assert_eq!(grouped(1_234_567), "1,234,567");
+    }
+
+    /// The star button opens the source repository and carries the count.
+    #[test]
+    fn star_button_links_the_repository_with_its_count() {
+        fn app() -> Element {
+            rsx! {
+                StarRepoButton { class: "nav-btn".to_string(), stars: 1234u64 }
+                StarRepoButton { class: "nav-btn".to_string() }
+            }
+        }
+        let out = ssr(app);
+        assert!(
+            out.contains(r#"href="https://github.com/neon-law/navigator""#),
+            "{out}"
+        );
+        assert_eq!(out.matches("Star this Repo").count(), 2, "{out}");
+        assert_eq!(
+            out.matches("1,234").count(),
+            1,
+            "an unknown count renders the label alone: {out}"
+        );
     }
 }

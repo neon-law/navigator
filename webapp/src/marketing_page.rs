@@ -635,7 +635,10 @@ pub fn MarketingPage(
     #[props(default)]
     hero_phone: String,
 ) -> Element {
+    // Neon Law's home leads with the source repository instead of the phone.
+    let hero_stars = chrome.star_repo && !hero_phone.is_empty();
     let hero_calls = content.skin != PageSkin::SameDayLegal
+        && !hero_stars
         && !hero_phone.is_empty()
         && !content
             .hero_cta
@@ -712,10 +715,15 @@ pub fn MarketingPage(
                             }
                             if hero_calls {
                                 a { class: "nav-btn nav-btn--primary fm-hero__cta home-call", href: "{hero_tel}", "Call {hero_phone}" }
+                            } else if hero_stars {
+                                crate::components::StarRepoButton {
+                                    class: "nav-btn nav-btn--primary fm-hero__cta".to_string(),
+                                    stars: chrome.github_stars,
+                                }
                             }
                             if let Some(cta) = content.hero_cta.as_ref() {
                                 a {
-                                    class: if hero_calls {
+                                    class: if hero_calls || hero_stars {
                                         "nav-btn nav-btn--secondary fm-hero__cta commitment-hero__cta"
                                     } else {
                                         "nav-btn nav-btn--primary fm-hero__cta commitment-hero__cta"
@@ -749,10 +757,15 @@ pub fn MarketingPage(
                             }
                             if hero_calls {
                                 a { class: "nav-btn nav-btn--primary fm-hero__cta home-call", href: "{hero_tel}", "Call {hero_phone}" }
+                            } else if hero_stars {
+                                crate::components::StarRepoButton {
+                                    class: "nav-btn nav-btn--primary fm-hero__cta".to_string(),
+                                    stars: chrome.github_stars,
+                                }
                             }
                             if let Some(cta) = content.hero_cta.as_ref() {
                                 a {
-                                    class: if hero_calls {
+                                    class: if hero_calls || hero_stars {
                                         "nav-btn nav-btn--secondary fm-hero__cta"
                                     } else {
                                         "nav-btn nav-btn--primary fm-hero__cta"
@@ -2265,6 +2278,56 @@ mod tests {
     /// the statement is the headline, the way `/disputes` reads. One renderer
     /// serves both, so this is what keeps a change to one from silently
     /// restyling the other.
+    /// Neon Law's home hero leads with "Star this Repo" where a practice
+    /// brand's home leads with its voice line.
+    #[test]
+    fn the_neon_hero_stars_the_repository_instead_of_calling() {
+        fn page(star_repo: bool) -> String {
+            let content = PageContent {
+                hero_lines: Vec::new(),
+                hero_lead: String::new(),
+                hero_lead_runs: Vec::new(),
+                hero_cta: None,
+                head_title: "T".to_string(),
+                meta_description: "D".to_string(),
+                og_description: None,
+                title: "Navigator".to_string(),
+                hero_mark: None,
+                tagline: "Tagline".to_string(),
+                bands: vec![],
+                skin: PageSkin::Marketing,
+                lead_capture: LeadCaptureCopy::default(),
+            };
+            let mut dom = VirtualDom::new_with_props(
+                MarketingPage,
+                MarketingPageProps {
+                    chrome: PublicChrome {
+                        star_repo,
+                        github_stars: Some(42),
+                        ..chrome()
+                    },
+                    content,
+                    lead_capture: LeadCaptureContext::default(),
+                    query: String::new(),
+                    path: String::new(),
+                    hero_phone: "+1 510 800 2090".to_string(),
+                },
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        }
+
+        let neon = page(true);
+        assert!(
+            neon.contains("Star this Repo") && neon.contains(" 42"),
+            "{neon}"
+        );
+        assert!(!neon.contains("home-call"), "{neon}");
+        let practice = page(false);
+        assert!(practice.contains("Call +1 510 800 2090"), "{practice}");
+        assert!(!practice.contains("Star this Repo"), "{practice}");
+    }
+
     #[test]
     fn the_practice_skin_leads_with_the_eyebrow_and_the_marketing_skin_with_the_title() {
         fn page(skin: PageSkin) -> String {

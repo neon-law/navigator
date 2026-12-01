@@ -104,6 +104,10 @@ pub fn SiteHeader(
     #[props(default)] utility: Vec<SiteNavLink>,
     #[props(default = "site-menu".to_string())] menu_id: String,
     #[props(default)] phone: String,
+    /// Lead with "Star this Repo" instead of the voice line; the inner value
+    /// is the star count when one is known.
+    #[props(default)]
+    star_repo: Option<Option<u64>>,
 ) -> Element {
     rsx! {
         // The browser-tab icon is the same mark the header paints two lines
@@ -152,7 +156,12 @@ pub fn SiteHeader(
                 // action. It sits before the disclosure, so a phone shows it
                 // with the menu closed; each brand dials its own number, which
                 // is how an inbound call reaches that brand's call script.
-                if !phone.is_empty() {
+                if let Some(stars) = star_repo {
+                    super::StarRepoButton {
+                        class: "site-header__call nav-btn nav-btn--primary".to_string(),
+                        stars,
+                    }
+                } else if !phone.is_empty() {
                     a {
                         class: "site-header__call nav-btn nav-btn--primary",
                         href: "{super::site_footer::tel_href(&phone)}",
@@ -485,6 +494,29 @@ mod tests {
             !out.contains("aria-label=\"Call"),
             "named by its text: {out}"
         );
+    }
+
+    /// A brand that stars the repository shows that button in the call's place.
+    #[test]
+    fn star_repo_replaces_the_call_link() {
+        fn app() -> Element {
+            rsx! {
+                SiteHeader {
+                    brand_name: "Neon Law".to_string(),
+                    home_href: "/".to_string(),
+                    logo_href: String::new(),
+                    destinations: vec![SiteNavLink::new("Blog", "/blog")],
+                    phone: "+1 510 800 2090".to_string(),
+                    star_repo: Some(Some(7)),
+                }
+            }
+        }
+        let out = ssr(app);
+        assert!(
+            out.contains("Star this Repo") && out.contains(" 7"),
+            "{out}"
+        );
+        assert!(!out.contains("tel:"), "{out}");
     }
 
     #[test]

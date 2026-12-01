@@ -9,8 +9,9 @@ title: Navigator
 hero_mark: helm
 tagline: Exacting Agentic Lawyering
 hero_lead: >-
-  Prepare legal paperwork with Navigator. Work through a template, review each
-  answer, and choose whether to ask a lawyer for help.
+  Neon Law Navigator is agentic legal software developed by Guieb & Shook P.C.
+  Navigator is used by lawyers and pro se litigants interested in exercising
+  legal rights.
 hero_cta:
   label: Find a template
   href: /notations
@@ -24,11 +25,6 @@ bands:
       Prepare papers in chat, fill a public template, or ask a lawyer to review.
       Using the public catalog does not create an attorney-client relationship.
     items:
-      - title: Represent yourself
-        body:
-          - - text: Find a public template and enter your details. You review what you file or send.
-        href: /notations
-        href_label: Browse templates
       - title: Try Navigator with a Mutual NDA
         body:
           - - text: "Follow two sample companies through the "
