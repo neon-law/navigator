@@ -25,6 +25,8 @@ enforce participation.
 the portal, agenda, and handoffs. Navigator retains the row and audit trail. Creation, editing, assignment, workflow
 changes, and deletion record the actor and before and after values in immutable [Task Events](task-event.md).
 
+The table is `project_task`.
+
 Schema: [`project_task`](../../store/postgres/schema.sql). Store: [`store::tasks`](../../store/src/tasks.rs).
 
 A handoff is an internal Task with a responsible role and optional references to an internal Communication, a Deadline,
