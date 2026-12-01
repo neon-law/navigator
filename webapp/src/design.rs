@@ -45,9 +45,9 @@ use crate::components::{
     PersonChoice, PersonPicker, PricingCard, PricingSection, Progress, PublicShell, QuestionStage,
     RowActions, RunParagraph, SampleMattersBanner, SealRole, SealSigner, SealState, Separator,
     SeparatorOrientation, SignatureSeal, SignatureSealData, SiteFooterLegal, SiteHeader,
-    SiteNavLink, SocialMeta, SortState, Stage, StageWidth, StatEntry, StatGrid, StatusCell,
-    StatusStrip, StepMeta, Stepper, StepperPanel, Tab, Tabs, TestimonialCard, TestimonialCards,
-    TestimonialSection, Toast, ToastTone, ToggleGroup, ToggleOption, UtcTime,
+    SiteNavLink, SocialMeta, SortState, Stage, StageWidth, StarRepoButton, StatEntry, StatGrid,
+    StatusCell, StatusStrip, StepMeta, Stepper, StepperPanel, Tab, Tabs, TestimonialCard,
+    TestimonialCards, TestimonialSection, Toast, ToastTone, ToggleGroup, ToggleOption, UtcTime,
     THEME_STYLESHEET_HREF,
 };
 // The vendor marks come from their own module rather than the theme root: they
@@ -2375,6 +2375,12 @@ fn NavigationShowcase() -> Element {
                 href: "https://github.com/neon-law/navigator".to_string(),
                 repo: "neon-law/navigator".to_string(),
             }
+            p {
+                "Neon Law's header and home hero lead with the repository instead of a \
+                 voice line, with and without a known count:"
+            }
+            StarRepoButton { class: "nav-btn nav-btn--primary".to_string(), stars: 1234u64 }
+            StarRepoButton { class: "nav-btn nav-btn--primary".to_string() }
         }
     }
 }
