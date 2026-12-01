@@ -1969,6 +1969,7 @@ dependencies = [
  "sha2 0.11.2",
  "sqlx",
  "store",
+ "strsim",
  "tar",
  "telemetry",
  "tempfile",
