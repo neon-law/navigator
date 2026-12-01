@@ -4228,6 +4228,7 @@ pub fn notation_preview_router(
     mode: webapp::notation_preview::NotationPreviewMode,
     application_store: Option<store::application_store::ApplicationStore>,
 ) -> Router {
+    let downloads = crate::notation_pdf::router(docs.clone());
     let router = Router::<FullstackState>::new().route(
         NOTATION_PREVIEW_PATH,
         get(render_handler)
@@ -4245,7 +4246,9 @@ pub fn notation_preview_router(
         ),
         None => router,
     };
-    router.with_state(fullstack_state(ServeConfig::new(), webapp::App))
+    router
+        .with_state(fullstack_state(ServeConfig::new(), webapp::App))
+        .merge(downloads)
 }
 
 /// Resolve the requested bundled document from the `{slug}` path segment and

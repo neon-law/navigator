@@ -84,6 +84,9 @@ pub fn QuestionnaireDemo(
     /// through the same Brand chain; `None` leaves the token to its wash.
     #[props(default)]
     firm_legal_name: Option<String>,
+    /// Where "Download PDF" posts the answers; `None` offers no download.
+    #[props(default)]
+    pdf_action: Option<String>,
 ) -> Element {
     let Some(total) = std::num::NonZeroUsize::new(questions.len()) else {
         return rsx! {};
@@ -174,6 +177,16 @@ pub fn QuestionnaireDemo(
                         r#type: "button",
                         onclick: move |_| { answers.set(BTreeMap::new()); step.set(0); },
                         "Reset answers"
+                    }
+                    if let Some(action) = &pdf_action {
+                        form { class: "notation-demo__download", method: "post", action: "{action}",
+                            for (code, answer) in answers.read().iter() {
+                                input { r#type: "hidden", name: "{code}", value: "{answer}" }
+                            }
+                            button { class: "nav-btn nav-btn--primary", r#type: "submit",
+                                "Download PDF"
+                            }
+                        }
                     }
                 }
             }
@@ -743,6 +756,7 @@ mod tests {
                 template_html: String::new(),
                 embed_document: true,
                 firm_legal_name: None,
+                pdf_action: None,
             },
         );
         dom.rebuild_in_place();
@@ -765,12 +779,36 @@ mod tests {
                 template_html: "<p>Hello</p>".to_string(),
                 embed_document: true,
                 firm_legal_name: None,
+                pdf_action: None,
             },
         );
         dom.rebuild_in_place();
         let out = dioxus_ssr::render(&dom);
         assert!(out.contains("Hello"), "{out}");
         assert!(!out.contains("Live document"), "{out}");
+    }
+
+    #[test]
+    fn the_download_posts_the_answers_to_the_pdf_route() {
+        let questions = vec![interactive("custom_text", "Client name", vec![])];
+        let mut dom = VirtualDom::new_with_props(
+            QuestionnaireDemo,
+            QuestionnaireDemoProps {
+                questions: questions.clone(),
+                template_html: String::new(),
+                embed_document: true,
+                firm_legal_name: None,
+                pdf_action: Some("/notations/mutual-nda/pdf".to_string()),
+            },
+        );
+        dom.rebuild_in_place();
+        let out = dioxus_ssr::render(&dom);
+        assert!(
+            out.contains(r#"method="post" action="/notations/mutual-nda/pdf""#),
+            "{out}"
+        );
+        assert!(out.contains("Download PDF"), "{out}");
+        assert!(!render(questions).contains("Download PDF"));
     }
 
     #[test]
@@ -1063,6 +1101,7 @@ mod tests {
                 template_html: "<p>Hidden body</p>".into(),
                 embed_document,
                 firm_legal_name: None,
+                pdf_action: None,
             },
         );
         dom.rebuild_in_place();

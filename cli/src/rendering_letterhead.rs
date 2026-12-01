@@ -32,41 +32,17 @@ pub use crate::letterhead::{resolve_brand, LetterheadError};
 /// known directory instead of the user's `XDG_CACHE_HOME`.
 const CACHE_ROOT_ENV: &str = "NAVIGATOR_LETTERHEAD_CACHE";
 
-/// The letterhead `key` wears: its display name, its Firm's legal name,
-/// its production host, email, and phone. Guieb & Shook supplies its own
-/// published email, wordmark, typeface, and office address.
+/// The letterhead `key` wears — [`views::brand::letterhead`],
+/// the one compiled frame the public download and every CLI render share.
 ///
 /// # Errors
 /// [`LetterheadError::InvalidBrandHost`] when the compiled host is not a
 /// hostname, which the registry's own tests rule out.
 pub fn for_brand(key: BrandKey) -> Result<pdf::Letterhead, LetterheadError> {
-    let branding = key.resolve_branding(&DEFAULT_BRANDING);
-    let mut letterhead = pdf::Letterhead::from_brand(
-        branding.firm.site_name,
-        key.canonical_host(),
-        branding.firm_phone,
-        "",
-    )
-    .map_err(|_| LetterheadError::InvalidBrandHost(key))?;
-    letterhead.entity = branding.firm.legal_entity.to_string();
-    letterhead.mark = match key {
-        BrandKey::Neon => pdf::LetterheadMark::Compiled,
-        BrandKey::GuiebShook => {
-            letterhead.email = branding.firm_email.into();
-            letterhead.font_family = "Instrument Sans".into();
-            address_guieb_shook_letterhead(&mut letterhead, "");
-            pdf::LetterheadMark::GuiebShook
-        }
-        _ => pdf::LetterheadMark::Wordmark,
-    };
-    Ok(letterhead)
+    views::brand::letterhead(key).map_err(|_| LetterheadError::InvalidBrandHost(key))
 }
 
-pub(crate) fn address_guieb_shook_letterhead(letterhead: &mut pdf::Letterhead, jurisdiction: &str) {
-    if let Some(office) = views::brand::guieb_shook_letterhead_office(jurisdiction) {
-        letterhead.postal_address = office.address_lines().join("\n");
-    }
-}
+pub(crate) use views::brand::address_guieb_shook_letterhead;
 
 /// The letterhead for a Project declaring `brand` and `host`.
 ///

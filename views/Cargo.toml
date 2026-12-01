@@ -18,6 +18,11 @@ uuid.workspace = true
 url.workspace = true
 word.workspace = true
 forms.workspace = true
+# The compiled Brand letterhead (`brand::letterhead`) and choice labels
+# (`notation::display_answers`) are shared by the CLI render and the public
+# notation download.
+model.workspace = true
+pdf.workspace = true
 # `kind_catalog` projects `rules::kind::Kind` (the same enum `S103`
 # validates a declared `kind:` against) into the `/notations` kind catalog,
 # so the docs page and the template gallery's kind/category facet cannot

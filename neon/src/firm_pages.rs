@@ -2479,6 +2479,31 @@ mod notation_catalog_tests {
     }
 
     #[test]
+    fn every_published_notation_downloads_as_a_pdf() {
+        let letterhead =
+            views::brand::letterhead(views::brand::BrandKey::Neon).expect("letterhead");
+        let docs = super::notation_preview_docs();
+        let threads = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+        std::thread::scope(|scope| {
+            for chunk in docs.chunks(docs.len().div_ceil(threads)) {
+                let letterhead = &letterhead;
+                scope.spawn(move || {
+                    for doc in chunk {
+                        let pdf = portal::notation_pdf::render(
+                            &doc.source,
+                            &std::collections::BTreeMap::new(),
+                            letterhead,
+                            None,
+                        )
+                        .unwrap_or_else(|error| panic!("{}: {error}", doc.slug));
+                        assert!(pdf.starts_with(b"%PDF"), "{}", doc.slug);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
     fn business_notations_have_fillable_previews_and_review_workflows() {
         let seeded = store::seed::seeded_template_codes().expect("seed catalog");
         for (slug, _, path, _, source) in super::BUSINESS_NOTATIONS {

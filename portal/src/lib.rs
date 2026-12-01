@@ -198,6 +198,7 @@ mod mcp_oauth;
 pub mod mcp_principal;
 pub(crate) mod nef_pipeline;
 pub mod notation_draft;
+pub mod notation_pdf;
 pub mod notation_preview_doc;
 pub mod oauth;
 pub mod openapi;
