@@ -510,11 +510,11 @@ test_clerk_denied_on_agent_rpc if {
 # replaced, so the reversal is visible where the old grant was asserted.
 
 test_lawyer_reads_counsel_block if {
-    authz.allow with input as {"path": ["app", "api", "counsel", "WA"], "method": "GET", "session": lawyer_session}
+	authz.allow with input as {"path": ["app", "api", "counsel", "WA"], "method": "GET", "session": lawyer_session}
 }
 
 test_client_cannot_read_counsel_block if {
-    not authz.allow with input as {"path": ["app", "api", "counsel", "WA"], "method": "GET", "session": client_session}
+	not authz.allow with input as {"path": ["app", "api", "counsel", "WA"], "method": "GET", "session": client_session}
 }
 
 test_lawyer_get_api_allowed if {
