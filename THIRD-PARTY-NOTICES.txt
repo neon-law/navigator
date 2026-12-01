@@ -26835,7 +26835,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-owo-colors 4.4.0
+owo-colors 4.4.2
 
 MIT License
 
@@ -30001,7 +30001,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 spin 0.10.1
 spin 0.12.3
 spin 0.9.9
-zip 9.8.2
+zip 9.9.0
 
 The MIT License (MIT)
 
