@@ -69,8 +69,27 @@ Record each action item in the Project's Tasks tab in Navigator or with `navigat
 title, a due date, and an assignee when known. Drafting a motion and preparing for a consultation are Tasks. The filing
 date and the consultation itself go on the docket.
 
-Review open Tasks and Deadlines daily and whenever new information changes the plan. Recalculate work targets from the
-verified schedule and record changes in Navigator using the available controls. Use the Tasks and Deadlines views to
-check what's due today, overdue, and coming up. For a Deadline whose trigger is still unknown, create a Task to confirm
-the trigger and bring the resulting date to the lawyer for review. Complete Tasks and update docket status in Navigator
-as work and events conclude.
+### Attorney daily review
+
+From the Projects folder, run `navigator calendar --date today` with the attorney's own Navigator session. Run it for
+each relevant production host with `--host` and use `--timezone` for the attorney's local IANA time zone. Review due and
+overdue Deadlines and calendar coverage. Check `/app/tasks` for open Tasks due today, overdue, or missing a due date.
+Use the signed-in Project list to check coverage across every case where the attorney has firm-side participation,
+regardless of who owns the Task or Deadline. Open the Tasks and Deadlines tabs for participating Projects outside the
+agenda's open-Project inventory or workspace Tasks view. Use those views to check upcoming work and report coverage
+gaps.
+
+Review again when new information changes the plan. Recalculate work targets from the verified schedule and record
+changes in Navigator. If a Deadline's trigger is unknown, create a Task to confirm it and bring the proposed date to the
+attorney for review. Complete Tasks and update docket status as work and events conclude.
+
+### Clerk review and attorney approval
+
+A clerk gets the supervising attorney's approval for the review scope on each Project. Use the clerk's own account and
+the access already granted on that Project. Record the proposed action, due date, source, and the attorney's decision in
+the private Project record. Keep each proposed change pending until the supervising attorney approves it. The attorney
+makes changes that require attorney access.
+
+For a court date, submit a cited Deadline Proposal to the Project's **Court date review** queue. The supervising
+attorney confirms the exact revision in Navigator or returns it for correction. If returned, correct and resubmit it for
+approval. Keep any previously confirmed date in effect while a proposed change awaits approval.
