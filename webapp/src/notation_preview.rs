@@ -22,7 +22,11 @@
 //! exactly as an unknown workshop or presentation material does. A
 //! [`BackBreadcrumb`] returns to the `/notations` catalog. The title's action
 //! row carries the off-site links — the blank government form and "Edit on
-//! GitHub" for the template's source — each an [`ExternalLink`].
+//! GitHub" for the template's source — each an [`ExternalLink`]. A signed-in
+//! reader also gets "Download template", the open template as a PDF from
+//! `/notations/{slug}/pdf`, and the questionnaire's "Download PDF", which
+//! posts their answers to the same path and receives the document filled in,
+//! framed as the template declares and on the serving Brand's letterhead.
 //!
 //! Template frontmatter precedes the questionnaire and its live Body section. The Workflow disclosure
 //! follows them and, on the published catalog, ends with a sign-in door to run the workflow on a
@@ -89,6 +93,9 @@ pub struct PreviewDoc {
     /// through the same Brand chain the render uses. `None` when nothing
     /// resolves: the token stays open and takes its wash.
     pub firm_legal_name: Option<String>,
+    /// The composed template — frontmatter, body, and every Clause inlined —
+    /// that `/notations/{slug}/pdf` renders.
+    pub source: String,
 }
 
 /// Everything the page renders, resolved ahead of the render — the router's
@@ -133,6 +140,9 @@ pub enum NotationPreviewMode {
 pub struct InjectedNotationPreview {
     pub content: NotationPreviewContent,
     pub mode: NotationPreviewMode,
+    /// Whether the request carries a session; only a signed-in reader is
+    /// offered the PDF download.
+    pub signed_in: bool,
 }
 
 /// Everything the page renders, chrome included.
@@ -141,6 +151,8 @@ pub struct NotationPreviewView {
     pub chrome: PublicChrome,
     pub content: NotationPreviewContent,
     pub mode: NotationPreviewMode,
+    #[serde(default)]
+    pub signed_in: bool,
 }
 
 /// Read back the resolved content and the public chrome.
@@ -157,6 +169,7 @@ pub async fn notation_preview_view() -> Result<NotationPreviewView, ServerFnErro
         chrome: crate::public_chrome::firm_public_chrome_from_context().await,
         content: injected.content,
         mode: injected.mode,
+        signed_in: injected.signed_in,
     })
 }
 
@@ -169,7 +182,12 @@ pub fn NotationPreviewEntry() -> Element {
         _ => return rsx! {},
     };
     rsx! {
-        NotationPreviewPage { chrome: view.chrome, content: view.content, mode: view.mode }
+        NotationPreviewPage {
+            chrome: view.chrome,
+            content: view.content,
+            mode: view.mode,
+            signed_in: view.signed_in,
+        }
     }
 }
 
@@ -182,6 +200,12 @@ pub const FORM_VIEWED_GOAL: &str = "Notation: Form Viewed";
 pub const EDIT_CLICKED_GOAL: &str = "Notation: Edit Clicked";
 /// See [`FORM_VIEWED_GOAL`].
 pub const RUN_CLICKED_GOAL: &str = "Notation: Run Clicked";
+
+/// The notation's PDF download: `GET` is the open template, `POST` fills in
+/// the questionnaire's answers (`portal::notation_pdf`).
+fn pdf_href(slug: &str) -> String {
+    format!("/notations/{slug}/pdf")
+}
 
 /// GitHub's web editor for a template whose source is a `github.com` blob
 /// link — the same path under `/edit/`. Any other source (a local file, none)
@@ -206,7 +230,11 @@ pub fn NotationPreviewPage(
     chrome: PublicChrome,
     content: NotationPreviewContent,
     #[props(default)] mode: NotationPreviewMode,
+    /// Offer the PDF download — only to a signed-in reader.
+    #[props(default)]
+    signed_in: bool,
 ) -> Element {
+    let download = signed_in && !content.slug.is_empty();
     let (header, footer) = if mode == NotationPreviewMode::Published {
         (
             rsx! {
@@ -252,6 +280,14 @@ pub fn NotationPreviewPage(
                                 "View the form"
                             }
                         }
+                        if download {
+                            a {
+                                class: "nav-btn nav-btn--secondary",
+                                href: "{pdf_href(&content.slug)}",
+                                download: "{content.slug}.pdf",
+                                "Download template"
+                            }
+                        }
                         if let Some(edit_href) = github_edit_href(&content.source_href) {
                             ExternalLink {
                                 class: "nav-btn nav-btn--secondary".to_string(),
@@ -287,6 +323,7 @@ pub fn NotationPreviewPage(
                         questions: content.demo_questions.clone(),
                         template_html: content.stage_html.clone(),
                         firm_legal_name: content.firm_legal_name.clone(),
+                        pdf_action: download.then(|| pdf_href(&content.slug)),
                     }
                 } else {
                     Accordion { title: "Body".to_string(),
@@ -400,6 +437,28 @@ mod tests {
         assert!(
             out.contains(r#"data-funnel-event="Notation: Edit Clicked""#),
             "the edit click is a funnel step: {out}"
+        );
+    }
+
+    #[test]
+    fn only_a_signed_in_reader_is_offered_the_pdf_download() {
+        fn signed_in() -> Element {
+            let chrome = PublicChrome {
+                brand_name: "Neon Law".to_string(),
+                ..PublicChrome::default()
+            };
+            rsx! { NotationPreviewPage { chrome, content: letter_content(), signed_in: true } }
+        }
+        let out = ssr(signed_in);
+        assert!(
+            out.contains(r#"href="/notations/onboarding-letter/pdf""#)
+                && out.contains(r#"download="onboarding-letter.pdf""#),
+            "template download: {out}"
+        );
+        let anonymous = html();
+        assert!(
+            !anonymous.contains("/notations/onboarding-letter/pdf"),
+            "no download for an anonymous reader: {anonymous}"
         );
     }
 

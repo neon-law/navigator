@@ -57,6 +57,32 @@ pub fn fill_signer_boxes<'a>(
     forms::notation::fill_signer_boxes(body, context, boxes)
 }
 
+/// Each answer as the document prints it: a choice key resolved to its
+/// declared label, then bolded so a reader finds every fact particular to
+/// their matter. A multiline answer is Markdown structure (a table, a list)
+/// and stays unwrapped so it still parses as blocks.
+pub fn display_answers<'a>(
+    source: &str,
+    answers: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> BTreeMap<String, String> {
+    let choices = rules::frontmatter::extract(source)
+        .and_then(|fm| model::question_registry::choice_labels_from_yaml(fm).ok())
+        .unwrap_or_default();
+    answers
+        .into_iter()
+        .map(|(code, value)| {
+            let display = model::question_registry::choice_label(&choices, code, value)
+                .unwrap_or_else(|| value.clone());
+            let rendered = if display.contains('\n') {
+                display
+            } else {
+                pdf::markdown::bold_answer(&display)
+            };
+            (code.clone(), rendered)
+        })
+        .collect()
+}
+
 /// Render `body` with `context` evaluated into it (bare substitution plus
 /// `{{#for …}}` iteration — see [`fill`]). The result is wrapped in an
 /// `<article class="notation">` container.

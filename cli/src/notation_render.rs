@@ -6,8 +6,6 @@ use chrono::TimeZone as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use model::question_registry::{choice_label, choice_labels_from_yaml as choice_map};
-
 /// Render one notation template to PDF or editable Word (`pdf`/`word`,
 /// `output_extension` `"pdf"`/`"docx"` respectively). Validates the file
 /// against the notation rule set, resolves the render frame (`output:`
@@ -28,24 +26,7 @@ fn rendered_answers(
     contents: &str,
     answers: &[(String, String)],
 ) -> std::collections::BTreeMap<String, String> {
-    let choices = rules::frontmatter::extract(contents)
-        .and_then(|fm| choice_map(fm).ok())
-        .unwrap_or_default();
-    answers
-        .iter()
-        .map(|(code, value)| {
-            let display = choice_label(&choices, code, value).unwrap_or_else(|| value.clone());
-            // A multiline answer is Markdown structure (a table, a list), not
-            // one inline fact. Wrapping it in `**…**` would keep the pipes
-            // and breaks from parsing as blocks.
-            let rendered = if display.contains('\n') {
-                display
-            } else {
-                pdf::markdown::bold_answer(&display)
-            };
-            (code.clone(), rendered)
-        })
-        .collect()
+    views::notation::display_answers(contents, answers.iter().map(|(code, value)| (code, value)))
 }
 
 /// Run the validation gate for a render: print every violation and return

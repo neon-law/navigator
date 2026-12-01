@@ -271,6 +271,42 @@ pub fn guieb_shook_letterhead_office(jurisdiction: &str) -> Option<&'static Firm
         .or_else(|| FIRM_OFFICES.iter().find(|office| office.default))
 }
 
+/// The compiled letterhead `key` wears: its display name, its Firm's legal
+/// name, its production host, email, and phone. Guieb & Shook supplies its
+/// own published email, wordmark, typeface, and office address.
+///
+/// # Errors
+/// When the compiled host is not a hostname, which the registry's own tests
+/// rule out.
+pub fn letterhead(key: BrandKey) -> Result<pdf::Letterhead, pdf::format::InvalidHost> {
+    let branding = key.resolve_branding(&DEFAULT_BRANDING);
+    let mut letterhead = pdf::Letterhead::from_brand(
+        branding.firm.site_name,
+        key.canonical_host(),
+        branding.firm_phone,
+        "",
+    )?;
+    letterhead.entity = branding.firm.legal_entity.to_string();
+    letterhead.mark = match key {
+        BrandKey::Neon => pdf::LetterheadMark::Compiled,
+        BrandKey::GuiebShook => {
+            letterhead.email = branding.firm_email.into();
+            letterhead.font_family = "Instrument Sans".into();
+            address_guieb_shook_letterhead(&mut letterhead, "");
+            pdf::LetterheadMark::GuiebShook
+        }
+        _ => pdf::LetterheadMark::Wordmark,
+    };
+    Ok(letterhead)
+}
+
+/// Print the Guieb & Shook office serving `jurisdiction` on `letterhead`.
+pub fn address_guieb_shook_letterhead(letterhead: &mut pdf::Letterhead, jurisdiction: &str) {
+    if let Some(office) = guieb_shook_letterhead_office(jurisdiction) {
+        letterhead.postal_address = office.address_lines().join("\n");
+    }
+}
+
 /// The firm's published offices, rendered in the public footer.
 ///
 /// This is Guieb & Shook P.C.'s address — the entity of record behind the Neon Law

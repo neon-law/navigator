@@ -132,6 +132,7 @@ pub fn from_markdown(slug: &str, source_href: &str, src: &str) -> PreviewDoc {
         // Brand-agnostic by construction: the caller binds the Firm's
         // legal name from the Brand chain it serves (LAW-466).
         firm_legal_name: None,
+        source: composed,
     }
 }
 

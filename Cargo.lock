@@ -12333,6 +12333,8 @@ version = "26.12.1"
 dependencies = [
  "chrono",
  "forms",
+ "model",
+ "pdf",
  "pulldown-cmark",
  "regex",
  "rules",

@@ -251,6 +251,7 @@ async fn serve() -> SocketAddr {
         // The synthetic preview has no Brand, so the Firm legal-name seed stays
         // absent and the token takes the existing blank wash (B6 semantics).
         firm_legal_name: None,
+        source: String::new(),
     })
     .await
 }
