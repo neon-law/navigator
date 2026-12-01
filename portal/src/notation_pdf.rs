@@ -13,15 +13,21 @@
 //! its `kind:` default. A `pleading` or `form` profile needs a matter's
 //! caption or a pinned government blank, which a public page has neither of,
 //! so those print in the plain frame.
+//!
+//! The download is for signed-in readers only: the show page offers it only
+//! when the request carries a session, and a request without one is sent to
+//! sign in and returned to the show page.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
-use axum::{Form, Router};
+use axum::{Extension, Form, Router};
+
+use crate::session::SessionData;
 use webapp::notation_preview::PreviewDoc;
 
 /// The download beside each show page at [`crate::dioxus_app::NOTATION_PREVIEW_PATH`].
@@ -118,16 +124,37 @@ pub fn router(docs: Vec<PreviewDoc>) -> Router {
         .with_state(Arc::new(docs))
 }
 
-async fn blank(State(docs): State<Arc<Vec<PreviewDoc>>>, Path(slug): Path<String>) -> Response {
+async fn blank(
+    State(docs): State<Arc<Vec<PreviewDoc>>>,
+    Path(slug): Path<String>,
+    session: Option<Extension<SessionData>>,
+) -> Response {
+    if session.is_none() {
+        return sign_in(&slug);
+    }
     download(&docs, &slug, Vec::new()).await
 }
 
 async fn filled(
     State(docs): State<Arc<Vec<PreviewDoc>>>,
     Path(slug): Path<String>,
+    session: Option<Extension<SessionData>>,
     Form(answers): Form<Vec<(String, String)>>,
 ) -> Response {
+    if session.is_none() {
+        return sign_in(&slug);
+    }
     download(&docs, &slug, answers).await
+}
+
+/// Send an anonymous reader to sign in, returning to the show page.
+fn sign_in(slug: &str) -> Response {
+    let show_page = format!("/notations/{slug}");
+    Redirect::to(&format!(
+        "/auth/login?return_to={}",
+        crate::policy::percent_encode_path(&show_page)
+    ))
+    .into_response()
 }
 
 /// Render `slug` with the answers its questionnaire declares, on the
@@ -195,6 +222,20 @@ mod tests {
     }
 
     async fn send(request: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        send_as(
+            Some(SessionData::fresh("reader", store::persons::Role::Client)),
+            request,
+        )
+        .await
+    }
+
+    async fn send_as(
+        session: Option<SessionData>,
+        mut request: Request<Body>,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        if let Some(session) = session {
+            request.extensions_mut().insert(session);
+        }
         let response = router(vec![nda()])
             .oneshot(request)
             .await
@@ -223,6 +264,24 @@ mod tests {
                 "attachment; filename=\"mutual-nda.pdf\""
             );
             assert!(body.starts_with(b"%PDF"));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_anonymous_reader_is_sent_to_sign_in_and_back() {
+        for request in [
+            Request::get("/notations/mutual-nda/pdf").body(Body::empty()),
+            Request::post("/notations/mutual-nda/pdf")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("entity__company=Acme+LLC")),
+        ] {
+            let (status, headers, body) = send_as(None, request.expect("request")).await;
+            assert_eq!(status, StatusCode::SEE_OTHER);
+            assert_eq!(
+                headers[header::LOCATION],
+                "/auth/login?return_to=/notations/mutual-nda"
+            );
+            assert!(!body.starts_with(b"%PDF"));
         }
     }
 
