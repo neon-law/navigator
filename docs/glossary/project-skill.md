@@ -8,10 +8,8 @@ practice area, a name, a version, and the [`Notation`](../notation.md#notation) 
 project skill use` pins one onto a [Project](project.md)'s `navigator.yaml`, scaffolding each bundled Notation `code`
 into `templates/` so an attorney does not assemble the shelf by hand.
 
-**Not an Agent Skill.** An Agent Skill is a `.agents/skills/<name>/SKILL.md` instruction file this repository's own
-coding agents (Claude Code, Codex) read to drive their own development workflow — how to implement an issue, how to open
-a pull request. A Project Skill is legal-practice reference data: what an engagement in one jurisdiction and practice
-area needs. The two catalogs never read each other, and pinning a Project Skill never touches `.agents/skills/`.
+For an agent procedure written for one matter, see [Project Agent Skill](project-agent-skill.md). Pinning a catalog
+playbook updates the Project manifest and scaffolds its Notations. Agent procedures live in `.agents/skills/`.
 
 The catalog directory is compiled into the `navigator` binary at build time, so `navigator project skill list/show` need
 no network call or database connection. `jurisdiction` is validated offline against the seeded codes in

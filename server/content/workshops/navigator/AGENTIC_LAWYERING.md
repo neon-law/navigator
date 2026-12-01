@@ -520,7 +520,7 @@ I learned this from Ruby on Rails: shared conventions help the next person find 
 ### The more work we do, the better we get
 
 - A reviewed notation becomes a Template.
-- A corrected procedure becomes a Project Skill.
+- A procedure specific to the matter becomes a Project Agent Skill.
 - A repeated step becomes Rust instead of a prompt.
 
 ---
@@ -646,6 +646,36 @@ another state, send them the repository. Every notation someone else writes is o
 
 Start at the workspace root when the question spans matters. Once Littlefoot calls, open the estate checkout and read
 the instructions and skills pinned there. Navigator checks which matters the signed-in lawyer can access.
+
+### Global Skills
+
+- A Global Skill lives in the open-source Navigator repository.
+- Edit the procedure in `.agents/skills/<name>/SKILL.md`.
+
+---
+
+A lawyer in any Firm can use the same steps to check a document against its sources. Navigator ships selected skills
+with the CLI so a lawyer can install them in the Projects folder with `navigator sync`.
+
+### Firm Skills
+
+- Keep procedures shared across the Firm in its private Forgejo Firm Rules Repository.
+- Add each procedure at `skills/<name>/SKILL.md`.
+
+---
+
+A Firm can name the reviewer who handles discrepancies across its matters. Once the Firm binds its repository, a
+signed-in lawyer runs `navigator sync`. Each authorized Project checkout receives its owning Firm’s skills.
+
+### Project Agent Skills
+
+- Keep a procedure for one matter in its private Project repository.
+- Edit `.agents/skills/<name>/SKILL.md` inside that checkout.
+
+---
+
+In the sample estate, the lawyer might record the order for reviewing a particular inventory. That procedure travels
+with the estate checkout. The separate Project Skill catalog supplies jurisdiction and practice-area playbooks.
 
 ### One matter, one Forgejo repository
 

@@ -1060,13 +1060,13 @@ mod tests {
         project(root.path(), "beta-matter", "firm-b");
         let path = root
             .path()
-            .join("beta-matter/.agents/skills/analyze-memo/SKILL.md");
+            .join("beta-matter/.agents/skills/case-timeline/SKILL.md");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "Project review").unwrap();
         let sync = |text| {
             materialize(
                 root.path(),
-                &[("analyze-memo", text)],
+                &[("case-timeline", text)],
                 &BTreeMap::new(),
                 &BTreeSet::new(),
                 false,
@@ -1077,26 +1077,26 @@ mod tests {
         assert!(report
             .notes
             .iter()
-            .any(|note| note.contains("beta-matter: Project skill analyze-memo")));
+            .any(|note| note.contains("beta-matter: Project skill case-timeline")));
         sync("Revised review");
-        let root_link = root.path().join(CLAUDE_SKILLS).join("analyze-memo");
+        let root_link = root.path().join(CLAUDE_SKILLS).join("case-timeline");
         let alpha_link = root
             .path()
             .join("alpha-matter")
             .join(CLAUDE_SKILLS)
-            .join("analyze-memo");
+            .join("case-timeline");
         let beta_link = root
             .path()
             .join("beta-matter")
             .join(CLAUDE_SKILLS)
-            .join("analyze-memo");
+            .join("case-timeline");
         assert_eq!(skill_text(&root_link), "Revised review");
         assert_eq!(skill_text(&alpha_link), "Revised review");
         assert!(!beta_link.exists());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "Project review");
         assert!(!root
             .path()
-            .join("alpha-matter/.agents/skills/analyze-memo")
+            .join("alpha-matter/.agents/skills/case-timeline")
             .exists());
     }
 

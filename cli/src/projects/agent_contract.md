@@ -41,9 +41,15 @@ none fits, add a term under `docs/glossary/` in the same Navigator change rather
 5. Open a pull request. Merging it publishes.
 
 For architecture or process questions, convene the `council` skill; for how a client will read a page or letter,
-`client-council`; for the legal substance, `legal-council`. Review a finished memo or letter with the workspace
-`analyze-memo` skill; report findings before applying corrections on the lawyer's go-ahead. Keep each answer terse.
-Workspace skills live in the parent workspace's `.agents/skills/`. A Project can provide its own skill of the same name.
+`client-council`; for the legal substance, `legal-council`. Keep each answer terse.
+
+Choose the source of a skill by who should use it:
+
+* **Global Skill**. Maintain shared procedures in the public Navigator repository. Sync installs the workspace skills.
+* **Firm Skill**. Maintain the Firm’s procedures in its private Forgejo rules repository at `skills/<name>/SKILL.md`.
+  When the Firm binds that repository, `navigator sync` makes its skills available in the Firm’s participating matters.
+* **Project Agent Skill**. Maintain matter-specific instructions in this checkout at `.agents/skills/<name>/SKILL.md`.
+  A skill here takes precedence over a workspace skill of the same name.
 
 `navigator project onboard` and `navigator project offboard` draft or open the engagement and offboarding letters from
 `navigator.yaml`. `navigator project repository sync-skills` restores missing or drifted canonical Agent Skills and this

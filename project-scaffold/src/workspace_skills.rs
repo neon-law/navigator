@@ -124,10 +124,6 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/washoe-county-nv-efiling/SKILL.md"),
     ),
     (
-        "analyze-memo",
-        include_str!("../../.agents/skills/analyze-memo/SKILL.md"),
-    ),
-    (
         "case-timeline",
         include_str!("../../.agents/skills/case-timeline/SKILL.md"),
     ),
@@ -164,7 +160,6 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
 
 /// Workspace skills that Project checkouts can still carry as previously synced copies.
 pub const MIGRATED_WORKSPACE_SKILLS: &[&str] = &[
-    "analyze-memo",
     "browser-handoff",
     "calendar-conflict-check",
     "case-timeline",

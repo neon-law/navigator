@@ -4358,7 +4358,7 @@ jobs:
             "client@example.com",
         )
         .unwrap();
-        let old_dir = root.path().join(".agents/skills/analyze-memo");
+        let old_dir = root.path().join(".agents/skills/case-timeline");
         let custom_dir = root.path().join(".agents/skills/record-search");
         assert!(!old_dir.exists());
         assert!(!custom_dir.exists());
@@ -4367,7 +4367,7 @@ jobs:
         }
         let (_, canonical) = project_scaffold::WORKSPACE_SKILLS
             .iter()
-            .find(|(name, _)| *name == "analyze-memo")
+            .find(|(name, _)| *name == "case-timeline")
             .unwrap();
         fs::write(old_dir.join("SKILL.md"), canonical).unwrap();
         fs::write(custom_dir.join("SKILL.md"), "Local review procedure\n").unwrap();
