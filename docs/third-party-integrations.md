@@ -328,8 +328,16 @@ zone, and material never crosses from a matter zone into a planning page:
   tracked files, commits, PRs, and fixtures, under [public contributor safety](public-contributor-safety.md). Test
   fixtures use synthetic page URLs.
 
-Navigator records each Project page's address and nothing else; who may open a page is Notion's own sharing (see
-[Resource](glossary/resource.md)).
+Set the Firm assumption `integrations.notion.meetings_database_id` to its private meetings database UUID. Share that
+database and the related Projects database with the Firm's Notion integration. Each meeting has a rich-text `Project
+code`, a single `Project` relation to the private Project page, a `Meeting name` title and a `Date`. The lawyer's
+Communications tab imports matching meetings. A mismatched relation stops the import. A missing meeting date uses the
+page creation time. Reimport refreshes the private title and edit timestamp by Notion page ID. Notion controls access to
+the source notes, transcript and recording.
+
+The lawyer can publish a separately written summary on the client matter page. The CLI provides the same operations
+through `navigator project communication import-meetings` and `share-summary <meeting-id> --body-file <file>`. The
+meeting ID for sharing is the Navigator Communication ID returned by `navigator project communication list`.
 
 ## Not in this catalog — and why
 

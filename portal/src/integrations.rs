@@ -181,6 +181,21 @@ pub trait IntegrationProviders: Send + Sync {
         project_id: Uuid,
     ) -> Result<Arc<dyn cloud::NotionService>, IntegrationError>;
 
+    async fn project_meetings(
+        &self,
+        db: &ApplicationStore,
+        project: Uuid,
+        database: Uuid,
+        code: &str,
+        project_page: Uuid,
+    ) -> Result<Vec<cloud::notion::Meeting>, IntegrationError> {
+        self.notion(db, project)
+            .await?
+            .project_meetings(database, code, project_page)
+            .await
+            .map_err(|_| IntegrationError::Provider)
+    }
+
     async fn slack(
         &self,
         application_store: &ApplicationStore,
@@ -389,6 +404,29 @@ impl IntegrationProviders for FirmIntegrations {
             _ => IntegrationError::Provider,
         })?;
         Ok(Arc::new(notion))
+    }
+
+    async fn project_meetings(
+        &self,
+        db: &ApplicationStore,
+        project: Uuid,
+        database: Uuid,
+        code: &str,
+        project_page: Uuid,
+    ) -> Result<Vec<cloud::notion::Meeting>, IntegrationError> {
+        use cloud::NotionService;
+        let token = self
+            .credential(
+                db,
+                project,
+                IntegrationProvider::Notion,
+                IntegrationSecretKind::NotionToken,
+            )
+            .await?;
+        cloud::NotionClient::new(token, database.to_string())
+            .project_meetings(database, code, project_page)
+            .await
+            .map_err(|_| IntegrationError::Provider)
     }
 
     async fn slack(

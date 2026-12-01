@@ -2012,6 +2012,23 @@ pub enum DocketCmd {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 pub enum CommunicationCmd {
+    /// Import the Project's private Notion meeting records.
+    ImportMeetings {
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Publish a reviewed meeting summary on the client's matter page.
+    ShareSummary {
+        meeting: uuid::Uuid,
+        #[arg(long)]
+        body_file: std::path::PathBuf,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List the Communications stored on a Project (the firm view).
     List {
         /// Only this channel, such as `call`; `sms` lists inbound and outbound texts.
@@ -3024,6 +3041,27 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             .await
         }
         ProjectsCmd::Communication { action } => match action {
+            CommunicationCmd::ImportMeetings { project, host } => {
+                projects::communication::meeting_command(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    None,
+                )
+                .await
+            }
+            CommunicationCmd::ShareSummary {
+                meeting,
+                body_file,
+                project,
+                host,
+            } => {
+                projects::communication::meeting_command(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    Some((meeting, &body_file)),
+                )
+                .await
+            }
             CommunicationCmd::List {
                 channel,
                 direction,

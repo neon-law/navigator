@@ -28,6 +28,10 @@ pub struct CommunicationRow {
     /// RFC 3339, as the store normalises it.
     pub occurred_at: String,
     #[serde(default)]
+    pub meeting_url: Option<String>,
+    #[serde(default)]
+    pub summary_shared: bool,
+    #[serde(default)]
     pub documents: Vec<(String, String)>,
 }
 
@@ -49,6 +53,11 @@ pub(crate) fn communication_views(
             by_message.entry(id).or_default().push(doc);
         }
     }
+    let summaries: std::collections::HashSet<_> = rows
+        .iter()
+        .filter(|row| row.channel == store::communications::channel::MEETING_SUMMARY)
+        .filter_map(|row| row.source_ref.as_deref())
+        .collect();
     let mut notes = Vec::new();
     let mut correspondence = Vec::new();
     for row in rows {
@@ -77,6 +86,11 @@ pub(crate) fn communication_views(
             })
             .collect();
         let view = CommunicationRow {
+            meeting_url: (row.channel == store::communications::channel::NOTION_MEETING)
+                .then(|| row.source_ref.as_deref()?.parse::<uuid::Uuid>().ok())
+                .flatten()
+                .map(|id| format!("https://www.notion.so/{}", id.simple())),
+            summary_shared: summaries.contains(row.id.to_string().as_str()),
             documents,
             id: row.id.to_string(),
             channel: row.channel.clone(),
@@ -86,7 +100,11 @@ pub(crate) fn communication_views(
                 .author_person_id
                 .and_then(|author| author_names.get(&author).cloned()),
             subject: row.subject.clone(),
-            body: excerpt_body(&row.body),
+            body: if row.channel == store::communications::channel::NOTION_MEETING {
+                row.updated_at.to_rfc3339()
+            } else {
+                excerpt_body(&row.body)
+            },
             occurred_at: row.occurred_at.clone(),
         };
         if row.channel == store::communications::channel::NOTE {
@@ -155,6 +173,10 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
         section {
             class: "lawyer-detail__section detail-communications",
             h2 { "Logged communications" }
+            form { method: "post", action: "/app/api/projects/{view.id}/communications/import-meetings",
+                input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Import Notion meetings for {view.code}" }
+            }
             a { class: "nav-link", href: "/app/projects/{view.code}/inbox",
                 "Back to Communications inbox"
             }
@@ -180,7 +202,24 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
                         if let Some(subject) = message.subject.as_ref() {
                             p { class: "detail-communication__subject", "{subject}" }
                         }
-                        p { class: "detail-communication__body", "{message.body}" }
+                        if let Some(url) = &message.meeting_url {
+                            a { href: "{url}", rel: "noreferrer", "Open private meeting in Notion" }
+                            p { "Source last edited {message.body}" }
+                            if message.summary_shared {
+                                p { "Summary shared with client" }
+                            } else {
+                                form { method: "post", action: "/app/api/projects/{view.id}/communications/share-summary",
+                                    input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                                    input { r#type: "hidden", name: "meeting", value: "{message.id}" }
+                                    label { class: "nav-field", "Client summary"
+                                        textarea { class: "nav-input", name: "summary", required: true }
+                                    }
+                                    button { class: "nav-btn nav-btn--primary", r#type: "submit", "Share summary with client" }
+                                }
+                            }
+                        } else {
+                            p { class: "detail-communication__body", "{message.body}" }
+                        }
                         for (id, name) in &message.documents {
                             a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}", "{name}" }
                         }
@@ -204,6 +243,8 @@ mod tests {
             counterparty: None,
             author_name: Some("Aries Attorney".to_string()),
             subject: Some(subject.to_string()),
+            summary_shared: false,
+            meeting_url: None,
             documents: vec![],
             body: "The client prefers email; do not call.".to_string(),
             occurred_at: "2026-10-30T12:00:00Z".to_string(),
@@ -246,6 +287,8 @@ mod tests {
                 author_name: None,
                 subject: Some("NEF re D.I. 12".to_string()),
                 body: "Served today.".to_string(),
+                summary_shared: false,
+                meeting_url: None,
                 documents: vec![("file-id".into(), "Order.pdf".into())],
                 occurred_at: "2026-10-30T09:00:00Z".to_string(),
             }],
@@ -256,6 +299,28 @@ mod tests {
         assert!(html.contains("inbound"), "{html}");
         assert!(html.contains("clerk@courts.example"), "{html}");
         assert!(html.contains("NEF re D.I. 12"), "{html}");
+    }
+
+    #[test]
+    fn meeting_sharing_requires_a_separate_summary_on_the_lawyer_tab() {
+        let mut view = LawyerDetailView {
+            correspondence: vec![CommunicationRow {
+                id: "communication-id".into(),
+                subject: Some("Private subject".into()),
+                meeting_url: Some("https://notion.example/meeting".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let html = dioxus_ssr::render_element(communications_tab(&view));
+        assert!(html.contains("Import Notion meetings"));
+        assert!(html.contains("Open private meeting in Notion"));
+        assert!(html.contains("Share summary with client"));
+        assert!(!html.contains(">Private subject</textarea>"));
+        view.correspondence[0].summary_shared = true;
+        let html = dioxus_ssr::render_element(communications_tab(&view));
+        assert!(html.contains("Summary shared with client"));
+        assert!(!html.contains("Share summary with client"));
     }
 
     #[test]

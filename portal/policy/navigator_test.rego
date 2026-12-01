@@ -1821,6 +1821,15 @@ test_client_denied_a_deeper_fiduciary_roles_read if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "fiduciary-roles", "r1", "notation"], "method": "GET", "session": client_session}
 }
 
+test_meeting_import_and_share_require_lawyer_tier if {
+    every action in ["import-meetings", "share-summary"] {
+        path := ["app", "api", "projects", "p1", "communications", action]
+        authz.allow with input as {"path": path, "method": "POST", "session": lawyer_session}
+        not authz.allow with input as {"path": path, "method": "POST", "session": clerk_session}
+        not authz.allow with input as {"path": path, "method": "POST", "session": client_session}
+    }
+}
+
 # ---------- Communication writes under /app/api/projects/{id}/communications (lawyer tier, LAW-140) ----------
 
 test_lawyer_can_log_a_communication if {

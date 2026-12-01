@@ -62,6 +62,21 @@ fn finish(result: Result<Value>) -> ExitCode {
     }
 }
 
+pub async fn meeting_command(
+    host: Option<&str>,
+    project: Option<&str>,
+    summary: Option<(Uuid, &Path)>,
+) -> ExitCode {
+    finish(async {
+        let (base, token, id) = coordinates(host,project).await?;
+        let (action, payload) = match summary {
+            Some((meeting, file)) => ("share-summary", json!({"meeting":meeting,"summary":std::fs::read_to_string(file).context("read reviewed summary")?})),
+            None => ("import-meetings", json!({})),
+        };
+        call(reqwest::Client::new().post(format!("{base}/app/api/projects/{id}/communications/{action}")).bearer_auth(token).json(&payload),action).await
+    }.await)
+}
+
 pub async fn list(
     host: Option<&str>,
     project: Option<&str>,

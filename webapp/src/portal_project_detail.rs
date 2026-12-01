@@ -244,6 +244,8 @@ pub struct ProjectDetailView {
     pub notations: Vec<NotationRow>,
     /// Each shared document, one row per document.
     pub documents: Vec<SharedDocument>,
+    #[serde(default)]
+    pub meeting_summaries: Vec<String>,
     pub review_docs: Vec<ReviewDocRow>,
     /// The matter's collaboration resources, filtered to a client's audience:
     /// the shared Slack channel, the shared Notion page, and the portal. The
@@ -451,7 +453,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
     let visible = store::projects::can_access_as_client(&application_store, person_id, id)
         .await
         .map_err(server_error)?;
-    if !visible {
+    if !visible || crate::app_chrome::request_brand().await.as_str() != project.brand {
         return Ok(not_found(id, role, logo, csrf_token));
     }
     let tokens_href = crate::brand_style::brand_tokens_href(&project.brand);
@@ -668,6 +670,9 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         trust,
         notations: notation_rows,
         documents,
+        meeting_summaries: store::communications::shared_meeting_summaries(id)
+            .await
+            .map_err(server_error)?,
         review_docs: review_rows,
         resources,
         deadlines: deadline_groups.open,
@@ -1176,6 +1181,12 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                 }
             }
 
+            if !view.meeting_summaries.is_empty() {
+                section { class: "portal-detail__section",
+                    h2 { "Meeting summaries" }
+                    for summary in &view.meeting_summaries { p { "{summary}" } }
+                }
+            }
             if has_review_docs {
                 section { class: "portal-detail__section",
                     h2 { "Documents to review" }
@@ -1351,6 +1362,21 @@ mod render_tests {
 
     /// The client panel includes only deadline rows prepared through the
     /// client-lead lens, and omits the panel when there is no visible history.
+    #[test]
+    fn meeting_summary_section_appears_after_a_share() {
+        let mut view = ProjectDetailView {
+            id: "project-id".into(),
+            code: "sample-project".into(),
+            name: "Sample project".into(),
+            ..Default::default()
+        };
+        assert!(!render_page(view.clone()).contains("Meeting summaries"));
+        view.meeting_summaries.push("Reviewed meeting text".into());
+        let html = render_page(view);
+        assert!(html.contains("Meeting summaries"));
+        assert!(html.contains("Reviewed meeting text"));
+    }
+
     #[test]
     fn the_deadlines_panel_renders_client_visible_open_and_past_rows() {
         let base = ProjectDetailView {
