@@ -512,24 +512,13 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         slug: slug.clone(),
         draft: page.draft.clone(),
         document_on_page: sections.contains(&rules::dashboard::Section::NotationDocument),
+        invoice_on_page: sections.contains(&rules::dashboard::Section::Invoice),
         side: side_filter(&query),
         discovery: super::discovery::discovery_filter(&query),
         viewer_person_id: person_id,
     };
-    let (mut cx, viewing_as_dri) =
+    let (cx, viewing_as_dri) =
         build_page_context(&application_store, &project, lens, &page, address, &query).await?;
-    if sections.contains(&rules::dashboard::Section::Invoice) && lens != PageLens::Clerk {
-        let client_lens = lens == PageLens::Client;
-        cx.invoices = crate::portal_project_detail::invoice_views(
-            &application_store,
-            project.id,
-            &code,
-            client_lens,
-            client_lens && crate::app_chrome::request_brand().await.as_str() == project.brand,
-        )
-        .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
-    }
     Ok(MatterPageView {
         viewing_as_dri,
         tabs: matter_tabs(&project.code, &entries, viewer),
@@ -694,6 +683,7 @@ struct PageAddress {
     /// The page shows `notation_document` on this lens, so checklist steps
     /// link to their paragraphs.
     document_on_page: bool,
+    invoice_on_page: bool,
     discovery: super::DiscoveryFilter,
     /// The signed-in Person, whom firm work product is read as.
     viewer_person_id: Option<uuid::Uuid>,
@@ -859,6 +849,18 @@ async fn load_context(
     )
     .await
     .map_err(ServerFnError::new)?;
+    if address.invoice_on_page {
+        let client_lens = lens == PageLens::Client;
+        cx.invoices = crate::portal_project_detail::invoice_views(
+            application_store,
+            project.id,
+            &project.code,
+            client_lens,
+            client_lens && crate::app_chrome::request_brand().await.as_str() == project.brand,
+        )
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    }
     cx.authorities.cards = super::authorities::derive::load(application_store, project.id, lens)
         .await
         .map_err(ServerFnError::new)?;
