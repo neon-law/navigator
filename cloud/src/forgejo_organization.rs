@@ -46,16 +46,31 @@ pub async fn projected_credential(
     directory: &std::path::Path,
     origin: &str,
 ) -> Result<String, ForgeError> {
+    let binding = read_projection_binding(directory).await?;
+    read_projection_token(directory, origin, &binding).await
+}
+
+pub(crate) async fn read_projection_binding<T: serde::de::DeserializeOwned>(
+    directory: &std::path::Path,
+) -> Result<T, ForgeError> {
     let invalid = || ForgeError::InvalidConfig(FORGEJO_IDENTITY_DIR);
     if !directory.is_absolute() {
         return Err(invalid());
     }
-    let binding: model::forgejo_projection::Binding = serde_json::from_slice(
+    serde_json::from_slice(
         &tokio::fs::read(directory.join("binding.json"))
             .await
             .map_err(|_| invalid())?,
     )
-    .map_err(|_| invalid())?;
+    .map_err(|_| invalid())
+}
+
+pub(crate) async fn read_projection_token(
+    directory: &std::path::Path,
+    origin: &str,
+    binding: &model::forgejo_projection::Binding,
+) -> Result<String, ForgeError> {
+    let invalid = || ForgeError::InvalidConfig(FORGEJO_IDENTITY_DIR);
     if binding.origin.trim_end_matches('/') != origin.trim_end_matches('/') {
         return Err(invalid());
     }
@@ -63,7 +78,7 @@ pub async fn projected_credential(
         .await
         .map_err(|_| invalid())?;
     let token = raw.trim();
-    model::forgejo_projection::validate(token, Some(&binding)).map_err(|_| invalid())?;
+    model::forgejo_projection::validate(token, Some(binding)).map_err(|_| invalid())?;
     Ok(token.to_owned())
 }
 /// Every Firm organization's visibility.

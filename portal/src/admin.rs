@@ -3170,7 +3170,6 @@ async fn firms_update(
         return not_found_response();
     };
     if let Some(name) = input.rules_repository.as_deref() {
-        let kms = crate::integrations::runtime_kms_from_env().await;
         return firm_setting_saved(
             id,
             store::firms::set_rules_repository(
@@ -3179,7 +3178,6 @@ async fn firms_update(
                 session_data.person_id,
                 id,
                 name,
-                kms.as_ref(),
             )
             .await,
         );

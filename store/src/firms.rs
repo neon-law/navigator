@@ -208,7 +208,9 @@ pub enum FirmError {
         "Record this Firm's Forgejo organization before configuring its Firm rules repository."
     )]
     MissingForgejoOrganization,
-    #[error("Verify that the repository is private and that the Firm’s Forgejo integration can read it.")]
+    #[error("The dedicated Forgejo identity for this Firm’s rules repository is unavailable.")]
+    MissingRulesRepositoryIdentity,
+    #[error("Verify that the repository is private and that the dedicated Forgejo identity can read it.")]
     RulesRepositoryUnavailable,
     #[error("no person {0}")]
     NoSuchPerson(Uuid),
@@ -347,6 +349,7 @@ impl FirmError {
             | Self::InvalidWorkspaceProvider
             | Self::InvalidRulesRepository
             | Self::MissingForgejoOrganization
+            | Self::MissingRulesRepositoryIdentity
             | Self::RulesRepositoryUnavailable => self.to_string(),
             Self::Postgres(_)
             | Self::PostgresSql(_)
@@ -460,44 +463,50 @@ pub async fn set_rules_repository(
     actor_person_id: Option<Uuid>,
     firm_id: Uuid,
     name: &str,
-    kms: &dyn cloud::RuntimeKms,
 ) -> Result<(), FirmError> {
     authorize_manage_firm(application_store, actor_role, actor_person_id, firm_id).await?;
     let name = name.trim();
     let repository = (!name.is_empty()).then_some(name);
     let pg = crate::postgres::tenancy::db().await?;
-    if let Some(name) = repository {
+    let verified_organization = if let Some(name) = repository {
         if !model::workspace::is_valid_slug(name) || name == crate::firm_library::REPOSITORY {
             return Err(FirmError::InvalidRulesRepository);
         }
-        let has_organization: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM firm_forgejo_organization WHERE firm_id = $1)",
+        let organization: String = sqlx::query_scalar(
+            "SELECT organization FROM firm_forgejo_organization WHERE firm_id = $1",
         )
         .bind(firm_id)
-        .fetch_one(pg.pool())
-        .await?;
-        if !has_organization {
-            return Err(FirmError::MissingForgejoOrganization);
+        .fetch_optional(pg.pool())
+        .await?
+        .ok_or(FirmError::MissingForgejoOrganization)?;
+        let root = std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+            .map_err(|_| FirmError::MissingRulesRepositoryIdentity)?;
+        let directory = std::path::Path::new(model::forgejo_projection::RULES_IDENTITY_DIR)
+            .join(firm_id.to_string());
+        match cloud::ForgejoForge::verify_rules_repository(&root, &organization, name, &directory)
+            .await
+        {
+            Ok(true) => (),
+            Err(
+                cloud::forge::ForgeError::InvalidConfig(_)
+                | cloud::forge::ForgeError::MissingConfig(_),
+            ) => {
+                return Err(FirmError::MissingRulesRepositoryIdentity);
+            }
+            _ => return Err(FirmError::RulesRepositoryUnavailable),
         }
-        let forge = crate::project_surfaces::forgejo_for_firm(
-            application_store,
-            Some(firm_id),
-            kms,
-            |name| std::env::var(name).ok(),
-        )
-        .await
-        .map_err(|_| FirmError::RulesRepositoryUnavailable)?;
-        if !matches!(forge.lookup(name, false).await, Ok(Some(_))) {
-            return Err(FirmError::RulesRepositoryUnavailable);
-        }
-    }
+        Some(organization)
+    } else {
+        None
+    };
     let updated = sqlx::query(
         "UPDATE firm SET rules_repository = $2, updated_at = now() WHERE id = $1 AND ($2 IS NULL OR (
-            EXISTS (SELECT 1 FROM firm_forgejo_organization WHERE firm_id = $1)
+            EXISTS (SELECT 1 FROM firm_forgejo_organization WHERE firm_id = $1 AND organization = $3)
             AND NOT EXISTS (SELECT 1 FROM project WHERE firm_id = $1 AND code = $2)))",
     )
     .bind(firm_id)
     .bind(repository)
+    .bind(verified_organization)
     .execute(pg.pool())
     .await?;
     if updated.rows_affected() == 0 {

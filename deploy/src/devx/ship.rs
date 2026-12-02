@@ -73,6 +73,8 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use include_dir::{include_dir, Dir};
 use tempfile::TempDir;
 
+mod forgejo_workloads;
+
 use portal::inbound_email::NAVIGATOR_SUMMARY_ENVELOPE_RECIPIENTS;
 use portal::twilio_sms::NAVIGATOR_SMS_NUMBER;
 use store::NAVIGATOR_SIMULATED_MATTERS;
@@ -477,9 +479,9 @@ where
         .clone();
     let namespace = substitutions
         .iter()
-        .find(|substitution| substitution.token == "namespace: navigator")
+        .find(|substitution| substitution.token == NAMESPACE_TOKEN)
         .and_then(|substitution| substitution.value.strip_prefix("namespace: "))
-        .map(str::to_owned)
+        .map(|namespace| namespace.trim_end().to_owned())
         .expect("namespace substitution is required");
     let brand_bindings = additional_brand_bindings(&public_host);
     let brand_hosts = additional_brand_hosts(&public_host);
@@ -1224,14 +1226,14 @@ where
 
     Ok(vec![
         Substitution {
-            token: "kind: Namespace\nmetadata:\n  name: navigator",
+            token: "kind: Namespace\nmetadata:\n  name: navigator\n",
             env: "NAVIGATOR_K8S_NAMESPACE",
-            value: format!("kind: Namespace\nmetadata:\n  name: {namespace}"),
+            value: format!("kind: Namespace\nmetadata:\n  name: {namespace}\n"),
         },
         Substitution {
-            token: "namespace: navigator",
+            token: NAMESPACE_TOKEN,
             env: "NAVIGATOR_K8S_NAMESPACE",
-            value: format!("namespace: {namespace}"),
+            value: format!("namespace: {namespace}\n"),
         },
         Substitution {
             token: "navigator.svc.cluster.local",
@@ -1316,6 +1318,7 @@ const GOOGLE_OAUTH_CLIENT_ID_SUFFIX: &str = ".apps.googleusercontent.com";
 /// embedded tree carries. It is a substitution token, NOT an example of the
 /// tag convention — the render replaces it with the `--tag` being rolled.
 const RELEASE_TAG_TOKEN: &str = "YY.M.D";
+const NAMESPACE_TOKEN: &str = "namespace: navigator\n";
 
 /// The whole-line placeholder comment in `brand-managed-certificates.yaml`.
 /// `ops ship` replaces it with one `ManagedCertificate` document per
@@ -1420,8 +1423,14 @@ fn render_release_plan(
     cfg: &ShipConfig,
     deployment: &super::deployments::Deployment,
 ) -> Result<RenderedReleasePlan> {
+    let application = render_manifests_with(subs)?;
+    forgejo_workloads::render(
+        &application.path().join(GKE_KUSTOMIZE_SUBPATH),
+        &cfg.namespace,
+        &deployment.coordinates,
+    )?;
     Ok(RenderedReleasePlan {
-        application: render_manifests_with(subs)?,
+        application,
         collector: super::observability::render_collector_for_ship(cfg, deployment)?,
     })
 }
@@ -3789,6 +3798,15 @@ fn roll(
     //     don't "roll" — the new image takes effect on the next scheduled
     //     run — so there is nothing to wait on.
     pin_cronjob_images(cfg, &tag, opts.image_digests.as_deref(), dry_run)?;
+
+    if forgejo_workloads::runner_enabled(&deployment.coordinates) {
+        wait_rollouts(
+            cfg,
+            dry_run,
+            ROLLOUT_TIMEOUT,
+            &["navigator-forgejo-runner-controller"],
+        )?;
+    }
 
     // Verify public assets after the new pods are ready.
     finish_roll(

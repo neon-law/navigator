@@ -98,6 +98,7 @@ pub struct Registry {
     origin: String,
     token: Credential,
     source: String,
+    bootstrap_owner: bool,
 }
 
 impl Registry {
@@ -116,7 +117,24 @@ impl Registry {
             origin: origin.trim_end_matches('/').to_owned(),
             token,
             source: RELEASE_DOWNLOAD_BASE.to_owned(),
+            bootstrap_owner: true,
         })
+    }
+
+    /// Use the staging publisher's projection. The release organization
+    /// is provisioned separately, so the publisher only needs package write access.
+    pub fn with_publisher(origin: &str, token: Credential) -> Result<Self> {
+        Ok(Self {
+            bootstrap_owner: false,
+            ..Self::with_credential(origin, token)?
+        })
+    }
+
+    /// Whether a runner can read both release files from the registry.
+    pub async fn is_available(&self, version: &str) -> Result<bool> {
+        release_version(version)?;
+        let (archive, digest) = asset_names(version);
+        Ok(self.has(version, &archive).await? && self.has(version, &digest).await?)
     }
 
     #[cfg(test)]
@@ -210,7 +228,11 @@ impl Registry {
         let response = self
             .client
             .put(&url)
-            .bearer_auth(self.token.read()?)
+            .bearer_auth(
+                self.token
+                    .read()
+                    .context("release publisher identity unavailable")?,
+            )
             .body(bytes)
             .send()
             .await
@@ -229,7 +251,7 @@ impl Registry {
         }
         ensure!(
             response.status() == StatusCode::CREATED,
-            "the package registry refused {file} ({})",
+            "the package registry refused the publisher for {file} ({})",
             response.status()
         );
         Ok(())
@@ -237,11 +259,17 @@ impl Registry {
 
     /// Mirror `version` when the registry does not already serve both files.
     pub async fn ensure(&self, version: &str) -> Result<Mirrored> {
-        release_version(version)?;
-        let (archive, digest_file) = asset_names(version);
-        if self.has(version, &archive).await? && self.has(version, &digest_file).await? {
+        if self.is_available(version).await? {
             return Ok(Mirrored::Present);
         }
+        if !self.bootstrap_owner {
+            drop(
+                self.token
+                    .read()
+                    .context("release publisher identity unavailable")?,
+            );
+        }
+        let (archive, digest_file) = asset_names(version);
         let digest_bytes = self.download(version, &digest_file).await?;
         let expected = expected_digest(&String::from_utf8_lossy(&digest_bytes), &archive)?;
         let archive_bytes = self.download(version, &archive).await?;
@@ -250,7 +278,9 @@ impl Registry {
             actual == expected,
             "release {version}'s archive does not match its published SHA-256; nothing was uploaded"
         );
-        self.ensure_owner().await?;
+        if self.bootstrap_owner {
+            self.ensure_owner().await?;
+        }
         // The archive first: a runner that finds the digest file finds the
         // archive it names.
         self.upload(version, &archive, archive_bytes).await?;
@@ -358,52 +388,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_release_is_verified_then_uploaded_archive_first() {
-        let forgejo = MockServer::start().await;
-        let github = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(wiremock::matchers::path_regex("^/api/packages/"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&forgejo)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/{VERSION}/navigator-{VERSION}-linux.tar.gz.sha256"
-            )))
-            .respond_with(ResponseTemplate::new(200).set_body_string(digest_line()))
-            .mount(&github)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!("/{VERSION}/navigator-{VERSION}-linux.tar.gz")))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(ARCHIVE))
-            .mount(&github)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/api/v1/orgs/navigator"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&forgejo)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path(package(&format!("navigator-{VERSION}-linux.tar.gz"))))
-            .and(header("authorization", "Bearer operator"))
-            .and(body_bytes(ARCHIVE))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(1)
-            .mount(&forgejo)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path(package(&format!(
-                "navigator-{VERSION}-linux.tar.gz.sha256"
-            ))))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(1)
-            .mount(&forgejo)
-            .await;
-        let registry = Registry::new(&forgejo.uri(), "operator".into())
+    async fn a_missing_release_is_verified_then_uploaded_with_the_selected_publisher() {
+        for bootstrap_owner in [true, false] {
+            let forgejo = MockServer::start().await;
+            let github = MockServer::start().await;
+            let (archive, digest) = asset_names(VERSION);
+            let bytes = digest_line();
+            Mock::given(method("GET"))
+                .and(wiremock::matchers::path_regex("^/api/packages/"))
+                .respond_with(ResponseTemplate::new(404))
+                .mount(&forgejo)
+                .await;
+            for (file, content) in [(&archive, ARCHIVE), (&digest, bytes.as_bytes())] {
+                Mock::given(method("GET"))
+                    .and(path(format!("/{VERSION}/{file}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(content))
+                    .mount(&github)
+                    .await;
+                let auth = if bootstrap_owner {
+                    "Bearer operator"
+                } else {
+                    "Bearer publisher"
+                };
+                Mock::given(method("PUT"))
+                    .and(path(package(file)))
+                    .and(header("authorization", auth))
+                    .and(body_bytes(content))
+                    .respond_with(ResponseTemplate::new(201))
+                    .expect(1)
+                    .mount(&forgejo)
+                    .await;
+            }
+            Mock::given(method("GET"))
+                .and(path("/api/v1/orgs/navigator"))
+                .respond_with(ResponseTemplate::new(if bootstrap_owner {
+                    200
+                } else {
+                    403
+                }))
+                .expect(u64::from(bootstrap_owner))
+                .mount(&forgejo)
+                .await;
+
+            let registry = if bootstrap_owner {
+                Registry::new(&forgejo.uri(), "operator".into())
+            } else {
+                Registry::with_publisher(&forgejo.uri(), "publisher".into())
+            }
             .unwrap()
             .with_source(&github.uri());
-        assert_eq!(registry.ensure(VERSION).await.unwrap(), Mirrored::Uploaded);
+            assert_eq!(registry.ensure(VERSION).await.unwrap(), Mirrored::Uploaded);
+            let uploads: Vec<_> = forgejo
+                .received_requests()
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|request| request.method.as_str() == "PUT")
+                .map(|request| request.url.path().to_owned())
+                .collect();
+            assert_eq!(uploads, [package(&archive), package(&digest)]);
+        }
     }
 
     #[tokio::test]

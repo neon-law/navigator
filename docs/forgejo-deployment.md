@@ -187,13 +187,12 @@ commit signing and SSH server host identity have separate keys.
 
 Forgejo 17 accepts short-lived Kubernetes credentials through [Authorized
 Integrations](https://forgejo.org/docs/v17.0/user/api/authorized-integrations/). Create one Generic JWT integration for
-the observer and another for the controller. Each integration trusts the exact Kubernetes issuer and uses an equality
-rule on the full service-account subject, including its namespace. The issuer must publish discovery and HTTPS signing
-keys on the same host. Copy each integration's generated audience into its matching deployment. Restrict both grants to
-the intended private repository. Grant the observer Actions read access. Grant the controller only the permissions its
-repository runner operations require. Pre-stage dependencies where the controller lacks package access. Before rollout,
-verify a successful read, a rejected write by the observer, rejection by another repository, and denial after expiration
-and revocation. Leave a workload disabled if its grant is insufficient.
+the observer, another for the controller, and a third for the release publisher. Each integration trusts the exact
+Kubernetes issuer and uses an equality rule on the full service-account subject, including its namespace. The issuer
+must publish discovery and HTTPS signing keys on the same host. Copy each integration's generated audience into its
+matching deployment. Grant the observer Actions read access to the intended repository. Grant the controller only the
+runner operations in its selected scope. Before rollout, verify a successful read, a rejected write by the observer,
+rejection outside each grant's scope, and denial after expiration and revocation.
 
 ## Repository policy and Actions migration
 
@@ -315,6 +314,22 @@ Brand/Project cannot read its source or publish its artifacts. Do not mount the 
 shared runners in the Navigator/PostgreSQL trust boundary. Preserve artifact provenance, workflow references, retries,
 and existing Project publisher behavior during migration.
 
+### Firm rules repository reader
+
+Use a dedicated non-administrator Forgejo service account with read access to the one private rules repository. On that
+account create a Generic JWT Authorized Integration with `read:repository` limited to the exact repository. Set the
+issuer to the cluster's Kubernetes issuer and use `eq` on the full `sub` claim. Add nested `nest` rules for
+`kubernetes.io` and `serviceaccount`, with an `eq` rule on `uid` using the immutable UID of the `navigator-web`
+Kubernetes ServiceAccount.
+
+Set `NAVIGATOR_FORGEJO_RULES_IDENTITIES` in the reviewed deployment configuration to a JSON object keyed by Firm UUID.
+Each value has `repository` (`owner/name`), `issuer`, the integration's generated `audience` and `service_account_uid`.
+Hudson renders the binding and a read-only ten-minute projection into `navigator-web`. The binding uses the deployment's
+Forgejo origin and the web ServiceAccount's subject. Verify a private read and the denial of another private repository,
+writes, a different issuer, audience or UID, and an expired credential. Repeat after a staging rollout and compare the
+synced Firm skills to Forgejo's exact `main` revision. Apply the production configuration after that proof, then revoke
+the transitional grant once the replacement passes there.
+
 ## Disposable repository runners
 
 `hudson ops forgejo runner-once <owner/repository>` registers a repository-scoped ephemeral runner through the Forgejo
@@ -376,7 +391,8 @@ operator runs the verb only to pre-stage a release. A job whose release is missi
 for a person. It runs as one Deployment in the application namespace
 ([`runner-controller.yaml`](../examples/deploy/k8s/gke/forgejo/runner-controller/runner-controller.yaml)), with a
 dedicated service account. Kubernetes projects a ten-minute token into the controller. The controller opens the token
-file on each request. A missing or expired credential stops authenticated operations. Every 20 seconds it:
+file on each request. The staging overlay also projects a separate ten-minute release publisher grant. A missing or
+expired credential stops the corresponding authenticated operation. Every 20 seconds the controller:
 
 1. **Recovers leftovers.** A finished runner Job that no live launch owns is removed with its registration two minutes
    after it finished. Each Job carries its registration ID and repository as annotations for exactly this. A
@@ -396,13 +412,20 @@ accounts and NetworkPolicies. Its ClusterRole reads that one namespace object. T
 never enters a job pod. `--once` runs one tick, waits for its runners and exits. `--context` drives a cluster through
 `kubectl` from an operator host instead.
 
-Set `--owner <organization>` to serve every repository of a Firm's organization. The controller reads that
+Set `--owner <organization>` to serve every private repository of a Firm's organization. The controller reads that
 organization's queue, discovers its repositories every ten minutes, and launches, observes and recovers only inside it,
 so a new Project repository is served with no allowlist edit. Every waiting job counts, whether its workflow is
 `.forgejo/workflows/gate.yml` or a repository that still carries only `.github/workflows/`. Forgejo Actions runs only
 `.forgejo/workflows/` once that folder exists, so give such a repository its Forgejo gate with
 `NAVIGATOR_FORGE_BACKEND=forgejo navigator project repository sync-skills`. The credential needs runner administration
 on the organization's repositories.
+
+To enable the standing controller, set `NAVIGATOR_FORGEJO_RUNNER_OWNER`, `NAVIGATOR_FORGEJO_RUNNER_AUDIENCE` and
+`NAVIGATOR_FORGEJO_RELEASE_PUBLISHER_AUDIENCE` in the staging deployment configuration. Limit the dedicated publisher
+account to package-write access in the public release organization. Provision the public release organization before
+enabling the controller. Hudson reconciles the controller and the runner namespace with the reviewed release manifests.
+The fleet release command reports an exact-head review held for a waiting runner and whether the pinned package is
+readable. Controller events report publication failures, including an unavailable or refused publisher.
 
 `--repository <owner/repository>` instead narrows the controller to one private repository, such as the synthetic
 canary. The controller verifies the exact private repository and retains its numeric identity. It uses that repository’s

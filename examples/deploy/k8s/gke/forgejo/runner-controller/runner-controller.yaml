@@ -114,6 +114,13 @@ spec:
                   audience: YOUR_RUNNER_CONTROLLER_INTEGRATION_AUDIENCE
                   expirationSeconds: 600
                   path: token
+        - name: forgejo-publisher
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: YOUR_RELEASE_PUBLISHER_INTEGRATION_AUDIENCE
+                  expirationSeconds: 600
+                  path: token
       containers:
         - name: controller
           image: YOUR_IMAGE_REGISTRY/navigator-ops:YY.M.D
@@ -139,6 +146,9 @@ spec:
           volumeMounts:
             - name: forgejo-identity
               mountPath: /var/run/forgejo-identity
+              readOnly: true
+            - name: forgejo-publisher
+              mountPath: /var/run/forgejo-publisher
               readOnly: true
           envFrom:
             - configMapRef:

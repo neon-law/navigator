@@ -463,6 +463,44 @@ impl super::release_review::ReleaseForge for ForgejoForge {
         Ok(passed)
     }
 
+    async fn pending_hold(&self, review: &ReviewRef, tag: &str) -> Option<serde_json::Value> {
+        let runs: serde_json::Value = self
+            .get(&format!(
+                "actions/runs?head_sha={}&event=pull_request&limit=50",
+                review.head_sha
+            ))
+            .await
+            .ok()?;
+        let latest = runs["workflow_runs"]
+            .as_array()?
+            .iter()
+            .filter(|run| {
+                run["commit_sha"] == review.head_sha
+                    && run["event"] == "pull_request"
+                    && matches!(run["workflow_id"].as_str(), Some("gate.yml" | "ci.yml"))
+            })
+            .max_by_key(|run| run["id"].as_u64())?;
+        if latest["status"] != "waiting" {
+            return None;
+        }
+        let registry = crate::forgejo_release::Registry::with_credential(
+            &self.root,
+            crate::forgejo_release::Credential::operator(&self.root),
+        )
+        .ok()?;
+        let (package, publisher) = match registry.is_available(tag).await {
+            Ok(true) => ("available", "not_required"),
+            Ok(false) => ("missing", "required"),
+            Err(_) => ("unverified", "unverified"),
+        };
+        Some(json!({
+            "reason": "waiting for a runner",
+            "issue": "ENG-1449",
+            "package": package,
+            "publisher": publisher
+        }))
+    }
+
     async fn draft(&self, request: ReviewRequest) -> Result<(ReviewRef, bool)> {
         self.open(request, true).await
     }
@@ -632,6 +670,43 @@ mod tests {
     use super::*;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn fleet_hold_identifies_the_exact_waiting_head_and_missing_package() {
+        use crate::projects::release_review::ReleaseForge as _;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/example/sample-litigation/actions/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"workflow_runs": [
+                {"id": 2, "commit_sha": "waiting", "event": "pull_request", "workflow_id": "ci.yml", "status": "waiting"},
+                {"id": 3, "commit_sha": "running", "event": "pull_request", "workflow_id": "gate.yml", "status": "waiting"},
+                {"id": 4, "commit_sha": "running", "event": "pull_request", "workflow_id": "gate.yml", "status": "running"}
+            ]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/packages/navigator/generic/navigator/26.12.2/navigator-26.12.2-linux.tar.gz",
+            ))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample-litigation", "fixture".into())
+            .unwrap();
+        let mut review = ReviewRef {
+            number: 1,
+            head_sha: "running".into(),
+            url: String::new(),
+        };
+        assert_eq!(forge.pending_hold(&review, "26.12.2").await, None);
+        review.head_sha = "waiting".into();
+        let hold = forge.pending_hold(&review, "26.12.2").await.unwrap();
+        assert_eq!(hold["reason"], "waiting for a runner");
+        assert_eq!(hold["package"], "missing");
+        assert_eq!(hold["publisher"], "required");
+    }
 
     #[test]
     fn release_remote_uses_the_configured_forgejo_root() -> Result<()> {
