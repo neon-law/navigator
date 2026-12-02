@@ -60,6 +60,10 @@ pub(super) trait ReleaseForge: Forge {
     async fn source(&self) -> Result<Source>;
     async fn draft(&self, request: ReviewRequest) -> Result<(ReviewRef, bool)>;
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool>;
+
+    async fn pending_hold(&self, _review: &ReviewRef, _tag: &str) -> Option<Value> {
+        None
+    }
 }
 
 /// The primary owns reviews until the Project's recorded authority changes.
@@ -507,6 +511,15 @@ async fn review(
     let mut row = json!({"status":"review","url":review.url,"base":source.default_branch,"base_sha":base_sha,"branch":branch,"head":head,"draft":draft});
     if let Err(err) = checks(forge, &review, &source.default_branch).await {
         row["error"] = json!(format!("required checks for {head}: {err:#}"));
+        let hold = if err.downcast_ref::<tokio::time::error::Elapsed>().is_some() {
+            forge.pending_hold(&review, tag).await
+        } else {
+            None
+        };
+        if let Some(hold) = hold {
+            row["status"] = json!("held");
+            row["hold"] = hold;
+        }
     } else {
         row["checks"] = json!("passed");
         if land {

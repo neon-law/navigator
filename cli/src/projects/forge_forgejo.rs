@@ -463,6 +463,41 @@ impl super::release_review::ReleaseForge for ForgejoForge {
         Ok(passed)
     }
 
+    async fn pending_hold(&self, review: &ReviewRef, tag: &str) -> Option<serde_json::Value> {
+        let runs: serde_json::Value = self
+            .get(&format!(
+                "actions/runs?head_sha={}&event=pull_request&limit=50",
+                review.head_sha
+            ))
+            .await
+            .ok()?;
+        let waiting = runs["workflow_runs"].as_array()?.iter().any(|run| {
+            run["commit_sha"] == review.head_sha
+                && run["event"] == "pull_request"
+                && run["status"] == "waiting"
+                && matches!(run["workflow_id"].as_str(), Some("gate.yml" | "ci.yml"))
+        });
+        if !waiting {
+            return None;
+        }
+        let registry = crate::forgejo_release::Registry::with_credential(
+            &self.root,
+            crate::forgejo_release::Credential::operator(&self.root),
+        )
+        .ok()?;
+        let (package, publisher) = match registry.is_available(tag).await {
+            Ok(true) => ("available", "not_required"),
+            Ok(false) => ("missing", "required"),
+            Err(_) => ("unverified", "unverified"),
+        };
+        Some(json!({
+            "reason": "waiting for a runner",
+            "issue": "ENG-1449",
+            "package": package,
+            "publisher": publisher
+        }))
+    }
+
     async fn draft(&self, request: ReviewRequest) -> Result<(ReviewRef, bool)> {
         self.open(request, true).await
     }

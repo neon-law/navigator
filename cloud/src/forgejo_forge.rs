@@ -210,6 +210,32 @@ impl ForgejoForge {
         Ok(client)
     }
 
+    /// Verify one private Firm rules repository through its dedicated projection.
+    /// The binding is checked before any request can carry the token.
+    pub async fn verify_rules_repository(
+        root: &str,
+        owner: &str,
+        repository: &str,
+        directory: &std::path::Path,
+    ) -> Result<bool, ForgeError> {
+        use crate::forgejo_organization::{read_projection_binding, read_projection_token};
+
+        let binding: model::forgejo_projection::RulesBinding =
+            read_projection_binding(directory).await?;
+        if binding.identity.service_account_uid.is_none() {
+            return Err(ForgeError::InvalidConfig("Firm rules Forgejo identity"));
+        }
+        if binding.repository != format!("{owner}/{repository}") {
+            return Ok(false);
+        }
+        let token = read_projection_token(directory, root, &binding.identity).await?;
+        let client = Self::new(root, owner, &token)?;
+        Ok(client
+            .lookup(repository, false)
+            .await?
+            .is_some_and(|found| client.verify_repository_url(repository, &found.url)))
+    }
+
     fn with_credential(
         root_url: &str,
         firm_slug: &str,
@@ -809,6 +835,69 @@ mod tests {
 
     fn forge(server: &MockServer, firm: &str) -> ForgejoForge {
         ForgejoForge::new(&server.uri(), firm, "synthetic-token").unwrap()
+    }
+
+    #[tokio::test]
+    async fn rules_reader_sends_only_the_projected_grant_for_the_bound_private_repository() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let forge = MockServer::start().await;
+        let mount = tempfile::tempdir().unwrap();
+        let binding = json!({
+            "origin": forge.uri(), "issuer": "https://issuer.example.test",
+            "subject": "test-worker", "audience": "rules-reader",
+            "service_account_uid": "6e608601-5fd5-4486-8ef1-02484a475d34",
+            "repository": "sample-firm/team-rules"
+        });
+        std::fs::write(mount.path().join("binding.json"), binding.to_string()).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let claims = json!({
+            "iss": binding["issuer"], "sub": binding["subject"],
+            "aud": [binding["audience"].clone()], "iat": now, "exp": now + 590,
+            "kubernetes.io": { "serviceaccount": { "uid": binding["service_account_uid"] } }
+        });
+        let token = format!(
+            "fixture.{}.fixture",
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        std::fs::write(mount.path().join("token"), &token).unwrap();
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/sample-firm/team-rules"))
+            .and(header("authorization", format!("token {token}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "name": "team-rules", "owner": { "login": "sample-firm" }, "private": true,
+                "html_url": format!("{}/sample-firm/team-rules", forge.uri())
+            })))
+            .expect(1)
+            .mount(&forge)
+            .await;
+        assert!(ForgejoForge::verify_rules_repository(
+            &forge.uri(),
+            "sample-firm",
+            "team-rules",
+            mount.path(),
+        )
+        .await
+        .unwrap());
+        assert!(!ForgejoForge::verify_rules_repository(
+            &forge.uri(),
+            "sample-firm",
+            "second-private",
+            mount.path(),
+        )
+        .await
+        .unwrap());
+        std::fs::remove_file(mount.path().join("token")).unwrap();
+        assert!(matches!(
+            ForgejoForge::verify_rules_repository(
+                &forge.uri(),
+                "sample-firm",
+                "team-rules",
+                mount.path(),
+            )
+            .await,
+            Err(ForgeError::InvalidConfig(_))
+        ));
+        assert_eq!(forge.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

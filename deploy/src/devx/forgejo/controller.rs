@@ -45,7 +45,7 @@ const ORPHAN_GRACE: Duration = Duration::from_mins(2);
 pub(in crate::devx) struct Options {
     pub(in crate::devx) url: String,
     pub(in crate::devx) repository: Option<String>,
-    /// Every repository of one organization: a Firm's whole fleet, with no
+    /// Private repositories of one organization: a Firm's whole fleet, with no
     /// hand-kept allowlist (ENG-1449).
     pub(in crate::devx) owner: Option<String>,
     pub(in crate::devx) runner_namespace: String,
@@ -161,18 +161,21 @@ impl Forgejo {
             .context("the selected Forgejo repository has no valid id")
     }
 
-    /// `owner/name` of repository `id`.
-    async fn repository(&self, id: u64) -> Result<String> {
+    /// Private `owner/name` of repository `id`.
+    async fn repository(&self, id: u64) -> Result<Option<String>> {
         let repository = self
             .get(&format!("/repositories/{id}"))
             .await?
             .context("a waiting job's repository no longer exists")?;
+        if repository["private"] != true {
+            return Ok(None);
+        }
         let name = repository["full_name"]
             .as_str()
             .context("repository has no full name")?
             .to_owned();
         runner::repository_scope(&name)?;
-        Ok(name)
+        Ok(Some(name))
     }
 
     /// The most recent runs of `repository`, optionally only in `status`.
@@ -211,9 +214,10 @@ impl Forgejo {
             .bearer_auth(self.token.read()?)
             .send()
             .await?;
-        if !response.status().is_success() {
+        if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
+        let response = response.error_for_status()?;
         let manifest: serde_yaml::Value =
             serde_yaml::from_str(&response.text().await?).unwrap_or_default();
         Ok(manifest["version"]
@@ -335,7 +339,6 @@ pub(in crate::devx) struct Controller {
     repository_scope: Option<(u64, String)>,
     owner: Option<String>,
     in_flight: Arc<Mutex<InFlight>>,
-    repositories: HashMap<u64, String>,
     mirrored: HashSet<String>,
     unowned_registrations: BTreeSet<u64>,
     observer: Observer,
@@ -615,20 +618,32 @@ impl Controller {
     /// Mirror the release each waiting run of `repository` pins and report
     /// whether the identified releases are ready for the runners.
     fn mirror_pinned(&mut self, repository: &str) -> bool {
-        let runs = self
+        let runs = match self
             .runtime
             .block_on(self.forgejo.runs(repository, Some("waiting")))
-            .unwrap_or_default();
+        {
+            Ok(runs) => runs,
+            Err(error) => {
+                tracing::warn!(target: "forgejo", event = "forgejo.release.pins_unavailable", forgejo.repository = repository, error = %error);
+                return false;
+            }
+        };
         let mut ready = true;
         for run in runs {
             let Ok(run) = serde_json::from_value::<Run>(run) else {
                 continue;
             };
-            let Ok(Some(version)) = self
+            let version = match self
                 .runtime
                 .block_on(self.forgejo.pinned_version(repository, &run.commit_sha))
-            else {
-                continue;
+            {
+                Ok(Some(version)) => version,
+                Ok(None) => continue,
+                Err(error) => {
+                    ready = false;
+                    tracing::warn!(target: "forgejo", event = "forgejo.release.pins_unavailable", forgejo.repository = repository, error = %error);
+                    continue;
+                }
             };
             if self.mirrored.contains(&version) {
                 continue;
@@ -676,6 +691,7 @@ impl Controller {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .filter(|repository| repository["private"] == true)
                 .filter_map(|repository| repository["full_name"].as_str().map(str::to_owned))
                 .filter(|name| runner::repository_scope(name).is_ok() && self.in_scope(name))
                 .collect();
@@ -809,11 +825,10 @@ impl Controller {
         for (id, count) in by_id {
             let repository = if let Some((_, name)) = scope {
                 name.clone()
-            } else if let Some(name) = self.repositories.get(&id) {
-                name.clone()
             } else {
-                let name = self.runtime.block_on(self.forgejo.repository(id))?;
-                self.repositories.insert(id, name.clone());
+                let Some(name) = self.runtime.block_on(self.forgejo.repository(id))? else {
+                    continue;
+                };
                 name
             };
             if self.in_scope(&repository) {
@@ -926,6 +941,16 @@ fn launch_one(
     cleanup.and(result)
 }
 
+fn validate_scope(repository: Option<&str>, owner: Option<&str>) -> Result<()> {
+    match (repository, owner) {
+        (Some(repository), None) => runner::repository_scope(repository),
+        (None, Some(owner)) => runner::repository_scope(&format!("{owner}/x")),
+        _ => anyhow::bail!(
+            "select one private repository with --repository or one organization with --owner"
+        ),
+    }
+}
+
 /// `hudson ops forgejo runner-controller`.
 pub(in crate::devx) fn run(options: &Options) -> Result<()> {
     let _telemetry = telemetry::init("navigator-forgejo-runner-controller");
@@ -937,10 +962,7 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
         !options.egress_host.is_empty() || !options.egress_ip.is_empty(),
         "name the Forgejo and Navigator hosts with --egress-host"
     );
-    ensure!(
-        options.repository.is_some(),
-        "select one private repository with --repository"
-    );
+    validate_scope(options.repository.as_deref(), options.owner.as_deref())?;
     let token = Credential::workload();
     drop(token.read()?);
     let cluster: Arc<dyn Cluster> = if let Some(context) = &options.context {
@@ -970,12 +992,6 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
                 .map(|id| (id, name.clone()))
         })
         .transpose()?;
-    if let Some(owner) = &options.owner {
-        ensure!(
-            options.repository.is_none() && runner::repository_scope(&format!("{owner}/x")).is_ok(),
-            "--owner names one organization and excludes --repository"
-        );
-    }
     let mut observer = Observer::new();
     if let Some((_, name)) = &repository_scope {
         observer.watched.insert(name.clone());
@@ -983,7 +999,10 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
     let mut controller = Controller {
         cluster,
         forgejo,
-        registry: Registry::with_credential(&options.url, token.clone())?,
+        registry: Registry::with_publisher(
+            &options.url,
+            Credential::Projected("/var/run/forgejo-publisher/token".into()),
+        )?,
         origin: options.url.clone(),
         token,
         egress_host: options.egress_host.clone(),
@@ -993,7 +1012,6 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
         repository_scope,
         owner: options.owner.clone(),
         in_flight: Arc::default(),
-        repositories: HashMap::new(),
         mirrored: HashSet::new(),
         unowned_registrations: BTreeSet::new(),
         observer,
@@ -1053,6 +1071,15 @@ mod tests {
             .iter()
             .map(|(name, count)| ((*name).to_owned(), *count))
             .collect()
+    }
+
+    #[test]
+    fn controller_requires_one_explicit_scope_and_accepts_the_standing_manifest_owner() {
+        assert!(validate_scope(None, Some("sample-firm")).is_ok());
+        assert!(validate_scope(Some("sample-firm/sample-project"), None).is_ok());
+        assert!(validate_scope(None, None).is_err());
+        assert!(validate_scope(Some("sample-firm/sample-project"), Some("sample-firm")).is_err());
+        assert!(validate_scope(None, Some("another/organization")).is_err());
     }
 
     #[test]
@@ -1320,7 +1347,6 @@ mod tests {
             repository_scope: None,
             owner: None,
             in_flight: Arc::default(),
-            repositories: HashMap::new(),
             mirrored: HashSet::new(),
             unowned_registrations: BTreeSet::new(),
             observer: Observer::new(),
@@ -1409,8 +1435,7 @@ mod tests {
             )
             .mount(&server)
             .await;
-            get("/api/v1/repositories/3", json!({"full_name": "o/a"}))
-                .expect(1)
+            get("/api/v1/repositories/3", json!({"full_name": "o/a", "private": true}))
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
@@ -1489,7 +1514,7 @@ mod tests {
                 .await;
             get(
                 "/api/v1/repos/search",
-                json!({"data": [{"full_name": "o/a"}, {"full_name": "not-a-scope"}]}),
+                json!({"data": [{"full_name": "o/a", "private": true}, {"full_name": "not-a-scope", "private": true}]}),
             )
             .mount(&server)
             .await;
@@ -1523,7 +1548,6 @@ mod tests {
             repository_scope: None,
             owner: None,
             in_flight: Arc::default(),
-            repositories: HashMap::new(),
             mirrored: HashSet::new(),
             unowned_registrations: BTreeSet::new(),
             observer,
@@ -1571,7 +1595,7 @@ mod tests {
         assert!(!controller.observer.watched.contains("not-a-scope"));
 
         // A second tick with an idle runner of ours already registered for
-        // `o/a` starts nothing more; the repository and release are cached.
+        // `o/a` starts nothing more; the release is cached.
         controller.in_flight().0.insert(
             "forgejo-job-0123456789abcdef0123456789abcdef".into(),
             Launch {
@@ -1614,7 +1638,6 @@ mod tests {
             repository_scope: None,
             owner: None,
             in_flight: Arc::default(),
-            repositories: HashMap::new(),
             mirrored: HashSet::new(),
             unowned_registrations: BTreeSet::new(),
             observer: Observer::new(),
@@ -1645,7 +1668,6 @@ mod tests {
             repository_scope: None,
             owner: None,
             in_flight: Arc::default(),
-            repositories: HashMap::new(),
             mirrored: HashSet::new(),
             unowned_registrations: BTreeSet::new(),
             observer: Observer::new(),
@@ -1735,14 +1757,17 @@ mod tests {
                 ("/api/v1/orgs/fleet/actions/runners/jobs", json!([
                     {"repo_id": 7, "status": "waiting"},
                     {"repo_id": 8, "status": "waiting"},
-                    {"repo_id": 9, "status": "waiting"}
+                    {"repo_id": 9, "status": "waiting"},
+                    {"repo_id": 10, "status": "waiting"}
                 ])),
-                ("/api/v1/repositories/7", json!({"full_name": "fleet/sample-estate"})),
-                ("/api/v1/repositories/8", json!({"full_name": "fleet/github-only"})),
-                ("/api/v1/repositories/9", json!({"full_name": "elsewhere/other"})),
+                ("/api/v1/repositories/7", json!({"full_name": "fleet/sample-estate", "private": true})),
+                ("/api/v1/repositories/8", json!({"full_name": "fleet/github-only", "private": true})),
+                ("/api/v1/repositories/9", json!({"full_name": "elsewhere/other", "private": true})),
+                ("/api/v1/repositories/10", json!({"full_name": "fleet/public", "private": false})),
                 ("/api/v1/orgs/fleet/repos", json!([
-                    {"full_name": "fleet/sample-estate"},
-                    {"full_name": "fleet/github-only"}
+                    {"full_name": "fleet/sample-estate", "private": true},
+                    {"full_name": "fleet/github-only", "private": true},
+                    {"full_name": "fleet/public", "private": false}
                 ])),
                 ("/api/v1/repos/fleet/sample-estate/actions/runners", json!([
                     {"id": 21, "name": "forgejo-job-0123456789abcdef0123456789abcdef", "repo_id": 7}
@@ -1760,6 +1785,7 @@ mod tests {
                 "/api/v1/admin/actions/runners",
                 "/api/v1/repos/elsewhere/other/actions/runners",
                 "/api/v1/repos/elsewhere/other/actions/runs",
+                "/api/v1/repos/fleet/public/actions/runs",
             ] {
                 Mock::given(path(url))
                     .respond_with(ResponseTemplate::new(403))
