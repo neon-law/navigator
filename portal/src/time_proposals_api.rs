@@ -180,6 +180,7 @@ pub(crate) async fn add(
         performed_on: input.performed_on,
         minutes: input.minutes,
         narrative: input.narrative,
+        activity: None,
     };
     Ok(reply(
         time_proposals::add(&pg, project, actor, &proposal).await,

@@ -1,0 +1,10 @@
+/* Inter 4.1 (SIL Open Font License), served from Navigator because the CSP allows only same-origin fonts.
+   It stands in for the Google Fonts link in the redesign prototype; navigator-redesign.css is that prototype's
+   stylesheet, unchanged, and names the family "Inter". */
+@font-face {
+  font-family: "Inter";
+  src: url("/public/fonts/inter/InterVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}

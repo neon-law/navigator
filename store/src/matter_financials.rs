@@ -190,6 +190,7 @@ mod tests {
             stage: None,
             inserted_at: Utc::now(),
             updated_at: Utc::now(),
+            activity: None,
         }
     }
 

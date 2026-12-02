@@ -1941,6 +1941,38 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let billing_matters = dioxus_app::csrf_page_router(
+        webapp::billing_pages::MATTERS_PATH,
+        webapp::billing_pages::BillingMatters,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let billing_invoices = dioxus_app::csrf_page_router(
+        webapp::billing_pages::INVOICES_PATH,
+        webapp::billing_pages::BillingInvoices,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let billing_reports = dioxus_app::csrf_page_router(
+        webapp::billing_pages::REPORTS_PATH,
+        webapp::billing_pages::BillingReports,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let billing_settings = dioxus_app::csrf_page_router(
+        webapp::billing_pages::SETTINGS_PATH,
+        webapp::billing_pages::BillingSettings,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     let daily_billing = dioxus_app::csrf_page_router(
         webapp::lawyer_dashboard::billing::PATH,
         webapp::lawyer_dashboard::billing::DailyBilling,
@@ -2422,6 +2454,10 @@ pub fn bootstrap_with_forgejo_oidc(
         workspace_tasks,
         workspace_reports,
         billing_dashboard,
+        billing_matters,
+        billing_invoices,
+        billing_reports,
+        billing_settings,
         dioxus_app_brands,
         dioxus_app_brands_edit,
         dioxus_app_owner,

@@ -131,6 +131,10 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         }
         webapp::lawyer_dashboard::reports::PATH => webapp::lawyer_dashboard::reports::Reports,
         billing_dashboard::PATH => billing_dashboard::BillingDashboard,
+        webapp::billing_pages::MATTERS_PATH => webapp::billing_pages::BillingMatters,
+        webapp::billing_pages::INVOICES_PATH => webapp::billing_pages::BillingInvoices,
+        webapp::billing_pages::REPORTS_PATH => webapp::billing_pages::BillingReports,
+        webapp::billing_pages::SETTINGS_PATH => webapp::billing_pages::BillingSettings,
         _ => return None,
     })
 }

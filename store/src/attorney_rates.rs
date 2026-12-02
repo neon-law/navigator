@@ -209,6 +209,25 @@ pub async fn rates_for_person(
     .collect()
 }
 
+/// The firm-side people on these matters, the ones a rate can be set for: every participant who is not the client or
+/// the other side.
+///
+/// # Errors
+/// A database failure.
+pub async fn timekeepers(
+    pg: &PostgresDb,
+    projects: &[Uuid],
+) -> Result<Vec<(Uuid, String)>, FeeStructureError> {
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT p.id, p.name FROM person p JOIN person_project_role r ON r.person_id=p.id
+         WHERE r.project_id = ANY($1) AND r.participation NOT IN ('client','counterparty')
+         ORDER BY p.name, p.id",
+    )
+    .bind(projects)
+    .fetch_all(&pg.0)
+    .await?)
+}
+
 /// Import insert-only Attorney Rates for one Project. A matching row makes a
 /// repository re-import a no-op; different terms for the same effective date
 /// are refused instead of replacing the historical row.
@@ -525,6 +544,7 @@ mod tests {
                     .unwrap()
                     .expect("the firm default resolves"),
                     source: TimeEntrySource::Manual,
+                    activity: None,
                 },
             )
             .await

@@ -80,6 +80,7 @@ async fn backfilled_time_is_edited_approved_and_read_back_once() {
         performed_on: last_week,
         minutes: 30,
         narrative: "Synthetic call with the client".into(),
+        activity: None,
     };
     let added = add(&pg, project, fixture.lawyer, &request).await.unwrap();
     assert_eq!(added.status, "pending_review");
@@ -122,6 +123,7 @@ async fn backfilled_time_is_edited_approved_and_read_back_once() {
         claim_id: None,
         narrative: None,
         minutes: None,
+        rate_cents: None,
     };
     let approved = approve(&pg, project, fixture.lawyer, added.id, &approval)
         .await
@@ -214,6 +216,7 @@ async fn proposals_refuse_future_work_outside_timekeepers_and_reused_requests() 
         performed_on,
         minutes,
         narrative: "Synthetic review".into(),
+        activity: None,
     };
     for (input, expected) in [
         (
@@ -258,6 +261,7 @@ async fn proposals_refuse_future_work_outside_timekeepers_and_reused_requests() 
         claim_id: None,
         narrative: None,
         minutes: None,
+        rate_cents: None,
     };
     assert!(matches!(
         approve(&pg, project, fixture.lawyer, added.id, &approval).await,
@@ -317,6 +321,7 @@ async fn staged_jujutsu_time_is_reviewed_through_the_same_verbs() {
         claim_id: None,
         narrative: None,
         minutes: Some(30),
+        rate_cents: None,
     };
     assert!(matches!(
         approve(&pg, project, fixture.lawyer, kept.id, &approval).await,
@@ -560,6 +565,7 @@ async fn saving_multiple_rows_for_review_is_atomic_and_replayable() {
         performed_on: Utc::now().date_naive(),
         minutes: 18,
         narrative: "Synthetic review".into(),
+        activity: None,
     };
     let mut rows = vec![
         (matter.project_id, request.clone()),
@@ -596,6 +602,7 @@ async fn saving_multiple_rows_for_review_is_atomic_and_replayable() {
         claim_id: None,
         narrative: None,
         minutes: None,
+        rate_cents: None,
     };
     for _ in 0..2 {
         for row in &saved {
@@ -611,4 +618,69 @@ async fn saving_multiple_rows_for_review_is_atomic_and_replayable() {
     assert!(entries
         .iter()
         .all(|row| row.minutes == 18 && row.rate_cents_per_hour == 30_000));
+}
+
+#[tokio::test]
+async fn typed_time_keeps_its_activity_apart_from_the_description() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let fixture = priced_matter(&pg).await;
+    let project = fixture.project_id;
+    let today = Utc::now().date_naive();
+    let saved = add_batch(
+        &pg,
+        fixture.lawyer,
+        &[
+            (
+                project,
+                NewProposal {
+                    request_id: Uuid::new_v4(),
+                    timekeeper_id: fixture.lawyer,
+                    performed_on: today,
+                    minutes: 72,
+                    narrative: "Reviewed the discovery responses".into(),
+                    activity: Some("  Analysis ".into()),
+                },
+            ),
+            (
+                project,
+                NewProposal {
+                    request_id: Uuid::new_v4(),
+                    timekeeper_id: fixture.lawyer,
+                    performed_on: today,
+                    minutes: 6,
+                    narrative: "Short call".into(),
+                    activity: Some("   ".into()),
+                },
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved[0].activity.as_deref(), Some("Analysis"));
+    assert_eq!(
+        saved[1].activity, None,
+        "a blank activity is stored as none"
+    );
+    let approval = Approval {
+        decision: Decision::Bill,
+        claim_id: None,
+        narrative: None,
+        minutes: None,
+        rate_cents: None,
+    };
+    for row in &saved {
+        approve(&pg, project, fixture.lawyer, row.id, &approval)
+            .await
+            .unwrap();
+    }
+    let mut entries = crate::time_entries::list_for_project(&pg, project)
+        .await
+        .unwrap();
+    entries.sort_by_key(|entry| entry.minutes);
+    assert_eq!(entries[1].description, "Reviewed the discovery responses");
+    assert_eq!(entries[1].activity.as_deref(), Some("Analysis"));
+    assert_eq!(entries[0].activity, None);
 }

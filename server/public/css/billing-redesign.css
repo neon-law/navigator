@@ -1,0 +1,1199 @@
+/* Billing prototype styles, scoped to .billing-app for Navigator. GENERATED: do not edit.
+   Made by guieb-shook/billing/v1/scope-for-navigator.py from these files, rule for rule, values unchanged:
+   styles.css sha256 6aebd0d12b3613a33794a3e9caedabc331b1aa613d5fb7c87adfa79ee3b57cda
+   neutral.css sha256 e1e4870ab8f8e3978e04ec21533cc762780bcf22b151d45d15cdf4a32f007319
+   Cancels navigator-redesign.css (sha256 cfd44fb7164f19621b9b822300839cc1fc965e1e7a7f2341495c5109ee663831) inside .billing-app first.
+   Approved for a byte-for-byte port by Nicholas Shook on 2026-11-30 (docs/design-mockups.md). */
+
+/* ---- cancel the redesign inside billing ---- */
+@layer redesign, billing-cancel;
+@layer billing-cancel {
+  .billing-app * {box-sizing: revert; }
+  .billing-app button, .billing-app input, .billing-app select, .billing-app textarea {font: revert; color: revert; }
+  .billing-app button {cursor: revert; }
+  .billing-app a {color: revert; text-decoration: revert; }
+  .billing-app [hidden] {display: revert; }
+  .billing-app .muted {color: revert; }
+  .billing-app .small {font-size: revert; }
+  .billing-app .mono {font-family: revert; font-size: revert; }
+  .billing-app .label {font-size: revert; font-weight: revert; letter-spacing: revert; text-transform: revert; color: revert; }
+  .billing-app .shell {display: revert; grid-template-columns: revert; min-height: revert; }
+  .billing-app .sidebar {position: revert; top: revert; height: revert; background: revert; border-right: revert; display: revert; flex-direction: revert; padding: revert; z-index: revert; }
+  .billing-app .logo {display: revert; align-items: revert; gap: revert; padding: revert; }
+  .billing-app .logo svg {width: revert; height: revert; flex: revert; }
+  .billing-app .logo b {font-size: revert; font-weight: revert; letter-spacing: revert; }
+  .billing-app .workspace {display: revert; align-items: revert; gap: revert; padding: revert; margin: revert; border: revert; border-radius: revert; background: revert; font-size: revert; width: revert; text-align: revert; }
+  .billing-app .workspace .ws-mark {width: revert; height: revert; border-radius: revert; background: revert; color: revert; display: revert; place-items: revert; font-size: revert; font-weight: revert; flex: revert; }
+  .billing-app .workspace span {min-width: revert; overflow: revert; text-overflow: revert; white-space: revert; font-weight: revert; }
+  .billing-app .workspace .chev {margin-left: revert; color: revert; }
+  .billing-app .nav {display: revert; flex-direction: revert; gap: revert; flex: revert; overflow-y: revert; }
+  .billing-app .nav a {display: revert; align-items: revert; gap: revert; padding: revert; border-radius: revert; color: revert; font-weight: revert; font-size: revert; }
+  .billing-app .nav a svg {width: revert; height: revert; flex: revert; color: revert; }
+  .billing-app .nav a:hover {background: revert; color: revert; }
+  .billing-app .nav a.active {background: revert; color: revert; font-weight: revert; }
+  .billing-app .nav a.active svg {color: revert; }
+  .billing-app .nav .count {margin-left: revert; font-size: revert; color: revert; font-weight: revert; }
+  .billing-app .nav .count.alert {background: revert; color: revert; border-radius: revert; padding: revert; font-weight: revert; line-height: revert; }
+  .billing-app .nav .group {margin: revert; }
+  .billing-app .nav .ext {margin-left: revert; color: revert; font-size: revert; }
+  .billing-app .me {display: revert; align-items: revert; gap: revert; padding: revert; border-radius: revert; border: revert; background: revert; width: revert; text-align: revert; margin-top: revert; }
+  .billing-app .me:hover {background: revert; }
+  .billing-app .me b {display: revert; font-size: revert; font-weight: revert; }
+  .billing-app .me span {font-size: revert; color: revert; }
+  .billing-app .me .chev {margin-left: revert; color: revert; }
+  .billing-app .avatar {width: revert; height: revert; border-radius: revert; display: revert; place-items: revert; flex: revert; font-size: revert; font-weight: revert; color: revert; background: revert; }
+  .billing-app .avatar.c1 {background: revert; }
+  .billing-app .avatar.c2 {background: revert; }
+  .billing-app .avatar.sm {width: revert; height: revert; font-size: revert; }
+  .billing-app .avatar.lg {width: revert; height: revert; font-size: revert; }
+  .billing-app .avatars {display: revert; }
+  .billing-app .avatars .avatar {border: revert; margin-left: revert; }
+  .billing-app .avatars .avatar:first-child {margin-left: revert; }
+  .billing-app .main {min-width: revert; display: revert; flex-direction: revert; }
+  .billing-app .topbar {position: revert; top: revert; z-index: revert; height: revert; display: revert; align-items: revert; gap: revert; padding: revert; background: revert; backdrop-filter: revert; border-bottom: revert; }
+  .billing-app .search {flex: revert; max-width: revert; display: revert; align-items: revert; gap: revert; height: revert; padding: revert; border: revert; border-radius: revert; background: revert; color: revert; text-align: revert; }
+  .billing-app .search:hover {border-color: revert; }
+  .billing-app .search svg {width: revert; height: revert; flex: revert; }
+  .billing-app .search span {flex: revert; font-size: revert; }
+  .billing-app kbd {font-family: revert; font-size: revert; padding: revert; border-radius: revert; border: revert; background: revert; color: revert; }
+  .billing-app .topbar .spacer {flex: revert; }
+  .billing-app .icon-btn {width: revert; height: revert; display: revert; place-items: revert; border-radius: revert; border: revert; background: revert; color: revert; position: revert; flex: revert; }
+  .billing-app .icon-btn:hover {background: revert; }
+  .billing-app .icon-btn svg {width: revert; height: revert; }
+  .billing-app .icon-btn .dot {position: revert; top: revert; right: revert; width: revert; height: revert; border-radius: revert; background: revert; border: revert; }
+  .billing-app .menu-btn {display: revert; }
+  .billing-app .timer-chip {display: revert; align-items: revert; gap: revert; height: revert; padding: revert; border-radius: revert; border: revert; background: revert; font-size: revert; font-weight: revert; }
+  .billing-app .timer-chip:hover {border-color: revert; }
+  .billing-app .timer-chip svg {width: revert; height: revert; }
+  .billing-app .timer-chip.on {background: revert; border-color: revert; color: revert; }
+  .billing-app .timer-chip.on .pulse {width: revert; height: revert; border-radius: revert; background: revert; animation: revert; }
+  .billing-app .content {padding: revert; max-width: revert; width: revert; }
+  .billing-app .page-head {display: revert; align-items: revert; gap: revert; margin-bottom: revert; flex-wrap: revert; }
+  .billing-app .page-head h1 {margin: revert; font-size: revert; font-weight: revert; letter-spacing: revert; }
+  .billing-app .page-head p {margin: revert; color: revert; }
+  .billing-app .page-head .actions {margin-left: revert; display: revert; gap: revert; flex-wrap: revert; align-items: revert; }
+  .billing-app .btn {display: revert; align-items: revert; justify-content: revert; gap: revert; height: revert; padding: revert; border-radius: revert; border: revert; background: revert; font-weight: revert; font-size: revert; white-space: revert; color: revert; }
+  .billing-app .btn:hover {background: revert; border-color: revert; }
+  .billing-app .btn svg {width: revert; height: revert; }
+  .billing-app .btn.primary {background: revert; border-color: revert; color: revert; }
+  .billing-app .btn.primary:hover {background: revert; }
+  .billing-app .btn.ghost {background: revert; border-color: revert; color: revert; }
+  .billing-app .btn.ghost:hover {background: revert; color: revert; }
+  .billing-app .btn.sm {height: revert; padding: revert; font-size: revert; }
+  .billing-app .btn.danger {color: revert; }
+  .billing-app .btn:focus-visible, .billing-app .field:focus-visible, .billing-app .seg button:focus-visible, .billing-app .chip:focus-visible {outline: revert; box-shadow: revert; }
+  .billing-app .field {height: revert; padding: revert; border: revert; border-radius: revert; background: revert; width: revert; min-width: revert; }
+  .billing-app textarea.field {height: revert; padding: revert; resize: revert; min-height: revert; }
+  .billing-app .field:focus {border-color: revert; }
+  .billing-app select.field {appearance: revert; background-image: revert; background-repeat: revert; background-position: revert; padding-right: revert; }
+  .billing-app .seg {display: revert; padding: revert; gap: revert; background: revert; border-radius: revert; }
+  .billing-app .seg button {border: revert; background: revert; height: revert; padding: revert; border-radius: revert; font-size: revert; font-weight: revert; color: revert; }
+  .billing-app .seg button.on {background: revert; color: revert; box-shadow: revert; }
+  .billing-app .chip {display: revert; align-items: revert; gap: revert; height: revert; padding: revert; border-radius: revert; border: revert; background: revert; font-size: revert; font-weight: revert; color: revert; }
+  .billing-app .chip:hover {border-color: revert; }
+  .billing-app .chip.on {background: revert; border-color: revert; color: revert; }
+  .billing-app .chip .sw {width: revert; height: revert; border-radius: revert; }
+  .billing-app .chip.off {opacity: revert; }
+  .billing-app .filters {display: revert; gap: revert; flex-wrap: revert; align-items: revert; margin-bottom: revert; }
+  .billing-app .filters .grow {flex: revert; }
+  .billing-app .filters .field {width: revert; height: revert; font-size: revert; }
+  .billing-app .filters .search-in {width: revert; }
+  .billing-app .card {background: revert; border: revert; border-radius: revert; box-shadow: revert; min-width: revert; }
+  .billing-app .card-head {display: revert; align-items: revert; gap: revert; padding: revert; }
+  .billing-app .card-head h2 {margin: revert; font-size: revert; font-weight: revert; letter-spacing: revert; }
+  .billing-app .card-head .sub {color: revert; font-size: revert; }
+  .billing-app .card-head .right {margin-left: revert; display: revert; gap: revert; align-items: revert; }
+  .billing-app .card-body {padding: revert; }
+  .billing-app .link {color: revert; font-weight: revert; font-size: revert; }
+  .billing-app .link:hover {text-decoration: revert; }
+  .billing-app .stats {display: revert; grid-template-columns: revert; gap: revert; margin-bottom: revert; }
+  .billing-app .stat {padding: revert; display: revert; flex-direction: revert; gap: revert; text-align: revert; border: revert; }
+  .billing-app button.stat:hover {border-color: revert; background: revert; }
+  .billing-app .stat .label {display: revert; align-items: revert; gap: revert; }
+  .billing-app .stat .label i {width: revert; height: revert; border-radius: revert; }
+  .billing-app .stat .v {font-size: revert; font-weight: revert; letter-spacing: revert; line-height: revert; }
+  .billing-app .stat .v small {font-size: revert; color: revert; font-weight: revert; letter-spacing: revert; }
+  .billing-app .stat .s {font-size: revert; color: revert; }
+  .billing-app .stat .s.bad {color: revert; font-weight: revert; }
+  .billing-app .hub {display: revert; grid-template-columns: revert; gap: revert; align-items: revert; }
+  .billing-app .stack {display: revert; flex-direction: revert; gap: revert; min-width: revert; }
+  .billing-app .agenda-day {border-top: revert; }
+  .billing-app .agenda-day:first-child {border-top: revert; }
+  .billing-app .day-label {display: revert; align-items: revert; gap: revert; padding: revert; }
+  .billing-app .day-label b {font-size: revert; font-weight: revert; }
+  .billing-app .day-label span {font-size: revert; color: revert; }
+  .billing-app .day-label.today b {color: revert; }
+  .billing-app .day-label.overdue b {color: revert; }
+  .billing-app .item {display: revert; grid-template-columns: revert; align-items: revert; gap: revert; padding: revert; cursor: revert; position: revert; }
+  .billing-app .item:hover {background: revert; }
+  .billing-app .item .when {font-size: revert; color: revert; font-weight: revert; white-space: revert; }
+  .billing-app .item .what {min-width: revert; }
+  .billing-app .item .what b {display: revert; font-weight: revert; font-size: revert; white-space: revert; overflow: revert; text-overflow: revert; }
+  .billing-app .item .what span {display: revert; gap: revert; align-items: revert; font-size: revert; color: revert; white-space: revert; overflow: revert; }
+  .billing-app .item.done .what b {text-decoration: revert; color: revert; }
+  .billing-app .item .end {display: revert; gap: revert; align-items: revert; }
+  .billing-app .check {width: revert; height: revert; border-radius: revert; border: revert; background: revert; display: revert; place-items: revert; padding: revert; }
+  .billing-app .check:hover {border-color: revert; }
+  .billing-app .check.on {background: revert; border-color: revert; }
+  .billing-app .check.on::after {content: revert; width: revert; height: revert; border: revert; border-top: revert; border-right: revert; transform: revert; }
+  .billing-app .type-dot {width: revert; height: revert; border-radius: revert; margin-left: revert; }
+  .billing-app .code {display: revert; align-items: revert; height: revert; padding: revert; border-radius: revert; background: revert; color: revert; font-family: revert; font-size: revert; white-space: revert; }
+  .billing-app a.code:hover {background: revert; color: revert; }
+  .billing-app .tag {display: revert; align-items: revert; gap: revert; height: revert; padding: revert; border-radius: revert; font-size: revert; font-weight: revert; white-space: revert; }
+  .billing-app .tag.deadline {background: revert; color: revert; }
+  .billing-app .tag.hearing {background: revert; color: revert; }
+  .billing-app .tag.meeting {background: revert; color: revert; }
+  .billing-app .tag.task {background: revert; color: revert; }
+  .billing-app .tag.sol {background: revert; color: revert; }
+  .billing-app .tag.green {background: revert; color: revert; }
+  .billing-app .tag.amber {background: revert; color: revert; }
+  .billing-app .tag.red {background: revert; color: revert; }
+  .billing-app .tag.grey {background: revert; color: revert; }
+  .billing-app .due {font-size: revert; font-weight: revert; white-space: revert; }
+  .billing-app .due.overdue {color: revert; }
+  .billing-app .due.soon {color: revert; }
+  .billing-app .due.later {color: revert; font-weight: revert; }
+  .billing-app .empty {padding: revert; text-align: revert; color: revert; }
+  .billing-app .mini {padding: revert; }
+  .billing-app .mini-head {display: revert; align-items: revert; justify-content: revert; margin-bottom: revert; }
+  .billing-app .mini-head b {font-size: revert; font-weight: revert; }
+  .billing-app .mini-grid {display: revert; grid-template-columns: revert; gap: revert; text-align: revert; }
+  .billing-app .mini-grid .dow {font-size: revert; color: revert; font-weight: revert; padding: revert; }
+  .billing-app .mini-grid button {border: revert; background: revert; height: revert; border-radius: revert; font-size: revert; display: revert; flex-direction: revert; align-items: revert; justify-content: revert; gap: revert; padding: revert; }
+  .billing-app .mini-grid button:hover {background: revert; }
+  .billing-app .mini-grid button.out {color: revert; }
+  .billing-app .mini-grid button.today {background: revert; color: revert; font-weight: revert; }
+  .billing-app .mini-grid button.sel:not(.today) {box-shadow: revert; }
+  .billing-app .mini-grid .dots {display: revert; gap: revert; height: revert; }
+  .billing-app .mini-grid .dots i {width: revert; height: revert; border-radius: revert; }
+  .billing-app .mini-grid button.today .dots i {background: revert; }
+  .billing-app .table {width: revert; border-collapse: revert; }
+  .billing-app .table th {text-align: revert; font-size: revert; font-weight: revert; color: revert; padding: revert; border-bottom: revert; background: revert; white-space: revert; }
+  .billing-app .table th.sortable {cursor: revert; }
+  .billing-app .table th.sortable:hover {color: revert; }
+  .billing-app .table td {padding: revert; border-bottom: revert; vertical-align: revert; }
+  .billing-app .table tr:last-child td {border-bottom: revert; }
+  .billing-app .table tbody tr {cursor: revert; }
+  .billing-app .table tbody tr:hover td {background: revert; }
+  .billing-app .table .m-name b {display: revert; font-weight: revert; }
+  .billing-app .table .m-name span {font-size: revert; color: revert; }
+  .billing-app .table .r {text-align: revert; }
+  .billing-app .table-wrap {overflow-x: revert; }
+  .billing-app .star {border: revert; background: revert; color: revert; padding: revert; display: revert; place-items: revert; }
+  .billing-app .star svg {width: revert; height: revert; }
+  .billing-app .star.on {color: revert; }
+  .billing-app .mrow {display: revert; grid-template-columns: revert; gap: revert; align-items: revert; padding: revert; border-top: revert; cursor: revert; }
+  .billing-app .mrow:hover {background: revert; }
+  .billing-app .mrow .t b {display: revert; font-weight: revert; font-size: revert; }
+  .billing-app .mrow .t span {font-size: revert; color: revert; display: revert; gap: revert; align-items: revert; }
+  .billing-app .mrow .nx {font-size: revert; min-width: revert; }
+  .billing-app .mrow .nx div {white-space: revert; overflow: revert; text-overflow: revert; color: revert; }
+  .billing-app .stage-bar {display: revert; gap: revert; margin-top: revert; }
+  .billing-app .stage-bar i {flex: revert; height: revert; border-radius: revert; background: revert; }
+  .billing-app .stage-bar i.on {background: revert; }
+  .billing-app .feed {list-style: revert; margin: revert; padding: revert; }
+  .billing-app .feed li {display: revert; grid-template-columns: revert; gap: revert; padding: revert; border-top: revert; font-size: revert; }
+  .billing-app .feed li:first-child {border-top: revert; }
+  .billing-app .feed .ic {width: revert; height: revert; border-radius: revert; display: revert; place-items: revert; background: revert; color: revert; }
+  .billing-app .feed .ic svg {width: revert; height: revert; }
+  .billing-app .feed .meta {font-size: revert; color: revert; margin-top: revert; }
+  .billing-app .cal-bar {display: revert; align-items: revert; gap: revert; flex-wrap: revert; margin-bottom: revert; }
+  .billing-app .cal-bar h2 {margin: revert; font-size: revert; font-weight: revert; letter-spacing: revert; min-width: revert; }
+  .billing-app .cal-layout {display: revert; grid-template-columns: revert; gap: revert; align-items: revert; }
+  .billing-app .cal-side .card {margin-bottom: revert; }
+  .billing-app .cal-side .opt {display: revert; align-items: revert; gap: revert; padding: revert; font-size: revert; cursor: revert; user-select: revert; }
+  .billing-app .cal-side .opt:hover {background: revert; }
+  .billing-app .cal-side .opt .box {width: revert; height: revert; border-radius: revert; border: revert; display: revert; place-items: revert; }
+  .billing-app .cal-side .opt .box.on::after {content: revert; width: revert; height: revert; border: revert; border-top: revert; border-right: revert; transform: revert; }
+  .billing-app .cal-side .opt .n {margin-left: revert; color: revert; font-size: revert; }
+  .billing-app .month {display: revert; grid-template-columns: revert; }
+  .billing-app .month .dow {padding: revert; font-size: revert; font-weight: revert; color: revert; border-bottom: revert; }
+  .billing-app .month .cell {min-height: revert; border-right: revert; border-bottom: revert; padding: revert; display: revert; flex-direction: revert; gap: revert; min-width: revert; cursor: revert; }
+  .billing-app .month .cell:nth-child(7n) {border-right: revert; }
+  .billing-app .month .cell:hover {background: revert; }
+  .billing-app .month .cell.out {background: revert; }
+  .billing-app .month .cell.out .n {color: revert; }
+  .billing-app .month .cell .n {font-size: revert; font-weight: revert; width: revert; height: revert; display: revert; place-items: revert; border-radius: revert; color: revert; }
+  .billing-app .month .cell.today .n {background: revert; color: revert; }
+  .billing-app .month .cell.weekend {background: revert; }
+  .billing-app .ev {display: revert; align-items: revert; gap: revert; padding: revert; border-radius: revert; font-size: revert; font-weight: revert; white-space: revert; overflow: revert; text-overflow: revert; border: revert; text-align: revert; width: revert; min-height: revert; }
+  .billing-app .ev .t {opacity: revert; font-weight: revert; }
+  .billing-app .ev.deadline {background: revert; color: revert; }
+  .billing-app .ev.hearing {background: revert; color: revert; }
+  .billing-app .ev.meeting {background: revert; color: revert; }
+  .billing-app .ev.task {background: revert; color: revert; }
+  .billing-app .ev.sol {background: revert; color: revert; }
+  .billing-app .ev.done {opacity: revert; text-decoration: revert; }
+  .billing-app .ev:hover {filter: revert; }
+  .billing-app .more {font-size: revert; color: revert; padding: revert; font-weight: revert; border: revert; background: revert; text-align: revert; }
+  .billing-app .more:hover {color: revert; }
+  .billing-app .week {display: revert; grid-template-columns: revert; }
+  .billing-app .week .wh {padding: revert; border-bottom: revert; text-align: revert; font-size: revert; color: revert; font-weight: revert; }
+  .billing-app .week .wh b {display: revert; font-size: revert; color: revert; font-weight: revert; }
+  .billing-app .week .wh.today b {color: revert; }
+  .billing-app .week .allday {border-bottom: revert; border-left: revert; padding: revert; display: revert; flex-direction: revert; gap: revert; min-height: revert; }
+  .billing-app .week .allday-l {border-bottom: revert; font-size: revert; color: revert; padding: revert; text-align: revert; }
+  .billing-app .week .hours {grid-column: revert; display: revert; grid-template-columns: revert; position: revert; max-height: revert; overflow-y: revert; }
+  .billing-app .week .hl {height: revert; font-size: revert; color: revert; text-align: revert; padding: revert; transform: revert; }
+  .billing-app .week .col {position: revert; border-left: revert; background: revert; }
+  .billing-app .week .col .ev {position: revert; left: revert; right: revert; display: revert; white-space: revert; padding: revert; line-height: revert; }
+  .billing-app .now-line {position: revert; left: revert; right: revert; height: revert; background: revert; z-index: revert; }
+  .billing-app .now-line::before {content: revert; position: revert; left: revert; top: revert; width: revert; height: revert; border-radius: revert; background: revert; }
+  .billing-app .matter-head {background: revert; border-bottom: revert; margin: revert; padding: revert; }
+  .billing-app .matter-head .crumb {font-size: revert; color: revert; margin-bottom: revert; }
+  .billing-app .matter-head .crumb a:hover {color: revert; }
+  .billing-app .matter-title {display: revert; align-items: revert; gap: revert; flex-wrap: revert; }
+  .billing-app .matter-title h1 {margin: revert; font-size: revert; font-weight: revert; letter-spacing: revert; }
+  .billing-app .matter-title .meta {display: revert; gap: revert; align-items: revert; margin-top: revert; flex-wrap: revert; color: revert; font-size: revert; }
+  .billing-app .matter-title .actions {margin-left: revert; display: revert; gap: revert; }
+  .billing-app .stages {display: revert; margin: revert; gap: revert; overflow-x: revert; }
+  .billing-app .stages button {flex: revert; min-width: revert; border: revert; background: revert; height: revert; font-size: revert; font-weight: revert; color: revert; clip-path: revert; margin-right: revert; padding: revert; }
+  .billing-app .stages button:first-child {clip-path: revert; border-radius: revert; }
+  .billing-app .stages button.past {background: revert; color: revert; }
+  .billing-app .stages button.cur {background: revert; color: revert; }
+  .billing-app .stages button:hover:not(.cur) {filter: revert; }
+  .billing-app .tabs {display: revert; gap: revert; margin-top: revert; overflow-x: revert; scrollbar-width: revert; }
+  .billing-app .tabs a {padding: revert; font-weight: revert; color: revert; border-bottom: revert; white-space: revert; font-size: revert; display: revert; gap: revert; align-items: revert; }
+  .billing-app .tabs a:hover {color: revert; }
+  .billing-app .tabs a.on {color: revert; border-bottom-color: revert; }
+  .billing-app .tabs .n {font-size: revert; background: revert; border-radius: revert; padding: revert; color: revert; }
+  .billing-app .two {display: revert; grid-template-columns: revert; gap: revert; align-items: revert; }
+  .billing-app .facts {display: revert; grid-template-columns: revert; gap: revert; margin: revert; font-size: revert; padding: revert; }
+  .billing-app .facts dt {color: revert; }
+  .billing-app .facts dd {margin: revert; min-width: revert; }
+  .billing-app .folder {display: revert; align-items: revert; gap: revert; padding: revert; border-top: revert; cursor: revert; }
+  .billing-app .folder:hover {background: revert; }
+  .billing-app .folder svg {width: revert; height: revert; color: revert; flex: revert; }
+  .billing-app .folder .n {margin-left: revert; color: revert; font-size: revert; }
+  .billing-app .folder.sub {padding-left: revert; }
+  .billing-app .doc {display: revert; grid-template-columns: revert; gap: revert; align-items: revert; padding: revert; border-top: revert; font-size: revert; }
+  .billing-app .doc .ft {font-size: revert; font-weight: revert; border-radius: revert; color: revert; text-align: revert; padding: revert; }
+  .billing-app .doc .ft.pdf {background: revert; }
+  .billing-app .doc .ft.docx {background: revert; }
+  .billing-app .doc .ft.eml {background: revert; }
+  .billing-app .doc b {font-weight: revert; white-space: revert; overflow: revert; text-overflow: revert; display: revert; }
+  .billing-app .board {display: revert; grid-auto-flow: revert; grid-auto-columns: revert; gap: revert; overflow-x: revert; padding-bottom: revert; }
+  .billing-app .lane {background: revert; border-radius: revert; padding: revert; min-height: revert; }
+  .billing-app .lane h3 {margin: revert; font-size: revert; font-weight: revert; display: revert; gap: revert; }
+  .billing-app .lane h3 span {color: revert; font-weight: revert; }
+  .billing-app .bcard {background: revert; border: revert; border-radius: revert; padding: revert; margin-bottom: revert; cursor: revert; box-shadow: revert; }
+  .billing-app .bcard:hover {border-color: revert; }
+  .billing-app .bcard b {display: revert; font-size: revert; font-weight: revert; }
+  .billing-app .bcard .row {display: revert; align-items: revert; gap: revert; margin-top: revert; justify-content: revert; }
+  .billing-app #overlay {position: revert; inset: revert; background: revert; z-index: revert; }
+  .billing-app .drawer {position: revert; top: revert; right: revert; bottom: revert; width: revert; background: revert; z-index: revert; box-shadow: revert; display: revert; flex-direction: revert; animation: revert; }
+  .billing-app .drawer-head {display: revert; align-items: revert; gap: revert; padding: revert; border-bottom: revert; }
+  .billing-app .drawer-head h2 {margin: revert; font-size: revert; font-weight: revert; letter-spacing: revert; line-height: revert; }
+  .billing-app .drawer-head .x {margin-left: revert; }
+  .billing-app .drawer-body {padding: revert; overflow-y: revert; flex: revert; display: revert; flex-direction: revert; gap: revert; }
+  .billing-app .drawer-foot {padding: revert; border-top: revert; display: revert; gap: revert; }
+  .billing-app .drawer-foot .spacer {flex: revert; }
+  .billing-app .form-row {display: revert; flex-direction: revert; gap: revert; }
+  .billing-app .form-row > span {font-size: revert; font-weight: revert; color: revert; }
+  .billing-app .form-grid {display: revert; grid-template-columns: revert; gap: revert; }
+  .billing-app .callout {border-radius: revert; padding: revert; font-size: revert; background: revert; border: revert; color: revert; }
+  .billing-app .callout.accent {background: revert; border-color: revert; color: revert; }
+  .billing-app .callout.warn {background: revert; border-color: revert; color: revert; }
+  .billing-app .chain {list-style: revert; margin: revert; padding: revert; border: revert; border-radius: revert; overflow: revert; }
+  .billing-app .chain li {display: revert; grid-template-columns: revert; gap: revert; align-items: revert; padding: revert; border-top: revert; font-size: revert; }
+  .billing-app .chain li:first-child {border-top: revert; }
+  .billing-app .chain li .rule {font-size: revert; color: revert; }
+  .billing-app .kv {display: revert; grid-template-columns: revert; gap: revert; font-size: revert; margin: revert; }
+  .billing-app .kv dt {color: revert; }
+  .billing-app .kv dd {margin: revert; }
+  .billing-app .reminders {display: revert; gap: revert; flex-wrap: revert; }
+  .billing-app .modal {position: revert; top: revert; left: revert; transform: revert; width: revert; z-index: revert; background: revert; border-radius: revert; box-shadow: revert; overflow: revert; animation: revert; }
+  .billing-app .palette-in {display: revert; align-items: revert; gap: revert; padding: revert; border-bottom: revert; }
+  .billing-app .palette-in svg {width: revert; height: revert; color: revert; }
+  .billing-app .palette-in input {border: revert; outline: revert; flex: revert; font-size: revert; background: revert; }
+  .billing-app .palette-list {max-height: revert; overflow-y: revert; padding: revert; }
+  .billing-app .palette-list .grp {padding: revert; }
+  .billing-app .palette-list a {display: revert; align-items: revert; gap: revert; padding: revert; border-radius: revert; font-size: revert; }
+  .billing-app .palette-list a.sel, .billing-app .palette-list a:hover {background: revert; }
+  .billing-app .palette-list a .r {margin-left: revert; font-size: revert; color: revert; }
+  .billing-app .palette-foot {display: revert; gap: revert; padding: revert; border-top: revert; font-size: revert; color: revert; }
+  .billing-app .popover {position: revert; z-index: revert; background: revert; border: revert; border-radius: revert; box-shadow: revert; padding: revert; min-width: revert; animation: revert; }
+  .billing-app .popover a, .billing-app .popover button.mi {display: revert; align-items: revert; gap: revert; padding: revert; border-radius: revert; font-size: revert; border: revert; background: revert; width: revert; text-align: revert; }
+  .billing-app .popover a:hover, .billing-app .popover button.mi:hover {background: revert; }
+  .billing-app .popover .mi svg {width: revert; height: revert; color: revert; }
+  .billing-app .popover .mi kbd {margin-left: revert; }
+  .billing-app .popover hr {border: revert; border-top: revert; margin: revert; }
+  .billing-app .popover .note-item {padding: revert; border-radius: revert; font-size: revert; display: revert; grid-template-columns: revert; gap: revert; }
+  .billing-app .popover .note-item i {width: revert; height: revert; border-radius: revert; margin-top: revert; }
+  .billing-app .popover .note-item span {display: revert; font-size: revert; color: revert; }
+  .billing-app #toast {position: revert; bottom: revert; left: revert; transform: revert; z-index: revert; display: revert; flex-direction: revert; gap: revert; align-items: revert; pointer-events: revert; }
+  .billing-app .toast {background: revert; color: revert; padding: revert; border-radius: revert; font-size: revert; display: revert; align-items: revert; gap: revert; box-shadow: revert; pointer-events: revert; animation: revert; }
+  .billing-app .toast button {background: revert; border: revert; color: revert; font-weight: revert; }
+  .billing-app .signin {min-height: revert; display: revert; place-items: revert; padding: revert; background: revert; }
+  .billing-app .signin .box {width: revert; background: revert; border: revert; border-radius: revert; padding: revert; box-shadow: revert; }
+  .billing-app .signin h1 {margin: revert; font-size: revert; letter-spacing: revert; }
+  .billing-app .signin p {margin: revert; color: revert; }
+  .billing-app .who-btn {display: revert; align-items: revert; gap: revert; width: revert; padding: revert; border: revert; border-radius: revert; background: revert; margin-bottom: revert; text-align: revert; }
+  .billing-app .who-btn:hover {border-color: revert; background: revert; }
+  .billing-app .who-btn b {display: revert; }
+  .billing-app .who-btn span {font-size: revert; color: revert; }
+  .billing-app .proto {display: revert; font-size: revert; font-weight: revert; color: revert; background: revert; border-radius: revert; padding: revert; }
+  .billing-app .bottom-nav {display: revert; }
+  .billing-app .fab {display: revert; }
+  @media (max-width: 1180px) {
+    .billing-app .stats {grid-template-columns: revert; }
+    .billing-app .hub {grid-template-columns: revert; }
+    .billing-app .hub > .stack:last-child {display: revert; grid-template-columns: revert; }
+    .billing-app .cal-layout {grid-template-columns: revert; }
+    .billing-app .cal-side {display: revert; }
+    .billing-app .two {grid-template-columns: revert; }
+  }
+  @media (max-width: 860px) {
+    .billing-app .shell {grid-template-columns: revert; }
+    .billing-app .sidebar {position: revert; left: revert; top: revert; bottom: revert; width: revert; transform: revert; transition: revert; box-shadow: revert; }
+    .billing-app .shell.nav-open .sidebar {transform: revert; }
+    .billing-app .menu-btn {display: revert; }
+    .billing-app .topbar {padding: revert; gap: revert; }
+    .billing-app .search span, .billing-app .search kbd {display: revert; }
+    .billing-app .search {flex: revert; width: revert; padding: revert; justify-content: revert; border: revert; background: revert; }
+    .billing-app .topbar .new-label, .billing-app .timer-chip .tlabel {display: revert; }
+    .billing-app .topbar .spacer {display: revert; }
+    .billing-app .content {padding: revert; }
+    .billing-app .matter-head {margin: revert; padding: revert; }
+    .billing-app .stats {grid-template-columns: revert; gap: revert; }
+    .billing-app .stats .stat:last-child {grid-column: revert; }
+    .billing-app .stat .v {font-size: revert; }
+    .billing-app .hub > .stack:last-child {display: revert; }
+    .billing-app .item {grid-template-columns: revert; padding: revert; }
+    .billing-app .item .when {display: revert; }
+    .billing-app .item .what .w-sm {display: revert; }
+    .billing-app .mrow {grid-template-columns: revert; }
+    .billing-app .mrow .stagecol {display: revert; }
+    .billing-app .hide-sm {display: revert; }
+    .billing-app .month .cell {min-height: revert; padding: revert; }
+    .billing-app .month .cell .ev {font-size: revert; padding: revert; height: revert; min-height: revert; border-radius: revert; }
+    .billing-app .month .cell .more {font-size: revert; padding: revert; }
+    .billing-app .month .dow {padding: revert; text-align: revert; }
+    .billing-app .cal-bar h2 {min-width: revert; font-size: revert; flex-basis: revert; order: revert; }
+    .billing-app .form-grid {grid-template-columns: revert; }
+    .billing-app .doc {grid-template-columns: revert; }
+    .billing-app .doc .hide-sm {display: revert; }
+    .billing-app .page-head h1 {font-size: revert; }
+    .billing-app .matter-title .actions {margin-left: revert; width: revert; }
+    .billing-app .filters .search-in {width: revert; }
+    .billing-app .modal {top: revert; }
+    .billing-app .bottom-nav {display: revert; grid-template-columns: revert; position: revert; left: revert; right: revert; bottom: revert; z-index: revert; background: revert; backdrop-filter: revert; border-top: revert; padding: revert; }
+    .billing-app .bottom-nav a {display: revert; flex-direction: revert; align-items: revert; gap: revert; font-size: revert; color: revert; font-weight: revert; padding: revert; position: revert; }
+    .billing-app .bottom-nav a svg {width: revert; height: revert; }
+    .billing-app .bottom-nav a.active {color: revert; }
+    .billing-app .bottom-nav a .badge {position: revert; top: revert; left: revert; margin-left: revert; background: revert; color: revert; font-size: revert; font-weight: revert; border-radius: revert; padding: revert; line-height: revert; }
+    .billing-app .week {grid-template-columns: revert; }
+    .billing-app .week .hours {grid-template-columns: revert; }
+    .billing-app .week .col .ev {font-size: revert; }
+  }
+  @media (max-width: 520px) {
+    .billing-app .table .hide-xs {display: revert; }
+    .billing-app .mrow {grid-template-columns: revert; }
+    .billing-app .mrow .nx {display: revert; }
+  }
+  .billing-app .table tr.grp td {background: revert; font-size: revert; font-weight: revert; color: revert; padding: revert; cursor: revert; }
+  .billing-app .table tr.is-done td {color: revert; }
+  .billing-app .table tr.is-done .m-name b {text-decoration: revert; }
+  .billing-app .keydates {display: revert; grid-template-columns: revert; gap: revert; }
+  .billing-app .kd {display: revert; flex-direction: revert; gap: revert; padding: revert; text-align: revert; }
+  .billing-app .kd:hover {border-color: revert; background: revert; }
+  .billing-app .kd b {font-size: revert; font-weight: revert; line-height: revert; }
+  .billing-app .kd .kd-date {font-size: revert; color: revert; }
+  .billing-app details > summary {list-style: revert; }
+  .billing-app details > summary::-webkit-details-marker {display: revert; }
+  .billing-app a.stat {color: revert; }
+  .billing-app a.stat:hover {border-color: revert; background: revert; }
+  .billing-app .drawer-head .label {display: revert; }
+  @media (max-width: 860px) {
+    .billing-app .keydates {grid-template-columns: revert; }
+  }
+  .billing-app .search span {white-space: revert; overflow: revert; text-overflow: revert; }
+  .billing-app .card-head {flex-wrap: revert; }
+  .billing-app .card-head h2 {white-space: revert; }
+  .billing-app .card-head .sub {flex: revert; min-width: revert; }
+  .billing-app .item.prop {grid-template-columns: revert; }
+  @media (max-width: 860px) {
+    .billing-app .item.prop {grid-template-columns: revert; }
+    .billing-app .item.prop .what b {white-space: revert; }
+    .billing-app .item.prop .end {grid-column: revert; justify-content: revert; }
+  }
+  .billing-app .popover a svg {width: revert; height: revert; color: revert; flex: revert; }
+  .billing-app .timer-chip, .billing-app .proto {white-space: revert; }
+  @media (max-width: 1100px) {
+    .billing-app .topbar .proto {display: revert; }
+  }
+  .billing-app .workspace .ws-badge {width: revert; height: revert; border-radius: revert; flex: revert; display: revert; }
+  .billing-app .matter-title .meta .avatar {display: revert; vertical-align: revert; margin-left: revert; }
+  .billing-app .tl-top {display: revert; grid-template-columns: revert; gap: revert; margin-bottom: revert; }
+  .billing-app .tl-next {padding: revert; display: revert; flex-direction: revert; gap: revert; border-left: revert; }
+  .billing-app .tl-next h2 {margin: revert; font-size: revert; font-weight: revert; letter-spacing: revert; }
+  .billing-app .tl-next-when {color: revert; }
+  .billing-app .tl-count {font-size: revert; font-weight: revert; letter-spacing: revert; color: revert; margin: revert; }
+  .billing-app .tl-count.soon {color: revert; }
+  .billing-app .tl-count.bad {color: revert; }
+  .billing-app .tl-stats {padding: revert; display: revert; flex-direction: revert; gap: revert; }
+  .billing-app .tl-switch-row {display: revert; align-items: revert; gap: revert; }
+  .billing-app .tl-switch {width: revert; flex: revert; max-width: revert; height: revert; font-weight: revert; }
+  .billing-app .tl-nums {display: revert; grid-template-columns: revert; gap: revert; }
+  .billing-app .tl-nums div {background: revert; border: revert; border-radius: revert; padding: revert; }
+  .billing-app .tl-nums b {display: revert; font-size: revert; font-weight: revert; letter-spacing: revert; }
+  .billing-app .tl-nums b.bad {color: revert; }
+  .billing-app .tl-nums span {font-size: revert; color: revert; }
+  .billing-app .tl-actions {display: revert; gap: revert; justify-content: revert; }
+  .billing-app .tl-card {margin-bottom: revert; }
+  .billing-app .tl-legend {gap: revert; font-size: revert; color: revert; }
+  .billing-app .tl-legend span {display: revert; align-items: revert; gap: revert; }
+  .billing-app .tl-legend i {width: revert; height: revert; border-radius: revert; }
+  .billing-app .tl-scroll {overflow-x: revert; padding: revert; }
+  .billing-app .tl-track {position: revert; height: revert; min-width: revert; margin: revert; }
+  .billing-app .tl-axis {position: revert; left: revert; right: revert; top: revert; height: revert; background: revert; border-radius: revert; }
+  .billing-app .tl-past {position: revert; left: revert; top: revert; height: revert; background: revert; border-radius: revert; }
+  .billing-app .tl-month {position: revert; top: revert; bottom: revert; border-left: revert; }
+  .billing-app .tl-month span {position: revert; bottom: revert; left: revert; font-size: revert; font-weight: revert; color: revert; text-transform: revert; letter-spacing: revert; }
+  .billing-app .tl-today {position: revert; top: revert; bottom: revert; width: revert; border-left: revert; z-index: revert; }
+  .billing-app .tl-today span {position: revert; top: revert; left: revert; transform: revert; background: revert; color: revert; font-size: revert; font-weight: revert; padding: revert; border-radius: revert; white-space: revert; }
+  .billing-app .tl-mark {position: revert; top: revert; transform: revert; border: revert; background: revert; padding: revert; width: revert; height: revert; z-index: revert; }
+  .billing-app .tl-dot {position: revert; inset: revert; border-radius: revert; background: revert; border: revert; box-shadow: revert; }
+  .billing-app .tl-mark.hearing .tl-dot {background: revert; }
+  .billing-app .tl-mark.done .tl-dot {background: revert; }
+  .billing-app .tl-mark.late .tl-dot {box-shadow: revert; }
+  .billing-app .tl-mark:hover .tl-dot {transform: revert; }
+  .billing-app .tl-lbl {position: revert; left: revert; transform: revert; width: revert; font-size: revert; color: revert; line-height: revert; text-align: revert; pointer-events: revert; }
+  .billing-app .tl-lbl b {display: revert; font-size: revert; font-weight: revert; color: revert; overflow: revert; -webkit-line-clamp: revert; -webkit-box-orient: revert; }
+  .billing-app .tl-mark.high .tl-lbl {bottom: revert; }
+  .billing-app .tl-mark.low .tl-lbl {top: revert; }
+  .billing-app .tl-mark.done .tl-lbl b {color: revert; font-weight: revert; }
+  .billing-app .tl-mark.high::after, .billing-app .tl-mark.low::after {content: revert; position: revert; left: revert; width: revert; height: revert; background: revert; }
+  .billing-app .tl-mark.high::after {bottom: revert; }
+  .billing-app .tl-mark.low::after {top: revert; }
+  .billing-app .tl-group {border-top: revert; }
+  .billing-app .tl-row {display: revert; grid-template-columns: revert; gap: revert; align-items: revert; padding: revert; cursor: revert; }
+  .billing-app .tl-row:hover {background: revert; }
+  .billing-app .tl-date {text-align: revert; line-height: revert; }
+  .billing-app .tl-date b {display: revert; font-size: revert; font-weight: revert; }
+  .billing-app .tl-date span {font-size: revert; color: revert; text-transform: revert; }
+  .billing-app .tl-what {min-width: revert; }
+  .billing-app .tl-what b {display: revert; font-weight: revert; }
+  .billing-app .tl-what > span {display: revert; flex-wrap: revert; gap: revert; align-items: revert; font-size: revert; color: revert; margin-top: revert; }
+  .billing-app .tl-end {display: revert; gap: revert; align-items: revert; }
+  .billing-app .tl-row.done .tl-what b {text-decoration: revert; color: revert; }
+  @media (max-width: 1180px) {
+    .billing-app .tl-top {grid-template-columns: revert; }
+    .billing-app .tl-nums {grid-template-columns: revert; }
+  }
+  @media (max-width: 860px) {
+    .billing-app .tl-row {grid-template-columns: revert; }
+    .billing-app .tl-end {grid-column: revert; }
+    .billing-app .tl-switch-row {flex-wrap: revert; }
+    .billing-app .tl-switch {max-width: revert; }
+  }
+  .billing-app .tl-mark.high2 .tl-lbl {bottom: revert; }
+  .billing-app .tl-mark.low2 .tl-lbl {top: revert; }
+  .billing-app .tl-mark.high2::after, .billing-app .tl-mark.low2::after {content: revert; position: revert; left: revert; width: revert; height: revert; background: revert; }
+  .billing-app .tl-mark.high2::after {bottom: revert; }
+  .billing-app .tl-mark.low2::after {top: revert; }
+  .billing-app .tl-track {height: revert; }
+  .billing-app .tl-axis, .billing-app .tl-past {top: revert; }
+  .billing-app .tl-mark {top: revert; }
+  .billing-app .tl-month span {top: revert; bottom: revert; }
+  .billing-app .tl-today {top: revert; bottom: revert; }
+  .billing-app .tl-today span {top: revert; bottom: revert; }
+  .billing-app .tl-track {margin-bottom: revert; }
+  .billing-app .tl-track {height: revert; }
+  .billing-app .tl-axis, .billing-app .tl-past {top: revert; }
+  .billing-app .tl-mark {top: revert; }
+  .billing-app .tl-mark.high2 .tl-lbl {bottom: revert; }
+  .billing-app .tl-mark.low2 .tl-lbl {top: revert; }
+  .billing-app .tl-mark.high2::after, .billing-app .tl-mark.low2::after {height: revert; }
+  .billing-app .tl-today {top: revert; }
+  .billing-app .tl-lbl {background: revert; padding: revert; border-radius: revert; z-index: revert; }
+  .billing-app .tl-mark.docket .tl-dot {background: revert; border-radius: revert; transform: revert; }
+  .billing-app .tl-mark.docket:hover .tl-dot {transform: revert; }
+  .billing-app .tl-bar .tl-switch {max-width: revert; flex: revert; height: revert; font-size: revert; }
+  .billing-app .tl-now {display: revert; align-items: revert; gap: revert; padding: revert; }
+  .billing-app .tl-now::before, .billing-app .tl-now::after {content: revert; flex: revert; height: revert; background: revert; }
+  .billing-app .tl-now span {font-size: revert; font-weight: revert; color: revert; background: revert; padding: revert; border-radius: revert; }
+  .billing-app .tl-month-h {border-top: revert; }
+  .billing-app .tl-row.docket {grid-template-columns: revert; }
+  .billing-app .tl-dk {width: revert; height: revert; border-radius: revert; transform: revert; justify-self: revert; }
+  .billing-app .tl-row.docket .tl-what b {font-weight: revert; }
+  .billing-app .nav .subnav {display: revert; flex-direction: revert; gap: revert; margin: revert; padding-left: revert; border-left: revert; }
+  .billing-app .nav .subnav a {padding: revert; font-size: revert; color: revert; font-weight: revert; }
+  .billing-app .nav .subnav a:hover {color: revert; background: revert; }
+  .billing-app .nav .subnav a.on {color: revert; font-weight: revert; background: revert; }
+  .billing-app .billing-embed {margin: revert; height: revert; }
+  .billing-app .billing-frame {display: revert; width: revert; height: revert; border: revert; background: revert; }
+  .billing-app .billing-tab {overflow: revert; }
+  .billing-app .billing-frame-tab {display: revert; width: revert; height: revert; border: revert; background: revert; }
+  @media (max-width: 860px) {
+    .billing-app .billing-embed {margin: revert; height: revert; }
+  }
+  .billing-app .dt {overflow: revert; }
+  .billing-app .dt-bar {display: revert; gap: revert; align-items: revert; flex-wrap: revert; padding: revert; border-bottom: revert; }
+  .billing-app .dt-bar .field {height: revert; font-size: revert; }
+  .billing-app .dt-head, .billing-app .dt-row {display: revert; grid-template-columns: revert; gap: revert; align-items: revert; }
+  .billing-app .dt-head {padding: revert; font-size: revert; font-weight: revert; color: revert; background: revert; border-bottom: revert; }
+  .billing-app .dt-row {padding: revert; border-bottom: revert; cursor: revert; min-height: revert; font-size: revert; }
+  .billing-app .dt-row:hover {background: revert; }
+  .billing-app .dt-row:last-child {border-bottom: revert; }
+  .billing-app .dt-name {display: revert; align-items: revert; gap: revert; min-width: revert; }
+  .billing-app .dt-name b {font-weight: revert; white-space: revert; overflow: revert; text-overflow: revert; }
+  .billing-app .dt-chev {width: revert; height: revert; flex: revert; color: revert; display: revert; place-items: revert; transition: revert; }
+  .billing-app .dt-chev svg {width: revert; height: revert; }
+  .billing-app .dt-folder.open > .dt-name .dt-chev {transform: revert; }
+  .billing-app .dt-fi {width: revert; height: revert; flex: revert; color: revert; }
+  .billing-app .dt-fi svg {width: revert; height: revert; display: revert; }
+  .billing-app .dt-bi {color: revert; }
+  .billing-app .dt-n {font-size: revert; color: revert; background: revert; border-radius: revert; padding: revert; flex: revert; }
+  .billing-app .dt-n.muted {background: revert; padding: revert; font-style: revert; }
+  .billing-app .dt-matter {background: revert; }
+  .billing-app .dt-matter b {font-size: revert; }
+  .billing-app .dt-fname {white-space: revert; overflow: revert; text-overflow: revert; }
+  .billing-app .dt-file .ft, .billing-app .dt-inline .ft {font-size: revert; font-weight: revert; border-radius: revert; color: revert; text-align: revert; padding: revert; width: revert; flex: revert; background: revert; }
+  .billing-app .ft.pdf {background: revert; }
+  .billing-app .ft.docx {background: revert; }
+  .billing-app .ft.eml {background: revert; }
+  .billing-app .ft.md {background: revert; }
+  .billing-app .ft.png {background: revert; }
+  .billing-app .dt-inline {display: revert; align-items: revert; gap: revert; }
+  .billing-app .dt-flag {display: revert; align-items: revert; gap: revert; font-size: revert; font-weight: revert; color: revert; background: revert; border-radius: revert; padding: revert; flex: revert; white-space: revert; }
+  .billing-app .dt-flag svg {width: revert; height: revert; }
+  .billing-app .dt-more {width: revert; height: revert; }
+  .billing-app .dt-pick {display: revert; flex-direction: revert; border: revert; border-radius: revert; overflow: revert; }
+  .billing-app .dt-pick-row {display: revert; align-items: revert; gap: revert; padding: revert; border: revert; border-bottom: revert; background: revert; text-align: revert; font-size: revert; }
+  .billing-app .dt-pick-row:last-child {border-bottom: revert; }
+  .billing-app .dt-pick-row:hover:not([disabled]) {background: revert; }
+  .billing-app .dt-pick-row svg {width: revert; height: revert; color: revert; flex: revert; }
+  .billing-app .dt-pick-row.cur {color: revert; cursor: revert; }
+  .billing-app .dt-stats {display: revert; grid-template-columns: revert; gap: revert; margin-bottom: revert; }
+  .billing-app .dt-stat {padding: revert; text-align: revert; border: revert; }
+  .billing-app .dt-stat b {display: revert; font-size: revert; font-weight: revert; letter-spacing: revert; }
+  .billing-app .dt-stat span {font-size: revert; color: revert; }
+  .billing-app button.dt-stat:hover {border-color: revert; background: revert; }
+  @media (max-width: 860px) {
+    .billing-app .dt-head, .billing-app .dt-row {grid-template-columns: revert; }
+    .billing-app .dt-row {padding-left: revert; }
+    .billing-app .dt-stats {grid-template-columns: revert; }
+    .billing-app .dt-flag {display: revert; }
+  }
+  .billing-app .home-mode button {min-width: revert; }
+  .billing-app .fx-head {margin-bottom: revert; }
+  .billing-app .fx-head h1 {font-size: revert; }
+  .billing-app .fx-alert, .billing-app .fx-line {display: revert; align-items: revert; gap: revert; padding: revert; border-radius: revert; margin-bottom: revert; cursor: revert; font-size: revert; }
+  .billing-app .fx-alert {background: revert; color: revert; border: revert; }
+  .billing-app .fx-alert svg, .billing-app .fx-line svg {width: revert; height: revert; flex: revert; }
+  .billing-app .fx-alert span {flex: revert; min-width: revert; }
+  .billing-app .fx-line {background: revert; border: revert; color: revert; }
+  .billing-app .fx-line span:first-of-type {flex: revert; }
+  .billing-app .fx-line:hover {border-color: revert; }
+  .billing-app .fx-link {font-weight: revert; font-size: revert; color: revert; white-space: revert; }
+  .billing-app .fx-alert .fx-link {color: revert; }
+  .billing-app .fx {display: revert; grid-template-columns: revert; gap: revert; align-items: revert; margin-top: revert; }
+  .billing-app .fx-today .card-head {padding: revert; }
+  .billing-app .fx-today .card-head h2 {font-size: revert; }
+  .billing-app .fx-today .item {padding: revert; }
+  .billing-app .fx-today .item .what b {font-size: revert; }
+  .billing-app .fx-hours {display: revert; align-items: revert; gap: revert; font-size: revert; color: revert; }
+  .billing-app .fx-hours svg {width: revert; height: revert; }
+  .billing-app .fx-more {border-top: revert; }
+  .billing-app .fx-more summary {display: revert; gap: revert; align-items: revert; padding: revert; cursor: revert; font-size: revert; color: revert; }
+  .billing-app .fx-more summary span {color: revert; }
+  .billing-app .fx-more summary::before {content: revert; color: revert; font-size: revert; }
+  .billing-app .fx-more[open] summary::before {content: revert; }
+  .billing-app .fx-all {display: revert; padding: revert; border-top: revert; font-size: revert; font-weight: revert; color: revert; }
+  .billing-app .fx-week {display: revert; grid-template-columns: revert; gap: revert; padding: revert; }
+  .billing-app .fx-day {border: revert; background: revert; border-radius: revert; padding: revert; display: revert; flex-direction: revert; align-items: revert; gap: revert; min-width: revert; }
+  .billing-app .fx-day:hover {border-color: revert; background: revert; }
+  .billing-app .fx-day span {font-size: revert; color: revert; text-transform: revert; font-weight: revert; }
+  .billing-app .fx-day b {font-size: revert; font-weight: revert; }
+  .billing-app .fx-day.today {background: revert; border-color: revert; color: revert; }
+  .billing-app .fx-day.today span {color: revert; }
+  .billing-app .fx-dots {display: revert; gap: revert; height: revert; }
+  .billing-app .fx-dots i {width: revert; height: revert; border-radius: revert; }
+  .billing-app .fx-day.today .fx-dots i {box-shadow: revert; }
+  .billing-app .fx-day em {font-style: revert; font-size: revert; color: revert; height: revert; }
+  .billing-app .fx-day.today em {color: revert; }
+  .billing-app .fx-matter {display: revert; align-items: revert; justify-content: revert; gap: revert; padding: revert; border-top: revert; cursor: revert; }
+  .billing-app .fx-matter:hover {background: revert; }
+  .billing-app .fx-matter div {min-width: revert; }
+  .billing-app .fx-matter b {display: revert; font-size: revert; font-weight: revert; }
+  .billing-app .fx-matter span {display: revert; font-size: revert; color: revert; white-space: revert; overflow: revert; text-overflow: revert; }
+  @media (max-width: 1180px) {
+    .billing-app .fx {grid-template-columns: revert; }
+  }
+  @media (max-width: 860px) {
+    .billing-app .fx-today .card-head .right {margin-left: revert; width: revert; }
+    .billing-app .fx-day b {font-size: revert; }
+    .billing-app .fx-head .actions {width: revert; }
+  }
+  .billing-app .stats.three {grid-template-columns: revert; }
+  @media (max-width: 860px) {
+    .billing-app .stats.three {grid-template-columns: revert; }
+    .billing-app .stats.three .stat:last-child {grid-column: revert; }
+    .billing-app .stats.three .stat .v {font-size: revert; }
+  }
+  .billing-app .hub > .stack:last-child .mrow {grid-template-columns: revert; }
+  .billing-app .hub > .stack:last-child .mrow .stagecol {display: revert; }
+  .billing-app .hub > .stack:last-child .mrow .nx {text-align: revert; }
+  .billing-app .hub > .stack:last-child .mrow .nx div {display: revert; }
+  .billing-app .hub > .stack:last-child .mrow .t span {display: revert; }
+  .billing-app .hub > .stack:last-child .mrow {padding: revert; }
+  .billing-app .ct-group {margin-bottom: revert; }
+  .billing-app .ct-glabel {margin: revert; }
+  .billing-app .ct-glabel span {color: revert; font-weight: revert; margin-left: revert; }
+  .billing-app .ct-grid {display: revert; grid-template-columns: revert; gap: revert; }
+  .billing-app .ct-card {background: revert; border: revert; border-radius: revert; padding: revert; display: revert; flex-direction: revert; gap: revert; cursor: revert; box-shadow: revert; }
+  .billing-app .ct-card:hover {border-color: revert; }
+  .billing-app .ct-top {display: revert; align-items: revert; gap: revert; }
+  .billing-app .ct-av {width: revert; height: revert; border-radius: revert; display: revert; place-items: revert; font-size: revert; font-weight: revert; color: revert; flex: revert; background: revert; }
+  .billing-app .ct-av.client {background: revert; }
+  .billing-app .ct-av.other-side {background: revert; }
+  .billing-app .ct-av.court {background: revert; }
+  .billing-app .ct-id {min-width: revert; flex: revert; }
+  .billing-app .ct-id b {display: revert; font-weight: revert; white-space: revert; overflow: revert; text-overflow: revert; }
+  .billing-app .ct-id span {display: revert; font-size: revert; color: revert; white-space: revert; overflow: revert; text-overflow: revert; }
+  .billing-app .ct-lines {display: revert; flex-direction: revert; gap: revert; font-size: revert; }
+  .billing-app .ct-lines span {display: revert; gap: revert; min-width: revert; }
+  .billing-app .ct-lines em {font-style: revert; color: revert; width: revert; flex: revert; }
+  .billing-app .ct-actions {display: revert; gap: revert; }
+  .billing-app .ct-matter {margin-bottom: revert; overflow: revert; }
+  .billing-app .ct-mhead {display: revert; align-items: revert; gap: revert; padding: revert; cursor: revert; }
+  .billing-app .ct-mhead:hover {background: revert; }
+  .billing-app .ct-mhead.open .dt-chev {transform: revert; }
+  .billing-app .ct-mhead .grow {flex: revert; }
+}
+
+/* ---- styles.css ---- */
+.billing-app {--navy: #092039;
+  --navy-deep: #071a30;
+  --navy-2: #12304f;
+  --navy-soft: #3e5878;
+  --cream: #f4f0e7;
+  --paper: #f7f5f0;
+  --stone: #ebe4d6;
+  --bronze: #85714f;
+  --sand: #d9c6a2;
+  --surface: #ffffff;
+  --ink: #0d1b2c;
+  --ink-2: #44546a;
+  --ink-3: #7a8799;
+  --rule: rgba(9, 32, 57, 0.10);
+  --rule-2: rgba(9, 32, 57, 0.18);
+  --hover: rgba(9, 32, 57, 0.035);
+  --focus: rgba(62, 88, 120, 0.35);
+  --green: #2f6b4f;
+  --green-bg: #e6f0ea;
+  --amber: #8a6416;
+  --amber-bg: #f6eedb;
+  --red: #a23b2e;
+  --red-bg: #f7e6e3;
+  --shadow-1: 0 1px 2px rgba(9, 32, 57, 0.06), 0 1px 1px rgba(9, 32, 57, 0.03);
+  --shadow-2: 0 12px 40px rgba(9, 32, 57, 0.18), 0 2px 6px rgba(9, 32, 57, 0.08);
+  --radius: 10px;
+  --body: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  --wide: "Archivo", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  --sidebar: 248px;
+  --topbar: 64px; }
+.billing-app * {box-sizing: border-box; }
+.billing-app, .billing-app {margin: 0; height: 100%; }
+.billing-app {font-family: var(--body); font-size: 14px; line-height: 1.45; color: var(--ink); background: var(--paper);
+  -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+.billing-app button, .billing-app input, .billing-app select, .billing-app textarea {font: inherit; color: inherit; }
+.billing-app button {cursor: pointer; }
+.billing-app a {color: inherit; text-decoration: none; }
+.billing-app [hidden] {display: none !important; }
+.billing-app .num {font-variant-numeric: tabular-nums; }
+.billing-app .muted {color: var(--ink-3); }
+.billing-app .eyebrow {font-family: var(--wide); font-stretch: 125%; font-weight: 600; font-size: 10.5px; letter-spacing: 0.16em;
+  text-transform: uppercase; color: var(--ink-3); }
+.billing-app .shell {display: grid; grid-template-columns: var(--sidebar) 1fr; min-height: 100vh; }
+.billing-app .sidebar {position: sticky; top: 0; height: 100vh; background: var(--navy); color: var(--cream);
+  display: flex; flex-direction: column; padding: 22px 14px 16px; }
+.billing-app .brand {display: flex; flex-direction: column; gap: 10px; padding: 4px 10px 22px; border-bottom: 1px solid rgba(244,240,231,0.1); }
+.billing-app .brand img {height: 22px; width: auto; align-self: flex-start; }
+.billing-app .brand .eyebrow {color: var(--sand); font-size: 9.5px; }
+.billing-app .nav {display: flex; flex-direction: column; gap: 2px; padding: 18px 0; flex: 1; }
+.billing-app .nav a {display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 8px;
+  color: rgba(244,240,231,0.72); font-weight: 500; font-size: 14px; transition: background .15s, color .15s; }
+.billing-app .nav a svg {width: 18px; height: 18px; flex: none; opacity: .85; }
+.billing-app .nav a:hover {background: rgba(244,240,231,0.06); color: var(--cream); }
+.billing-app .nav a.active {background: rgba(244,240,231,0.11); color: #fff; }
+.billing-app .nav a.active svg {opacity: 1; }
+.billing-app .nav .nav-label {margin: 18px 12px 6px; color: rgba(217,198,162,0.75); font-size: 9.5px; }
+.billing-app .nav a.back-nav {margin-top: auto; font-size: 13px; color: rgba(244,240,231,0.55); }
+.billing-app .nav .count {margin-left: auto; font-size: 11.5px; color: rgba(244,240,231,0.55); }
+.billing-app .me {display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 10px; background: rgba(244,240,231,0.06);
+  border: 0; width: 100%; text-align: left; color: var(--cream); }
+.billing-app .me:hover {background: rgba(244,240,231,0.1); }
+.billing-app .me .who {line-height: 1.25; min-width: 0; }
+.billing-app .me .who b {display: block; font-weight: 600; font-size: 13.5px; }
+.billing-app .me .who span {font-size: 12px; color: rgba(244,240,231,0.6); }
+.billing-app .me .chev {margin-left: auto; opacity: .6; }
+.billing-app .avatar {width: 30px; height: 30px; border-radius: 50%; flex: none; display: grid; place-items: center;
+  font-size: 11.5px; font-weight: 600; letter-spacing: .02em; background: var(--navy-soft); color: #fff; }
+.billing-app .avatar.bronze {background: var(--bronze); }
+.billing-app .avatar.sm {width: 24px; height: 24px; font-size: 10px; }
+.billing-app .avatar.lg {width: 44px; height: 44px; font-size: 15px; }
+.billing-app .main {min-width: 0; display: flex; flex-direction: column; }
+.billing-app .topbar {position: sticky; top: 0; z-index: 20; height: var(--topbar); display: flex; align-items: center; gap: 14px;
+  padding: 0 28px; background: rgba(247,245,240,0.88); backdrop-filter: saturate(1.4) blur(10px);
+  border-bottom: 1px solid var(--rule); }
+.billing-app .topbar .crumbs {display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-3); min-width: 0; }
+.billing-app .topbar .crumbs a:hover {color: var(--ink); }
+.billing-app .topbar .crumbs b {color: var(--ink); font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.billing-app .topbar .spacer {flex: 1; }
+.billing-app .menu-btn {display: none; }
+.billing-app .content {padding: 28px; max-width: 1280px; width: 100%; }
+.billing-app .page-head {display: flex; align-items: flex-end; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
+.billing-app .page-head h1 {margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.015em; }
+.billing-app .page-head p {margin: 4px 0 0; color: var(--ink-2); }
+.billing-app .page-head .actions {margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+.billing-app .btn {display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px;
+  border-radius: 8px; border: 1px solid var(--rule-2); background: var(--surface); font-weight: 500; font-size: 13.5px;
+  white-space: nowrap; transition: background .15s, border-color .15s, box-shadow .15s; }
+.billing-app .btn:hover {background: #fbfaf7; border-color: rgba(9,32,57,0.28); }
+.billing-app .btn svg {width: 16px; height: 16px; }
+.billing-app .btn.primary {background: var(--navy); color: #fff; border-color: var(--navy); }
+.billing-app .btn.primary:hover {background: var(--navy-2); }
+.billing-app .btn.ghost {background: transparent; border-color: transparent; }
+.billing-app .btn.ghost:hover {background: var(--hover); }
+.billing-app .btn.danger {color: var(--red); }
+.billing-app .btn.sm {height: 30px; padding: 0 10px; font-size: 12.5px; }
+.billing-app .btn:focus-visible, .billing-app .field:focus-visible, .billing-app .chip:focus-visible {outline: none; box-shadow: 0 0 0 3px var(--focus); }
+.billing-app kbd {font-family: var(--body); font-size: 11px; padding: 1px 5px; border-radius: 4px; border: 1px solid rgba(255,255,255,.3);
+  opacity: .8; }
+.billing-app .btn:not(.primary) kbd {border-color: var(--rule-2); }
+.billing-app .field {width: 100%; height: 38px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--rule-2);
+  background: var(--surface); transition: border-color .15s, box-shadow .15s; }
+.billing-app textarea.field {height: auto; min-height: 92px; padding: 10px 12px; resize: vertical; line-height: 1.5; }
+.billing-app select.field {appearance: none; padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%237a8799' stroke-width='1.6'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 11px center; }
+.billing-app .field:focus {outline: none; border-color: var(--navy-soft); box-shadow: 0 0 0 3px var(--focus); }
+.billing-app .field.invalid {border-color: var(--red); }
+.billing-app .field:disabled {background: #f8f7f4; color: var(--ink-2); border-color: var(--rule); cursor: default; opacity: 1; -webkit-text-fill-color: var(--ink-2); }
+.billing-app .hours-input button:disabled {opacity: .45; cursor: default; }
+.billing-app label.lbl {display: block; font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px; }
+.billing-app .help {font-size: 12px; color: var(--ink-3); margin-top: 6px; }
+.billing-app .help b {color: var(--ink); font-weight: 600; }
+.billing-app .err {font-size: 12px; color: var(--red); margin-top: 6px; }
+.billing-app .seg {display: inline-flex; padding: 3px; border-radius: 9px; background: rgba(9,32,57,0.06); gap: 2px; }
+.billing-app .seg button {border: 0; background: transparent; height: 30px; padding: 0 12px; border-radius: 7px; font-size: 13px; font-weight: 500;
+  color: var(--ink-2); }
+.billing-app .seg button.on {background: var(--surface); color: var(--ink); box-shadow: var(--shadow-1); }
+.billing-app .chip {height: 28px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--rule-2); background: var(--surface);
+  font-size: 12.5px; font-weight: 500; }
+.billing-app .chip:hover {border-color: var(--navy-soft); }
+.billing-app .chip.on {background: var(--navy); color: #fff; border-color: var(--navy); }
+.billing-app .toggle {display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; font-weight: 500; }
+.billing-app .toggle input {position: absolute; opacity: 0; pointer-events: none; }
+.billing-app .toggle .track {width: 36px; height: 20px; border-radius: 99px; background: rgba(9,32,57,0.2); position: relative; transition: background .15s; }
+.billing-app .toggle .track::after {content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .15s; }
+.billing-app .toggle input:checked + .track {background: var(--navy); }
+.billing-app .toggle input:checked + .track::after {transform: translateX(16px); }
+.billing-app .toggle input:focus-visible + .track {box-shadow: 0 0 0 3px var(--focus); }
+.billing-app .card {background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: var(--shadow-1); }
+.billing-app .card-head {display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--rule); }
+.billing-app .card-head h2 {margin: 0; font-size: 15px; font-weight: 600; }
+.billing-app .card-head .sub {color: var(--ink-3); font-size: 12.5px; }
+.billing-app .card-head .right {margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.billing-app .card-body {padding: 18px 20px; }
+.billing-app .stats {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+.billing-app .stat {padding: 16px 18px; }
+.billing-app .stat .k {display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); font-weight: 500; }
+.billing-app .stat .v {font-size: 26px; font-weight: 600; letter-spacing: -0.02em; margin-top: 6px; line-height: 1.1; }
+.billing-app .stat .v small {font-size: 14px; font-weight: 500; color: var(--ink-3); margin-left: 2px; letter-spacing: 0; }
+.billing-app .stat .d {font-size: 12px; color: var(--ink-3); margin-top: 6px; }
+.billing-app .meter {height: 5px; border-radius: 99px; background: rgba(9,32,57,0.08); margin-top: 10px; overflow: hidden; }
+.billing-app .meter i {display: block; height: 100%; background: var(--navy); border-radius: inherit; }
+.billing-app .grid-2 {display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.billing-app .stack {display: flex; flex-direction: column; gap: 18px; }
+.billing-app .quick {display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 2fr) 92px auto; gap: 10px; align-items: start; }
+.billing-app .quick .field {height: 40px; }
+.billing-app .quick-meta {display: flex; align-items: center; gap: 14px; margin-top: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-3); }
+.billing-app .quick-meta .chips {display: flex; gap: 6px; flex-wrap: wrap; }
+.billing-app .combo {position: relative; }
+.billing-app .combo .field {padding-right: 30px; }
+.billing-app .combo .clear {position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: 0; background: none; color: var(--ink-3); padding: 4px; line-height: 0; }
+.billing-app .combo-list {position: absolute; z-index: 60; top: calc(100% + 4px); left: 0; right: 0; min-width: 300px; max-height: 300px; overflow: auto;
+  background: var(--surface); border: 1px solid var(--rule-2); border-radius: 10px; box-shadow: var(--shadow-2); padding: 6px; }
+.billing-app .combo-list .grp {padding: 8px 10px 4px; }
+.billing-app .combo-opt {display: flex; flex-direction: column; padding: 7px 10px; border-radius: 7px; cursor: pointer; }
+.billing-app .combo-opt b {font-weight: 600; font-size: 13.5px; }
+.billing-app .combo-opt span {font-size: 12px; color: var(--ink-3); }
+.billing-app .combo-opt.hi, .billing-app .combo-opt:hover {background: rgba(9,32,57,0.06); }
+.billing-app .combo-empty {padding: 12px 10px; color: var(--ink-3); font-size: 13px; }
+.billing-app .entries {width: 100%; }
+.billing-app .erow {display: grid; grid-template-columns: 34px minmax(0, 1fr) 130px 64px 92px 96px; gap: 14px; align-items: center;
+  padding: 12px 20px; border-bottom: 1px solid var(--rule); cursor: pointer; transition: background .12s; }
+.billing-app .erow:hover {background: var(--hover); }
+.billing-app .erow:last-child {border-bottom: 0; }
+.billing-app .erow.head {cursor: default; background: #fbfaf8; padding-top: 9px; padding-bottom: 9px; }
+.billing-app .erow.head:hover {background: #fbfaf8; }
+.billing-app .erow.head > div {font-size: 11.5px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: .06em; }
+.billing-app .erow .what {min-width: 0; }
+.billing-app .erow .what .m {font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.billing-app .erow .what .m code {font-family: var(--body); font-weight: 500; color: var(--ink-3); font-size: 12px; margin-left: 6px; }
+.billing-app .erow .what .d {color: var(--ink-2); font-size: 13px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.billing-app .erow .act {font-size: 12.5px; color: var(--ink-2); }
+.billing-app .erow .h {text-align: right; font-weight: 600; }
+.billing-app .erow .amt {text-align: right; color: var(--ink-2); }
+.billing-app .erow .st {text-align: right; }
+.billing-app .erow.compact {grid-template-columns: 30px minmax(0, 1fr) 54px; padding: 11px 20px; }
+.billing-app .day-head {display: flex; align-items: baseline; gap: 10px; padding: 12px 20px 8px; background: #fbfaf8; border-bottom: 1px solid var(--rule);
+  border-top: 1px solid var(--rule); }
+.billing-app .day-head:first-child {border-top: 0; }
+.billing-app .day-head b {font-size: 13px; font-weight: 600; }
+.billing-app .day-head .tot {margin-left: auto; font-size: 12.5px; color: var(--ink-2); }
+.billing-app .day-head .tot b {color: var(--ink); }
+.billing-app .pill {display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 99px; font-size: 11.5px;
+  font-weight: 600; white-space: nowrap; }
+.billing-app .pill::before {content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .8; }
+.billing-app .pill.unbilled {background: var(--amber-bg); color: var(--amber); }
+.billing-app .pill.billed {background: var(--green-bg); color: var(--green); }
+.billing-app .pill.nonbill {background: rgba(9,32,57,0.06); color: var(--ink-3); }
+.billing-app .pill.open {background: var(--green-bg); color: var(--green); }
+.billing-app .empty {padding: 48px 20px; text-align: center; color: var(--ink-3); }
+.billing-app .empty b {display: block; color: var(--ink); font-size: 15px; margin-bottom: 4px; }
+.billing-app .toolbar {display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 14px 20px; border-bottom: 1px solid var(--rule); }
+.billing-app .toolbar .field {height: 34px; width: auto; min-width: 150px; font-size: 13px; }
+.billing-app .toolbar .search {position: relative; flex: 1; min-width: 200px; }
+.billing-app .toolbar .search .field {width: 100%; padding-left: 34px; }
+.billing-app .toolbar .search svg {position: absolute; left: 11px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: var(--ink-3); }
+.billing-app .summary-bar {display: flex; gap: 28px; padding: 14px 20px; border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
+.billing-app .summary-bar div {font-size: 12.5px; color: var(--ink-3); }
+.billing-app .summary-bar b {display: block; font-size: 18px; color: var(--ink); font-weight: 600; letter-spacing: -0.01em; }
+.billing-app .week {display: grid; grid-template-columns: repeat(7, 1fr); gap: 10px; align-items: end; height: 168px; padding-top: 8px; }
+.billing-app .week .col {display: flex; flex-direction: column; align-items: center; gap: 8px; height: 100%; justify-content: flex-end; }
+.billing-app .week .bar {width: 100%; max-width: 44px; border-radius: 6px 6px 3px 3px; background: rgba(9,32,57,0.06); position: relative; display: flex; flex-direction: column-reverse; overflow: hidden; min-height: 4px; }
+.billing-app .week .bar i {display: block; width: 100%; }
+.billing-app .week .bar i.b {background: var(--navy); }
+.billing-app .week .bar i.n {background: var(--sand); }
+.billing-app .week .lbl {font-size: 12px; color: var(--ink-3); }
+.billing-app .week .col.today .lbl {color: var(--ink); font-weight: 600; }
+.billing-app .week .val {font-size: 12px; font-weight: 600; color: var(--ink-2); min-height: 16px; }
+.billing-app .legend {display: flex; gap: 14px; font-size: 12px; color: var(--ink-3); }
+.billing-app .legend span {display: inline-flex; align-items: center; gap: 6px; }
+.billing-app .legend i {width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.billing-app .mtable {width: 100%; border-collapse: collapse; }
+.billing-app .mtable th {text-align: left; font-size: 11.5px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: .06em; padding: 10px 20px; background: #fbfaf8; border-bottom: 1px solid var(--rule); }
+.billing-app .mtable td {padding: 13px 20px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+.billing-app .mtable tr:last-child td {border-bottom: 0; }
+.billing-app .mtable tbody tr {cursor: pointer; transition: background .12s; }
+.billing-app .mtable tbody tr:hover {background: var(--hover); }
+.billing-app .mtable .r {text-align: right; }
+.billing-app .mname b {display: block; font-weight: 600; }
+.billing-app .mname span {font-size: 12px; color: var(--ink-3); }
+.billing-app .tag {display: inline-block; font-size: 11.5px; padding: 2px 8px; border-radius: 6px; background: rgba(9,32,57,0.05); color: var(--ink-2); font-weight: 500; }
+.billing-app .matter-hero {display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 6px; }
+.billing-app .matter-hero h1 {margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.015em; }
+.billing-app .matter-hero .meta {display: flex; gap: 10px; align-items: center; margin-top: 8px; flex-wrap: wrap; color: var(--ink-2); font-size: 13px; }
+.billing-app .matter-hero .meta code {font-family: var(--body); font-size: 12.5px; background: rgba(9,32,57,0.05); padding: 2px 7px; border-radius: 6px; }
+.billing-app .matter-hero .actions {margin-left: auto; display: flex; gap: 8px; }
+.billing-app .tabs {display: flex; gap: 2px; border-bottom: 1px solid var(--rule-2); margin: 18px 0 22px; overflow-x: auto; scrollbar-width: none; }
+.billing-app .tabs a {padding: 10px 14px; font-weight: 500; color: var(--ink-3); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; font-size: 13.5px; }
+.billing-app .tabs a:hover {color: var(--ink); }
+.billing-app .tabs a.on {color: var(--ink); border-bottom-color: var(--navy); font-weight: 600; }
+.billing-app .tabs a.off {opacity: .55; cursor: default; }
+.billing-app .split {display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 18px; }
+.billing-app .kv {display: grid; grid-template-columns: 140px 1fr; gap: 10px 16px; font-size: 13.5px; }
+.billing-app .kv dt {color: var(--ink-3); }
+.billing-app .kv dd {margin: 0; }
+.billing-app .tk-row {display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+.billing-app .tk-row:last-child {border-bottom: 0; }
+.billing-app .tk-row .nm {font-weight: 500; }
+.billing-app .tk-row .vals {margin-left: auto; text-align: right; font-size: 13px; }
+.billing-app .tk-row .vals span {display: block; font-size: 12px; color: var(--ink-3); }
+.billing-app .hbar {height: 8px; border-radius: 99px; background: rgba(9,32,57,0.07); overflow: hidden; margin-top: 6px; }
+.billing-app .hbar i {display: block; height: 100%; background: var(--navy); border-radius: inherit; }
+.billing-app .hbar i.bronze {background: var(--bronze); }
+.billing-app .timer {display: inline-flex; align-items: center; gap: 10px; height: 36px; padding: 0 6px 0 12px; border-radius: 99px;
+  background: var(--surface); border: 1px solid var(--rule-2); font-size: 13px; }
+.billing-app .timer.running {background: var(--navy); color: #fff; border-color: var(--navy); }
+.billing-app .timer span {white-space: nowrap; }
+.billing-app .timer .t-short {display: none; }
+.billing-app .timer .clock {font-weight: 600; letter-spacing: .02em; min-width: 58px; }
+.billing-app .timer .mt {max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
+.billing-app .timer .dot {width: 8px; height: 8px; border-radius: 50%; background: #e06a5a; animation: pulse 1.4s infinite; }
+.billing-app .timer button {height: 26px; border-radius: 99px; border: 0; padding: 0 10px; font-size: 12px; font-weight: 600; background: rgba(9,32,57,0.07); }
+.billing-app .timer.running button {background: rgba(255,255,255,0.16); color: #fff; }
+.billing-app .timer.running button:hover {background: rgba(255,255,255,0.26); }
+@keyframes pulse { 50% { opacity: .35; } }
+.billing-app #overlay {position: fixed; inset: 0; z-index: 80; background: rgba(7,26,48,0.38); animation: fade .15s ease; }
+.billing-app .drawer {position: fixed; z-index: 90; top: 0; right: 0; bottom: 0; width: min(520px, 100vw); background: var(--surface);
+  box-shadow: var(--shadow-2); display: flex; flex-direction: column; animation: slide .2s cubic-bezier(.2,.8,.2,1); }
+.billing-app .drawer-head {display: flex; align-items: center; gap: 12px; padding: 18px 24px; border-bottom: 1px solid var(--rule); }
+.billing-app .drawer-head h2 {margin: 0; font-size: 17px; font-weight: 600; }
+.billing-app .drawer-head .x {margin-left: auto; }
+.billing-app .drawer-body {padding: 22px 24px; overflow: auto; flex: 1; display: flex; flex-direction: column; gap: 18px; }
+.billing-app .drawer-foot {display: flex; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--rule); background: #fbfaf8; align-items: center; }
+.billing-app .drawer-foot .grow {flex: 1; }
+.billing-app .row-2 {display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.billing-app .hours-input {display: flex; align-items: stretch; }
+.billing-app .hours-input .field {border-radius: 0; text-align: center; font-weight: 600; font-size: 16px; height: 42px; }
+.billing-app .hours-input button {width: 42px; height: 42px; border: 1px solid var(--rule-2); background: #fbfaf8; font-size: 18px; line-height: 1; color: var(--ink-2); }
+.billing-app .hours-input button:first-child {border-radius: 8px 0 0 8px; border-right: 0; }
+.billing-app .hours-input button:last-child {border-radius: 0 8px 8px 0; border-left: 0; }
+.billing-app .hours-input button:hover {background: #f1eee8; }
+.billing-app .chips-row {display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.billing-app .calc {display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-radius: 10px; background: #fbfaf8; border: 1px solid var(--rule); }
+.billing-app .calc .amt {font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+.billing-app .calc .muted {font-size: 12.5px; }
+.billing-app .locked {padding: 12px 14px; border-radius: 10px; background: var(--green-bg); color: var(--green); font-size: 13px; }
+@keyframes slide { from { transform: translateX(40px); opacity: 0; } }
+@keyframes fade { from { opacity: 0; } }
+.billing-app .popover {position: fixed; z-index: 95; background: var(--surface); border: 1px solid var(--rule-2); border-radius: 10px;
+  box-shadow: var(--shadow-2); padding: 6px; min-width: 220px; color: var(--ink); }
+.billing-app .popover button {display: flex; width: 100%; align-items: center; gap: 10px; border: 0; background: none; padding: 8px 10px; border-radius: 7px; text-align: left; font-size: 13.5px; }
+.billing-app .popover button:hover {background: rgba(9,32,57,0.06); }
+.billing-app .popover hr {border: 0; border-top: 1px solid var(--rule); margin: 6px 0; }
+.billing-app .popover .eyebrow {padding: 6px 10px 2px; }
+.billing-app #toast {position: fixed; z-index: 100; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px); opacity: 0;
+  background: var(--navy); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13.5px; box-shadow: var(--shadow-2);
+  transition: opacity .2s, transform .2s; pointer-events: none; display: flex; gap: 12px; align-items: center; }
+.billing-app #toast.show {opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
+.billing-app #toast button {background: none; border: 0; color: var(--sand); font-weight: 600; padding: 0; }
+.billing-app .login {min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; background: var(--navy); color: var(--cream); position: relative; overflow: hidden; }
+.billing-app .login::before {content: ""; position: absolute; inset: -20%; background: radial-gradient(60% 50% at 70% 20%, rgba(62,88,120,.45), transparent 70%),
+  radial-gradient(50% 40% at 20% 90%, rgba(133,113,79,.25), transparent 70%); }
+.billing-app .login-card {position: relative; width: min(440px, 100%); text-align: center; }
+.billing-app .login-card .badge {width: 64px; height: 64px; margin: 0 auto 26px; display: block; border-radius: 12px; }
+.billing-app .login-card img.wm {height: 26px; margin: 0 auto 10px; display: block; }
+.billing-app .login-card .eyebrow {color: var(--sand); }
+.billing-app .login-card h1 {font-size: 15px; font-weight: 500; color: rgba(244,240,231,.75); margin: 18px 0 26px; }
+.billing-app .who-btn {display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px 16px; margin-bottom: 10px; border-radius: 12px;
+  background: rgba(244,240,231,0.06); border: 1px solid rgba(244,240,231,0.14); color: var(--cream); text-align: left;
+  transition: background .15s, border-color .15s, transform .15s; }
+.billing-app .who-btn:hover {background: rgba(244,240,231,0.11); border-color: rgba(244,240,231,0.3); transform: translateY(-1px); }
+.billing-app .who-btn b {display: block; font-size: 15px; font-weight: 600; }
+.billing-app .who-btn span {font-size: 12.5px; color: rgba(244,240,231,.6); }
+.billing-app .who-btn .go {margin-left: auto; opacity: .6; }
+.billing-app .login-note {margin-top: 22px; font-size: 12px; color: rgba(244,240,231,.5); }
+.billing-app .proto-flag {display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 99px;
+  background: var(--amber-bg); color: var(--amber); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.billing-app .bottom-nav {display: none; }
+.billing-app .fab {display: none; }
+@media (max-width: 1080px) {
+  .billing-app .stats {grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .billing-app .grid-2 {grid-template-columns: 1fr; }
+  .billing-app .erow {grid-template-columns: 34px minmax(0, 1fr) 64px 92px 96px; }
+  .billing-app .erow .act {display: none; }
+}
+@media (max-width: 820px) {
+  .billing-app .shell {grid-template-columns: 1fr; }
+  .billing-app .sidebar {display: none; }
+  .billing-app .topbar {padding: 0 16px; height: 56px; }
+  .billing-app .topbar .crumbs b {font-size: 16px; }
+  .billing-app .topbar .proto-flag, .billing-app .topbar .new-btn {display: none; }
+  .billing-app .content {padding: 18px 16px 110px; }
+  .billing-app .page-head h1, .billing-app .matter-hero h1 {font-size: 22px; }
+  .billing-app .page-head .actions {margin-left: 0; width: 100%; }
+  .billing-app .stats {gap: 10px; }
+  .billing-app .stat {padding: 14px; }
+  .billing-app .stat .v {font-size: 22px; }
+  .billing-app .quick {grid-template-columns: 1fr 88px; }
+  .billing-app .quick .combo {grid-column: 1 / -1; }
+  .billing-app .quick > .btn {grid-column: 1 / -1; }
+  .billing-app .erow, .billing-app .erow.compact {grid-template-columns: 30px minmax(0, 1fr) auto; padding: 12px 16px; gap: 12px; }
+  .billing-app .erow .amt, .billing-app .erow .st, .billing-app .erow .act {display: none; }
+  .billing-app .erow.head {display: none; }
+  .billing-app .day-head {padding: 12px 16px 8px; }
+  .billing-app .toolbar {padding: 12px 16px; }
+  .billing-app .toolbar .field {flex: 1; min-width: 130px; }
+  .billing-app .summary-bar {padding: 12px 16px; gap: 20px; }
+  .billing-app .card-head {padding: 14px 16px; }
+  .billing-app .card-body {padding: 16px; }
+  .billing-app .mtable .hide-sm {display: none; }
+  .billing-app .mtable td, .billing-app .mtable th {padding: 12px 16px; }
+  .billing-app .split {grid-template-columns: 1fr; }
+  .billing-app .row-2 {grid-template-columns: 1fr; }
+  .billing-app .drawer {width: 100vw; top: auto; height: 94vh; border-radius: 16px 16px 0 0; animation: rise .22s cubic-bezier(.2,.8,.2,1); }
+  .billing-app .drawer-body {padding: 18px 16px; }
+  .billing-app .drawer-head, .billing-app .drawer-foot {padding-left: 16px; padding-right: 16px; }
+  .billing-app .timer .mt {display: none; }
+  .billing-app .timer .t-full {display: none; }
+  .billing-app .content > .seg {display: flex; width: 100%; }
+  .billing-app .content > .seg button {flex: 1; white-space: nowrap; padding: 0 6px; font-size: 12.5px; }
+  .billing-app .card-head .sub {display: none; }
+  .billing-app .timer .t-short {display: inline; }
+  .billing-app .kv {grid-template-columns: 110px 1fr; }
+  .billing-app .matter-hero .actions {margin-left: 0; }
+  .billing-app .bottom-nav {display: flex; position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; background: var(--navy);
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); justify-content: space-around; }
+  .billing-app .bottom-nav a {display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 10px; font-size: 10.5px; color: rgba(244,240,231,.6); font-weight: 500; }
+  .billing-app .bottom-nav a svg {width: 20px; height: 20px; }
+  .billing-app .bottom-nav a.active {color: #fff; }
+  .billing-app .fab {display: grid; place-items: center; position: fixed; z-index: 31; right: 16px; bottom: calc(76px + env(safe-area-inset-bottom));
+    width: 54px; height: 54px; border-radius: 50%; border: 0; background: var(--bronze); color: #fff; box-shadow: var(--shadow-2); }
+  .billing-app .fab svg {width: 24px; height: 24px; }
+  .billing-app .hide-sm {display: none; }
+  .billing-app #toast {bottom: calc(84px + env(safe-area-inset-bottom)); max-width: calc(100vw - 32px); }
+}
+.billing-app .pill.inv-draft {background: rgba(9,32,57,0.07); color: var(--ink-2); }
+.billing-app .pill.inv-approved {background: #e5ecf5; color: var(--navy-soft); }
+.billing-app .pill.inv-sent {background: #e5ecf5; color: var(--navy-2); }
+.billing-app .pill.inv-partial {background: var(--amber-bg); color: var(--amber); }
+.billing-app .pill.inv-paid {background: var(--green-bg); color: var(--green); }
+.billing-app .pill.inv-overdue {background: var(--red-bg); color: var(--red); }
+.billing-app .seg button .muted {font-weight: 500; margin-left: 2px; }
+.billing-app .btn:disabled {opacity: .45; cursor: not-allowed; }
+.billing-app a.tk-row {color: inherit; }
+.billing-app a.tk-row:hover .nm {text-decoration: underline; }
+.billing-app .tk-row .pill {margin-left: 4px; }
+.billing-app .inv-grid {display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; align-items: start; }
+.billing-app .inv-side {position: sticky; top: calc(var(--topbar) + 18px); }
+.billing-app .kv.tot {grid-template-columns: 1fr auto; gap: 8px 12px; }
+.billing-app .kv.tot dd {text-align: right; }
+.billing-app .erow.rv {grid-template-columns: 30px minmax(0, 1fr) 54px 96px 44px; cursor: default; }
+.billing-app .erow.rv:hover {background: transparent; }
+.billing-app .erow.rv .what:hover .m {text-decoration: underline; }
+.billing-app .erow.rv .st .btn {letter-spacing: .1em; padding: 0 8px; }
+.billing-app .modal {position: fixed; z-index: 90; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px); overflow: auto; background: var(--surface); border-radius: 14px; box-shadow: var(--shadow-2);
+  animation: fade .15s ease; }
+.billing-app .modal-head {padding: 18px 22px 0; }
+.billing-app .modal-head h2 {margin: 0; font-size: 17px; font-weight: 600; }
+.billing-app .modal-body {padding: 16px 22px; }
+.billing-app .modal-foot {display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--rule); background: #fbfaf8; border-radius: 0 0 14px 14px; }
+.billing-app .doc {position: relative; background: #fff; border: 1px solid var(--rule); border-radius: 6px; box-shadow: var(--shadow-1);
+  padding: 48px 52px; color: #111; font-size: 13px; line-height: 1.5; overflow: hidden; }
+.billing-app .doc-draft {position: absolute; top: 34px; right: -46px; transform: rotate(35deg); background: var(--amber-bg); color: var(--amber); font-weight: 700; letter-spacing: .3em; font-size: 11px; padding: 4px 60px; }
+.billing-app .doc-head {display: flex; justify-content: space-between; gap: 24px; padding-bottom: 22px; border-bottom: 1px solid var(--navy); flex-wrap: wrap; }
+.billing-app .doc-wm {height: 24px; display: block; }
+.billing-app .doc-firm {margin-top: 10px; font-weight: 600; color: var(--navy); }
+.billing-app .doc-offices {color: var(--ink-3); font-size: 12px; }
+.billing-app .doc-title {font-family: var(--wide); font-stretch: 125%; font-weight: 600; letter-spacing: .22em; text-transform: uppercase; color: var(--navy); font-size: 13px; text-align: right; margin-bottom: 8px; }
+.billing-app .doc-meta dl {display: grid; grid-template-columns: auto auto; gap: 2px 16px; margin: 0; font-size: 12.5px; }
+.billing-app .doc-meta dt {color: var(--ink-3); text-align: right; }
+.billing-app .doc-meta dd {margin: 0; text-align: right; font-weight: 500; }
+.billing-app .doc-to {padding: 20px 0; }
+.billing-app .doc-to .eyebrow {margin-bottom: 4px; }
+.billing-app .doc-to b {font-size: 15px; }
+.billing-app .doc-table {width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.billing-app .doc-table th {text-align: left; font-weight: 600; color: var(--ink-3); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 8px 6px; border-bottom: 1px solid var(--rule-2); }
+.billing-app .doc-table td {padding: 9px 6px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+.billing-app .doc-table .r {text-align: right; white-space: nowrap; }
+.billing-app .doc-table td:first-child {white-space: nowrap; }
+.billing-app .doc-foot {display: flex; justify-content: space-between; gap: 32px; margin-top: 18px; flex-wrap: wrap; }
+.billing-app .doc-sum {font-size: 12px; color: var(--ink-2); min-width: 220px; }
+.billing-app .doc-sum div {display: flex; justify-content: space-between; gap: 18px; padding: 2px 0; }
+.billing-app .doc-totals {display: grid; grid-template-columns: auto auto; gap: 4px 28px; margin: 0; min-width: 260px; }
+.billing-app .doc-totals dt {color: var(--ink-2); }
+.billing-app .doc-totals dd {margin: 0; text-align: right; }
+.billing-app .doc-totals .due {font-weight: 700; font-size: 15px; color: var(--navy); border-top: 1px solid var(--navy); padding-top: 8px; margin-top: 4px; }
+.billing-app .doc-note {margin: 26px 0 0; font-style: italic; color: var(--ink-2); }
+.billing-app .doc-pay {margin: 22px 0 0; padding-top: 14px; border-top: 1px solid var(--rule); font-size: 11.5px; color: var(--ink-3); }
+.billing-app .print-only {display: none; }
+@media (max-width: 1080px) {
+  .billing-app .inv-grid {grid-template-columns: 1fr; }
+  .billing-app .inv-side {position: static; }
+}
+@media (max-width: 820px) {
+  .billing-app .erow.rv {grid-template-columns: 26px minmax(0, 1fr) 40px 40px; }
+  .billing-app .erow.rv .amt {display: none; }
+  .billing-app .doc {padding: 26px 18px; }
+  .billing-app .doc-table th:nth-child(2), .billing-app .doc-table td:nth-child(2), .billing-app .doc-table th:nth-child(5), .billing-app .doc-table td:nth-child(5) {display: none; }
+  .billing-app .modal {top: auto; bottom: 0; transform: translateX(-50%); width: 100vw; border-radius: 16px 16px 0 0; }
+}
+@media print {
+  .billing-app {background: #fff; }
+  .billing-app * {visibility: hidden; }
+  .billing-app .doc, .billing-app .doc * {visibility: visible; }
+  .billing-app .print-only {display: block; }
+  .billing-app .doc {position: absolute; left: 0; top: 0; width: 100%; border: 0; box-shadow: none; padding: 0; }
+  .billing-app .shell, .billing-app .bottom-nav, .billing-app .fab {display: block; }
+}
+@keyframes rise { from { transform: translateY(40px); opacity: 0; } }
+.billing-app .mode-seg {margin-left: auto; }
+.billing-app .drawer-head .mode-seg + .x, .billing-app .drawer-head .seg + .x {margin-left: 4px; }
+.billing-app .drawer.bulk {width: min(1180px, 100vw); }
+.billing-app .drawer.bulk .drawer-head {flex-wrap: wrap; }
+.billing-app .drawer.bulk .drawer-head .seg:not(.mode-seg) {margin-left: 6px; }
+.billing-app .bulk-head, .billing-app .bulk-row {display: grid; grid-template-columns: 22px 140px minmax(170px, 1.3fr) 150px minmax(200px, 2fr) 76px 64px 86px; gap: 8px; align-items: start; }
+.billing-app .bulk-head {font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); padding: 0 0 6px; border-bottom: 1px solid var(--rule); margin-bottom: 8px; }
+.billing-app .bulk-head .r {text-align: right; }
+.billing-app .bulk-rows {display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.billing-app .bulk-row {padding: 6px; margin: 0 -6px; border-radius: 10px; }
+.billing-app .bulk-row.bad {background: var(--red-bg); }
+.billing-app .bulk-row .field {height: 36px; font-size: 13px; }
+.billing-app .bulk-row textarea.field {min-height: 36px; height: 36px; resize: none; padding-top: 8px; line-height: 1.35; overflow: hidden; }
+.billing-app .bulk-row .combo {position: relative; }
+.billing-app .bulk-n {font-size: 12px; color: var(--ink-3); text-align: right; padding-top: 10px; }
+.billing-app .bulk-bill {display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); height: 36px; }
+.billing-app .bulk-amt {text-align: right; font-size: 13px; padding-top: 10px; color: var(--ink-2); }
+.billing-app .bulk-total {font-size: 13.5px; color: var(--ink-2); }
+@media (max-width: 820px) {
+  .billing-app .bulk-head {display: none; }
+  .billing-app .bulk-row {grid-template-columns: 22px 1fr 1fr; border: 1px solid var(--rule); margin: 0; padding: 10px; }
+  .billing-app .bulk-row .combo, .billing-app .bulk-row textarea {grid-column: 2 / -1; }
+  .billing-app .bulk-n {grid-row: span 4; }
+}
+@media (max-width: 820px) {
+  .billing-app .drawer.bulk .drawer-head .x {order: 1; margin-left: auto; }
+  .billing-app .drawer.bulk .drawer-head .seg {order: 2; margin: 4px 0 0; }
+  .billing-app .drawer.bulk .drawer-head .mode-seg {margin-left: 0; }
+  .billing-app .bulk-row {grid-template-columns: 1fr 1fr; gap: 8px; }
+  .billing-app .bulk-n, .billing-app .bulk-amt {display: none; }
+  .billing-app .bulk-row [data-f="date"] {grid-column: 1; grid-row: 1; }
+  .billing-app .bulk-row [data-f="hours"] {grid-column: 2; grid-row: 1; }
+  .billing-app .bulk-row .combo {grid-column: 1 / -1; grid-row: 2; }
+  .billing-app .bulk-row [data-f="description"] {grid-column: 1 / -1; grid-row: 3; }
+  .billing-app .bulk-row [data-f="activity"] {grid-column: 1; grid-row: 4; }
+  .billing-app .bulk-row .bulk-bill {grid-column: 2; grid-row: 4; }
+}
+
+/* ---- neutral.css ---- */
+.billing-app {--navy: #0f766e;
+  --navy-2: #0b5f58;
+  --navy-deep: #0b5249;
+  --navy-soft: #475569;
+  
+  --bronze: #7048e8;
+  --sand: #c3cad5;
+  --cream: #ffffff;
+  --paper: #f5f6f8;
+  --stone: #e6e9ef;
+  --surface: #ffffff;
+  --ink: #0f172a;
+  --ink-2: #475569;
+  --ink-3: #5b6678;
+  --rule: #e6e9ef;
+  --rule-2: #d5dae3;
+  --hover: #f1f3f7;
+  --focus: rgba(15, 118, 110, 0.28);
+  --green: #15803d; --green-bg: #e7f6ec;
+  --amber: #a16207; --amber-bg: #fdf4dc;
+  --red: #c53030;   --red-bg: #fdecec;
+  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-2: 0 18px 48px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", sans-serif;
+  --wide: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", sans-serif; }
+.billing-app {font-feature-settings: "cv11", "ss01"; background: var(--paper); }
+.billing-app .eyebrow {font-stretch: 100%; letter-spacing: .06em; font-size: 11px; }
+.billing-app .erow.head, .billing-app .erow.head:hover, .billing-app .mtable th, .billing-app .drawer-foot, .billing-app .hours-input button, .billing-app .calc {background: #fafbfc; }
+.billing-app .btn:hover {background: #fafbfc; border-color: #c2c9d4; }
+.billing-app .field:disabled {background: #f5f6f8; }
+.billing-app .hours-input button:hover {background: var(--hover); }
+.billing-app .seg, .billing-app .combo-opt.hi, .billing-app .combo-opt:hover, .billing-app .pill.nonbill, .billing-app .tag, .billing-app .matter-hero .meta code, .billing-app .popover button:hover, .billing-app .pill.inv-draft {background: var(--hover); }
+.billing-app .toggle .track {background: #c9d0da; }
+.billing-app .meter, .billing-app .hbar, .billing-app .timer button {background: #eef0f4; }
+.billing-app .week .bar {background: #eef0f4; }
+.billing-app .pill.inv-approved, .billing-app .pill.inv-sent {background: #e3f3f1; color: #0b5249; }
+.billing-app .chip.on {background: var(--ink); border-color: var(--ink); }
+.billing-app .btn.primary kbd {border-color: rgba(255, 255, 255, .35); }
+.billing-app #toast {background: #0f172a; }
+.billing-app #toast button {color: #5eead4; }
+.billing-app .login {background: radial-gradient(1200px 600px at 20% -10%, #dff3f0, transparent 60%), var(--paper); color: var(--ink); }
+.billing-app .login::before {display: none; }
+.billing-app .login-card {background: var(--surface); border: 1px solid var(--rule); border-radius: 16px; padding: 28px; box-shadow: var(--shadow-2); }
+.billing-app .login-card .badge, .billing-app .login-card img.wm {display: none; }
+.billing-app .login-card .eyebrow {color: var(--ink-3); }
+.billing-app .login-card h1 {color: var(--ink); font-size: 20px; font-weight: 650; letter-spacing: -0.02em; margin: 10px 0 20px; }
+.billing-app .who-btn {background: var(--surface); border-color: var(--rule); color: var(--ink); }
+.billing-app .who-btn:hover {background: #e3f3f1; border-color: var(--navy); }
+.billing-app .who-btn span {color: var(--ink-3); }
+.billing-app .who-btn b {color: var(--ink); }
+.billing-app .login-note {color: var(--ink-3); }
+.billing-app .doc {--navy: #092039; --navy-2: #12304f; }
+.billing-app .doc-title, .billing-app .doc-totals .due, .billing-app .doc-firm {font-family: "Archivo", -apple-system, sans-serif; }

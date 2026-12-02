@@ -348,6 +348,7 @@ mod tests {
                 billable: true,
                 rate_cents_per_hour: 25_000,
                 source: TimeEntrySource::Timer,
+                activity: None,
             }
         }
 

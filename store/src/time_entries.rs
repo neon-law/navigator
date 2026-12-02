@@ -99,6 +99,9 @@ pub struct TimeEntry {
     pub performed_on: NaiveDate,
     pub minutes: i32,
     pub description: String,
+    /// The kind of work (Research, Drafting, …), apart from the description the client sees.
+    #[serde(default)]
+    pub activity: Option<String>,
     pub billable: bool,
     /// Snapshotted from the attorney's fee structure at creation; a later
     /// rate edit never reprices this row.
@@ -133,10 +136,27 @@ pub struct NewTimeEntry {
     /// Whole minutes of work, 1..=1440 — one day's work on one entry.
     pub minutes: i32,
     pub description: String,
+    /// The kind of work, up to 40 characters; blank is none.
+    #[serde(default)]
+    pub activity: Option<String>,
     pub billable: bool,
     /// The snapshot: integer cents per hour, frozen at creation.
     pub rate_cents_per_hour: i32,
     pub source: TimeEntrySource,
+}
+
+/// An activity as stored: trimmed, blank as none, at most 40 characters (longer is cut at a character boundary).
+#[must_use]
+pub fn clean_activity(activity: Option<&str>) -> Option<String> {
+    let activity = activity?.trim();
+    (!activity.is_empty()).then(|| {
+        activity
+            .chars()
+            .take(40)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    })
 }
 
 #[must_use]
@@ -191,6 +211,7 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<TimeEntry, TimeEntryError> {
         performed_on: row.try_get("performed_on")?,
         minutes: row.try_get("minutes")?,
         description: row.try_get("description")?,
+        activity: row.try_get("activity")?,
         billable: row.try_get("billable")?,
         rate_cents_per_hour: row.try_get("rate_cents_per_hour")?,
         source: parse_source(&row.try_get::<String, _>("source")?)?,
@@ -263,8 +284,8 @@ pub(crate) async fn create_in_transaction(
     set_audit_context(tx, actor_id, "created").await?;
     sqlx::query(
         "INSERT INTO time_entry(id,project_id,attorney_id,performed_on,minutes,description,billable,\
-         rate_cents_per_hour,source,billing_status,inserted_at,updated_at) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'unbilled',$10,$10)",
+         rate_cents_per_hour,source,billing_status,inserted_at,updated_at,activity) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'unbilled',$10,$10,$11)",
     )
     .bind(id)
     .bind(project_id)
@@ -276,6 +297,7 @@ pub(crate) async fn create_in_transaction(
     .bind(input.rate_cents_per_hour)
     .bind(input.source.as_str())
     .bind(Utc::now())
+    .bind(clean_activity(input.activity.as_deref()))
     .execute(&mut **tx)
     .await?;
     Ok(id)
@@ -334,7 +356,7 @@ pub async fn mark_invoiced(
         return Err(TimeEntryError::Invalid("select an issued invoice"));
     }
     let before = sqlx::query(
-        "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
+        "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry WHERE id = ANY($1) \
          ORDER BY performed_on, id FOR UPDATE",
@@ -465,7 +487,7 @@ pub(crate) async fn reserve_in_tx(
     actor_id: Uuid,
 ) -> Result<(), TimeEntryError> {
     let before = sqlx::query(
-        "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
+        "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry WHERE id = ANY($1) \
          ORDER BY performed_on, id FOR UPDATE",
@@ -553,7 +575,7 @@ pub async fn wip_billable(
     project_id: Uuid,
 ) -> Result<Vec<TimeEntry>, TimeEntryError> {
     sqlx::query(
-        "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
+        "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry t \
          WHERE project_id=$1 AND billable AND billing_status IN ('unbilled','reserved') \
@@ -592,7 +614,7 @@ pub async fn unbilled_billable(
     project_id: Uuid,
 ) -> Result<Vec<TimeEntry>, TimeEntryError> {
     sqlx::query(
-        "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
+        "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry t \
          WHERE project_id=$1 AND billable AND billing_status='unbilled' \
@@ -614,7 +636,7 @@ pub async fn list_for_project(
     project_id: Uuid,
 ) -> Result<Vec<TimeEntry>, TimeEntryError> {
     sqlx::query(
-        "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
+        "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry WHERE project_id=$1 \
          ORDER BY performed_on DESC, id",
@@ -663,7 +685,7 @@ pub async fn for_project_period(
     end: NaiveDate,
 ) -> Result<Vec<TimeEntry>, TimeEntryError> {
     sqlx::query(
-        "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
+        "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry WHERE project_id = ANY($1) AND performed_on BETWEEN $2 AND $3 \
          ORDER BY performed_on DESC, inserted_at DESC, id",
@@ -685,7 +707,7 @@ pub(crate) async fn for_billing(
     on: NaiveDate,
 ) -> Result<Vec<TimeEntry>, TimeEntryError> {
     sqlx::query(
-        "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
+        "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry
          WHERE project_id=$1 AND ($2::uuid IS NULL OR attorney_id=$2)
@@ -788,7 +810,7 @@ async fn fetch_for_update(
     id: Uuid,
 ) -> Result<TimeEntry, TimeEntryError> {
     sqlx::query(
-        "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
+        "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry WHERE id=$1 FOR UPDATE",
     )
@@ -803,7 +825,7 @@ async fn fetch_for_update(
 
 async fn fetch(pg: &PostgresDb, id: Uuid) -> Result<TimeEntry, TimeEntryError> {
     sqlx::query(
-        "SELECT id,project_id,attorney_id,performed_on,minutes,description,billable,\
+        "SELECT id,project_id,attorney_id,performed_on,minutes,description,activity,billable,\
          rate_cents_per_hour,source,billing_status,matter_invoice_id,written_off_reason,stage,\
          inserted_at,updated_at FROM time_entry WHERE id=$1",
     )
@@ -833,6 +855,7 @@ mod tests {
             billable: true,
             rate_cents_per_hour: 25_000,
             source: TimeEntrySource::Manual,
+            activity: None,
         }
     }
 
@@ -1050,6 +1073,7 @@ mod tests {
                 billable,
                 rate_cents_per_hour: 25_000,
                 source: TimeEntrySource::Manual,
+                activity: None,
             }
         }
 

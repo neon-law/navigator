@@ -1,0 +1,37 @@
+/* Navigator-only additions to the redesign. navigator-redesign.css is the prototype's stylesheet, unchanged;
+   these rules cover what only the real application has, and change nothing the prototype styles. */
+
+/* The skip link: hidden until it receives keyboard focus. */
+.workspace-skip { position: absolute; left: 8px; top: -48px; z-index: 100; padding: 8px 12px; border-radius: 8px;
+  background: var(--surface); box-shadow: var(--shadow-2); font-weight: 600; }
+.workspace-skip:focus { top: 8px; }
+
+/* The person menu's avatar keeps white initials; the prototype's `.me span` rule would grey them on teal. */
+.me .avatar { color: #fff; }
+
+/* Filter forms sit where the prototype has plain wrappers. */
+form.seg, form.right, form.filters { margin: 0; }
+.popover a.mi { color: inherit; }
+
+/* The demo deployments' "Sample matters" notice, in the redesign's amber. */
+.sample-matters-banner { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 8px;
+  padding: 7px 16px; background: #fdf4dc; color: #7a4a05; border-bottom: 1px solid #f1e2b8; font-size: 12.5px;
+  line-height: 1.4; text-align: center; }
+.sample-matters-banner__body { text-wrap: balance; }
+.sample-matters-banner__label { text-transform: uppercase; letter-spacing: .06em; font-size: 11px; font-weight: 650;
+  white-space: nowrap; }
+
+/* Billing's drawers start closed; the billing stylesheet's display rules must not reopen them. */
+.billing-app [hidden] { display: none !important; }
+.billing-app label.erow { cursor: pointer; }
+/* In the prototype billing fills a fixed-height frame; here it is part of the page and grows with it. */
+.billing-embed { height: auto; min-height: calc(100vh - var(--topbar)); }
+.billing-embed .billing-app { min-height: inherit; }
+
+/* Billing Settings: each attorney's rate form sits under their name, every one at the same indent and widths. */
+.billing-app .rate-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 0 40px;
+  font-size: 12.5px; }
+.billing-app .rate-form > span { white-space: nowrap; }
+.billing-app .rate-form .field { height: 32px; flex: none; }
+.billing-app .rate-form .field.num { width: 88px; text-align: right; }
+.billing-app .rate-form .field[type=date] { width: 140px; }

@@ -339,6 +339,7 @@ pub fn routes(
         .route("/app/search", get(crate::workspace_search::search))
         .route(webapp::billing_dashboard::PATH, post(crate::project_billing_forms::save_for_review))
         .route(webapp::lawyer_dashboard::billing::PATH, post(crate::project_billing_forms::daily_billing))
+        .route(webapp::billing_pages::SETTINGS_PATH, post(crate::project_billing_forms::set_rate_from_settings))
         .route("/app/owner/firms", post(firms_create))
         .route("/app/owner/firms/new/entity", post(firms_new_entity_inline))
         .route("/app/owner/firms/new/admin", post(firms_new_admin_inline))

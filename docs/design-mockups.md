@@ -102,6 +102,22 @@ spacing, ordering, and timing. It is never committed to this repository, never s
 dependency. The shipped screen is Rust, rendered by Dioxus, and it will look like your design without containing your
 files.
 
+### The one exception: the application redesign
+
+Nicholas Shook approved one exception on 2026-11-30. The firm's application redesign (Waleed Amer's prototype, a
+practice-management hub in the manner of Clio and MyCase) is ported byte for byte, the way the Guieb & Shook website
+was:
+
+- `server/public/css/navigator-redesign.css` is the prototype's stylesheet, committed unchanged. Do not edit it here;
+  change the prototype and copy the file again, and the two must stay identical.
+- The shell (`webapp/src/redesign.rs`) and each redesigned page emit the prototype's markup and class names from Dioxus,
+  filled with Navigator's real data and authorized on the server as before. No prototype JavaScript is served.
+- Inter is self-hosted (`server/public/fonts/inter/`, pinned in `server/public/VENDOR.toml`) because the CSP allows only
+  same-origin fonts. Navigator-only rules live in `navigator-redesign-app.css`.
+- Each page is checked against the prototype in side-by-side screenshots at desktop and phone widths.
+
+The exception covers this redesign only; every other mockup follows the rules above.
+
 ## What happens on the other side
 
 The engineer resolves your target surface against the real router, maps each read you named to an existing read endpoint

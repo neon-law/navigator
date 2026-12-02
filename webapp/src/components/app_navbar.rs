@@ -205,7 +205,7 @@ pub fn AppNavbar(
                         if let Some(tasks) = workspace.iter().find(|link| link.label == "Tasks") {
                             a { class:"nav-link", href:"{tasks.href}#new-task", "Task" }
                         }
-                        a { class:"nav-link", href: "{crate::billing_dashboard::PATH}#billing-proposals", "Time entry" }
+                        a { class:"nav-link", href: "{crate::billing_dashboard::PATH}#quick", "Time entry" }
                     }
                 }
             }

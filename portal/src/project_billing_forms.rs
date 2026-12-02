@@ -246,6 +246,23 @@ pub(crate) struct LogTimeForm {
     pub(crate) minutes: String,
     #[serde(default)]
     pub(crate) request_id: Option<Uuid>,
+    /// The Billable switch: `billable_switch` marks a form that shows it, and `billable` is present when it is on.
+    #[serde(default)]
+    pub(crate) billable_switch: Option<String>,
+    #[serde(default)]
+    pub(crate) billable: Option<String>,
+}
+
+/// Billable or No charge from a form's switch. A form without the switch bills.
+fn switch_decision(
+    switch: Option<&String>,
+    billable: Option<&String>,
+) -> store::billing_annotations::Decision {
+    if switch.is_some() && billable.is_none() {
+        store::billing_annotations::Decision::NoCharge
+    } else {
+        store::billing_annotations::Decision::Bill
+    }
 }
 
 #[derive(Deserialize)]
@@ -347,6 +364,179 @@ pub(crate) async fn set_matter_rate(
     }
 }
 
+/// Billing Settings' rate form: the signed-in lawyer's own firm-wide default, or their rate on one matter.
+#[derive(Deserialize)]
+pub(crate) struct SettingsRateForm {
+    /// `default` or `matter` for a rate; `cycle` for a matter's billing cycle.
+    scope: String,
+    #[serde(default)]
+    project: String,
+    #[serde(default)]
+    hourly_rate: String,
+    #[serde(default)]
+    effective_on: String,
+    /// Whose rate: the signed-in lawyer when blank. Only an Owner may set someone else's.
+    #[serde(default)]
+    person: String,
+    /// For `cycle`: `monthly` or `biweekly`, and the day the cycle counts from.
+    #[serde(default)]
+    cadence: String,
+    #[serde(default)]
+    starts_on: String,
+}
+
+/// `POST /app/portal/settings` — add an Attorney Rate for the signed-in lawyer from Billing Settings: their
+/// firm-wide default, or a matter rate on a matter they may see. Rates are history: each new row takes effect on its
+/// date, and saved entries keep the rate they were made at.
+pub(crate) async fn set_rate_from_settings(
+    State(db): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    brand: Option<Extension<views::brand::BrandKey>>,
+    Form(input): Form<SettingsRateForm>,
+) -> Response {
+    let back = |key: &str, message: &str| {
+        Redirect::to(&format!(
+            "{}?{key}={}",
+            webapp::billing_pages::SETTINGS_PATH,
+            encode_query_value(message)
+        ))
+        .into_response()
+    };
+    let Some(Extension(session)) =
+        session.filter(|s| s.role.is_lawyer_tier() && s.viewing_as_dri.is_none())
+    else {
+        return not_found_response();
+    };
+    let Some(actor) = session.person_id else {
+        return not_found_response();
+    };
+    if input.scope == "cycle" {
+        return set_cycle_from_settings(&db, &session, actor, brand, &input, back).await;
+    }
+    let Some(hourly_rate_cents) = hourly_rate_cents(&input.hourly_rate) else {
+        return back("error", "Enter a non-negative hourly rate in dollars.");
+    };
+    let Ok(effective_on) = chrono::NaiveDate::parse_from_str(input.effective_on.trim(), "%Y-%m-%d")
+    else {
+        return back("error", "Give the date this hourly rate takes effect.");
+    };
+    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
+    let Ok(projects) = store::access::visible_lawyer_projects_for_brand(
+        &db,
+        Some(actor),
+        session.role,
+        brand.as_str(),
+    )
+    .await
+    else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let project_id = match input.scope.as_str() {
+        "default" => None,
+        "matter" => {
+            let Some(project) = projects.iter().find(|p| p.code == input.project) else {
+                return back("error", "Choose one of your matters.");
+            };
+            Some(project.id)
+        }
+        _ => return axum::http::StatusCode::BAD_REQUEST.into_response(),
+    };
+    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    // Whose rate. Each lawyer sets their own; an Owner may set anyone's who works on these matters (on the one
+    // matter, for a matter rate).
+    let person_id = match input.person.trim() {
+        "" => actor,
+        raw => {
+            let Ok(person) = raw.parse::<Uuid>() else {
+                return axum::http::StatusCode::BAD_REQUEST.into_response();
+            };
+            if person != actor {
+                if session.role != store::persons::Role::Owner {
+                    return back("error", "Only an Owner can set another attorney’s rate.");
+                }
+                let scope: Vec<Uuid> = match project_id {
+                    Some(id) => vec![id],
+                    None => projects.iter().map(|p| p.id).collect(),
+                };
+                let Ok(people) = store::attorney_rates::timekeepers(&pg, &scope).await else {
+                    return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                };
+                if !people.iter().any(|(id, _)| *id == person) {
+                    return back("error", "Choose someone who works on this matter.");
+                }
+            }
+            person
+        }
+    };
+    match store::attorney_rates::set_hourly_rate(
+        &pg,
+        store::attorney_rates::NewAttorneyRate {
+            person_id,
+            project_id,
+            hourly_rate_cents,
+            effective_on,
+        },
+    )
+    .await
+    {
+        Ok(_) => back("flash", "Rate added."),
+        Err(store::attorney_rates::FeeStructureError::Conflict) => back(
+            "error",
+            "A rate already exists for that date. Add a rate with a new effective date.",
+        ),
+        Err(_) => back("error", "Billing is unavailable. Try again shortly."),
+    }
+}
+
+/// Set one matter's billing cycle from Billing Settings, on a matter the lawyer may see.
+async fn set_cycle_from_settings(
+    db: &store::application_store::ApplicationStore,
+    session: &SessionData,
+    actor: Uuid,
+    brand: Option<Extension<views::brand::BrandKey>>,
+    input: &SettingsRateForm,
+    back: impl Fn(&str, &str) -> Response,
+) -> Response {
+    let Ok(cadence) = store::billing_cycles::Cadence::parse(input.cadence.trim()) else {
+        return back("error", "Choose monthly or every two weeks.");
+    };
+    let Ok(starts_on) = chrono::NaiveDate::parse_from_str(input.starts_on.trim(), "%Y-%m-%d")
+    else {
+        return back("error", "Give the day the billing cycle starts.");
+    };
+    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
+    let Ok(projects) = store::access::visible_lawyer_projects_for_brand(
+        db,
+        Some(actor),
+        session.role,
+        brand.as_str(),
+    )
+    .await
+    else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(project) = projects.into_iter().find(|p| p.code == input.project) else {
+        return back("error", "Choose one of your matters.");
+    };
+    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let cycle = store::billing_cycles::Cycle { cadence, starts_on };
+    match store::billing_cycles::set(&pg, project.id, actor, cycle).await {
+        Ok(()) => back(
+            "flash",
+            &format!(
+                "{}: billing cycle set, {}.",
+                project.name,
+                cycle.describe().to_lowercase()
+            ),
+        ),
+        Err(_) => back("error", "Billing is unavailable. Try again shortly."),
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct DailyBillingForm {
     billing_dashboard: Option<bool>,
@@ -356,6 +546,10 @@ pub(crate) struct DailyBillingForm {
     minutes: Option<String>,
     request_id: Option<Uuid>,
     performed_on: chrono::NaiveDate,
+    #[serde(default)]
+    billable_switch: Option<String>,
+    #[serde(default)]
+    billable: Option<String>,
 }
 
 impl DailyBillingForm {
@@ -431,7 +625,10 @@ fn proposal_minutes(input: &str) -> Option<i32> {
         .then(|| i32::try_from(minutes.div_ceil(6) * 6).expect("at most 24 hours"))
 }
 
-/// Save the dashboard's manual rows in one transaction. Pricing happens at review.
+/// Save the dashboard's manual rows. Time a lawyer types is their own reviewed work, so each row becomes a priced
+/// Time Entry at once (Billable or No charge, from the row's switch) through the same approval that prices
+/// proposals. Rows that cannot be priced yet, such as a matter with no rate, stay in review with a note.
+/// Time Navigator proposes on its own (Jujutsu, record-derived) still waits for review.
 pub(crate) async fn save_for_review(
     State(db): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
@@ -457,9 +654,17 @@ pub(crate) async fn save_for_review(
     else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let fields = url::form_urlencoded::parse(&body)
+    let mut fields = url::form_urlencoded::parse(&body)
         .filter(|(name, _)| name != "_csrf")
         .collect::<Vec<_>>();
+    // The page to return to: Time entries, or the dashboard. Nothing else is honored.
+    let back = match fields.iter().find(|(key, _)| key == "return_to") {
+        Some((_, page)) if page == webapp::lawyer_dashboard::billing::PATH => {
+            webapp::lawyer_dashboard::billing::PATH
+        }
+        _ => webapp::billing_dashboard::PATH,
+    };
+    fields.retain(|(key, _)| key != "return_to");
     if fields
         .first()
         .is_some_and(|(key, value)| key == "action" && value == "approve")
@@ -467,22 +672,141 @@ pub(crate) async fn save_for_review(
         let allowed = projects.iter().map(|p| p.id).collect();
         return approve_selected(actor, &allowed, &fields[1..]).await;
     }
-    let mut rows = Vec::new();
-    for row in fields.split_inclusive(|(name, _)| name == "hours") {
-        let [(_, id), (_, code), (_, day), (_, activity), (_, description), (_, hours)] = row
-        else {
-            return axum::http::StatusCode::BAD_REQUEST.into_response();
+    let rows = match manual_rows(&fields) {
+        Ok(rows) => rows,
+        Err(status) => return status.into_response(),
+    };
+    let mut proposals = Vec::new();
+    let mut decisions = Vec::new();
+    let mut rates = Vec::new();
+    for row in rows {
+        let Some(project) = projects.iter().find(|p| p.code == row.code) else {
+            return not_found_response();
         };
-        if !row.iter().map(|(key, _)| key.as_ref()).eq([
-            "request_id",
-            "project",
-            "day",
-            "activity",
-            "description",
-            "hours",
-        ]) {
-            return axum::http::StatusCode::BAD_REQUEST.into_response();
+        decisions.push(row.decision);
+        rates.push(row.rate_cents);
+        proposals.push((
+            project.id,
+            store::time_proposals::NewProposal {
+                request_id: row.request_id,
+                timekeeper_id: actor,
+                performed_on: row.performed_on,
+                minutes: row.minutes,
+                narrative: row.narrative,
+                activity: row.activity,
+            },
+        ));
+    }
+    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let saved = match store::time_proposals::add_batch(&pg, actor, &proposals).await {
+        Ok(saved) => saved,
+        Err(store::time_proposals::ProposalError::Database(_)) => {
+            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
+        Err(_) => return axum::http::StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+    };
+    let mut held = 0;
+    for ((((project, _), row), decision), rate_cents) in
+        proposals.iter().zip(&saved).zip(decisions).zip(rates)
+    {
+        let approval = store::time_proposals::Approval {
+            decision,
+            claim_id: None,
+            narrative: None,
+            minutes: None,
+            rate_cents,
+        };
+        if let Err(error) =
+            store::time_proposals::approve(&pg, *project, actor, row.id, &approval).await
+        {
+            tracing::warn!(operation = "record_manual_time", %error);
+            held += 1;
+        }
+    }
+    let saved = saved.len();
+    let message = match (saved - held, held) {
+        (n, 0) => format!(
+            "flash=Saved+{n}+{}",
+            if n == 1 { "entry" } else { "entries" }
+        ),
+        (_, h) => format!(
+            "error={h}+{}+waiting+for+review:+check+the+matter%E2%80%99s+rate",
+            if h == 1 { "entry+is" } else { "entries+are" }
+        ),
+    };
+    Redirect::to(&format!("{back}?{message}")).into_response()
+}
+
+/// One filled row of the dashboard's entry forms.
+struct ManualRow {
+    request_id: Uuid,
+    code: String,
+    performed_on: chrono::NaiveDate,
+    minutes: i32,
+    narrative: String,
+    activity: Option<String>,
+    decision: store::billing_annotations::Decision,
+    /// This entry's own hourly rate, when the lawyer set one.
+    rate_cents: Option<i32>,
+}
+
+/// Read the entry forms' rows. Each row starts with its `request_id` and carries `project`, `day`, `activity`,
+/// `description` and `hours` once, in whatever order its layout shows them. `billable` is optional: a hidden
+/// `no` followed by a checked `yes` switch, the last value winning; a row without it bills.
+fn manual_rows(
+    fields: &[(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)],
+) -> Result<Vec<ManualRow>, axum::http::StatusCode> {
+    use axum::http::StatusCode;
+    use store::billing_annotations::Decision;
+    const KEYS: [&str; 6] = [
+        "request_id",
+        "project",
+        "day",
+        "activity",
+        "description",
+        "hours",
+    ];
+    let starts: Vec<usize> = fields
+        .iter()
+        .enumerate()
+        .filter(|(_, (key, _))| key == "request_id")
+        .map(|(i, _)| i)
+        .collect();
+    if starts.first() != Some(&0) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut rows = Vec::new();
+    for (n, start) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(fields.len());
+        let mut values: [Option<&str>; 6] = [None; 6];
+        let mut billable = true;
+        let mut rate = None;
+        for (key, value) in &fields[*start..end] {
+            if key == "billable" {
+                billable = value != "no";
+                continue;
+            }
+            if key == "rate" {
+                if !value.trim().is_empty() {
+                    rate = Some(hourly_rate_cents(value).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?);
+                }
+                continue;
+            }
+            let slot = KEYS
+                .iter()
+                .position(|k| *k == key.as_ref())
+                .ok_or(StatusCode::BAD_REQUEST)?;
+            if values[slot].replace(value.as_ref()).is_some() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        let [Some(id), Some(code), Some(day), Some(activity), Some(description), Some(hours)] =
+            values
+        else {
+            return Err(StatusCode::BAD_REQUEST);
+        };
         if [code, activity, description, hours]
             .iter()
             .all(|value| value.trim().is_empty())
@@ -492,43 +816,131 @@ pub(crate) async fn save_for_review(
         let (Some(minutes), Ok(performed_on), Ok(request_id)) =
             (proposal_minutes(hours), day.parse(), Uuid::parse_str(id))
         else {
-            return axum::http::StatusCode::UNPROCESSABLE_ENTITY.into_response();
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
         };
         if description.trim().is_empty() {
-            return axum::http::StatusCode::UNPROCESSABLE_ENTITY.into_response();
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
-        let Some(project) = projects.iter().find(|p| p.code == code.as_ref()) else {
-            return not_found_response();
-        };
-        let narrative = if activity.trim().is_empty() {
-            description.trim().to_owned()
-        } else {
-            format!("{} — {}", activity.trim(), description.trim())
-        };
-        rows.push((
-            project.id,
-            store::time_proposals::NewProposal {
-                request_id,
-                timekeeper_id: actor,
-                performed_on,
-                minutes,
-                narrative,
+        rows.push(ManualRow {
+            request_id,
+            code: code.to_owned(),
+            performed_on,
+            minutes,
+            narrative: description.trim().to_owned(),
+            activity: store::time_entries::clean_activity(Some(activity)),
+            rate_cents: rate,
+            decision: if billable {
+                Decision::Bill
+            } else {
+                Decision::NoCharge
             },
-        ));
+        });
     }
-    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
-        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    match store::time_proposals::add_batch(&pg, actor, &rows).await {
-        Ok(_) => Redirect::to(&format!(
-            "{}?flash=Saved+for+review",
-            webapp::billing_dashboard::PATH
-        ))
-        .into_response(),
-        Err(store::time_proposals::ProposalError::Database(_)) => {
-            axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-        Err(_) => axum::http::StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod manual_row_tests {
+    #[test]
+    fn an_unticked_switch_is_no_charge_and_a_form_without_it_bills() {
+        use store::billing_annotations::Decision;
+        let on = Some("1".to_owned());
+        let yes = Some("yes".to_owned());
+        assert!(matches!(
+            super::switch_decision(on.as_ref(), None),
+            Decision::NoCharge
+        ));
+        assert!(matches!(
+            super::switch_decision(on.as_ref(), yes.as_ref()),
+            Decision::Bill
+        ));
+        assert!(matches!(super::switch_decision(None, None), Decision::Bill));
+    }
+
+    use super::*;
+
+    fn form(
+        pairs: &[(&str, &str)],
+    ) -> Vec<(
+        std::borrow::Cow<'static, str>,
+        std::borrow::Cow<'static, str>,
+    )> {
+        pairs
+            .iter()
+            .map(|(k, v)| {
+                (
+                    std::borrow::Cow::Owned((*k).to_owned()),
+                    std::borrow::Cow::Owned((*v).to_owned()),
+                )
+            })
+            .collect()
+    }
+
+    const ID: &str = "0190f1a0-0000-7000-8000-000000000001";
+
+    #[test]
+    fn rows_read_in_any_field_order_and_follow_the_billable_switch() {
+        use store::billing_annotations::Decision;
+        let fields = form(&[
+            ("request_id", ID),
+            ("day", "2026-11-30"),
+            ("project", "acme"),
+            ("activity", "Analysis"),
+            ("description", "Reviewed the file"),
+            ("hours", "1.2"),
+            ("billable", "no"),
+            ("billable", "yes"),
+            ("request_id", "0190f1a0-0000-7000-8000-000000000002"),
+            ("day", "2026-11-30"),
+            ("project", "acme"),
+            ("activity", ""),
+            ("description", "Call"),
+            ("hours", "0.3"),
+            ("billable", "no"),
+            ("request_id", "0190f1a0-0000-7000-8000-000000000003"),
+            ("day", "2026-11-30"),
+            ("project", ""),
+            ("activity", ""),
+            ("description", ""),
+            ("hours", ""),
+            ("billable", "no"),
+        ]);
+        let rows = manual_rows(&fields).unwrap();
+        assert_eq!(rows.len(), 2, "the blank third row is skipped");
+        assert_eq!(rows[0].narrative, "Reviewed the file");
+        assert_eq!(rows[0].activity.as_deref(), Some("Analysis"));
+        assert_eq!(rows[1].activity, None, "a blank activity is none");
+        assert_eq!(rows[0].minutes, 72);
+        assert!(matches!(rows[0].decision, Decision::Bill));
+        assert!(matches!(rows[1].decision, Decision::NoCharge));
+        assert_eq!(rows[0].rate_cents, None);
+    }
+
+    #[test]
+    fn a_row_without_the_switch_bills_and_a_repeated_field_is_refused() {
+        use store::billing_annotations::Decision;
+        let plain = form(&[
+            ("request_id", ID),
+            ("project", "acme"),
+            ("day", "2026-11-30"),
+            ("activity", ""),
+            ("description", "Drafted"),
+            ("hours", "0.5"),
+        ]);
+        assert!(matches!(
+            manual_rows(&plain).unwrap()[0].decision,
+            Decision::Bill
+        ));
+        let doubled = form(&[
+            ("request_id", ID),
+            ("project", "acme"),
+            ("project", "other"),
+            ("day", "2026-11-30"),
+            ("activity", ""),
+            ("description", "Drafted"),
+            ("hours", "0.5"),
+        ]);
+        assert!(manual_rows(&doubled).is_err());
     }
 }
 
@@ -578,6 +990,7 @@ async fn approve_selected(
         claim_id: None,
         narrative: None,
         minutes: None,
+        rate_cents: None,
     };
     for (project, id) in approvals {
         if let Err(error) = store::time_proposals::approve(&pg, project, actor, id, &approval).await
@@ -646,13 +1059,14 @@ pub(crate) async fn daily_billing(
                 minutes,
                 form.description,
                 form.request_id,
+                switch_decision(form.billable_switch.as_ref(), form.billable.as_ref()),
             )
             .await
         }
         Err(error) => Err(error.to_owned()),
     };
     let (key, message) = match &result {
-        Ok(()) => ("flash", "Saved for review."),
+        Ok(recorded) => ("flash", manual_time_note(*recorded)),
         Err(error) => ("error", error.as_str()),
     };
     Redirect::to(&format!("{path}&{key}={}", encode_query_value(message))).into_response()
@@ -696,6 +1110,7 @@ pub(crate) async fn log_time(
     else {
         return back_to_billing(&code, None, Some("Give the date the work was performed."));
     };
+    let decision = switch_decision(input.billable_switch.as_ref(), input.billable.as_ref());
     match record_manual_time(
         &application_store,
         project.id,
@@ -704,10 +1119,11 @@ pub(crate) async fn log_time(
         minutes,
         input.description,
         input.request_id,
+        decision,
     )
     .await
     {
-        Ok(()) => back_to_billing(&code, Some("Saved for review."), None),
+        Ok(recorded) => back_to_billing(&code, Some(manual_time_note(recorded)), None),
         Err(error) => back_to_billing(&code, None, Some(&error)),
     }
 }
@@ -720,7 +1136,8 @@ async fn record_manual_time(
     minutes: i32,
     description: String,
     request_id: Option<Uuid>,
-) -> Result<(), String> {
+    decision: store::billing_annotations::Decision,
+) -> Result<bool, String> {
     let pg = crate::time_tracking_api::prepared_store(db, "propose_time", project_id)
         .await
         .map_err(|_| "The time record is unavailable right now. Try again shortly.")?;
@@ -730,11 +1147,34 @@ async fn record_manual_time(
         performed_on,
         minutes,
         narrative: description,
+        activity: None,
     };
-    store::time_proposals::add(&pg, project_id, person_id, &proposal)
+    let saved = store::time_proposals::add(&pg, project_id, person_id, &proposal)
         .await
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    // Typed time is the lawyer's own reviewed work: price it now. A row that cannot be priced yet stays in review.
+    let approval = store::time_proposals::Approval {
+        decision,
+        claim_id: None,
+        narrative: None,
+        minutes: None,
+        rate_cents: None,
+    };
+    Ok(
+        store::time_proposals::approve(&pg, project_id, person_id, saved.id, &approval)
+            .await
+            .inspect_err(|error| tracing::warn!(operation = "record_manual_time", %error))
+            .is_ok(),
+    )
+}
+
+/// The note after typed time is saved: recorded, or held for review when it could not be priced.
+const fn manual_time_note(recorded: bool) -> &'static str {
+    if recorded {
+        "Time saved."
+    } else {
+        "Saved. It waits for review because the matter has no rate for this date."
+    }
 }
 
 /// The start-timer control in the matter header: an optional note. The
@@ -884,6 +1324,7 @@ pub(crate) async fn stop_timer(
         billable,
         rate_cents_per_hour,
         source: store::time_entries::TimeEntrySource::Timer,
+        activity: None,
     };
     match store::timers::stop_timer(&pg, timer.id, person_id, entry).await {
         Ok(captured) => back_to_billing(
@@ -1721,6 +2162,8 @@ mod tests {
                 performed_on: String::new(),
                 minutes: String::new(),
                 request_id: None,
+                billable_switch: None,
+                billable: None,
             }),
         )
         .await;
@@ -1739,6 +2182,8 @@ mod tests {
                 performed_on: String::new(),
                 minutes: String::new(),
                 request_id: None,
+                billable_switch: None,
+                billable: None,
             }),
         )
         .await;
@@ -1756,6 +2201,8 @@ mod tests {
                 performed_on: String::new(),
                 minutes: String::new(),
                 request_id: None,
+                billable_switch: None,
+                billable: None,
             }),
         )
         .await;
@@ -1773,6 +2220,8 @@ mod tests {
                 performed_on: String::new(),
                 minutes: String::new(),
                 request_id: None,
+                billable_switch: None,
+                billable: None,
             }),
         )
         .await;

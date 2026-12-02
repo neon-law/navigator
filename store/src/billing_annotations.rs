@@ -188,6 +188,7 @@ pub(crate) async fn record_reviewed_time(
     rate: i32,
     claim_id: Option<Uuid>,
     source: TimeEntrySource,
+    activity: Option<&str>,
 ) -> Result<Option<Uuid>, TimeEntryError> {
     let mut rate = rate;
     let claim = if matches!(decision, Decision::PlanClaim) {
@@ -211,6 +212,7 @@ pub(crate) async fn record_reviewed_time(
             performed_on: date,
             minutes,
             description: note.to_owned(),
+            activity: activity.map(str::to_owned),
             billable: matches!(decision, Decision::Bill),
             rate_cents_per_hour: rate,
             source,
@@ -276,6 +278,7 @@ pub(crate) async fn review_annotation(
         rate,
         claim_id,
         TimeEntrySource::Jujutsu,
+        None,
     )
     .await?;
     sqlx::query("UPDATE billing_annotation SET reviewed_by=$1,reviewed_at=now(),review_note=$2,entry_id=$3 WHERE project_id=$4 AND id=$5")
@@ -340,6 +343,7 @@ pub async fn review_group(
             rate,
             None,
             TimeEntrySource::Jujutsu,
+            None,
         )
         .await?;
         sqlx::query("UPDATE billing_annotation SET reviewed_by=$1,reviewed_at=now(),review_note=$2,entry_id=$3 WHERE project_id=$4 AND id=$5")

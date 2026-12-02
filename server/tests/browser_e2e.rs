@@ -1265,21 +1265,24 @@ async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
     };
     login_as_lawyer(&c).await;
     c.goto(&format!("{}/app/portal", base_url())).await.unwrap();
-    wait_for_text(&c, "Billing dashboard", Duration::from_secs(20)).await;
+    wait_for_text(&c, "Quick entry", Duration::from_secs(20)).await;
+    assert!(c.find(Locator::Css("#quick button")).await.is_ok());
     assert!(c
-        .find(Locator::Css(
-            "#billing-proposals button[type='submit'], #billing-proposals button.nav-btn--primary"
-        ))
+        .find(Locator::Css(".sidebar .subnav a.on[href='/app/portal']"))
         .await
         .is_ok());
-    fill_text_field(&c, "#billing-proposals [name='hours']", "1h 15m").await;
-    let total = c.find(Locator::Css("#billing-total")).await.unwrap();
-    assert_eq!(total.text().await.unwrap(), "1.3 hours");
-    scroll_and_js_click(
-        &c,
-        ".billing-dashboard-matters a[href='/app/projects/sample-litigation/finances']",
-    )
-    .await;
+    // New time entry opens the Multiple drawer, which totals its rows in tenths of an hour.
+    scroll_and_js_click(&c, "[data-new-entry]").await;
+    scroll_and_js_click(&c, "[data-entry-mode='multi']").await;
+    fill_text_field(&c, "#entry-multi [name='hours']", "1h 15m").await;
+    let total = c.find(Locator::Css("#bulk-total")).await.unwrap();
+    assert!(total.text().await.unwrap().starts_with("1.3 h"));
+    c.goto(&format!(
+        "{}/app/projects/sample-litigation/finances",
+        base_url()
+    ))
+    .await
+    .unwrap();
     wait_url_ends(&c, "/app/projects/sample-litigation/finances").await;
     assert!(c
         .find(Locator::Css(".billing-dashboard-nav a[href='/app/portal']"))
@@ -1303,38 +1306,39 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
     scroll_and_js_click(&c, "a[href='/app/lawyer/billing']").await;
     c.wait()
         .at_most(Duration::from_secs(15))
-        .for_element(Locator::Css(".daily-billing__entry"))
+        .for_element(Locator::Css("#entry-form"))
         .await
         .unwrap();
-    assert_form_csrf(&c, ".daily-billing__entry").await;
-    let other_option = format!("select[name=project] option[value='{}']", other_host.code);
+    assert_form_csrf(&c, "#entry-form").await;
+    // Only this host's matters are offered.
+    let other_option = format!("#f-matter option[value='{}']", other_host.code);
     assert!(c
         .find_all(Locator::Css(&other_option))
         .await
         .unwrap()
         .is_empty());
-    for selector in ["input[name=day]", "input[name=performed_on]"] {
-        assert_eq!(
-            c.find(Locator::Css(selector))
-                .await
-                .unwrap()
-                .prop("value")
-                .await
-                .unwrap(),
-            Some(day.to_string())
-        );
-    }
-    for (project, description, minutes, billable) in [
-        (&first, "Reviewed the correspondence", "30", true),
-        (&second, "Checked the draft", "4", false),
-        (&first, "Revised the response", "6", true),
+    // The work date is the lawyer's own calendar day: still the 15th in Chicago.
+    assert_eq!(
+        c.find(Locator::Css("#f-date"))
+            .await
+            .unwrap()
+            .prop("value")
+            .await
+            .unwrap(),
+        Some(day.to_string())
+    );
+    for (project, description, hours, billable) in [
+        (&first, "Reviewed the correspondence", "0.5", true),
+        (&second, "Checked the draft", "4m", false),
+        (&first, "Revised the response", "0.1", true),
     ] {
-        save_and_review_daily_time(&c, &pg, project, day, description, minutes, billable).await;
+        save_time_entry(&c, &pg, project, day, description, hours, billable).await;
     }
     let free = store::time_entries::list_for_project(&pg, second.id)
         .await
         .unwrap();
     assert_eq!(free.len(), 1);
+    // Typed time rounds up to the six-minute unit; No charge prices nothing.
     assert_eq!(
         (
             free[0].minutes,
@@ -1342,28 +1346,21 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
             free[0].rate_cents_per_hour,
             free[0].performed_on
         ),
-        (4, false, 0, day)
+        (6, false, 0, day)
     );
-    for (project, subtotal) in [(&first, "$180.00"), (&second, "$0.00")] {
-        let selector = format!(
-            "tbody:has(a[href='/app/projects/{}/finances']) .daily-billing__subtotal",
-            project.code
-        );
-        let rows = c.find_all(Locator::Css(&selector)).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].text().await.unwrap().contains(subtotal));
-    }
-    // An explicitly selected service date prices and saves at the new rate.
-    c.execute(
-        "document.querySelector('input[name=day]').value = arguments[0]",
-        vec![serde_json::json!(next_day)],
-    )
+    // On the first matter, the day totals 36 billable minutes at $300.00.
+    c.goto(&format!(
+        "{}/app/lawyer/billing?day={day}&matter={}",
+        base_url(),
+        first.code
+    ))
     .await
     .unwrap();
-    scroll_and_js_click(&c, ".daily-billing__filters button").await;
-    wait_for_text(&c, "$420.00/hr", Duration::from_secs(10)).await;
-    save_and_review_daily_time(&c, &pg, &first, next_day, "Reviewed the draft", "5", true).await;
-    wait_for_text(&c, "$35.00", Duration::from_secs(10)).await;
+    let total = c.find(Locator::Css(".day-head .tot")).await.unwrap();
+    assert!(total.text().await.unwrap().contains("$180.00"));
+    // A later work date prices at that date's rate.
+    save_time_entry(&c, &pg, &first, next_day, "Reviewed the draft", "5m", true).await;
+    wait_for_text(&c, "$42.00", Duration::from_secs(10)).await;
     let entries = store::time_entries::list_for_project(&pg, first.id)
         .await
         .unwrap();
@@ -1377,23 +1374,44 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
         [
             (day, 6, 30000, true),
             (day, 30, 30000, true),
-            (next_day, 5, 42000, true)
+            (next_day, 6, 42000, true)
         ]
     );
     c.close().await.unwrap();
 }
 
-async fn save_and_review_daily_time(
+/// Record one entry in Time entries' Single drawer, then open that day's entries.
+async fn save_time_entry(
     c: &Client,
     pg: &store::postgres::PostgresDb,
     project: &store::projects::Project,
     day: chrono::NaiveDate,
     description: &str,
-    minutes: &str,
+    hours: &str,
     billable: bool,
 ) {
-    submit_daily_time(c, &project.code, description, minutes).await;
-    wait_for_text(c, "Saved for review.", Duration::from_secs(10)).await;
+    c.execute(
+        "const f = document.getElementById('entry-form');
+         f.querySelector('#f-matter').value = arguments[0];
+         // The form refuses dates after the lawyer's local day; this step records that day's own work.
+         f.querySelector('#f-date').max = arguments[1];
+         f.querySelector('#f-date').value = arguments[1];
+         f.querySelector('#f-desc').value = arguments[2];
+         f.querySelector('#f-hours').value = arguments[3];
+         f.querySelector('#f-bill').checked = arguments[4];
+         f.requestSubmit();",
+        vec![
+            serde_json::json!(project.code),
+            serde_json::json!(day),
+            serde_json::json!(description),
+            serde_json::json!(hours),
+            serde_json::json!(billable),
+        ],
+    )
+    .await
+    .unwrap();
+    // Typed time is recorded at once; nothing waits for review.
+    wait_for_text(c, "Saved 1 entry", Duration::from_secs(10)).await;
     let pending = store::time_proposals::list(
         pg,
         project.id,
@@ -1401,9 +1419,7 @@ async fn save_and_review_daily_time(
     )
     .await
     .unwrap();
-    let proposal = pending.iter().find(|p| p.narrative == description).unwrap();
-    assert!(proposal.entry_id.is_none());
-    approve_daily_proposal(c, project.id, proposal.id, billable).await;
+    assert!(pending.iter().all(|p| p.narrative != description));
     c.goto(&format!("{}/app/lawyer/billing?day={day}", base_url()))
         .await
         .unwrap();
@@ -1478,31 +1494,6 @@ async fn billing_clock_on_central_evening(c: &Client) {
     })
     .await
     .unwrap();
-}
-
-async fn submit_daily_time(c: &Client, project: &str, description: &str, minutes: &str) {
-    c.find(Locator::Css("select[name=project]"))
-        .await
-        .unwrap()
-        .select_by_value(project)
-        .await
-        .unwrap();
-    fill_text_field(c, "textarea[name=description]", description).await;
-    fill_text_field(c, "input[name=minutes]", minutes).await;
-    scroll_and_js_click(c, ".daily-billing__entry button").await;
-}
-
-async fn approve_daily_proposal(c: &Client, project: Uuid, id: Uuid, billable: bool) {
-    c.goto(&format!("{}/app/portal", base_url())).await.unwrap();
-    scroll_and_js_click(c, &format!("input[name=selection][value='{project}/{id}']")).await;
-    c.find(Locator::Css("select[name=decision]"))
-        .await
-        .unwrap()
-        .select_by_value(if billable { "bill" } else { "no_charge" })
-        .await
-        .unwrap();
-    scroll_and_js_click(c, "form:has(select[name=decision]) button").await;
-    wait_for_text(c, "Selected time approved", Duration::from_secs(10)).await;
 }
 
 /// The Billing tab on the stock KIND deployment (which carries no app-side
@@ -2888,7 +2879,7 @@ async fn home_overdue_link_keeps_my_assignment_at_desktop_and_phone_widths() {
             .await
             .unwrap();
         c.wait()
-            .for_element(Locator::Css("dt a[href*='status=overdue']"))
+            .for_element(Locator::Css("a.stat[href*='status=overdue']"))
             .await
             .unwrap()
             .click()

@@ -59,6 +59,7 @@ async fn reports_time_by_authenticated_timekeeper_and_project_totals_once() {
                 billable: true,
                 rate_cents_per_hour: rate,
                 source: TimeEntrySource::Manual,
+                activity: None,
             },
         )
         .await
@@ -301,6 +302,7 @@ async fn contingency_without_recovery_still_lists_the_agreement_and_its_tier() {
             billable: false,
             rate_cents_per_hour: 0,
             source: TimeEntrySource::Manual,
+            activity: None,
         },
     )
     .await
@@ -358,6 +360,7 @@ async fn only_a_completed_engagement_projects_the_full_flat_fee() {
             rate_cents_per_hour: 10_000,
             description: "Synthetic work".into(),
             source: TimeEntrySource::Manual,
+            activity: None,
         },
     )
     .await
@@ -901,6 +904,7 @@ async fn hybrid_estimates_price_matching_time_and_a_recorded_outcome_is_cash() {
                 billable: true,
                 rate_cents_per_hour: rate,
                 source: TimeEntrySource::Manual,
+                activity: None,
             },
         )
         .await
@@ -1018,6 +1022,7 @@ async fn hourly_zero_rates_and_flat_fees_without_a_remainder_stay_unverifiable()
                 billable: true,
                 rate_cents_per_hour: rate,
                 source: TimeEntrySource::Manual,
+                activity: None,
             },
         )
         .await
@@ -1104,6 +1109,7 @@ async fn hourly_zero_rates_and_flat_fees_without_a_remainder_stay_unverifiable()
             billable: true,
             rate_cents_per_hour: 10_000,
             source: TimeEntrySource::Manual,
+            activity: None,
         },
     )
     .await
@@ -1168,6 +1174,7 @@ async fn plan_claims_without_a_fee_or_a_firm_scope_stay_out_of_verified_fees() {
             billable: true,
             rate_cents_per_hour: 10_000,
             source: TimeEntrySource::Manual,
+            activity: None,
         },
     )
     .await
