@@ -88,6 +88,7 @@ impl SlackNotification {
 
 #[cfg(test)]
 mod tests {
+    use super::SlackNotification::{NotationReset, ProfitDigest, ProjectUpdates};
     use super::*;
     use crate::firm_secrets::{self, IntegrationProvider, IntegrationSecretKind, SecretPutRequest};
     use crate::test_support::{seed_firm_with_new_brand, with_postgres};
@@ -98,7 +99,6 @@ mod tests {
             let db = ApplicationStore::uninitialized();
             let (firm, admin) = seed_firm_with_new_brand(&db, "neon").await;
             let (other_firm, other_admin) = seed_firm_with_new_brand(&db, "vesta").await;
-            use SlackNotification::{NotationReset, ProfitDigest, ProjectUpdates};
             assert!(ProjectUpdates.enabled(&db, firm).await.unwrap());
             assert!(!NotationReset.enabled(&db, firm).await.unwrap());
             assert!(!ProfitDigest.enabled(&db, firm).await.unwrap());

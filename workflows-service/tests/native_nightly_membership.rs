@@ -156,6 +156,7 @@ fn assert_court_deadline_notice(message: &str, timestamp: i64) {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // Reuse one synthetic roster across repair and delivery checks.
 async fn complete_native_roster_removes_only_stale_members_and_notices_mention_recorded_identities()
 {
     store::test_support::with_postgres(Box::pin(async {

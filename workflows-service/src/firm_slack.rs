@@ -172,9 +172,6 @@ impl ProjectSlackBots for SharedSlackBot {
     }
 }
 
-#[cfg(test)]
-mod tests {}
-
 /// Only provider member IDs can be inserted into Slack mention markup.
 pub(crate) fn is_slack_member_id(id: &str) -> bool {
     id.len() > 1
