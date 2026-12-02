@@ -382,7 +382,7 @@ file on each request. A missing or expired credential stops authenticated operat
    after it finished. Each Job carries its registration ID and repository as annotations for exactly this. A
    `forgejo-job-*` registration with no Job on two ticks in a row is deleted. After the controller is killed mid-job,
    the next process removes everything once that job finishes.
-2. **Reads the queue.** The controller lists waiting jobs in the selected private repository.
+2. **Reads the queue.** The controller lists waiting jobs in its selected scope.
 3. **Mirrors releases.** It mirrors the release each waiting run's `navigator.yaml` pins into the package registry, if
    it is not there yet. A mirror failure defers new launches for that repository until the next tick.
 4. **Launches.** For each repository it starts one runner per waiting job, minus its own runners that have not picked
@@ -396,10 +396,18 @@ accounts and NetworkPolicies. Its ClusterRole reads that one namespace object. T
 never enters a job pod. `--once` runs one tick, waits for its runners and exits. `--context` drives a cluster through
 `kubectl` from an operator host instead.
 
-Set `--repository <owner/repository>` to the controller arguments. The controller verifies the exact private repository
-and retains its numeric identity. It uses that repository’s queue and runner registration endpoints, so the credential
-needs runner administration on the selected repository. It launches and observes only that repository and recovers only
-Jobs and registrations attributed to it. Registrations without repository metadata require explicit operator cleanup.
+Set `--owner <organization>` to serve every repository of a Firm's organization. The controller reads that
+organization's queue, discovers its repositories every ten minutes, and launches, observes and recovers only inside it,
+so a new Project repository is served with no allowlist edit. Every waiting job counts, whether its workflow is
+`.forgejo/workflows/gate.yml` or a repository that still carries only `.github/workflows/`. Forgejo Actions runs only
+`.forgejo/workflows/` once that folder exists, so give such a repository its Forgejo gate with
+`NAVIGATOR_FORGE_BACKEND=forgejo navigator project repository sync-skills`. The credential needs runner administration
+on the organization's repositories.
+
+`--repository <owner/repository>` instead narrows the controller to one private repository, such as the synthetic
+canary. The controller verifies the exact private repository and retains its numeric identity. It uses that repository’s
+queue and runner registration endpoints. It launches and observes only that repository and recovers only Jobs and
+registrations attributed to it. Registrations without repository metadata require explicit operator cleanup.
 
 Forgejo 15.0.9 has no API to re-run a run (the endpoint returns 404). To re-run a failed job, push a new commit; the
 controller picks it up within one tick.

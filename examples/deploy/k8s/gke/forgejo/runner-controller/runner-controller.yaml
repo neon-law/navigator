@@ -122,7 +122,9 @@ spec:
             - forgejo
             - runner-controller
             - --url=YOUR_FORGEJO_ROOT_URL
-            - --repository=YOUR_PRIVATE_OWNER/YOUR_PRIVATE_REPOSITORY
+            # Every repository of the Firm's organization, so each new Project
+            # repository is served without editing this list.
+            - --owner=YOUR_FIRM_ORGANIZATION
             - --runner-namespace=navigator-forgejo-runners
             # A job reaches only Forgejo and the Navigator host its
             # `navigator.yaml` names. Add an --egress-host per extra Brand host

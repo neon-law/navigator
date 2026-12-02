@@ -953,6 +953,7 @@ fn dispatch_with_dns_provider(
             crate::ForgejoPolicyCmd::RunnerController {
                 url,
                 repository,
+                owner,
                 runner_namespace,
                 context,
                 egress_host,
@@ -965,6 +966,7 @@ fn dispatch_with_dns_provider(
         )) => forgejo::controller::run(&forgejo::controller::Options {
             url,
             repository,
+            owner,
             runner_namespace,
             context,
             egress_host,
