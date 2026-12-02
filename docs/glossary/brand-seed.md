@@ -17,7 +17,7 @@ reach production:
 
 1. **Canonical** — the shared identities, reference data, and catalog. Every brand, every environment.
 2. **Brand** — this layer. The booting brand only, every environment.
-3. **[Sample matter fixture](sample-matter-fixture.md)** — three synthetic matters, their local participants, and
+3. **[Sample matter fixture](sample-matter-fixture.md)** — the synthetic matters, their local participants, and
    their supporting rows. Applied only where the matters are sample, so the shared examples are ready whenever local
    development starts and never reach a deployment holding real files.
 

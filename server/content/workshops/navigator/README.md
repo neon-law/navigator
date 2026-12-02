@@ -320,8 +320,8 @@ one of several. Do not treat `letter` as offboarding.
 ### Inspect the matter page and its Matter Pages
 
 Sign in to Neon as `client@neonlaw.com`, open `/app/projects`, and select **Cruller v. Prine**. The fixture client
-participates in all three sample matters. Each Brand lists only its own matter. The detail page keeps the Project code
-in the address bar:
+participates in every sample matter. Each Brand lists only its own matter. The detail page keeps the Project code in the
+address bar:
 
 ```text
 /app/projects/sample-litigation

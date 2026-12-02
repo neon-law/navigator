@@ -6756,7 +6756,7 @@ async fn brand_tiktok_connection_requires_username_without_redundant_checkbox() 
     c.close().await.unwrap();
 }
 
-/// The `pages:` blocks the three sample repositories carry, shared with the
+/// The `pages:` blocks the sample repositories carry, shared with the
 /// router-level suite in `portal/tests/litigation_records`.
 const SAMPLE_PAGES: &[(&str, &str)] = &[
     (
@@ -6770,6 +6770,10 @@ const SAMPLE_PAGES: &[(&str, &str)] = &[
     (
         store::seed::SAMPLE_TRANSACTIONAL_CODE,
         include_str!("fixtures/sample-transactional.pages.yaml"),
+    ),
+    (
+        store::seed::SAMPLE_DIVORCE_CODE,
+        include_str!("fixtures/sample-divorce.pages.yaml"),
     ),
 ];
 
@@ -6796,7 +6800,7 @@ async fn store_sample_pages(
 }
 
 /// On Neon the client can open only the litigation matter. The fixture
-/// lawyer can open all three matters through the Firm workbench.
+/// lawyer can open every sample matter through the Firm workbench.
 #[tokio::test]
 async fn sample_matter_pages_follow_client_brand_and_lawyer_participation() {
     let Some(c) = new_client_or_skip().await else {

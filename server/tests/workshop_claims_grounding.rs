@@ -457,6 +457,7 @@ fn the_readme_sends_readers_to_the_matter_page_not_the_retired_portal() {
         store::seed::SAMPLE_LITIGATION_CODE,
         store::seed::SAMPLE_TRANSACTIONAL_CODE,
         store::seed::SAMPLE_ESTATE_CODE,
+        store::seed::SAMPLE_DIVORCE_CODE,
         "<code>",
     ] {
         let retired = format!("{}/{code}/portal", portal::dioxus_app::PROJECTS_PATH);

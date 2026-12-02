@@ -998,6 +998,7 @@ pub(crate) async fn calendar_events_door(
             store::seed::SAMPLE_LITIGATION_CODE
                 | store::seed::SAMPLE_TRANSACTIONAL_CODE
                 | store::seed::SAMPLE_ESTATE_CODE
+                | store::seed::SAMPLE_DIVORCE_CODE
         )
     {
         return Err(ApiError::NotFound);

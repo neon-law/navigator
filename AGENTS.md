@@ -148,15 +148,17 @@ kubectl --namespace navigator describe pod <name>
 kubectl logs --namespace navigator <name> --all-containers --tail=100
 ```
 
-## The three sample matters
+## The sample matters
 
-The fixture seeds three matters, each with its own client, its own practice, and its own declared Matter Pages:
+The fixture seeds four matters, each with its own client, its own practice, its own Brand, and its own declared Matter
+Pages:
 
-| Code | Matter | Repository |
-| --- | --- | --- |
-| `sample-litigation` | *Cruller v. Prine* | `neon-law/sample-litigation` |
-| `sample-transactional` | *Widget Works — Outside Counsel* | `neon-law/sample-transactional` |
-| `sample-estate` | *Estate of Bigfoot* | `neon-law/sample-estate` |
+| Code | Matter | Brand | Repository |
+| --- | --- | --- | --- |
+| `sample-litigation` | *Cruller v. Prine* | Neon Law | `neon-law/sample-litigation` |
+| `sample-transactional` | *Widget Works — Outside Counsel* | Guieb & Shook | `neon-law/sample-transactional` |
+| `sample-estate` | *Estate of Bigfoot* | Vesta Estate Planning | `neon-law/sample-estate` |
+| `sample-divorce` | *Tansy v. Tansy* | Daybridge Divorce Law | `neon-law/sample-divorce` |
 
 Each GitHub repository is a public, read-only snapshot that local development seeds from, named for the Project code it
 mounts on. Staging's source of truth is its Forgejo installation, under the owning Firm's current `<firm-slug>/<code>`.
