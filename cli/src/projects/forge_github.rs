@@ -153,13 +153,17 @@ impl GitHubForge {
             .send()
             .await
             .with_context(|| format!("GET {path}"))?;
-        let status = response.status();
+        let refusal = response.error_for_status_ref().err();
         let body = response
             .text()
             .await
             .with_context(|| format!("read the response body of GET {path}"))?;
-        if !status.is_success() {
-            return Err(anyhow!("GET {path} returned {status}: {}", snippet(&body)));
+        if let Some(error) = refusal {
+            let status = error
+                .status()
+                .context("GitHub HTTP error omitted its status")?;
+            return Err(error.without_url())
+                .with_context(|| format!("GET {path} returned {status}: {}", snippet(&body)));
         }
         serde_json::from_str(&body).with_context(|| format!("parse the response of GET {path}"))
     }
@@ -258,6 +262,7 @@ impl GitHubForge {
         merge_commit: &str,
         workflow: &str,
         event: &str,
+        saved_url: Option<&str>,
     ) -> Result<Option<DeploymentRun>> {
         #[derive(Deserialize)]
         struct Runs {
@@ -289,7 +294,11 @@ impl GitHubForge {
         let Some(run) = runs
             .workflow_runs
             .into_iter()
-            .filter(|run| run.head_sha == merge_commit && run.event == event)
+            .filter(|run| {
+                run.head_sha == merge_commit
+                    && run.event == event
+                    && saved_url.is_none_or(|url| run.html_url == url)
+            })
             .max_by_key(|run| run.id)
         else {
             return Ok(None);
@@ -617,6 +626,22 @@ impl super::release_review::ReleaseForge for GitHubForge {
         Ok(source)
     }
 
+    async fn is_draft(&self, review: &ReviewRef) -> Result<bool> {
+        let pull: Pull = self
+            .get_json(&self.repo_path(&format!("pulls/{}", review.number)))
+            .await?;
+        anyhow::ensure!(pull.head.sha == review.head_sha, "review revision changed");
+        Ok(pull.draft)
+    }
+
+    async fn deployment_run(
+        &self,
+        merge: &str,
+        saved_url: Option<&str>,
+    ) -> Result<Option<DeploymentRun>> {
+        self.workflow_run(merge, "cd.yml", "push", saved_url).await
+    }
+
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool> {
         let pull: Pull = self
             .get_json(&self.repo_path(&format!("pulls/{}", review.number)))
@@ -774,11 +799,12 @@ impl Forge for GitHubForge {
     }
 
     async fn deployment(&self, merge_commit: &str) -> Result<Option<DeploymentRun>> {
-        self.workflow_run(merge_commit, "cd.yml", "push").await
+        self.workflow_run(merge_commit, "cd.yml", "push", None)
+            .await
     }
 
     async fn verification(&self, review: &ReviewRef) -> Result<Option<DeploymentRun>> {
-        self.workflow_run(&review.head_sha, "ci.yml", "pull_request")
+        self.workflow_run(&review.head_sha, "ci.yml", "pull_request", None)
             .await
     }
 }

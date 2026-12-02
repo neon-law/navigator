@@ -137,6 +137,43 @@ impl Registry {
         Ok(self.has(version, &archive).await? && self.has(version, &digest).await?)
     }
 
+    /// Verify the staging archive as a runner reads it, against the upstream release checksum.
+    pub(crate) async fn verify_archive(&self, version: &str) -> Result<String> {
+        release_version(version)?;
+        let (archive, checksum) = asset_names(version);
+        let upstream = self.download(version, &checksum).await?;
+        let expected = expected_digest(std::str::from_utf8(&upstream)?, &archive)?;
+        let staged = self
+            .client
+            .get(self.package_url(version, &checksum))
+            .send()
+            .await?
+            .error_for_status()
+            .context("read the staging release checksum")?
+            .text()
+            .await?;
+        ensure!(
+            expected_digest(&staged, &archive)? == expected,
+            "the staging release checksum differs from the published checksum"
+        );
+        let mut staged = self
+            .client
+            .get(self.package_url(version, &archive))
+            .send()
+            .await?
+            .error_for_status()
+            .context("read the staging release archive")?;
+        let mut actual = Sha256::new();
+        while let Some(chunk) = staged.chunk().await? {
+            actual.update(chunk);
+        }
+        ensure!(
+            hex(&actual.finalize()) == expected,
+            "the staging archive differs from the published checksum"
+        );
+        Ok(expected)
+    }
+
     #[cfg(test)]
     fn with_source(mut self, source: &str) -> Self {
         self.source = source.trim_end_matches('/').to_owned();
@@ -365,6 +402,47 @@ mod tests {
         assert!(expected_digest(&digest_line(), archive).is_ok());
         assert!(expected_digest(&digest_line(), "navigator-26.11.5-macos.tar.gz").is_err());
         assert!(expected_digest("short  navigator-26.11.5-linux.tar.gz", archive).is_err());
+    }
+
+    #[tokio::test]
+    async fn staging_archive_requires_the_published_digest_and_matching_bytes() {
+        for (digest, bytes, valid) in [
+            (digest_line(), ARCHIVE, true),
+            (digest_line(), b"different bytes".as_slice(), false),
+            (
+                format!("{}  navigator-{VERSION}-linux.tar.gz\n", "0".repeat(64)),
+                ARCHIVE,
+                false,
+            ),
+        ] {
+            let upstream = MockServer::start().await;
+            let staging = MockServer::start().await;
+            let (archive, checksum) = asset_names(VERSION);
+            Mock::given(method("GET"))
+                .and(path(format!("/{VERSION}/{checksum}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(digest_line()))
+                .mount(&upstream)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(package(&checksum)))
+                .respond_with(ResponseTemplate::new(200).set_body_string(digest))
+                .mount(&staging)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(package(&archive)))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+                .mount(&staging)
+                .await;
+            let registry = Registry::new(&staging.uri(), "synthetic".into())
+                .unwrap()
+                .with_source(&upstream.uri());
+            let result = registry.verify_archive(VERSION).await;
+            if valid {
+                assert_eq!(result.unwrap(), hex(&Sha256::digest(ARCHIVE)));
+            } else {
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[tokio::test]

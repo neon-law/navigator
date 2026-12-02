@@ -227,9 +227,12 @@ enum ReleaseCmd {
         /// Compare against Forgejo and publish the topic to the configured private mirrors.
         #[arg(long)]
         forgejo_first: bool,
-        /// Land an existing ready review and verify its deployment and remote main revisions.
+        /// Land ready reviews and verify deployment and remote main revisions.
         #[arg(long)]
         land: bool,
+        /// Signed synthetic staging Project to verify before opening fleet reviews.
+        #[arg(long)]
+        staging_project: PathBuf,
     },
     /// Check a Project commit and its live document pointers. Prints JSON.
     Preflight {
@@ -321,7 +324,16 @@ async fn run_release(action: ReleaseCmd) -> ExitCode {
             dir,
             forgejo_first,
             land,
-        } => match projects::release_review::run(dir.as_deref(), &tag, forgejo_first, land).await {
+            staging_project,
+        } => match projects::release_review::run(
+            dir.as_deref(),
+            &tag,
+            forgejo_first,
+            land,
+            &staging_project,
+        )
+        .await
+        {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {

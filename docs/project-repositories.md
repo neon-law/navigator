@@ -850,21 +850,26 @@ Prepare and sign the release changes on `release/<tag>` in each changed Project.
 checks, the paths a local gate would repair and the live document findings. A failed check, pending repair or
 unavailable service produces a nonzero exit. The operator's checkout and index retain their original contents.
 
-Run `navigator release review --tag <tag> --dir <workspace>` to open drafts on the Projects' recorded origins. Navigator
-verifies the outgoing signatures and reports each review's URL, default branch, head SHA and draft state. A repeat run
-adopts the published release topic, including a push interrupted before the review opened. An existing ready review
-keeps its state. Empty and archived repositories have separate outcomes. A base that pins the release and has no topic
-reports `base_pinned`. A missing proposal or a conflicting topic identifies the Project that needs attention while the
-rest of the inventory continues. A Project whose live status is `closed` or `archived`, and whose manifest does not
-declare `no_live_row`, is reported as `skipped` with that reason and is not reviewed; the gate refuses the same case.
+Land a signed `release/<tag>` review on a synthetic staging Project and let its `cd` run finish. Then run `navigator
+release review --tag <tag> --dir <workspace> --staging-project <checkout>`. The staging checkout must retain the signed
+topic. Navigator verifies the staging registry archive and checksum against the published release, reads the required
+checks for the signed staging review, and verifies successful `cd` for its exact merge commit.
 
-With `--land`, after the authoritative merge and its deployment, each other destination fast-forwards to the merge and
-both `main` refs are read back. A Forgejo mirror that is ahead of the merge or has diverged from it is preserved and the
-report names both SHAs; Navigator never forces a mirror. `navigator project repository push` applies the same rule to
-its mirror sync. `navigator project mirror-status [--dir <workspace>] [--json]` reads, for each checkout, GitHub `main`,
-Forgejo `main` and the mirror's relation to GitHub: `equal`, `behind` (a landing fast-forwards it), `ahead`, or
-`diverged`. It reads refs with `git ls-remote`, so it needs the credentials git already holds and no Forgejo API token,
-and it writes nothing.
+Fleet reviews open as drafts on each Project's recorded origin. Navigator verifies the outgoing signatures and reports
+the review URL, default branch, head SHA and draft state. It adopts existing topics and reviews after an interruption.
+The private ledger under `~/.navigator-release-reviews/` keeps the signed head, review, merge, deployment history and
+mirror results per repository and release. Repeat the same command to resume. Navigator opens one review at a time and
+holds later reviews when a repository needs attention. Empty and archived repositories have separate outcomes. A base
+that pins the release and has no topic reports `base_pinned`. A closed or archived live Project without `no_live_row` is
+skipped. An unavailable live Project check holds the batch.
+
+Mark a reviewed draft ready on its forge, then use `--land` to follow the protected merge and its exact deployment.
+After a successful deployment, each other destination fast-forwards to the merge and each `main` ref is read back. A
+Forgejo mirror that is ahead of the merge or has diverged from it is preserved and the report names both SHAs; Navigator
+never forces a mirror. `navigator project repository push` applies the same rule to its mirror sync. `navigator project
+mirror-status [--dir <workspace>] [--json]` reads, for each checkout, GitHub `main`, Forgejo `main` and the mirror's
+relation to GitHub: `equal`, `behind` (a landing fast-forwards it), `ahead`, or `diverged`. It reads refs with `git
+ls-remote`, so it needs the credentials git already holds and no Forgejo API token, and it writes nothing.
 
 Run `navigator project mirror-status --firm <name-or-uuid> --host <host>` for the live Firm inventory. It includes
 Projects without local checkouts. A Firm administrator with integration access can see the live `main` revisions and
@@ -944,14 +949,12 @@ No `with:` block: the reusable workflow reads `project`/`host` from the caller's
 the pinned tag in `uses:` is the only value a caller repeats. `navigator github setup` refuses a caller that declares
 one.
 
-The caller is pull-request-only and has no permissions or inherited secrets. A called workflow cannot widen the token
-the caller grants it, so fork PRs cannot mint OIDC credentials; the reusable gate's live jobs remain main-only, and
-`cd.yml`'s own `gate` job (below) is what re-invokes this same reusable workflow on a push to `main` so those live jobs
-actually run. The `ci` job is the required check, but because it *calls* a reusable workflow rather than running its own
-steps, GitHub posts no check run under its own name at all — it posts one per job inside the *called* workflow, named
-`<caller job id> / <called job id>`. `project-gate.yml`'s own terminal job is spelled `ci` too, so the required status
-check `navigator github setup` binds a Project repository's ruleset to is the compound context `ci / ci`, not the bare
-`ci` a repository whose `ci.yml` runs its own steps (like Navigator's own) requires.
+The caller is pull-request-only. The live jobs request OIDC credentials for the Project's own pull requests. `cd.yml`'s
+`gate` job invokes the same reusable workflow for a push to `main`. The `ci` job is the required check. Because it calls
+a reusable workflow, GitHub posts a check for each job inside the called workflow, named `<caller job id> / <called job
+id>`. `project-gate.yml`'s own terminal job is spelled `ci` too, so the required status check `navigator github setup`
+binds a Project repository's ruleset to is the compound context `ci / ci`, not the bare `ci` a repository whose `ci.yml`
+runs its own steps (like Navigator's own) requires.
 
 The reusable gate workflow declares three feeder jobs — verify, documents, and seeds — for the Project check. A
 malformed manifest is reported against `navigator.yaml` and stops the template pass, so one bad map cannot produce
@@ -967,16 +970,13 @@ alongside the others. A repository with no `blobs/` directory still runs the che
 is reported. `--ci` writes nothing: a fix the gate would make locally fails the job. It is one of the required check's
 dependencies.
 
-**This mint is not a GCP credential.** `POST /auth/ci/document-token` (and `seeds`' own `POST /auth/ci/seed-token`)
-verifies GitHub's OIDC token directly against GitHub's own issuer and returns an HMAC-signed Navigator session — a
-project-scoped API credential, nothing more. Neither job authenticates to GCP, federates an identity into one, or holds
-a GCP credential of any kind; `id-token: write` here grants only the token these two doors read. Use the Project's live
-Brand host for the target environment: the token audience is that host's HTTPS origin, and its Brand must match the live
-Project. No per-Brand audience setting is required.
+Each job that needs live access obtains its own OIDC token through its runner. Navigator verifies the issuer and the
+audience of the Project's Brand HTTPS origin, then mints a short-lived session scoped to the live Project and command.
+The CLI requests a fresh token after a lost mint response or a retryable upstream failure. Navigator rejects any
+exchange that presents a spent token.
 
-The `seeds` job retains its main-only live check. `navigator project gate` covers the offline shape of every
-`seeds/*.yaml` document on pull requests, while the live reconciliation remains outside the required `ci` dependencies
-because it needs a reachable deployment.
+The `seeds` job validates seed files against the live Project in dry-run mode on pull requests and reconciles them on
+`main`. Its result is a dependency of the required `ci` check.
 
 **There is no path filter, and that is deliberate.** A filtered job that skips reports success for work it never did,
 and a required check a skip can satisfy is not a gate. So every job always runs and each half no-ops over a repository
