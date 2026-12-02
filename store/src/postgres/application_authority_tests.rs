@@ -1005,6 +1005,7 @@ async fn notation_creation_history_never_skips_unconfigured_or_incomplete_applic
             .execute(pg.pool())
             .await
             .unwrap();
+        pg.expire_application_admission().await;
         assert!(matches!(
             attempts::database().await,
             Err(PostgresError::History)

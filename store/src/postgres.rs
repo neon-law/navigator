@@ -298,7 +298,7 @@ impl PostgresDb {
     }
 
     #[cfg(test)]
-    async fn expire_application_admission(&self) {
+    pub(crate) async fn expire_application_admission(&self) {
         let mut expires_at = self.1.lock().await;
         assert!(expires_at.is_some());
         *expires_at = Some(Instant::now());
