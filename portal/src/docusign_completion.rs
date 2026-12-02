@@ -476,6 +476,20 @@ pub(crate) async fn identify_project(
     fields: &[String],
     names: &[String],
 ) -> anyhow::Result<Result<Project, &'static str>> {
+    identify_chosen_project(db, firm, envelope, fields, names, None).await
+}
+
+/// [`identify_project`] where an operator named the Project: the code
+/// `chosen` settles a match the client's several open Projects leave
+/// ambiguous, and changes nothing else (ENG-1447).
+pub(crate) async fn identify_chosen_project(
+    db: &store::application_store::ApplicationStore,
+    firm: Uuid,
+    envelope: &crate::signature::ExternalEnvelope,
+    fields: &[String],
+    names: &[String],
+    chosen: Option<&str>,
+) -> anyhow::Result<Result<Project, &'static str>> {
     let mut projects = store::projects::all(db).await?;
     let roles = store::projects::all_participations(db).await?;
     resolve_designated_clients(&mut projects, roles);
@@ -485,7 +499,7 @@ pub(crate) async fn identify_project(
             signer_ids.push(person.id);
         }
     }
-    Ok(match_project(firm, &projects, &signer_ids, fields, names).cloned())
+    Ok(match_project(firm, &projects, &signer_ids, fields, names, chosen).cloned())
 }
 
 fn resolve_designated_clients(
@@ -510,6 +524,7 @@ fn match_project<'a>(
     signers: &[Uuid],
     fields: &[String],
     names: &[String],
+    chosen: Option<&str>,
 ) -> Result<&'a Project, &'static str> {
     let filename_codes: Vec<_> = names
         .iter()
@@ -527,20 +542,26 @@ fn match_project<'a>(
             return Err("ambiguous_project_hint");
         }
     }
-    let mut matches = projects.iter().filter(|project| {
-        project.firm_id == Some(firm)
-            && matches!(project.status.as_str(), "pitch" | "open")
-            && match hints.first() {
-                Some(code) => project.code.eq_ignore_ascii_case(code),
-                None => project
-                    .client_dri_person_id
-                    .is_some_and(|id| signers.contains(&id)),
-            }
-    });
-    let project = matches.next().ok_or("no_project_match")?;
-    if matches.next().is_some() {
-        return Err("ambiguous_project_match");
-    }
+    let matches: Vec<_> = projects
+        .iter()
+        .filter(|project| {
+            project.firm_id == Some(firm)
+                && matches!(project.status.as_str(), "pitch" | "open")
+                && match hints.first() {
+                    Some(code) => project.code.eq_ignore_ascii_case(code),
+                    None => project
+                        .client_dri_person_id
+                        .is_some_and(|id| signers.contains(&id)),
+                }
+        })
+        .collect();
+    let project = match matches.as_slice() {
+        [] => return Err("no_project_match"),
+        [project] => *project,
+        several => *chosen
+            .and_then(|code| several.iter().find(|p| p.code.eq_ignore_ascii_case(code)))
+            .ok_or("ambiguous_project_match")?,
+    };
     // A code disambiguates the Project. A signer still has to be its
     // client before the signed document can be shared with the Project.
     if !project
@@ -698,7 +719,7 @@ mod tests {
         second.firm_id = Some(Uuid::new_v4());
         let mut candidates = [first.clone(), second];
         assert_eq!(
-            match_project(firm, &candidates, &[client], &[], &[])
+            match_project(firm, &candidates, &[client], &[], &[], None)
                 .unwrap()
                 .id,
             first.id
@@ -706,7 +727,7 @@ mod tests {
 
         candidates[1].firm_id = Some(firm);
         assert_eq!(
-            match_project(firm, &candidates, &[client], &[], &[]).unwrap_err(),
+            match_project(firm, &candidates, &[client], &[], &[], None).unwrap_err(),
             "ambiguous_project_match"
         );
         assert_eq!(
@@ -715,14 +736,32 @@ mod tests {
                 &candidates,
                 &[client],
                 std::slice::from_ref(&first.code),
-                &[]
+                &[],
+                None,
             )
             .unwrap()
             .id,
             first.id
         );
+        // The operator's named Project settles the client's ambiguity, and
+        // only among the Projects the client signed for (ENG-1447).
+        let second_code = candidates[1].code.clone();
         assert_eq!(
-            match_project(firm, &candidates, &[], &[first.code], &[]).unwrap_err(),
+            match_project(firm, &candidates, &[client], &[], &[], Some(&second_code))
+                .unwrap()
+                .id,
+            candidates[1].id
+        );
+        assert_eq!(
+            match_project(firm, &candidates, &[client], &[], &[], Some("unrelated")).unwrap_err(),
+            "ambiguous_project_match"
+        );
+        assert_eq!(
+            match_project(firm, &candidates, &[], &[], &[], Some(&second_code)).unwrap_err(),
+            "no_project_match"
+        );
+        assert_eq!(
+            match_project(firm, &candidates, &[], &[first.code], &[], None).unwrap_err(),
             "client_not_signer"
         );
     }
@@ -750,7 +789,14 @@ mod tests {
         let client = Uuid::new_v4();
         let mut project = open_project(firm, client, "new-pitch");
         project.status = "pitch".into();
-        let matched = match_project(firm, std::slice::from_ref(&project), &[client], &[], &[]);
+        let matched = match_project(
+            firm,
+            std::slice::from_ref(&project),
+            &[client],
+            &[],
+            &[],
+            None,
+        );
         assert_eq!(matched.unwrap().id, project.id);
     }
 
@@ -768,7 +814,8 @@ mod tests {
                 &candidates,
                 &[client],
                 &["completion-example".into(), "second-example".into()],
-                &[]
+                &[],
+                None,
             )
             .unwrap_err(),
             "ambiguous_project_hint"
@@ -801,7 +848,7 @@ mod tests {
             vec![role(first, client), role(second, Uuid::new_v4())],
         );
         assert_eq!(
-            match_project(firm, &projects, &[client], &[], &[])
+            match_project(firm, &projects, &[client], &[], &[], None)
                 .unwrap()
                 .id,
             first
@@ -811,7 +858,7 @@ mod tests {
             &mut projects,
             vec![role(first, client), role(first, Uuid::new_v4())],
         );
-        assert!(match_project(firm, &projects, &[client], &[], &[]).is_err());
+        assert!(match_project(firm, &projects, &[client], &[], &[], None).is_err());
     }
 
     #[test]
@@ -829,7 +876,8 @@ mod tests {
                 &[first, second],
                 &[client],
                 &[],
-                &["completion-example__nda.pdf".into()]
+                &["completion-example__nda.pdf".into()],
+                None,
             )
             .unwrap()
             .id,
@@ -848,7 +896,8 @@ mod tests {
                 &[project.clone()],
                 &[client],
                 &["ghost-project".into()],
-                &[]
+                &[],
+                None,
             )
             .unwrap_err(),
             "no_project_match"
@@ -856,7 +905,7 @@ mod tests {
         project.status = "closed".into();
         // Even the signer match is scoped to open matters.
         assert_eq!(
-            match_project(firm, &[project], &[client], &[], &[]).unwrap_err(),
+            match_project(firm, &[project], &[client], &[], &[], None).unwrap_err(),
             "no_project_match"
         );
     }
@@ -873,7 +922,8 @@ mod tests {
                 &[first, second],
                 &[client],
                 &["COMPLETION-EXAMPLE".into()],
-                &[]
+                &[],
+                None,
             )
             .unwrap()
             .code,

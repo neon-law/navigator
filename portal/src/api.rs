@@ -7763,19 +7763,27 @@ async fn verified_upload_metadata(
             ));
         }
     } else if let Some(provider) = scoped.as_ref() {
-        let firm = store::projects::find_by_id(db, project_id)
+        let project = store::projects::find_by_id(db, project_id)
             .await
             .map_err(internal)?
-            .and_then(|project| project.firm_id)
             .ok_or(ApiError::NotFound)?;
+        let firm = project.firm_id.ok_or(ApiError::NotFound)?;
         let (fields, names) = provider
             .envelope_project_hints(id)
             .await
             .map_err(internal)?;
-        let matched =
-            crate::docusign_completion::identify_project(db, firm, &envelope, &fields, &names)
-                .await
-                .map_err(internal)?;
+        // The upload names this Project, which settles a client who signs
+        // for several open Projects (ENG-1447).
+        let matched = crate::docusign_completion::identify_chosen_project(
+            db,
+            firm,
+            &envelope,
+            &fields,
+            &names,
+            Some(&project.code),
+        )
+        .await
+        .map_err(internal)?;
         if !matched.is_ok_and(|project| project.id == project_id) {
             return Err(ApiError::EnvelopeAdoption(
                 "The completed DocuSign envelope could not be matched to this Project.",
