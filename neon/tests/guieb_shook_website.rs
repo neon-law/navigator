@@ -99,11 +99,8 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
         assert_eq!(response.status(), 308, "{old}");
         assert_eq!(response.headers()["location"], new, "{old}");
     }
-    assert_eq!(
-        get("www.neonlaw.com", "/practice/business-litigation")
-            .await
-            .unwrap()
-            .status(),
-        404
-    );
+    let neon = get("www.neonlaw.com", "/practice/business-litigation")
+        .await
+        .unwrap();
+    assert_eq!(neon.status(), 404);
 }
