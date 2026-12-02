@@ -14,21 +14,31 @@ mod cache {
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
+    pub(super) const DEFAULT_MAX_AGE: Duration = Duration::from_secs(3600);
+    pub(super) const PRESENTATION_MAX_AGE: Duration = Duration::from_secs(90);
+    const FAILURE_BACKOFF: Duration = Duration::from_secs(3600);
+
     #[derive(Default)]
     pub(super) struct StarCache {
         pub(super) count: Option<u64>,
         checked_at: Option<Instant>,
+        last_refresh_failed: bool,
         refreshing: bool,
     }
 
     impl StarCache {
-        fn fresh(&self, now: Instant) -> bool {
+        fn fresh(&self, now: Instant, max_age: Duration) -> bool {
+            let max_age = if self.last_refresh_failed {
+                FAILURE_BACKOFF
+            } else {
+                max_age
+            };
             self.checked_at
-                .is_some_and(|checked| now.duration_since(checked) < Duration::from_secs(3600))
+                .is_some_and(|checked| now.duration_since(checked) < max_age)
         }
 
-        fn begin_refresh(&mut self, now: Instant) -> bool {
-            if self.refreshing || self.fresh(now) {
+        fn begin_refresh(&mut self, now: Instant, max_age: Duration) -> bool {
+            if self.refreshing || self.fresh(now, max_age) {
                 return false;
             }
             self.refreshing = true;
@@ -40,6 +50,7 @@ mod cache {
                 self.count = count;
             }
             self.checked_at = Some(now);
+            self.last_refresh_failed = count.is_none();
             self.refreshing = false;
         }
     }
@@ -55,11 +66,11 @@ mod cache {
         CACHE.get()?.try_lock().ok()?.count
     }
 
-    pub(super) async fn stars() -> Option<u64> {
+    pub(super) async fn stars(max_age: Duration) -> Option<u64> {
         let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(StarCache::default()));
         let (count, refresh) = {
             let mut cache = cache.lock().await;
-            let refresh = cache.begin_refresh(Instant::now());
+            let refresh = cache.begin_refresh(Instant::now(), max_age);
             (cache.count, refresh)
         };
         if refresh {
@@ -111,38 +122,56 @@ mod cache {
         fn cold_and_stale_reads_keep_the_snapshot_while_one_refresh_runs() {
             let now = Instant::now();
             let mut cache = StarCache::default();
-            assert!(cache.begin_refresh(now));
+            assert!(cache.begin_refresh(now, DEFAULT_MAX_AGE));
             assert_eq!(cache.count, None);
-            assert!(!cache.begin_refresh(now));
+            assert!(!cache.begin_refresh(now, DEFAULT_MAX_AGE));
             cache.record(Some(1234), now);
-            assert!(!cache.begin_refresh(now));
+            assert!(!cache.begin_refresh(now, DEFAULT_MAX_AGE));
             let expired = now + Duration::from_secs(3600);
-            assert!(cache.begin_refresh(expired));
+            assert!(cache.begin_refresh(expired, DEFAULT_MAX_AGE));
             assert_eq!(cache.count, Some(1234));
-            assert!(!cache.begin_refresh(expired));
+            assert!(!cache.begin_refresh(expired, DEFAULT_MAX_AGE));
             cache.record(None, expired);
             assert_eq!(cache.count, Some(1234));
-            assert!(!cache.begin_refresh(expired));
-            assert!(cache.begin_refresh(expired + Duration::from_secs(3600)));
+            assert!(!cache.begin_refresh(expired, DEFAULT_MAX_AGE));
+            assert!(cache.begin_refresh(expired + FAILURE_BACKOFF, DEFAULT_MAX_AGE));
+        }
+
+        #[test]
+        fn presentation_refresh_is_faster_and_preserves_failure_backoff() {
+            let now = Instant::now();
+            let mut cache = StarCache::default();
+            cache.record(Some(12), now);
+            assert!(!cache.begin_refresh(now + Duration::from_secs(15), PRESENTATION_MAX_AGE));
+
+            let expired = now + PRESENTATION_MAX_AGE;
+            assert!(!cache.begin_refresh(expired, DEFAULT_MAX_AGE));
+            assert!(cache.begin_refresh(expired, PRESENTATION_MAX_AGE));
+            assert!(!cache.begin_refresh(expired, PRESENTATION_MAX_AGE));
+            cache.record(None, expired);
+
+            assert_eq!(cache.count, Some(12));
+            assert!(!cache.begin_refresh(expired + PRESENTATION_MAX_AGE, PRESENTATION_MAX_AGE));
+            assert!(cache.begin_refresh(expired + FAILURE_BACKOFF, PRESENTATION_MAX_AGE));
         }
 
         #[test]
         fn refresh_retains_known_counts_and_backs_off_after_failure() {
             let now = Instant::now();
             let mut cache = StarCache::default();
-            assert!(!cache.fresh(now));
+            assert!(!cache.fresh(now, DEFAULT_MAX_AGE));
             cache.record(None, now);
             assert_eq!(cache.count, None);
-            assert!(cache.fresh(now));
+            assert!(cache.fresh(now, DEFAULT_MAX_AGE));
             cache.record(Some(0), now);
             assert_eq!(cache.count, Some(0));
             cache.record(Some(1234), now);
             let expired = now + Duration::from_secs(3600);
-            assert!(!cache.fresh(expired));
+            assert!(!cache.fresh(expired, DEFAULT_MAX_AGE));
             cache.record(None, expired);
             assert_eq!(cache.count, Some(1234));
-            assert!(cache.fresh(expired));
-            assert!(!cache.fresh(expired + Duration::from_secs(3600)));
+            assert!(cache.fresh(expired, DEFAULT_MAX_AGE));
+            assert!(!cache.fresh(expired + FAILURE_BACKOFF, DEFAULT_MAX_AGE));
         }
     }
 }
@@ -150,7 +179,13 @@ mod cache {
 /// Return the last count immediately, starting at most one background refresh per hour.
 #[cfg(feature = "server")]
 pub async fn stars() -> Option<u64> {
-    cache::stars().await
+    cache::stars(cache::DEFAULT_MAX_AGE).await
+}
+
+/// Allow the presentation to refresh the shared count during a talk.
+#[cfg(feature = "server")]
+pub async fn presentation_stars() -> Option<u64> {
+    cache::stars(cache::PRESENTATION_MAX_AGE).await
 }
 
 /// Read the last known count without initiating a network request.

@@ -127,6 +127,7 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/presentations/{slug}/display/{step}",
     "/presentations/{slug}/certificate",
     "/presentations/{slug}/certificate/sent",
+    PRESENTATION_STARS_PATH,
     // The public Navigator workshop materials remain under their original
     // paths; the retired index itself redirects to `/presentations`.
     "/workshops",
@@ -143,6 +144,8 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/sitemap.xml",
     "/llms.txt",
 ];
+
+const PRESENTATION_STARS_PATH: &str = "/presentations/github-stars.json";
 
 /// The site's crawlable pages: the firm's marketing surface, `/blog` (its posts are
 /// added from the database by the host), the talks catalog expanded over the

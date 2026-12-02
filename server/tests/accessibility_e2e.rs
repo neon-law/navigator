@@ -182,6 +182,9 @@ fn plan(path: &str) -> AuditPlan {
     if ["/robots.txt", "/sitemap.xml", "/llms.txt"].contains(&path) {
         return AuditPlan::Skip("a crawler document, not an HTML page");
     }
+    if path == "/presentations/github-stars.json" {
+        return AuditPlan::Skip("a JSON count consumed by the presentation");
+    }
     // The booking redirect: the third-party calendar has no app-rendered HTML
     // for this suite to audit and must not receive synthetic login state.
     if path == "/consultation" {
