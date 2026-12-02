@@ -151,6 +151,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn postgres_failures_have_content_free_statuses() {
+        for (error, status) in [
+            (PostgresError::Configuration, "unconfigured"),
+            (PostgresError::History, "history unavailable"),
+            (PostgresError::Connection, "unavailable"),
+        ] {
+            let health = sample(async { Err(error) }, async { "ok" }).await;
+            assert_eq!(health.postgres.status, status);
+        }
+    }
+
+    #[tokio::test]
     async fn readyz_stays_ready_during_a_slow_postgres_query() {
         let state = crate::test_support::app_state(ApplicationStore::uninitialized()).await;
         let (updates, snapshot) = watch::channel(None);
