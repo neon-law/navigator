@@ -47,6 +47,8 @@ async fn calendar_search_reads_session_and_project_events_and_keeps_unmirrored_d
         sqlx::query("UPDATE project SET calendar_id=NULL WHERE id=$1").bind(site.project.id).execute(site.pg.pool()).await.unwrap();
         site.navigator(&["deadline","sync"]).assert().success();
         site.navigator(&["deadline","sync"]).assert().success();
-        assert_eq!(providers.calendar.events("primary").len(),1);
+        assert_eq!(providers.calendar.calendars().len(), 1);
+        assert_eq!(providers.calendar.events(&calendar_id).len(), 1);
+        assert!(providers.calendar.events("primary").is_empty());
     }).await;
 }
