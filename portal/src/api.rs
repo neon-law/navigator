@@ -1281,6 +1281,13 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(firm_envelope_api::reconcile_completions),
         ),
         (
+            "POST",
+            "/app/api/envelopes",
+            post(firm_envelope_api::create_packet_draft).layer(DefaultBodyLimit::max(
+                firm_envelope_api::PACKET_REQUEST_BYTES,
+            )),
+        ),
+        (
             "GET",
             "/app/api/envelopes/{envelope_id}",
             get(firm_envelope_api::read),

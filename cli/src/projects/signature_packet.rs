@@ -1,0 +1,567 @@
+//! `navigator project envelope packet`: assemble a Signature Packet from
+//! local Markdown documents and passthrough PDFs, resolve where every
+//! signature field lands before anything leaves this machine, and, on
+//! `--draft`, create the unsent `DocuSign` draft at those positions.
+//!
+//! Markdown parts render through the same path as `navigator notation pdf`,
+//! so each `{{role.signature}}` becomes a signing line carrying its invisible
+//! `nlsig-…` anchor. The anchor's rectangle in the rendered part, offset by
+//! the pages in front of it, is the field's absolute position. The merged
+//! packet is scanned again so a passthrough PDF that happens to carry anchor
+//! text, or a lost page, refuses the packet instead of shifting a signature.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+
+const ANCHOR_PREFIX: &str = "nlsig-";
+
+/// The tab sits where an anchored tab would: at the anchor's left edge,
+/// [`TAB_Y_OFFSET`] points above its top, the `anchorYOffset` the portal's
+/// anchored envelopes use, so both paths place a field identically.
+const TAB_Y_OFFSET: f64 = -6.0;
+
+/// The packet spec a lawyer writes beside the documents.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    /// The `DocuSign` email subject.
+    #[serde(default)]
+    pub subject: Option<String>,
+    pub signers: Vec<Signer>,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signer {
+    pub role: String,
+    pub name: String,
+    pub email: String,
+    #[serde(default)]
+    pub routing_order: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    /// A `.md` document to render, or a `.pdf` passed through as is.
+    /// Relative to the spec's directory.
+    pub file: PathBuf,
+    /// A tab sheet printed before the part, e.g. `Exhibit A`.
+    #[serde(default)]
+    pub tab: Option<String>,
+}
+
+/// One signature field and where it lands in the packet.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Placement {
+    pub role: String,
+    pub field: String,
+    pub anchor: String,
+    pub part: String,
+    /// One-based page of the merged packet.
+    pub page: usize,
+    /// The anchor's rectangle in points from the page's top-left.
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// The absolute tab position sent to `DocuSign`, in points.
+    pub tab_x: i64,
+    pub tab_y: i64,
+}
+
+/// The assembled packet: its bytes and every field's position.
+#[derive(Debug)]
+pub struct Packet {
+    pub pdf: Vec<u8>,
+    pub pages: usize,
+    pub placements: Vec<Placement>,
+}
+
+struct Rendered {
+    label: String,
+    bytes: Vec<u8>,
+    /// Declared signing lines, `None` for a passthrough or tab sheet.
+    declared: Option<Vec<word::paper::SigningLine>>,
+}
+
+/// Read the spec, render and merge its parts, and place every field.
+///
+/// # Errors
+/// An unreadable part, a failed render, an undeclared signer role, or any
+/// anchor that is missing, repeated, or found outside its own document.
+pub fn assemble(spec_path: &Path) -> Result<(Spec, Packet)> {
+    let text = std::fs::read_to_string(spec_path)
+        .with_context(|| format!("read {}", spec_path.display()))?;
+    let spec: Spec =
+        serde_yaml::from_str(&text).with_context(|| format!("parse {}", spec_path.display()))?;
+    ensure!(!spec.parts.is_empty(), "the packet lists no parts");
+    ensure!(!spec.signers.is_empty(), "the packet declares no signers");
+    let root = spec_path.parent().unwrap_or(Path::new("."));
+    let mut rendered = Vec::new();
+    for part in &spec.parts {
+        if let Some(tab) = &part.tab {
+            rendered.push(Rendered {
+                label: format!("tab sheet {tab}"),
+                bytes: tab_sheet(tab)?,
+                declared: None,
+            });
+        }
+        rendered.push(render_part(&root.join(&part.file), &part.file)?);
+    }
+    let packet = place(&rendered)?;
+    for placement in &packet.placements {
+        ensure!(
+            spec.signers.iter().any(|s| s.role == placement.role),
+            "{} on page {} names role `{}`, which the packet's signers do not declare",
+            placement.anchor,
+            placement.page,
+            placement.role
+        );
+    }
+    Ok((spec, packet))
+}
+
+fn render_part(path: &Path, label: &Path) -> Result<Rendered> {
+    let label = label.display().to_string();
+    match path.extension().and_then(std::ffi::OsStr::to_str) {
+        Some(ext) if ext.eq_ignore_ascii_case("pdf") => {
+            let bytes = std::fs::read(path).with_context(|| format!("read {label}"))?;
+            pdf::validate_pdf(&bytes).map_err(|e| anyhow!("{label}: {e}"))?;
+            Ok(Rendered {
+                label,
+                bytes,
+                declared: None,
+            })
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("md") => {
+            let contents =
+                std::fs::read_to_string(path).with_context(|| format!("read {label}"))?;
+            let declared = declared_lines(&contents).map_err(|e| anyhow!("{label}: {e}"))?;
+            let out = tempfile::Builder::new()
+                .prefix("navigator-packet-")
+                .suffix(".pdf")
+                .tempfile()?;
+            let code =
+                crate::notation_render::run_render(path, out.path(), &[], "pdf", false, false);
+            ensure!(code == ExitCode::SUCCESS, "{label} did not render");
+            Ok(Rendered {
+                label,
+                bytes: std::fs::read(out.path())?,
+                declared: Some(declared),
+            })
+        }
+        _ => bail!("{label}: a packet part is a .md document or a .pdf"),
+    }
+}
+
+/// The signing lines a Markdown document declares, numbered as the render
+/// numbers them.
+fn declared_lines(contents: &str) -> Result<Vec<word::paper::SigningLine>, String> {
+    let composed = rules::clauses::compile(contents)?;
+    let body = rules::frontmatter::split(&composed).map_or(composed.as_str(), |(_, body)| body);
+    let marked = word::paper::mark_signing_lines(body);
+    Ok(marked
+        .match_indices("<!--")
+        .filter_map(|(start, _)| {
+            let end = marked[start..].find("-->")? + start + 3;
+            word::paper::signing_line(&marked[start..end])
+        })
+        .collect())
+}
+
+fn tab_sheet(label: &str) -> Result<Vec<u8>> {
+    pdf::render(&format!(
+        "#align(center + horizon)[#text(size: 28pt)[{}]]",
+        pdf::escape_typst_markup(label)
+    ))
+    .map_err(|e| anyhow!("render tab sheet {label}: {e}"))
+}
+
+/// Merge the parts and place every declared field at its absolute page and
+/// position.
+fn place(parts: &[Rendered]) -> Result<Packet> {
+    let mut placements = Vec::new();
+    let mut ranges = Vec::new();
+    let mut offset = 0;
+    for part in parts {
+        let pages = pdf::page_count(&part.bytes).map_err(|e| anyhow!("{}: {e}", part.label))?;
+        ranges.push(offset..offset + pages);
+        if let Some(declared) = &part.declared {
+            let found = pdf::tokens(&part.bytes, ANCHOR_PREFIX)
+                .map_err(|e| anyhow!("{}: {e}", part.label))?;
+            placements.extend(check_part(&part.label, declared, &found, offset)?);
+        }
+        offset += pages;
+    }
+    let mut pdf = parts[0].bytes.clone();
+    for part in &parts[1..] {
+        pdf = pdf::append_document(&pdf, &part.bytes).map_err(|e| anyhow!("merge: {e}"))?;
+    }
+    let pages = pdf::page_count(&pdf).map_err(|e| anyhow!("merged packet: {e}"))?;
+    ensure!(
+        pages == offset,
+        "the merged packet has {pages} pages, expected {offset}"
+    );
+
+    // The merged scan catches anchor text in a passthrough PDF and any
+    // anchor the merge moved off its document's pages.
+    let merged = pdf::tokens(&pdf, ANCHOR_PREFIX).map_err(|e| anyhow!("merged packet: {e}"))?;
+    for token in &merged {
+        let page = token.page_index + 1;
+        let owner = ranges
+            .iter()
+            .position(|range| range.contains(&token.page_index))
+            .map_or("no part", |i| parts[i].label.as_str());
+        ensure!(
+            placements
+                .iter()
+                .any(|p| p.anchor == token.text && p.page == page && p.part == owner),
+            "anchor text {} appears on page {page} ({owner}), where no declared field puts it",
+            token.text
+        );
+    }
+    ensure!(
+        merged.len() == placements.len(),
+        "the merged packet carries {} anchors, expected {}",
+        merged.len(),
+        placements.len()
+    );
+    Ok(Packet {
+        pdf,
+        pages,
+        placements,
+    })
+}
+
+/// Each declared line's anchor must appear in its rendered document exactly
+/// once, and nothing undeclared may.
+fn check_part(
+    label: &str,
+    declared: &[word::paper::SigningLine],
+    found: &[pdf::TextToken],
+    offset: usize,
+) -> Result<Vec<Placement>> {
+    if let Some(extra) = found
+        .iter()
+        .find(|t| !declared.iter().any(|line| line.anchor == t.text))
+    {
+        bail!(
+            "{label}: anchor {} is in the rendered PDF but declared by no signature block",
+            extra.text
+        );
+    }
+    declared
+        .iter()
+        .map(|line| {
+            let hits: Vec<&pdf::TextToken> =
+                found.iter().filter(|t| t.text == line.anchor).collect();
+            let [hit] = hits.as_slice() else {
+                bail!(
+                    "{label}: anchor {} appears {} times in the rendered PDF; it must appear exactly once",
+                    line.anchor,
+                    hits.len()
+                );
+            };
+            let rect = hit
+                .rect
+                .ok_or_else(|| anyhow!("{label}: anchor {} cannot be measured", line.anchor))?;
+            Ok(Placement {
+                role: line.signer.clone(),
+                field: line.field.clone(),
+                anchor: line.anchor.clone(),
+                part: label.to_owned(),
+                page: offset + hit.page_index + 1,
+                x: round(rect.x),
+                y: round(rect.y),
+                width: round(rect.width),
+                height: round(rect.height),
+                tab_x: points(rect.x),
+                tab_y: points(rect.y + TAB_Y_OFFSET),
+            })
+        })
+        .collect()
+}
+
+fn round(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn points(value: f64) -> i64 {
+    value.round().max(0.0) as i64
+}
+
+/// The placement table the lawyer checks before creating the draft.
+#[must_use]
+pub fn table(placements: &[Placement]) -> String {
+    let mut table = comfy_table::Table::new();
+    table.load_style(comfy_table::presets::ASCII_MARKDOWN);
+    table.set_header(["role", "field", "page", "x", "y", "part"]);
+    for p in placements {
+        table.add_row([
+            p.role.clone(),
+            p.field.clone(),
+            p.page.to_string(),
+            format!("{:.2}", p.x),
+            format!("{:.2}", p.y),
+            p.part.clone(),
+        ]);
+    }
+    table.to_string()
+}
+
+/// The `/app/api/envelopes` request body for the unsent draft.
+#[must_use]
+pub fn draft_request(spec: &Spec, packet: &Packet, document_name: &str) -> serde_json::Value {
+    use base64::Engine as _;
+    let signers: Vec<Signer> = spec
+        .signers
+        .iter()
+        .zip(1..)
+        .map(|(signer, order)| Signer {
+            routing_order: Some(signer.routing_order.unwrap_or(order)),
+            ..signer.clone()
+        })
+        .collect();
+    serde_json::json!({
+        "subject": spec.subject.as_deref().unwrap_or("Documents for signature"),
+        "document_name": document_name,
+        "document_base64": base64::engine::general_purpose::STANDARD.encode(&packet.pdf),
+        "signers": signers,
+        "tabs": packet.placements.iter().map(|p| serde_json::json!({
+            "role": p.role,
+            "field": p.field,
+            "label": p.anchor,
+            "page": p.page,
+            "x": p.tab_x,
+            "y": p.tab_y,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// `navigator project envelope packet SPEC [--out PDF] [--draft]`.
+pub async fn run(
+    host: Option<&str>,
+    spec_path: &Path,
+    out: Option<&Path>,
+    draft: bool,
+) -> ExitCode {
+    match run_inner(host, spec_path, out, draft).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator project envelope packet: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run_inner(
+    host: Option<&str>,
+    spec_path: &Path,
+    out: Option<&Path>,
+    draft: bool,
+) -> Result<()> {
+    let (spec, packet) = assemble(spec_path)?;
+    let out = out.map_or_else(|| spec_path.with_extension("pdf"), Path::to_path_buf);
+    std::fs::write(&out, &packet.pdf).with_context(|| format!("write {}", out.display()))?;
+    let table = table(&packet.placements);
+    let report = serde_json::json!({
+        "pdf": out.file_name().map(|n| n.to_string_lossy()),
+        "pages": packet.pages,
+        "placements": packet.placements,
+    });
+    let json_path = out.with_extension("placements.json");
+    std::fs::write(&json_path, serde_json::to_string_pretty(&report)?)?;
+    std::fs::write(out.with_extension("placements.md"), format!("{table}\n"))?;
+    println!("{table}");
+    println!(
+        "{} pages → {}; placements in {}",
+        packet.pages,
+        out.display(),
+        json_path.display()
+    );
+    if !draft {
+        println!("check the placements, then create the unsent DocuSign draft with --draft");
+        return Ok(());
+    }
+    let name = out
+        .file_name()
+        .map_or_else(|| "packet.pdf".into(), |n| n.to_string_lossy().into_owned());
+    let (base, token) = crate::remote::resolve(host)?;
+    let client = crate::remote::authenticated_client_builder(&base)?
+        .timeout(std::time::Duration::from_secs(120))
+        .build()?;
+    let response = client
+        .post(format!("{base}/app/api/envelopes"))
+        .bearer_auth(token)
+        .json(&draft_request(&spec, &packet, &name))
+        .send()
+        .await
+        .context("create the DocuSign draft")?;
+    let status = response.status();
+    let value: serde_json::Value = response.json().await.unwrap_or_default();
+    ensure!(
+        status.is_success(),
+        "{status}: {}",
+        value["message"].as_str().unwrap_or("refused")
+    );
+    println!(
+        "created unsent draft {} (status: {})",
+        value["envelopeId"].as_str().unwrap_or_default(),
+        value["status"].as_str().unwrap_or_default()
+    );
+    if let Some(url) = value["senderViewUrl"].as_str() {
+        println!("review and send in DocuSign: {url}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, name: &str, bytes: &[u8]) {
+        std::fs::write(dir.join(name), bytes).expect("write fixture");
+    }
+
+    fn spec(dir: &Path, parts: &str) -> PathBuf {
+        let path = dir.join("packet.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "signers:\n  - role: manager\n    name: Pat Sample\n    email: pat@example.com\n\
+                 parts:\n{parts}"
+            ),
+        )
+        .expect("write spec");
+        path
+    }
+
+    const MINUTES: &str = "Resolved, as stated.\n\n{{manager.signature}}\n\n{{manager.date}}\n";
+
+    #[test]
+    fn a_passthrough_then_markdown_places_the_signature_on_the_markdown_page() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "minutes.md", MINUTES.as_bytes());
+        let exhibit = pdf::render("An exhibit page.").expect("exhibit");
+        write(dir.path(), "exhibit.pdf", &exhibit);
+        let path = spec(dir.path(), "  - file: exhibit.pdf\n  - file: minutes.md\n");
+
+        let (_, packet) = assemble(&path).expect("assemble");
+        assert_eq!(packet.pages, 2);
+        let fields: Vec<(&str, &str, usize)> = packet
+            .placements
+            .iter()
+            .map(|p| (p.role.as_str(), p.field.as_str(), p.page))
+            .collect();
+        assert_eq!(
+            fields,
+            [("manager", "signature", 2), ("manager", "date", 2)]
+        );
+
+        // The coordinates are the anchor's rect in the rendered document,
+        // unmoved by the exhibit in front of it: the plain frame's one-inch
+        // left margin, the date line below the signature line.
+        let signature = &packet.placements[0];
+        let date = &packet.placements[1];
+        assert!((signature.x - 72.0).abs() < 1.0, "x = {}", signature.x);
+        assert!(
+            signature.y > 72.0 && signature.y < 792.0 - 72.0,
+            "y = {}",
+            signature.y
+        );
+        assert!(date.y > signature.y, "the date sits below the signature");
+        assert_eq!(signature.tab_x, 72);
+        assert_eq!(signature.tab_y, points(signature.y - 6.0));
+        let merged = pdf::tokens(&packet.pdf, ANCHOR_PREFIX).expect("merged tokens");
+        let rect = merged[0].rect.expect("measurable");
+        assert_eq!(merged[0].page_index, 1);
+        assert!(
+            (rect.y - signature.y).abs() < 0.01,
+            "merge keeps the position"
+        );
+
+        let request = draft_request(&spec_of(&path), &packet, "packet.pdf");
+        assert_eq!(request["tabs"][0]["page"], 2);
+        assert_eq!(request["signers"][0]["routing_order"], 1);
+    }
+
+    fn spec_of(path: &Path) -> Spec {
+        serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn anchor_text_inside_a_passthrough_pdf_refuses_the_packet() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "minutes.md", MINUTES.as_bytes());
+        let stray = pdf::render("nlsig-manager-signature-1").expect("stray");
+        write(dir.path(), "letter.pdf", &stray);
+        let path = spec(dir.path(), "  - file: minutes.md\n  - file: letter.pdf\n");
+        let error = assemble(&path).unwrap_err().to_string();
+        assert!(error.contains("appears on page 2 (letter.pdf)"), "{error}");
+    }
+
+    #[test]
+    fn an_undeclared_signer_role_refuses_the_packet() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "minutes.md", b"{{member.signature}}\n");
+        let path = spec(dir.path(), "  - file: minutes.md\n");
+        let error = assemble(&path).unwrap_err().to_string();
+        assert!(error.contains("role `member`"), "{error}");
+    }
+
+    fn line(anchor: &str) -> word::paper::SigningLine {
+        word::paper::signing_line(&format!("<!-- signing-line: {anchor} -->")).expect("line")
+    }
+
+    fn token(text: &str) -> pdf::TextToken {
+        pdf::TextToken {
+            text: text.into(),
+            page_index: 0,
+            rect: Some(pdf::PointRect {
+                x: 72.0,
+                y: 300.0,
+                width: 40.0,
+                height: 4.0,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_missing_or_repeated_anchor_refuses() {
+        let declared = [line("nlsig-manager-signature-1")];
+        let missing = check_part("minutes.md", &declared, &[], 0).unwrap_err();
+        assert!(missing.to_string().contains("appears 0 times"), "{missing}");
+        let twice = [
+            token("nlsig-manager-signature-1"),
+            token("nlsig-manager-signature-1"),
+        ];
+        let repeated = check_part("minutes.md", &declared, &twice, 0).unwrap_err();
+        assert!(
+            repeated.to_string().contains("appears 2 times"),
+            "{repeated}"
+        );
+        let stray = [
+            token("nlsig-manager-signature-1"),
+            token("nlsig-manager-date-1"),
+        ];
+        let undeclared = check_part("minutes.md", &declared, &stray, 0).unwrap_err();
+        assert!(undeclared
+            .to_string()
+            .contains("declared by no signature block"));
+        let placed = check_part(
+            "minutes.md",
+            &declared,
+            &[token("nlsig-manager-signature-1")],
+            3,
+        )
+        .expect("one anchor, once");
+        assert_eq!(placed[0].page, 4);
+        assert_eq!((placed[0].tab_x, placed[0].tab_y), (72, 294));
+    }
+}

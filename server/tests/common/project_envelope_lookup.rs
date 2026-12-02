@@ -368,6 +368,99 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
     assert_eq!(writes, 0);
 }
 
+/// A Signature Packet's draft lands in the Firm account unsent, with each
+/// field at the absolute page and position the packet reported; a field off
+/// the packet's pages is refused before DocuSign is called.
+#[tokio::test]
+async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() {
+    use base64::Engine as _;
+    let http = MockServer::start().await;
+    let account = Uuid::now_v7();
+    let envelope = Uuid::now_v7();
+    let provider = DocuSignSignatureProvider::new(
+        http.uri(),
+        account.to_string(),
+        "local-test",
+        "firm@example.com",
+        "Test Firm",
+    );
+    let Some(fx) = Fixture::new(Some(Arc::new(FixtureConnection(provider)))).await else {
+        return;
+    };
+    let pdf = pdf::render("One page.").unwrap();
+    let packet = |page: usize| {
+        json!({
+            "subject": "Documents for signature",
+            "document_name": "packet.pdf",
+            "document_base64": base64::engine::general_purpose::STANDARD.encode(&pdf),
+            "signers": [{"role":"manager","name":"Pat Sample","email":"pat@example.com","routing_order":1}],
+            "tabs": [{"role":"manager","field":"signature","label":"nlsig-manager-signature-1","page":page,"x":72,"y":300}],
+        })
+    };
+    let route = || "/app/api/envelopes".to_owned();
+    let response = post_json(&fx, route(), packet(1)).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let firm = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO firm(id,name,slug,status) VALUES($1,'Test Firm','test-firm','active')",
+    )
+    .bind(firm)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO person_firm_role(person_id,firm_id,membership) VALUES($1,$2,'lawyer')",
+    )
+    .bind(fx.lawyer)
+    .bind(firm)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+
+    let response = post_json(&fx, route(), packet(2)).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json(response).await["error"], "invalid_packet");
+    assert!(http.received_requests().await.unwrap().is_empty());
+
+    let envelopes = format!("/v2.1/accounts/{account}/envelopes");
+    Mock::given(method("POST"))
+        .and(path(envelopes.clone()))
+        .and(wiremock::matchers::body_partial_json(json!({
+            "status": "created",
+            "recipients": {"signers": [{"email":"pat@example.com","routingOrder":"1","tabs":{"signHereTabs":[
+                {"documentId":"1","pageNumber":"1","xPosition":"72","yPosition":"300","tabLabel":"nlsig-manager-signature-1"}
+            ]}}]},
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"envelopeId":envelope,"status":"created"})))
+        .expect(1)
+        .mount(&http)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{envelopes}/{envelope}/views/sender")))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(json!({"url":"https://docusign.example/sender"})),
+        )
+        .expect(1)
+        .mount(&http)
+        .await;
+    let response = post_json(&fx, route(), packet(1)).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = json(response).await;
+    assert_eq!(body["envelopeId"], envelope.to_string());
+    assert_eq!(body["status"], "created");
+    assert_eq!(body["senderViewUrl"], "https://docusign.example/sender");
+    let sends = http
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .count();
+    assert_eq!(sends, 0, "a draft is never dispatched");
+}
+
 async fn post_json(
     fx: &Fixture,
     route: String,

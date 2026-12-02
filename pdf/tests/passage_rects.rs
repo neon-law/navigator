@@ -428,3 +428,40 @@ fn malformed_bytes_are_a_parse_error_not_a_panic() {
         Err(PassageError::Pdf(_))
     ));
 }
+
+#[test]
+fn tokens_read_each_prefixed_word_whole_with_its_point_rect() {
+    // `-1` must not also match inside `-10`: each token is read to the
+    // end of its word, so two anchors sharing a prefix stay distinct.
+    let pdf = simple_font_pdf(
+        "Sign nlsig-a-signature-1 and nlsig-a-signature-10 here.",
+        72.0,
+        700.0,
+        true,
+    );
+    let found = pdf::tokens(&pdf, "nlsig-").expect("tokens");
+    let texts: Vec<&str> = found.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["nlsig-a-signature-1", "nlsig-a-signature-10"]);
+
+    // Points from the page's top-left: "Sign " is 5 advances in.
+    let advance = pt(FIXTURE_WIDTH) / 1000.0 * pt(FIXTURE_SIZE);
+    let top = 700.0 + pt(FIXTURE_ASCENT) / 1000.0 * pt(FIXTURE_SIZE);
+    let bottom = 700.0 + pt(FIXTURE_DESCENT) / 1000.0 * pt(FIXTURE_SIZE);
+    let first = &found[0];
+    assert_eq!(first.page_index, 0);
+    let rect = first.rect.expect("a measurable font yields a rect");
+    assert_close(rect.x, 72.0 + 5.0 * advance, "x");
+    assert_close(rect.y, pt(PAGE_H) - top, "y");
+    assert_close(rect.width, 19.0 * advance, "width");
+    assert_close(rect.height, top - bottom, "height");
+}
+
+#[test]
+fn tokens_without_widths_still_report_text_and_page_but_no_rect() {
+    let pdf = simple_font_pdf("nlsig-a-date-1", 72.0, 700.0, false);
+    let found = pdf::tokens(&pdf, "nlsig-").expect("text-only read");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].text, "nlsig-a-date-1");
+    assert_eq!(found[0].page_index, 0);
+    assert!(found[0].rect.is_none(), "no guessed extent");
+}

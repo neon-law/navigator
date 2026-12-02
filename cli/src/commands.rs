@@ -1741,6 +1741,26 @@ pub enum ProjectEnvelopeCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Assemble a Signature Packet from local Markdown documents and PDFs,
+    /// and report where every signature field lands before anything is sent.
+    ///
+    /// SPEC is a YAML file listing `signers` (role, name, email, optional
+    /// `routing_order`) and ordered `parts` (`file`: a `.md` rendered like
+    /// `notation pdf`, or a `.pdf` passed through; optional `tab`: a tab
+    /// sheet printed before it). Writes the PDF and its placement report
+    /// (`.placements.json`, `.placements.md`) beside it.
+    Packet {
+        spec: PathBuf,
+        /// The packet PDF. Defaults to SPEC with a `.pdf` extension.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Also create the unsent `DocuSign` draft in your Firm's account
+        /// at the reported positions. Sending stays the lawyer's act.
+        #[arg(long)]
+        draft: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Refresh recorded envelopes, or read one directly from the Firm account by ID.
     Status {
         project_code: String,
@@ -2912,6 +2932,15 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 reason,
                 host,
             } => projects::firm_envelope::void(host.host.as_deref(), &envelope, &reason).await,
+            ProjectEnvelopeCmd::Packet {
+                spec,
+                out,
+                draft,
+                host,
+            } => {
+                projects::signature_packet::run(host.host.as_deref(), &spec, out.as_deref(), draft)
+                    .await
+            }
             ProjectEnvelopeCmd::Status {
                 project_code,
                 envelope_id,

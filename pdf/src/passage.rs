@@ -188,6 +188,81 @@ pub fn occurrence_count(pdf: &[u8], quote: &str) -> Result<usize, PassageError> 
     Ok(doc.matches(&needle).len())
 }
 
+/// A rectangle in PDF points, measured from the page box's top-left
+/// corner with `y` growing downward — the frame an e-signature provider
+/// places an absolute tab in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One whitespace-delimited word of the text layer that starts with a
+/// searched prefix, read whole.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextToken {
+    pub text: String,
+    /// Zero-based page index of the token's first glyph.
+    pub page_index: usize,
+    /// Its extent in points, or `None` when a font in the document
+    /// declares no glyph widths, so no extent can be honest.
+    pub rect: Option<PointRect>,
+}
+
+/// Every word in the text layer that starts with `prefix`, in reading
+/// order, each read to the end of its word. Reading whole words keeps a
+/// token from also matching inside a longer one (`…-1` inside `…-10`),
+/// which a substring count cannot tell apart.
+///
+/// # Errors
+/// [`PassageError::Pdf`] or [`PassageError::EmptyQuote`].
+pub fn tokens(pdf: &[u8], prefix: &str) -> Result<Vec<TextToken>, PassageError> {
+    let needle = normalise(prefix);
+    if needle.is_empty() {
+        return Err(PassageError::EmptyQuote);
+    }
+    let doc = extract(&load(pdf)?);
+    let measurable = doc.unmeasurable_fonts.is_empty();
+    Ok(doc
+        .matches(&needle)
+        .into_iter()
+        .filter_map(|start| {
+            let end = (start..doc.chars.len())
+                .find(|&i| doc.chars[i] == ' ')
+                .unwrap_or(doc.chars.len());
+            let glyphs: Vec<&Glyph> = doc.origin[start..end]
+                .iter()
+                .flatten()
+                .map(|&idx| &doc.glyphs[idx])
+                .collect();
+            let first = glyphs.first()?;
+            let rect = measurable.then(|| {
+                let b = doc.boxes[first.page];
+                let fold = |init: f64, pick: fn(&Glyph) -> f64, f: fn(f64, f64) -> f64| {
+                    glyphs.iter().map(|g| pick(g)).fold(init, f)
+                };
+                let x0 = fold(f64::INFINITY, |g| g.x0, f64::min);
+                let x1 = fold(f64::NEG_INFINITY, |g| g.x1, f64::max);
+                let top = fold(f64::NEG_INFINITY, |g| g.top, f64::max);
+                let bottom = fold(f64::INFINITY, |g| g.bottom, f64::min);
+                PointRect {
+                    x: x0 - b.x0.min(b.x1),
+                    y: b.y0.max(b.y1) - top,
+                    width: x1 - x0,
+                    height: top - bottom,
+                }
+            });
+            Some(TextToken {
+                text: doc.chars[start..end].iter().collect(),
+                page_index: first.page,
+                rect,
+            })
+        })
+        .collect())
+}
+
 /// Locate the `ordinal`-th (1-based) occurrence of `quote` and return
 /// its normalised rects.
 ///
