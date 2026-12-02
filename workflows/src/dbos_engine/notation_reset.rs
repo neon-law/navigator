@@ -22,10 +22,12 @@ use chrono::{DateTime, NaiveTime, Utc};
 use dbos::{CancellationToken, StepOptions, WorkflowHandle, WorkflowRef, DBOS};
 use serde::{Deserialize, Serialize};
 use store::application_store::ApplicationStore;
+use store::firms::slack_notifications::SlackNotification;
 use store::notation_reset::ResetOutcome;
 use uuid::Uuid;
 
 use super::daily::{self, LateStart};
+use crate::firm_slack::{DeploymentSlackFirm, SLACK_FIRM_ENV};
 use crate::notation_reset::{
     discover_drafts, elapsed_ms, render_failure, render_report, DraftRoster, NotationResetReport,
 };
@@ -72,6 +74,8 @@ pub struct Context {
     pub slack: Arc<dyn SlackBot>,
     pub channel_id: String,
     pub environment: &'static str,
+    /// Absent for an explicitly injected capture transport.
+    pub notification_firm: Option<DeploymentSlackFirm>,
 }
 
 impl Context {
@@ -90,12 +94,15 @@ impl Context {
     where
         F: Fn(&str) -> Option<String>,
     {
-        let channel_id = super::messages_channel(lookup, simulated)?;
+        let channel_id = super::messages_channel(&lookup, simulated)?;
+        let firm = DeploymentSlackFirm::from_lookup(lookup)
+            .map_err(|_| super::SettingsError::Invalid(SLACK_FIRM_ENV))?;
         Ok(Self {
             application_store,
             slack,
             channel_id,
             environment,
+            notification_firm: Some(firm),
         })
     }
 }
@@ -132,10 +139,29 @@ async fn now_step(name: &str) -> dbos::Result<DateTime<Utc>, NotationResetError>
 
 async fn post(context: &Context, message: String) -> dbos::Result<(), NotationResetError> {
     let (slack, channel_id) = (Arc::clone(&context.slack), context.channel_id.clone());
+    let application_store = context.application_store.clone();
+    let notification_firm = context.notification_firm;
     dbos::step_with("post", options(POST_ATTEMPTS), move || {
         let (slack, channel_id, message) =
             (Arc::clone(&slack), channel_id.clone(), message.clone());
+        let application_store = application_store.clone();
         async move {
+            if let Some(firm) = notification_firm {
+                let Some(firm_id) = firm
+                    .resolve(&application_store)
+                    .await
+                    .map_err(|_| dbos::Error::Application(NotationResetError::Post))?
+                else {
+                    return Ok(());
+                };
+                if !SlackNotification::NotationReset
+                    .enabled(&application_store, firm_id)
+                    .await
+                    .map_err(|_| dbos::Error::Application(NotationResetError::Post))?
+                {
+                    return Ok(());
+                }
+            }
             slack
                 .post_message(&channel_id, &message)
                 .await

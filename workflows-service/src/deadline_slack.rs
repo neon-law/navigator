@@ -307,6 +307,10 @@ pub(crate) fn due_instant(deadline: &Deadline) -> Option<DateTime<FixedOffset>> 
     }
 }
 
+pub(crate) fn due_within_24_hours(now: DateTime<Utc>, due: DateTime<FixedOffset>) -> bool {
+    due > now && due <= now + chrono::TimeDelta::hours(24)
+}
+
 impl Delivery {
     async fn send(&self, request: &Reminder) -> Result<(), ReminderError> {
         let Some(project) = projects::find_by_id(&self.store, request.project_id)
@@ -333,7 +337,8 @@ impl Delivery {
                 .await
                 .map_err(|_| ReminderError::Delivery)?,
         };
-        if stage(&deadline, Utc::now(), &timezone) != Some(request.stage) {
+        let now = Utc::now();
+        if stage(&deadline, now, &timezone) != Some(request.stage) {
             return Ok(());
         }
         let slack = match self.bots.for_project(&self.store, project.id).await {
@@ -341,11 +346,15 @@ impl Delivery {
             Err(LaneError::Refused(_) | LaneError::ProjectGone(_)) => return Ok(()),
             Err(_) => return Err(ReminderError::Delivery),
         };
-        let mentions = self.mentions(slack.as_ref(), &deadline).await?;
-        let link = matter_link(self.portal_origin.as_deref(), &project.code);
         let Some(due) = due_instant(&deadline) else {
             return Ok(());
         };
+        let mentions = if due_within_24_hours(now, due) {
+            self.mentions(slack.as_ref(), &deadline).await?
+        } else {
+            String::new()
+        };
+        let link = matter_link(self.portal_origin.as_deref(), &project.code);
         let post = message(
             request.stage,
             &deadline,
@@ -406,9 +415,7 @@ impl Delivery {
                     .await
                     .map_err(|_| ReminderError::Delivery)?,
             };
-            if let Some(id) = user_id.filter(|id| {
-                id.starts_with(['U', 'W']) && id.bytes().all(|c| c.is_ascii_alphanumeric())
-            }) {
+            if let Some(id) = user_id.filter(|id| crate::firm_slack::is_slack_member_id(id)) {
                 ids.insert(id);
             }
         }
@@ -658,8 +665,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn deadline_mentions_require_a_future_cutoff_no_more_than_24_hours_away() {
+        let now = at("2026-12-01T16:00:00Z");
+        for (due, expected) in [
+            ("2026-12-01T07:59:59-08:00", false),
+            ("2026-12-01T08:00:00-08:00", false),
+            ("2026-12-01T08:00:01-08:00", true),
+            ("2026-12-02T08:00:00-08:00", true),
+            ("2026-12-02T08:00:01-08:00", false),
+        ] {
+            assert_eq!(due_within_24_hours(now, due.parse().unwrap()), expected);
+        }
+    }
+
     #[tokio::test]
-    async fn deadline_slack_delivers_once_to_the_private_channel_and_tags_the_lawyer() {
+    async fn deadline_slack_posts_an_overdue_reminder_once_without_a_mention() {
         use crate::firm_slack::{FirmSlackBots, SharedSlackBot};
         use store::external_identities::{self, ExternalSystem};
         use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
@@ -732,9 +753,12 @@ mod tests {
             let posted = slack.posted_messages();
             assert_eq!(posted.len(), 1);
             assert_eq!(posted[0].0, "CPRIVATE");
-            assert!(posted[0]
-                .1
-                .starts_with("<@ULAWYER> *Overdue* — File motion"));
+            assert!(posted[0].1.starts_with("*Overdue* — File motion"));
+            assert!(!posted[0].1.contains("<@"));
+            assert_eq!(
+                delivery.mentions(slack.as_ref(), &deadline).await.unwrap(),
+                "<@ULAWYER> "
+            );
             assert!(posted[0]
                 .1
                 .contains("/deadlines?review=court-dates|Review in Navigator"));

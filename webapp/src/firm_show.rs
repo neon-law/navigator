@@ -142,6 +142,9 @@ pub struct FirmFields {
     pub esign_provider: String,
     #[serde(default)]
     pub workspace_provider: String,
+    /// (form value, label, enabled) for the current Firm's connected Slack bot.
+    #[serde(default)]
+    pub slack_notifications: Vec<(String, String, bool)>,
     #[serde(default)]
     pub website_url: Option<String>,
     #[serde(default)]
@@ -477,6 +480,50 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
     } else {
         Vec::new()
     };
+    let mut slack_notifications = Vec::new();
+    if secrets.iter().any(|row| {
+        row.provider == "slack" && row.kind == "slack_bot_token" && row.status == "active"
+    }) && store::firm_capability::FirmCapability::ManageSlackNotifications
+        .resolve(&application_store, store_role(role), actor_person_id, id)
+        .await
+        .map_err(crate::lawyer_project_detail::server_error)?
+        .is_allowed()
+    {
+        use store::firms::slack_notifications::SlackNotification;
+        let scope =
+            workflows::firm_slack::DeploymentSlackFirm::from_lookup(|key| std::env::var(key).ok())
+                .map_err(ServerFnError::new)?;
+        let owns_reporting_channel = scope
+            .resolve(&application_store)
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?
+            == Some(id);
+        for (key, label, kind) in [
+            (
+                "project_updates",
+                "Nightly Project updates",
+                SlackNotification::ProjectUpdates,
+            ),
+            (
+                "notation_reset",
+                "Notation reset report",
+                SlackNotification::NotationReset,
+            ),
+            (
+                "profit_digest",
+                "Profit digest",
+                SlackNotification::ProfitDigest,
+            ),
+        ] {
+            if kind == SlackNotification::ProjectUpdates || owns_reporting_channel {
+                let enabled = kind
+                    .enabled(&application_store, id)
+                    .await
+                    .map_err(crate::lawyer_project_detail::server_error)?;
+                slack_notifications.push((key.to_owned(), label.to_owned(), enabled));
+            }
+        }
+    }
     let routes = if can_view_secrets {
         store::firm_secrets::firm_trust_routes(id)
     } else {
@@ -664,6 +711,7 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
             ein,
             esign_provider,
             workspace_provider,
+            slack_notifications,
             website_url,
             rules_repository_url,
             brand_keys,
@@ -1195,6 +1243,29 @@ fn firm_integrations(view: &FirmShowView, fields: &FirmFields) -> Element {
                                 if fields.can_manage_secrets {
                                     a { class: "nav-link", href: "#firm-secrets", "Manage {label} credentials" }
                                 }
+                                if provider == "slack" && !fields.slack_notifications.is_empty() {
+                                    h4 { "Scheduled Slack notifications" }
+                                    for (key, label, enabled) in &fields.slack_notifications {
+                                        form {
+                                            key: "{key}",
+                                            class: "nav-form",
+                                            method: "post",
+                                            action: "{FIRM_SHOW_PATH}/{view.id}/integrations",
+                                            input { r#type: "hidden", name: "_csrf", value: "{fields.csrf_token}" }
+                                            input { r#type: "hidden", name: "integration", value: "slack" }
+                                            input { r#type: "hidden", name: "notification", value: "{key}" }
+                                            p { "{label} · " if *enabled { "On" } else { "Off" } }
+                                            button {
+                                                class: "nav-btn nav-btn--secondary",
+                                                r#type: "submit",
+                                                name: "provider",
+                                                value: if *enabled { "off" } else { "on" },
+                                                aria_label: format!("{} {label}", if *enabled { "Turn off" } else { "Turn on" }),
+                                                if *enabled { "Turn off" } else { "Turn on" }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1255,6 +1326,27 @@ mod tests {
             fields,
             ..Default::default()
         }))
+    }
+
+    #[test]
+    fn firm_shows_only_admitted_slack_notification_controls() {
+        let disconnected = render(Some(FirmFields::default()));
+        assert!(!disconnected.contains("Scheduled Slack notifications"));
+
+        let connected = render(Some(FirmFields {
+            slack_notifications: vec![
+                (
+                    "project_updates".into(),
+                    "Nightly Project updates".into(),
+                    true,
+                ),
+                ("profit_digest".into(), "Profit digest".into(), false),
+            ],
+            ..Default::default()
+        }));
+        assert!(connected.contains("Turn off Nightly Project updates"));
+        assert!(connected.contains("Turn on Profit digest"));
+        assert!(!connected.contains("Notation reset report"));
     }
 
     #[test]

@@ -12,7 +12,8 @@ use workflows::dbos_engine::profit_digest::{
 };
 use workflows::{dbos_engine, CapturingSlackBot};
 
-use crate::support::{database, APP_VERSION, DEADLINE};
+use crate::support::application_process::database;
+use crate::support::{APP_VERSION, DEADLINE};
 
 /// Expected cash by day; a day absent from the map has no contingent matter.
 #[derive(Clone, Default)]
@@ -82,9 +83,15 @@ async fn one_post_a_day_reports_the_change_and_an_empty_day_posts_nothing() {
     let Some(db) = database().await else {
         return;
     };
+    let application_store = store::application_store::ApplicationStore::from(db.store().clone());
+    let (firm, _) = store::test_support::seed_firm_with_new_brand(&application_store, "neon").await;
     let source = DailyCash {
-        firm: Uuid::new_v4(),
-        by_day: Arc::new(Mutex::new(vec![(day(6), 100_000), (day(7), 150_000)])),
+        firm,
+        by_day: Arc::new(Mutex::new(vec![
+            (day(5), 80_000),
+            (day(6), 100_000),
+            (day(7), 150_000),
+        ])),
     };
     let bot = CapturingSlackBot::new();
     let executor = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
@@ -95,10 +102,26 @@ async fn one_post_a_day_reports_the_change_and_an_empty_day_posts_nothing() {
             slack: Arc::new(bot.clone()),
             channel_id: "C-MESSAGES".to_owned(),
             base_url: "https://navigator.example.invalid".to_owned(),
+            notification_scope: Some((
+                application_store,
+                workflows::firm_slack::DeploymentSlackFirm::Configured(firm),
+            )),
         },
     )
     .expect("register ProfitDigest");
     executor.launch().await.expect("launch");
+
+    profit_digest::fire(&workflow, slot(5))
+        .await
+        .expect("start quiet slot");
+    let quiet = report_of(&executor, &profit_digest::workflow_id(slot(5))).await;
+    assert_eq!(quiet.firms, 0);
+    assert!(bot.posted_messages().is_empty());
+    sqlx::query("UPDATE firm SET slack_profit_digest=true WHERE id=$1")
+        .bind(firm)
+        .execute(db.store().pool())
+        .await
+        .unwrap();
 
     for date in [6, 6, 7, 8] {
         profit_digest::fire(&workflow, slot(date))
@@ -127,9 +150,7 @@ async fn one_post_a_day_reports_the_change_and_an_empty_day_posts_nothing() {
     );
     assert!(posted.iter().all(|(channel, _)| channel == "C-MESSAGES"));
     assert!(
-        posted[0]
-            .1
-            .contains("$1,000.00 (range $0.00 to $0.00), no earlier digest"),
+        posted[0].1.contains("+$200.00 since yesterday"),
         "{}",
         posted[0].1
     );

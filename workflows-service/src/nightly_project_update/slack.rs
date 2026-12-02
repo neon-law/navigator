@@ -1,5 +1,5 @@
 //! The `slack` tag: one open Project's internal channel canvas and the
-//! daily notice with repository activity and open stored deadlines.
+//! daily notice with repository activity, open Deadlines, and today's assigned Tasks.
 //!
 //! Repository activity reads through the same forge the `repository` tag
 //! uses — on Forgejo the Project's own Firm client — and the recorded
@@ -13,11 +13,14 @@
 
 use std::fmt::Write;
 
+use chrono::{DateTime, NaiveDate, Utc};
 use cloud::forge::ForgeService;
 
 use serde::{Deserialize, Serialize};
 use store::application_store::ApplicationStore;
+use store::firms::slack_notifications::SlackNotification;
 use store::projects::ProjectCanvas;
+use store::tasks::{self, ProjectTask, TaskState};
 use uuid::Uuid;
 use workflows::{upsert_channel_canvas, CanvasWrite, SlackBot};
 
@@ -122,10 +125,9 @@ pub(crate) fn notice(ran_on: &str) -> String {
     format!("The Nightly Project Update ran on {ran_on}.")
 }
 
-/// Post stored deadlines and the latest default-branch commit date to one
-/// open Project's internal channel. Reads and content remain inside this step.
-/// `false` when the
-/// Project is closed or has no internal channel.
+/// Post stored Deadlines, today's assigned Tasks, and repository activity to an open
+/// Project's internal channel. Reads and content remain inside this step.
+/// Returns `false` when the Project is closed or has no internal channel.
 pub async fn post_notice(
     application_store: &ApplicationStore,
     slack: &dyn SlackBot,
@@ -146,12 +148,37 @@ pub async fn post_notice(
     ) else {
         return Ok(false);
     };
-    let mentions = super::membership::member_mentions(application_store, slack, project_id).await?;
-    let mut text = notice(ran_on);
-    if !mentions.is_empty() {
-        // The channel is muted, so a mention is what notifies each person.
-        text = format!("{mentions} {text}");
+    if let Some(firm_id) = project.firm_id {
+        if !SlackNotification::ProjectUpdates
+            .enabled(application_store, firm_id)
+            .await
+            .map_err(WorkflowStepError::retryable)?
+        {
+            return Ok(false);
+        }
     }
+    let now = Utc::now();
+    let timezone = store::projects::calendar_timezone(application_store, &project)
+        .await
+        .map_err(WorkflowStepError::retryable)?;
+    let today = now.with_timezone(&timezone).date_naive();
+    let deadlines = store::project_deadlines::list(application_store, project_id)
+        .await
+        .map_err(WorkflowStepError::retryable)?;
+    let open: Vec<_> = deadlines
+        .iter()
+        .filter(|row| {
+            row.status == store::project_deadlines::STATUS_OPEN && !row.calendar_review_pending
+        })
+        .collect();
+    let pg = application_store
+        .postgres()
+        .await
+        .map_err(WorkflowStepError::retryable)?;
+    let tasks = tasks::list_for_project(&pg, project_id)
+        .await
+        .map_err(WorkflowStepError::retryable)?;
+    let mut text = notice(ran_on);
     if let Some(url) = project.repository_url.as_deref() {
         let activity = repository_activity(application_store, forge, &project, url).await;
         let _ = write!(
@@ -160,7 +187,18 @@ pub async fn post_notice(
             url.trim_end_matches('/')
         );
     }
-    let has_court_date = append_open_deadlines(&mut text, application_store, &project).await?;
+    if !open.is_empty() {
+        let _ = write!(text, "\nOpen deadlines: {}.", open.len());
+    }
+    let deadline_due_soon = append_deadline_digest(&mut text, &open, now, &timezone);
+    let has_assigned_tasks = append_task_digest(&mut text, &tasks, today);
+    if deadline_due_soon || has_assigned_tasks {
+        let mentions =
+            super::membership::member_mentions(application_store, slack, project_id).await?;
+        if !mentions.is_empty() {
+            text = format!("{mentions} {text}");
+        }
+    }
     match tokio::time::timeout(
         std::time::Duration::from_secs(15),
         super::calendar::upcoming_events(&project),
@@ -171,7 +209,7 @@ pub async fn post_notice(
         _ => text.push_str("\nProject Calendar events are unavailable."),
     }
     let correlation = format!("nightly-project-update-{ran_on}-{project_id}");
-    if has_court_date {
+    if open.iter().any(|row| crate::deadline_slack::eligible(row)) {
         crate::deadline_slack::post_review_notice(
             slack,
             channel_id,
@@ -190,36 +228,33 @@ pub async fn post_notice(
     Ok(true)
 }
 
-async fn append_open_deadlines(
-    text: &mut String,
-    application_store: &ApplicationStore,
-    project: &store::projects::Project,
-) -> Result<bool, WorkflowStepError> {
-    let deadlines = store::project_deadlines::list(application_store, project.id)
-        .await
-        .map_err(WorkflowStepError::retryable)?;
-    let open: Vec<_> = deadlines
+/// Append open, assigned Tasks with today's civil due date. Return whether there are any.
+fn append_task_digest(text: &mut String, tasks: &[ProjectTask], today: NaiveDate) -> bool {
+    const LIMIT: usize = 10;
+    let assigned_today: Vec<_> = tasks
         .iter()
-        .filter(|row| {
-            row.status == store::project_deadlines::STATUS_OPEN && !row.calendar_review_pending
+        .filter(|task| {
+            task.assignee_id.is_some()
+                && task.due_on == Some(today)
+                && task.state != TaskState::Done
         })
         .collect();
-    if !open.is_empty() {
-        let _ = write!(text, "\nOpen deadlines: {}.", open.len());
+    if assigned_today.is_empty() {
+        return false;
     }
-    let timezone = if open.iter().any(|row| row.due_on.is_none()) {
-        Some(
-            store::projects::calendar_timezone(application_store, project)
-                .await
-                .map_err(WorkflowStepError::retryable)?,
-        )
-    } else {
-        None
-    };
-    append_deadline_digest(text, &open, chrono::Utc::now(), timezone.as_ref());
-    Ok(open
-        .iter()
-        .any(|deadline| crate::deadline_slack::eligible(deadline)))
+    let _ = write!(
+        text,
+        "\n*Assigned Tasks due today ({})*",
+        assigned_today.len()
+    );
+    for task in assigned_today.iter().take(LIMIT) {
+        let title: String = task.title.chars().take(120).collect();
+        let _ = write!(text, "\n• {}", slack_plain_text(&title));
+    }
+    if assigned_today.len() > LIMIT {
+        let _ = write!(text, "\n…and {} more", assigned_today.len() - LIMIT);
+    }
+    true
 }
 
 /// The digest names each open Deadline once: overdue first, then the next
@@ -228,15 +263,18 @@ async fn append_open_deadlines(
 fn append_deadline_digest<Z: chrono::TimeZone>(
     text: &mut String,
     open: &[&store::project_deadlines::Deadline],
-    now: chrono::DateTime<chrono::Utc>,
-    timezone: Option<&Z>,
-) {
+    now: DateTime<Utc>,
+    timezone: &Z,
+) -> bool {
     const SECTION_LIMIT: usize = 10;
     let mut dated: Vec<_> = open
         .iter()
         .filter_map(|deadline| Some((crate::deadline_slack::due_instant(deadline)?, *deadline)))
         .collect();
     dated.sort_by_key(|(instant, _)| *instant);
+    let deadline_due_soon = dated
+        .iter()
+        .any(|(instant, _)| crate::deadline_slack::due_within_24_hours(now, *instant));
     let week = now + chrono::TimeDelta::days(7);
     let (overdue, rest): (Vec<_>, Vec<_>) = dated.into_iter().partition(|(at, _)| *at < now);
     let (soon, later): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(at, _)| *at <= week);
@@ -246,8 +284,7 @@ fn append_deadline_digest<Z: chrono::TimeZone>(
         }
         let _ = write!(text, "\n*{heading} ({})*", rows.len());
         for (instant, deadline) in rows.iter().take(SECTION_LIMIT) {
-            let local =
-                timezone.map_or(*instant, |zone| instant.with_timezone(zone).fixed_offset());
+            let local = instant.with_timezone(timezone).fixed_offset();
             let _ = write!(text, "\n• {}", digest_line(deadline, local));
         }
         if rows.len() > SECTION_LIMIT {
@@ -262,6 +299,7 @@ fn append_deadline_digest<Z: chrono::TimeZone>(
             later.len() + unreadable
         );
     }
+    deadline_due_soon
 }
 
 fn digest_line(
@@ -534,12 +572,12 @@ mod tests {
         ];
         let open: Vec<_> = rows.iter().collect();
         let mut text = String::new();
-        append_deadline_digest(
+        assert!(!append_deadline_digest(
             &mut text,
             &open,
             "2026-11-28T12:00:00Z".parse().unwrap(),
-            Some(&chrono::FixedOffset::west_opt(8 * 3600).unwrap()),
-        );
+            &chrono::FixedOffset::west_opt(8 * 3600).unwrap(),
+        ));
         let overdue = text.find("*Overdue (1)*").unwrap();
         let soon = text.find("*Next 7 days (2)*").unwrap();
         assert!(overdue < text.find("Follow up with DA").unwrap());

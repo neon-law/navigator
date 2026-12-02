@@ -28,6 +28,7 @@ fn context(
         slack,
         channel_id: "C-STAGING".to_owned(),
         environment: "staging",
+        notification_firm: None,
     }
 }
 
@@ -99,6 +100,8 @@ async fn two_executors_run_one_reset_per_slot_and_post_once() {
         return;
     };
     let application_store = store::application_store::ApplicationStore::uninitialized();
+    let brand = format!("synthetic-slack-{}", uuid::Uuid::new_v4().simple());
+    let (firm, _) = store::test_support::seed_firm_with_new_brand(&application_store, &brand).await;
     let drafts = [
         seed_notation(&application_store).await,
         seed_notation(&application_store).await,
@@ -106,16 +109,16 @@ async fn two_executors_run_one_reset_per_slot_and_post_once() {
     let (first_bot, second_bot) = (CapturingSlackBot::new(), CapturingSlackBot::new());
     let first = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
     let second = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
-    let first_workflow = notation_reset::register(
-        &first,
-        context(&application_store, Arc::new(first_bot.clone())),
-    )
-    .expect("register on first executor");
-    let second_workflow = notation_reset::register(
-        &second,
-        context(&application_store, Arc::new(second_bot.clone())),
-    )
-    .expect("register on second executor");
+    let scoped = |bot| {
+        let mut context = context(&application_store, bot);
+        context.notification_firm =
+            Some(workflows::firm_slack::DeploymentSlackFirm::Configured(firm));
+        context
+    };
+    let first_workflow = notation_reset::register(&first, scoped(Arc::new(first_bot.clone())))
+        .expect("register on first executor");
+    let second_workflow = notation_reset::register(&second, scoped(Arc::new(second_bot.clone())))
+        .expect("register on second executor");
     first.launch().await.expect("launch first executor");
     second.launch().await.expect("launch second executor");
 
@@ -132,7 +135,26 @@ async fn two_executors_run_one_reset_per_slot_and_post_once() {
         .await
         .expect("a same-slot start joins the finished run");
     assert_eq!(report_of(&first, &id).await, report);
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(first_bot.posted_messages().is_empty() && second_bot.posted_messages().is_empty());
+    sqlx::query("UPDATE firm SET slack_notation_reset=true WHERE id=$1")
+        .bind(firm)
+        .execute(db.store().pool())
+        .await
+        .unwrap();
+    seed_notation(&application_store).await;
+    let next = slot() + chrono::TimeDelta::days(1);
+    let (left, right) = tokio::join!(
+        notation_reset::fire(&first_workflow, next),
+        notation_reset::fire(&second_workflow, next),
+    );
+    left.expect("first start after opt-in");
+    right.expect("second start after opt-in");
+    assert_eq!(
+        report_of(&first, &notation_reset::workflow_id(next))
+            .await
+            .notations_deleted,
+        1
+    );
     first.shutdown().await;
     second.shutdown().await;
 
@@ -151,7 +173,7 @@ async fn two_executors_run_one_reset_per_slot_and_post_once() {
     assert!(
         posted[0]
             .1
-            .starts_with("*Notation reset complete* (staging)\nDrafts deleted: 2 notations"),
+            .starts_with("*Notation reset complete* (staging)\nDrafts deleted: 1 notations"),
         "{}",
         posted[0].1
     );

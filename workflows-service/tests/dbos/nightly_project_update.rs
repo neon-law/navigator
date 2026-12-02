@@ -191,9 +191,7 @@ async fn registered_nightly_parent_resumes_the_same_date_and_deduplicates_notice
     let slack = Arc::new(AcceptInviteThenHold::holding_invites());
     let context = Context::new(
         application_store.clone(),
-        slack.clone(),
         Arc::new(workflows_service::firm_slack::SharedSlackBot(slack.clone())),
-        "synthetic-messages".into(),
         true,
         Providers {
             repository_forge: RepositoryForge::None,
@@ -289,8 +287,8 @@ async fn registered_nightly_parent_resumes_the_same_date_and_deduplicates_notice
     assert_eq!(slack.invited_users.lock().await.as_slice(), ["U_SYNTHETIC"]);
     assert_eq!(
         slack.inner.posted_messages().len(),
-        3,
-        "start, Project, and outcome notices each have one durable receipt"
+        1,
+        "only the private Project gets a notice"
     );
 }
 
@@ -317,9 +315,7 @@ async fn registered_slack_child_reuses_receipt_after_acceptance_before_checkpoin
     let slack = Arc::new(AcceptInviteThenHold::holding_project_notices());
     let context = Context::new(
         application_store,
-        slack.clone(),
         Arc::new(workflows_service::firm_slack::SharedSlackBot(slack.clone())),
-        "synthetic-messages".into(),
         true,
         Providers {
             repository_forge: RepositoryForge::None,
@@ -353,7 +349,7 @@ async fn registered_slack_child_reuses_receipt_after_acceptance_before_checkpoin
             outcome = parent.result() => panic!("nightly parent ended before Slack acceptance: {outcome:?}"),
         }
     }).await.expect("Slack accepted the daily Project notice");
-    assert_eq!(slack.inner.posted_messages().len(), 2);
+    assert_eq!(slack.inner.posted_messages().len(), 1);
     first.shutdown().await;
 
     let restarted = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
@@ -393,7 +389,7 @@ async fn registered_slack_child_reuses_receipt_after_acceptance_before_checkpoin
         .unwrap()
         .contains(&description));
     let messages = slack.inner.posted_messages();
-    assert_eq!(messages.len(), 3, "start, Project, and completion notices");
+    assert_eq!(messages.len(), 1, "only the private Project gets a notice");
     assert_eq!(
         messages
             .iter()

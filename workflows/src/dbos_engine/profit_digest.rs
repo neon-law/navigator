@@ -25,11 +25,14 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use dbos::{CancellationToken, StepOptions, WorkflowHandle, WorkflowRef, DBOS};
 use serde::{Deserialize, Serialize};
+use store::application_store::ApplicationStore;
+use store::firms::slack_notifications::SlackNotification;
 use store::outcome_calibration::OutcomeCalibration;
 use store::projected_cash::FirmProjectedCash;
 use uuid::Uuid;
 
 use super::daily::{self, LateStart};
+use crate::firm_slack::{DeploymentSlackFirm, SLACK_FIRM_ENV};
 use crate::SlackBot;
 
 pub const WORKFLOW: &str = "ProfitDigest";
@@ -175,6 +178,8 @@ pub struct Context {
     pub channel_id: String,
     /// `https://<public host>`, no trailing slash.
     pub base_url: String,
+    /// Absent for an explicitly injected capture transport.
+    pub notification_scope: Option<(ApplicationStore, DeploymentSlackFirm)>,
 }
 
 impl Context {
@@ -185,6 +190,7 @@ impl Context {
     ///
     /// Fails when that channel or [`BASE_URL_ENV`] is unset or blank.
     pub fn from_lookup<F>(
+        application_store: ApplicationStore,
         source: Arc<dyn ProfitSource>,
         slack: Arc<dyn SlackBot>,
         simulated: bool,
@@ -197,11 +203,14 @@ impl Context {
         let base_url = super::required_channel(&lookup, BASE_URL_ENV)?
             .trim_end_matches('/')
             .to_owned();
+        let firm = DeploymentSlackFirm::from_lookup(lookup)
+            .map_err(|_| super::SettingsError::Invalid(SLACK_FIRM_ENV))?;
         Ok(Self {
             source,
             slack,
             channel_id,
             base_url,
+            notification_scope: Some((application_store, firm)),
         })
     }
 }
@@ -391,6 +400,8 @@ pub fn render(
 struct Digest {
     totals: Totals,
     text: Option<String>,
+    #[serde(default)]
+    recipient_firm_id: Option<Uuid>,
 }
 
 /// The run's UTC date, from its workflow id.
@@ -409,17 +420,31 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<ProfitDigestWorkf
             let yesterday: Option<Totals> =
                 dbos::get_event(&yesterday_id, TOTALS_EVENT, Duration::ZERO).await?;
             let (source, base_url) = (Arc::clone(&context.source), context.base_url.clone());
+            let notification_scope = context.notification_scope.clone();
             let digest = dbos::step("read", move || {
                 let (source, base_url, yesterday) =
                     (Arc::clone(&source), base_url.clone(), yesterday.clone());
+                let notification_scope = notification_scope.clone();
                 async move {
-                    let firms = source.read(on).await.map_err(dbos::Error::Application)?;
+                    let mut firms = source.read(on).await.map_err(dbos::Error::Application)?;
+                    let totals = firms
+                        .iter()
+                        .map(|firm| (firm.firm_id, firm.cash.expected_cash_cents))
+                        .collect();
+                    let recipient_firm_id = if let Some((store, slack_firm)) = notification_scope {
+                        let firm_id = slack_firm
+                            .resolve(&store)
+                            .await
+                            .map_err(|_| dbos::Error::Application(ProfitDigestError::Read))?;
+                        firms.retain(|firm| Some(firm.firm_id) == firm_id);
+                        firm_id
+                    } else {
+                        None
+                    };
                     Ok::<_, dbos::Error<ProfitDigestError>>(Digest {
-                        totals: firms
-                            .iter()
-                            .map(|firm| (firm.firm_id, firm.cash.expected_cash_cents))
-                            .collect(),
+                        totals,
                         text: render(&firms, yesterday.as_ref(), &base_url, on),
+                        recipient_firm_id,
                     })
                 }
             })
@@ -430,7 +455,9 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<ProfitDigestWorkf
             };
             let oldest = on.and_time(NaiveTime::MIN).and_utc();
             let (slack, channel_id) = (Arc::clone(&context.slack), context.channel_id.clone());
-            dbos::step_with(
+            let notification_scope = context.notification_scope.clone();
+            let recipient_firm_id = digest.recipient_firm_id;
+            let posted = dbos::step_with(
                 "post",
                 StepOptions {
                     max_attempts: POST_ATTEMPTS,
@@ -439,9 +466,29 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<ProfitDigestWorkf
                 move || {
                     let (slack, channel_id, text) =
                         (Arc::clone(&slack), channel_id.clone(), text.clone());
+                    let notification_scope = notification_scope.clone();
                     async move {
+                        if let Some((store, slack_firm)) = notification_scope {
+                            let Some(recipient) = recipient_firm_id else {
+                                return Ok(Some(false));
+                            };
+                            let current = slack_firm
+                                .resolve(&store)
+                                .await
+                                .map_err(|_| dbos::Error::Application(ProfitDigestError::Notify))?;
+                            if current != Some(recipient)
+                                || !SlackNotification::ProfitDigest
+                                    .enabled(&store, recipient)
+                                    .await
+                                    .map_err(|_| {
+                                        dbos::Error::Application(ProfitDigestError::Notify)
+                                    })?
+                            {
+                                return Ok(Some(false));
+                            }
+                        }
                         if super::post_once(slack.as_ref(), &channel_id, &text, oldest).await {
-                            Ok(())
+                            Ok(Some(true))
                         } else {
                             Err(dbos::Error::Application(ProfitDigestError::Notify))
                         }
@@ -450,7 +497,12 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<ProfitDigestWorkf
             )
             .await?;
             dbos::Result::<_, ProfitDigestError>::Ok(ProfitDigestReport {
-                firms: digest.totals.len(),
+                // Existing post steps journaled a unit (JSON null) on success.
+                firms: if posted == Some(false) {
+                    0
+                } else {
+                    recipient_firm_id.map_or(digest.totals.len(), |_| 1)
+                },
             })
         }
     })
@@ -679,6 +731,7 @@ mod tests {
         ];
         let configured = |simulated: bool, pairs: &'static [(&'static str, &'static str)]| {
             Context::from_lookup(
+                store::application_store::ApplicationStore::uninitialized(),
                 Arc::new(NoFirms),
                 Arc::new(crate::CapturingSlackBot::new()),
                 simulated,

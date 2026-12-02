@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use chrono::{TimeDelta, Utc};
 use store::application_store::ApplicationStore;
 use uuid::Uuid;
 use workflows::{CapturingSlackBot, SlackBot, SlackBotError, SlackChannel, SlackMessageReceipt};
@@ -100,7 +101,7 @@ impl SlackBot for RosterSlack {
     }
 }
 
-async fn seed_deadlines(source: &ApplicationStore, project_id: Uuid) {
+async fn seed_deadlines(source: &ApplicationStore, project_id: Uuid, due: chrono::DateTime<Utc>) {
     for (category, authority, title) in [
         ("court", "court_order", "Synthetic motion"),
         ("internal", "internal", "Synthetic repository update"),
@@ -111,7 +112,7 @@ async fn seed_deadlines(source: &ApplicationStore, project_id: Uuid) {
                 project_id,
                 title: Some(title.into()),
                 description: None,
-                due_at: "2026-11-30T16:00:00-08:00".into(),
+                due_at: due.to_rfc3339(),
                 due_on: None,
                 hearing: None,
                 effort_minutes: None,
@@ -144,10 +145,10 @@ async fn seed_deadlines(source: &ApplicationStore, project_id: Uuid) {
     }
 }
 
-fn assert_court_deadline_notice(message: &str) {
+fn assert_court_deadline_notice(message: &str, timestamp: i64) {
     assert!(message.contains("Open deadlines: 2."));
     assert!(message.contains("Synthetic motion"));
-    assert!(message.contains("<!date^1796083200^{date_short} at {time}|"));
+    assert!(message.contains(&format!("<!date^{timestamp}^{{date_short}} at {{time}}|")));
     assert!(!message.contains("court_order:"));
     assert!(message.contains("Synthetic repository update"));
     let review_link = "/deadlines?review=court-dates|Review in Navigator";
@@ -155,6 +156,7 @@ fn assert_court_deadline_notice(message: &str) {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // Reuse one synthetic roster across repair and delivery checks.
 async fn complete_native_roster_removes_only_stale_members_and_notices_mention_recorded_identities()
 {
     store::test_support::with_postgres(Box::pin(async {
@@ -180,7 +182,7 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
             &source,
             person.id,
             store::external_identities::ExternalSystem::Slack,
-            "U-RECORDED",
+            "URECORDED",
             None,
         )
         .await
@@ -206,7 +208,7 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
         );
         assert_eq!(
             provider.members.lock().unwrap()["COWNED"],
-            BTreeSet::from(["U-RECORDED".to_owned()])
+            BTreeSet::from(["URECORDED".to_owned()])
         );
         assert_eq!(
             provider.members.lock().unwrap()["COTHER"],
@@ -219,7 +221,42 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
             (replay.invited, replay.removed, replay.already_members),
             (0, 0, 1)
         );
-        seed_deadlines(&source, project.id).await;
+        let now = Utc::now();
+        let due = now - TimeDelta::hours(1);
+        seed_deadlines(&source, project.id, due).await;
+        assert!(slack::post_notice(
+            &source,
+            bot.as_ref(),
+            &RepositoryForge::None,
+            Some("https://example.test"),
+            "2026-11-20",
+            project.id
+        )
+        .await
+        .unwrap());
+        let quiet = provider.capture.posted_messages();
+        assert_eq!(quiet.len(), 1);
+        assert!(!quiet[0].1.contains("<@"));
+        assert_court_deadline_notice(&quiet[0].1, due.timestamp());
+
+        let zone = store::projects::calendar_timezone(&source, &project)
+            .await
+            .unwrap();
+        let today = Utc::now().with_timezone(&zone).date_naive();
+        let pg = source.postgres().await.unwrap();
+        store::tasks::create(
+            &pg,
+            project.id,
+            person.id,
+            &store::tasks::NewProjectTask {
+                title: "Draft motion <!channel>".to_owned(),
+                body: Some("Synthetic details".to_owned()),
+                assignee_id: Some(person.id),
+                due_on: Some(today),
+            },
+        )
+        .await
+        .unwrap();
         for _ in 0..2 {
             assert!(slack::post_notice(
                 &source,
@@ -235,15 +272,33 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
         let posted = provider.capture.posted_messages();
         assert_eq!(
             posted.len(),
-            1,
+            2,
             "the provider receipt joins the repeated notice"
         );
-        assert_eq!(posted[0].0, "COWNED");
-        assert!(posted[0]
-            .1
-            .starts_with("<@U-RECORDED> The Nightly Project Update"));
-        assert!(!posted[0].1.contains("U-STALE") && !posted[0].1.contains("U-OTHER"));
-        assert_court_deadline_notice(&posted[0].1);
+        let (channel, message) = &posted[1];
+        assert_eq!(channel, "COWNED");
+        assert!(message.starts_with("<@URECORDED> The Nightly Project Update"));
+        assert!(!message.contains("U-STALE") && !message.contains("U-OTHER"));
+        assert!(message.contains("*Assigned Tasks due today (1)*"));
+        assert!(message.contains("Draft motion &lt;!channel&gt;"));
+        assert!(!message.contains("Synthetic details"));
+        assert_court_deadline_notice(message, due.timestamp());
+        sqlx::query("UPDATE firm SET slack_project_updates=false WHERE id=$1")
+            .bind(project.firm_id.unwrap())
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        assert!(!slack::post_notice(
+            &source,
+            bot.as_ref(),
+            &RepositoryForge::None,
+            Some("https://example.test"),
+            "2026-11-22",
+            project.id
+        )
+        .await
+        .unwrap());
+        assert_eq!(provider.capture.posted_messages(), posted);
         assert!(
             provider.looked_up.lock().unwrap().is_empty(),
             "recorded identity needs no email lookup"

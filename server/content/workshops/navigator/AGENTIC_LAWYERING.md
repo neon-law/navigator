@@ -805,3 +805,14 @@ Contact Nick at [nick@guiebshook.com](mailto:nick@guiebshook.com). Attorney adve
 
 Back to Littlefoot: the point was never the workflow engine. It was a grieving son getting a lawyer who had time for
 him. If you or someone you know needs that lawyer, Guieb & Shook is our new firm.
+
+## Appendix
+
+### Private Slack updates
+
+![A private sample Project channel with routine and urgent updates](img/agentic-lawyering/private-project-slack.png)
+
+---
+
+The nightly post lists open Deadlines and assigned Tasks due that day. It mentions assigned firm-side participants when
+a Task is due today or a Deadline is due within 24 hours. Each channel member can choose Just mentions in Slack.

@@ -54,8 +54,8 @@ flowchart TB
 
 A closed or archived Project is not updated. It gets no new channel, invitation, canvas, notice, or repository, and
 `membership` archives its recorded internal channel instead. The parent counts a failure per Project and tag and
-continues the other children. Directory emails and Slack identities stay inside the journaled operation; the environment
-report (`#messages` or `#staging-messages`) carries aggregate counts only.
+continues the other children. Directory emails and Slack identities stay inside the journaled operation. The parent
+records aggregate counts in DBOS and worker logs. The Slack child posts directly to the private Project channel.
 
 ## Tags
 
@@ -73,9 +73,11 @@ reconciliation targets the internal channel.
 same canvas. Post a daily notice with the recorded repository's latest default-branch commit date and a commits link,
 plus the open Deadlines that are ready to share: up to 10 overdue, then up to 10 due in the next seven days, each with
 its title, date, and a *hard* or role mark, and a count of the rest. Notes and authority text stay on the matter page
-and the calendar event. Timed Deadlines show the Project time and the Slack reader's local time. The notice also lists
-up to 20 events from the verified private Project Calendar over the next seven days. It skips Deadline mirrors and
-events marked private or confidential. The notice reports any provider failure.
+and the calendar event. Timed Deadlines show the Project time and the Slack reader's local time. The notice lists open,
+assigned Tasks due today in the Project's time zone. It mentions the assigned firm-side Clerks, Lawyers, Admins, and
+Owners when one of those Tasks is due today or an open Deadline is due within 24 hours. The notice also lists up to 20
+events from the verified private Project Calendar over the next seven days. It skips Deadline mirrors and events marked
+private or confidential. The notice reports any provider failure.
 
 Canvas failure does not suppress the notice. The DBOS child also syncs an excerpt of up to 250 characters to the private
 channel description. Clearing the Navigator description clears a channel description written by the bot on the next run.

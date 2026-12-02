@@ -75,14 +75,26 @@ deployment — and a channel found under its recorded id but another name is ren
 that has connected Slack needs no further Slack step; a Project whose Firm has not stored the token reports
 `credential_missing`, and the worker refuses to post rather than borrowing another token.
 
+### Scheduled Slack notifications
+
+A Firm with a Slack bot has notification controls in **Firm → Integrations**. Its Owner or Admin DRI can switch the
+Nightly Project Update's private posts on or off. The workflow continues to reconcile channels, membership, calendars,
+repositories, and canvases. The Firm that owns the deployment's reporting channel can also enable NotationReset and
+ProfitDigest posts. Those two reports start off. The ProfitDigest post covers the receiving Firm. The switches govern
+Slack delivery. They take effect on future deliveries without restarting a worker.
+
+Slack channel members can select **Just mentions** for their own notifications. Navigator creates each Project channel
+as private and uses direct mentions on the nightly post only when a Task is due today or a Deadline is due within 24
+hours.
+
 ### Deployment Slack app
 
 Every Slack call goes through one port, `workflows::SlackBot`, whose only live adapter is a Firm's own bot: its
 `slack_bot_token` [Firm Integration Secret](glossary/firm-integration-secret.md), unsealed with
 `NAVIGATOR_RUNTIME_KMS_KEY` when a call needs it. There is no deployment-wide token or incoming webhook. Work with no
-Firm in context — `#general`, `#finance`, the messages and ops channels — posts as the deployment's Slack Firm:
-`SLACK_FIRM_ID`, or the Firm wearing Neon when unset. A deployment without a runtime KMS key captures those notices
-instead of posting them. Internal ops notices (Heartbeat, BillingCanary, BillingDigest) post to `SLACK_OPS_CHANNEL_ID`.
+Firm in context — the finance, messages, and ops channels — posts as the deployment's Slack Firm: `SLACK_FIRM_ID`, or
+the Firm wearing Neon when unset. A deployment without a runtime KMS key captures those notices instead of posting them.
+Internal ops notices (Heartbeat, BillingCanary, BillingDigest) post to `SLACK_OPS_CHANNEL_ID`.
 
 In [Slack Your Apps](https://api.slack.com/apps), open the workspace app used by the deployment. Under **OAuth &
 Permissions**, add scopes to **Bot Token Scopes**. Reinstall the app in its workspace to grant the updated scopes. If
