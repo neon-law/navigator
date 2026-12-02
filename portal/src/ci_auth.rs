@@ -1072,6 +1072,94 @@ mod tests {
         store::test_support::with_postgres(check_github_mint_brand()).await;
     }
 
+    #[tokio::test]
+    async fn review_and_deployment_jobs_exchange_independently_and_reject_replay() {
+        use crate::session::{SessionScope, CI_SESSION_TTL_SECS};
+        use crate::test_support::{sign_rs256_claims, test_oidc_jwks_rsa, TEST_OIDC_KID};
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            project_at(&db, "https://github.com/example/acme", "neon").await;
+            let mut state = ci_state(db, "example/acme", "unused");
+            let keys = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"keys": [test_oidc_jwks_rsa()]})),
+                )
+                .mount(&keys)
+                .await;
+            let issuer = "https://token.actions.test";
+            let host = "staging.example.test";
+            state.canonical_host = CanonicalHost::new(Some(host.into()));
+            state.github_oidc = GitHubOidc::jwks(issuer, keys.uri());
+            let seed_path = "/auth/ci/seed-token";
+            let document_path = "/auth/ci/document-token";
+            for (event, git_ref, sub) in [
+                (
+                    "pull_request",
+                    "refs/pull/1/merge",
+                    "repo:example/acme:pull_request",
+                ),
+                (
+                    "push",
+                    "refs/heads/main",
+                    "repo:example/acme:ref:refs/heads/main",
+                ),
+            ] {
+                let sign = |job: &str| {
+                    sign_rs256_claims(
+                        TEST_OIDC_KID,
+                        &serde_json::json!({
+                            "iss":issuer, "aud":format!("https://{host}"), "sub":sub,
+                            "repository":"example/acme", "repository_owner":"example",
+                            "ref":git_ref, "event_name":event, "sha":"synthetic-revision",
+                            "exp":now_unix_secs()+300, "jti":format!("{event}:{job}")
+                        }),
+                    )
+                };
+                let seed = sign("seed");
+                let documents = sign("documents");
+                let verify = sign("verify");
+                let (seed_result, doc_result, verify_result) = tokio::join!(
+                    mint_at(state.clone(), seed_path, host, &seed),
+                    mint_at(state.clone(), document_path, host, &documents),
+                    mint_at(state.clone(), document_path, host, &verify),
+                );
+                for ((status, body), is_seed) in [
+                    (seed_result, true),
+                    (doc_result, false),
+                    (verify_result, false),
+                ] {
+                    assert_eq!(status, StatusCode::OK);
+                    let session = state
+                        .sessions
+                        .decode(body["token"].as_str().unwrap())
+                        .unwrap();
+                    assert!((1..=CI_SESSION_TTL_SECS).contains(&(session.exp - now_unix_secs())));
+                    match session.scope {
+                        Some(SessionScope::Seed(scope)) if is_seed => {
+                            assert_eq!(scope.project_code, "acme");
+                            assert_eq!(scope.dry_run_only, event == "pull_request");
+                        }
+                        Some(SessionScope::Document(scope)) if !is_seed => {
+                            assert_eq!(scope.project_code, "acme");
+                        }
+                        _ => panic!("job received the wrong session scope"),
+                    }
+                }
+                let (status, body) = mint_at(state.clone(), document_path, host, &seed).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+                assert_eq!(
+                    body["message"],
+                    "GitHub Actions OIDC token has already been exchanged"
+                );
+            }
+        })
+        .await;
+    }
+
     async fn check_github_mint_brand() {
         use crate::test_support::{sign_rs256_claims, test_oidc_jwks_rsa, TEST_OIDC_KID};
         use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
