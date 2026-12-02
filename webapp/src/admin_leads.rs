@@ -739,7 +739,7 @@ mod tests {
         let html = dioxus_ssr::render_element(super::intake_section(&intake, "guieb-shook"));
         assert!(html.contains("<h2>Contact intake</h2>"), "{html}");
         assert!(html.contains("Name: Example Visitor"), "{html}");
-        assert!(html.contains("Inquiry: Review &lt;terms&gt;"), "{html}");
+        assert!(html.contains("Inquiry: Review &#60;terms&#62;"), "{html}");
     }
 
     #[test]

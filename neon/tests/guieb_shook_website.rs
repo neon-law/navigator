@@ -65,13 +65,15 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
             assert!(html.contains(r#"class="nav-slide-dot is-active""#));
         }
         if path == "/contact/sent" {
-            assert!(
-                html.contains(r#"href="/consultation">Book a consultation</a>"#),
-                "{html}"
-            );
+            let booking = html
+                .split_once(r#"href="/consultation""#)
+                .and_then(|(_, rest)| rest.split_once("</a>"))
+                .map(|(link, _)| link)
+                .expect("thank-you page links to booking");
+            assert!(booking.contains("Book a consultation"), "{booking}");
         }
         if path == "/contact" {
-            assert!(!html.contains(r#"href="/consultation">Book a consultation</a>"#));
+            assert!(!html.contains(r#"href="/consultation""#));
             assert!(html.contains(r#"action="/leads""#));
             assert!(html.contains(r#"name="concern""#));
             assert!(html.contains(r#"name="csrf_token""#));
