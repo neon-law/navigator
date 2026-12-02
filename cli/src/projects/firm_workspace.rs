@@ -58,9 +58,10 @@ fn validate(root: &Path) -> Result<()> {
         let directory = entry.file_type().is_dir();
         let components: Vec<_> = relative.split('/').collect();
         let allowed = match components.as_slice() {
-            ["README.md" | "AGENTS.md" | MANIFEST | ".gitignore"] => file,
+            ["README.md" | "AGENTS.md" | MANIFEST | ".gitignore"]
+            | ["drafts" | "skills", ".gitkeep"]
+            | ["clauses", "library.yaml"] => file,
             ["drafts" | "skills" | "clauses" | ".github"] => directory,
-            ["drafts" | "skills", ".gitkeep"] | ["clauses", "library.yaml"] => file,
             ["drafts", name] => file && name.strip_suffix(".md").is_some_and(valid_template_code),
             ["skills", name] if directory => {
                 ensure!(
