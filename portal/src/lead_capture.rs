@@ -616,7 +616,7 @@ mod tests {
             assert!(intake[0]
                 .summary
                 .contains("Inquiry: Review a business agreement"));
-            let converted = store::leads::convert_for_staff(&db, leads[0].id, reviewer, role)
+            let converted = store::leads::convert_for_reviewer(&db, leads[0].id, reviewer, role)
                 .await
                 .unwrap();
             let person = store::persons::find_by_email_ci(&db, address)

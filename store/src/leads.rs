@@ -188,7 +188,7 @@ pub async fn record_intake(
     crate::postgres::leads::record(&pg, new, Some(event), Some(answers)).await
 }
 
-/// A received intake submission visible to the reviewing staff member.
+/// A received intake submission visible to the reviewer.
 pub struct LeadIntakeSubmission {
     pub contact_name: Option<String>,
     pub summary: String,
@@ -316,8 +316,8 @@ pub async fn convert(db: &ApplicationStore, id: Uuid) -> Result<Lead, LeadError>
     convert_lead(db, id, None).await
 }
 
-/// Convert a lead using the latest submitted name visible to the reviewing staff member.
-pub async fn convert_for_staff(
+/// Convert a lead using the latest submitted name visible to the reviewer.
+pub async fn convert_for_reviewer(
     db: &ApplicationStore,
     id: Uuid,
     viewer: Uuid,

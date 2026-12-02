@@ -497,7 +497,7 @@ async fn admin_lead_convert(
         .and_then(|session| session.person_id.map(|viewer| (viewer, session.role)))
     {
         Some((viewer, role)) => {
-            store::leads::convert_for_staff(&s.application_store, id, viewer, role).await
+            store::leads::convert_for_reviewer(&s.application_store, id, viewer, role).await
         }
         None => store::leads::convert(&s.application_store, id).await,
     };
