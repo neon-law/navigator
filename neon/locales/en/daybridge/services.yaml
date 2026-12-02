@@ -65,9 +65,38 @@ bands:
     heading: What your engagement covers
     body:
       - - text: >-
-            Your written retainer defines the work and fees. Contested representation
-            includes motions. Court fees and discovery expenses, including expert
-            fees, are separate.
+            Your written retainer defines the work and fees. A contested divorce
+            is a flat fee, paid in installments, that covers the case through the
+            final judgment, including motions and the parenting plan. Later
+            requests to change or enforce the judgment are a separate engagement.
+            Court fees and discovery expenses, including expert fees, are separate.
+  - kind: cards
+    anchor: workspace
+    overline: Your matter workspace
+    heading: Ask questions about your case, any time
+    description: >-
+      Sign in to a private workspace for your matter and ask an AI model about
+      your case. Your lawyer can see what you ask and correct anything wrong.
+    items:
+      - title: Answers grounded in your file
+        body:
+          - - text: >-
+                Ask frontier AI models questions about your divorce, with your
+                case documents available to them. The models run on Google
+                Cloud under the firm's account, with settings that do not use
+                your information to train them.
+      - title: Not legal advice
+        body:
+          - - text: >-
+                The models can be wrong, and their answers are not advice from
+                your lawyer. Ask your lawyer before you act on one.
+      - title: You pay what the model costs
+        body:
+          - - text: >-
+                Google charges for each question by the amount of text the model
+                reads and writes. We pass that charge on as a cost at what Google
+                charges us, with no markup, and itemize it on your statement.
+                Using the workspace is optional.
   - kind: cards
     anchor: about
     overline: About

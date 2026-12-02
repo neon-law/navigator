@@ -65,7 +65,10 @@ Daybridge Divorce Law (`daybridge/`):
 Daybridge's homepage and services page invite visitors to contact the firm about agreed or contested divorce. The
 contact page offers booking, phone, and email. The homepage features published Daybridge testimonials when available and
 links to Vesta Estate Planning for a review after divorce under a separate engagement. The services page explains the
-limits on joint representation and identifies expenses that are separate from the written retainer.
+limits on joint representation and identifies expenses that are separate from the written retainer. It describes the
+contested flat fee as running through the final judgment and parenting plan, with post-judgment work excluded. It also
+describes the client's matter workspace: AI models on Vertex AI, grounded in the client's file, with model charges
+passed through as an itemized cost without markup.
 
 [Nevada conflict rules](https://www.leg.state.nv.us/courtrules/rpc.html) restrict claims between clients in the same
 proceeding. The copy preserves that limit.
