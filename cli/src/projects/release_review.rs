@@ -10,7 +10,7 @@ use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 #[derive(Deserialize)]
 pub(super) struct Source {
@@ -371,15 +371,34 @@ async fn publish(
     Ok(())
 }
 
-async fn checks(forge: &dyn ReleaseForge, review: &ReviewRef, base: &str) -> Result<()> {
-    tokio::time::timeout(push::CHECK_TIMEOUT, async {
+async fn checks(
+    forge: &dyn ReleaseForge,
+    review: &ReviewRef,
+    base: &str,
+    tag: &str,
+) -> Result<Option<Value>> {
+    let mut hold_after = Some(tokio::time::Instant::now() + Duration::from_secs(60));
+    let result = tokio::time::timeout(push::CHECK_TIMEOUT, async {
         while !forge.checks(review, base).await? {
+            if hold_after.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+                hold_after = None;
+                let hold = forge.pending_hold(review, tag).await;
+                if hold.is_some() {
+                    return Ok(hold);
+                }
+            }
             tokio::time::sleep(push::CHECK_POLL).await;
         }
-        Ok(())
+        Ok(None)
     })
-    .await
-    .context("required checks remain unconfirmed")?
+    .await;
+    if result.is_err() {
+        let hold = forge.pending_hold(review, tag).await;
+        if hold.is_some() {
+            return Ok(hold);
+        }
+    }
+    result.context("required checks remain unconfirmed")?
 }
 
 async fn landed(
@@ -509,27 +528,27 @@ async fn review(
         "review head differs from the signed topic"
     );
     let mut row = json!({"status":"review","url":review.url,"base":source.default_branch,"base_sha":base_sha,"branch":branch,"head":head,"draft":draft});
-    if let Err(err) = checks(forge, &review, &source.default_branch).await {
-        row["error"] = json!(format!("required checks for {head}: {err:#}"));
-        let hold = if err.downcast_ref::<tokio::time::error::Elapsed>().is_some() {
-            forge.pending_hold(&review, tag).await
-        } else {
-            None
-        };
-        if let Some(hold) = hold {
-            row["status"] = json!("held");
-            row["hold"] = hold;
+    match checks(forge, &review, &source.default_branch, tag).await {
+        Err(err) => {
+            row["error"] = json!(format!("required checks for {head}: {err:#}"));
+            return Ok(row);
         }
-    } else {
-        row["checks"] = json!("passed");
-        if land {
-            if draft {
-                row["error"] = json!("mark the draft ready through the authoritative review");
-            } else {
-                match landed(dir, targets, forge, &review, &source.default_branch).await {
-                    Ok(delivery) => row["delivery"] = delivery,
-                    Err(err) => row["error"] = json!(format!("{err:#}")),
-                }
+        Ok(Some(hold)) => {
+            row["status"] = json!("held");
+            row["error"] = json!("required Forgejo check is waiting for a runner");
+            row["hold"] = hold;
+            return Ok(row);
+        }
+        Ok(None) => (),
+    }
+    row["checks"] = json!("passed");
+    if land {
+        if draft {
+            row["error"] = json!("mark the draft ready through the authoritative review");
+        } else {
+            match landed(dir, targets, forge, &review, &source.default_branch).await {
+                Ok(delivery) => row["delivery"] = delivery,
+                Err(err) => row["error"] = json!(format!("{err:#}")),
             }
         }
     }
@@ -987,12 +1006,12 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        assert!(checks(&forge, &review, "main")
+        assert!(checks(&forge, &review, "main", "26.12.2")
             .await
             .unwrap_err()
             .to_string()
             .contains("another commit"));
-        assert!(checks(&forge, &review, "main").await.is_err());
+        assert!(checks(&forge, &review, "main", "26.12.2").await.is_err());
         Ok(())
     }
 
