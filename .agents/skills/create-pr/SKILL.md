@@ -37,6 +37,13 @@ Rules:
   `--message-format` consumers, and raw diagnostics on their ordinary commands. Use `rtk git` and `rtk gh` for
   human-facing status, history, diffs, and PR summaries. Keep raw `git` for porcelain, plumbing, revision values,
   rebases, and exact checks; keep raw `gh` for API/JSON, patches, auth tokens, and exact PR body or URL operations.
+- When editing a skill embedded in Project scaffolds, run the copied-skill link check and the fresh scaffold gate.
+
+  ```bash
+  cargo test -p cli --lib synced_skills_resolve_relative_links_outside_navigator
+  cargo test -p cli --test project_repository a_fresh_repository_shell_validates
+  ```
+
 - Group by blast radius: one reviewable concern per commit, staging each path explicitly.
 - **If the change removes anything, sweep before pushing.** `git grep -n '<removed-name>'` returns no obsolete
   references. Test the surviving behavior. Manifest entries, fixtures, and doc prose hide half-removals; see [[rust]].
