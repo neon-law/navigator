@@ -163,8 +163,8 @@ Use the same Notation ID to send the approved envelope.
 ## Assemble a Signature Packet
 
 A [Signature Packet](glossary/signature-packet.md) collects signatures across a mailing that is not one Notation: local
-Markdown documents with Signature Blocks, interleaved with letters, emails, and scans passed through as PDFs. Write a
-spec beside the documents. Paths are relative to the spec.
+Markdown documents whose signature placeholders become signing lines, interleaved with letters, emails, and scans passed
+through as PDFs. Write a spec beside the documents. Paths are relative to the spec.
 
 ```yaml
 subject: Documents for signature
