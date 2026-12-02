@@ -4971,31 +4971,43 @@ a.lawyer-detail__fact-value:focus-visible {
   border-color: var(--nav-color-primary);
 }
 
-@media (hover: hover) and (min-width: 64rem) {
-  .project-toolbar__tooltip {
-    display: none;
-    position: absolute;
-    z-index: 2;
-    inset-inline-start: 0;
-    inset-block-end: 100%;
-    inline-size: max-content;
-    max-inline-size: 14rem;
-    box-sizing: border-box;
-    padding: 0.35rem 0.55rem;
-    border: 1px solid var(--nav-color-border);
-    border-radius: 0.35rem;
-    background: var(--nav-color-surface-raised);
-    color: var(--nav-color-text);
-    font-size: 0.875rem;
-    font-weight: 500;
-    text-align: start;
-  }
+/* Hide the label out of flow on every input. Headless Chrome and a touch
+   primary pointer both report hover:none, so a hide that lives only inside
+   `(hover: hover)` leaves the text sitting next to the icon. Keyboard focus
+   reveals it everywhere; pointer hover stays on wide hover-capable viewports. */
+.project-toolbar__tooltip {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 0;
+  inset-block-end: 100%;
+  inline-size: max-content;
+  max-inline-size: 14rem;
+  box-sizing: border-box;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--nav-color-border);
+  border-radius: 0.35rem;
+  background: var(--nav-color-surface-raised);
+  color: var(--nav-color-text);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-align: start;
+}
 
-  .project-toolbar__control:not([data-tooltip-dismissed]):is(:hover, :focus-visible) {
+.project-toolbar__control:not([data-tooltip-dismissed]):focus-visible {
+  z-index: 1;
+}
+
+.project-toolbar__control:not([data-tooltip-dismissed]):focus-visible > .project-toolbar__tooltip {
+  display: block;
+}
+
+@media (hover: hover) and (min-width: 64rem) {
+  .project-toolbar__control:not([data-tooltip-dismissed]):hover {
     z-index: 1;
   }
 
-  .project-toolbar__control:not([data-tooltip-dismissed]):is(:hover, :focus-visible) > .project-toolbar__tooltip {
+  .project-toolbar__control:not([data-tooltip-dismissed]):hover > .project-toolbar__tooltip {
     display: block;
   }
 }
