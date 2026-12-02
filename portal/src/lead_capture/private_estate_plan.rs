@@ -12,7 +12,7 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
 use std::sync::Arc;
-use views::brand::{BrandKey, VESTA_PLAN_PATH};
+use views::brand::BrandKey;
 
 #[derive(Deserialize)]
 struct Invitation {
@@ -24,6 +24,7 @@ struct Invitation {
 /// Mount the invitation only when its deployment secret supplies the offer.
 pub fn private_estate_plan_router(
     state: &AppState,
+    path: &str,
     invitation: Option<&str>,
     content: impl FnOnce(&str, u32) -> webapp::marketing_page::PageContent,
 ) -> Router {
@@ -34,16 +35,16 @@ pub fn private_estate_plan_router(
         });
     let Some(offer) = invitation else {
         return Router::new().route(
-            VESTA_PLAN_PATH,
+            path,
             get(|| async { StatusCode::NOT_FOUND }).post(|| async { StatusCode::NOT_FOUND }),
         );
     };
     let intake = Router::new()
-        .route(VESTA_PLAN_PATH, post(submit))
+        .route(path, post(submit))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state.clone());
     let page = crate::dioxus_app::marketing_page_router(
-        VESTA_PLAN_PATH,
+        path,
         content(&offer.audience, offer.fee_dollars),
         state.sessions.clone(),
         crate::secure_cookies(state),
