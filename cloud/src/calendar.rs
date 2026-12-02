@@ -136,7 +136,7 @@ const INVITED_GUEST_PREFIX: &str = "nv_invited_";
 const PROJECT_GUESTS: &str = "nv_project_guests";
 
 impl CalendarEvent {
-    /// Record the verified Project roster on an appearance event.
+    /// Record the verified Project roster on a Deadline event.
     pub fn set_project_guests<'a, K: std::fmt::Display>(
         &mut self,
         guests: impl IntoIterator<Item = (K, &'a str)>,
@@ -174,7 +174,6 @@ fn send_updates(has_guests: bool) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvent {
     pub id: String,
-    timed_slot: Option<(DateTime<FixedOffset>, DateTime<FixedOffset>)>,
     /// Present only when the event still matches Navigator’s last confirmed write.
     writable_etag: Option<String>,
     pub private_properties: BTreeMap<String, String>,
@@ -187,9 +186,14 @@ impl StoredEvent {
     }
 
     #[must_use]
-    pub fn same_timed_slot(&self, event: &CalendarEvent) -> bool {
-        matches!((self.timed_slot, event.slot()), (Some((from, until)), CalendarSlot::Timed(start, end))
-            if (from, until) == (start, end))
+    pub fn matches_project_guests(&self, event: &CalendarEvent) -> bool {
+        let guest_property = |(key, _): &(&String, &String)| {
+            key.as_str() == PROJECT_GUESTS || key.starts_with(INVITED_GUEST_PREFIX)
+        };
+        self.private_properties
+            .iter()
+            .filter(guest_property)
+            .eq(event.private_properties.iter().filter(guest_property))
     }
 
     /// A source update or cancellation can be applied at this exact version.
@@ -1726,7 +1730,7 @@ impl MembershipEvent {
             .then_some(email)
         };
         let mut removed = BTreeSet::new();
-        let managed_appearance = self
+        let managed_guests = self
             .extended_properties
             .private
             .contains_key(PROJECT_GUESTS);
@@ -1736,7 +1740,7 @@ impl MembershipEvent {
                 self.attendees
                     .iter()
                     .filter_map(person_address)
-                    .filter(|email| !managed_appearance || !marked.contains(email.as_str()))
+                    .filter(|email| !managed_guests || !marked.contains(email.as_str()))
                     .filter(|email| {
                         matches!(
                             email.rsplit_once('@').and_then(|(_, domain)| url::Host::parse(domain).ok()),
@@ -1923,9 +1927,7 @@ fn event_body(event: &CalendarEvent) -> EventBody<'_> {
     let is_invitation = !guests.is_empty();
     EventBody {
         summary: &event.summary,
-        visibility: (matches!(event.timing, EventTiming::BusyUntil(_))
-            || event.private_properties.contains_key("personal_project_id"))
-        .then_some("private"),
+        visibility: matches!(event.timing, EventTiming::BusyUntil(_)).then_some("private"),
         description: event.description.as_deref(),
         location: event.location.as_deref(),
         color_id: event.color_id.as_deref(),
@@ -2158,14 +2160,8 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
             )
         })
         .map(str::to_owned);
-    let timed = |field| {
-        resource[field]["dateTime"]
-            .as_str()
-            .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
-    };
     Ok(StoredEvent {
         id: id.to_string(),
-        timed_slot: timed("start").zip(timed("end")),
         private_properties,
         writable_etag,
     })
@@ -4064,7 +4060,6 @@ mod tests {
     fn previous() -> StoredEvent {
         StoredEvent {
             id: "evt_1".into(),
-            timed_slot: None,
             private_properties: BTreeMap::new(),
             writable_etag: Some("original".into()),
         }

@@ -19,20 +19,20 @@ before, plus any distinct internal lead. Google reminder settings are personal t
 The mirror records the Deadline ID, a hash of its source fields, and a fingerprint of the event Google returned after
 the last write. Before updating or deleting the event, Navigator checks that fingerprint and sends Google the version it
 just read. A direct edit or a concurrent change leaves the event in place and appears in the sync report for review. An
-older event without a fingerprint also needs review when its Deadline changes. Events created directly on the calendar
-stay outside the Deadline mirror.
+older event without a fingerprint also needs review when its Deadline or guest list changes. The mirror reconciles
+invitations against the eligible [Project Calendar](project-calendar.md) roster for every open event.
 
-For a verified event, completing its Deadline marks the title as complete and clears its reminders. Cancelling or
-removing the Deadline clears its event. A sync with no changes leaves the event alone.
+For a verified event, completing its Deadline marks the title as complete and clears its guests and reminders.
+Cancelling or removing the Deadline clears its event. A sync with no changes leaves the event alone.
 
 Reconciliation runs three ways, all through the same engine. The `navigator project deadline sync` verb drives the
 portal's `POST /app/api/integrations/calendar/deadline-mirror` door for one matter; a nightly workflow at 04:03 UTC
 walks every open matter under a durable execution, one checkpointed step per matter, so one unreachable calendar cannot
 stall the night; and both accept a dry run that plans the inserts, patches, and deletions without making them. The
-applied pass ensures the matter calendar exists and is shared before mirroring, and never invents a replacement for a
-recorded calendar that has disappeared — a missing calendar is an operator-visible outcome, not a new blank one. The
-nightly workflow is opt-in by deployment setting; live writes against Google Calendar additionally require domain-wide
-delegation for the calendar scope, which is an account fact no repository carries.
+applied pass ensures the Project Calendar exists and verifies its private access before reconciling invitations. The
+[membership job](project-calendar.md) grants calendar access. A missing recorded calendar is reported for review. The
+nightly workflow is opt-in by deployment setting. Live writes against Google Calendar require domain-wide delegation for
+the calendar scope.
 
 Every outcome other than `mirrored` and `skipped_closed` means requested writes did not happen, and the verb exits
 nonzero with the next step. `calendar_unprovisioned` says the matter has no recorded calendar and the provider refused

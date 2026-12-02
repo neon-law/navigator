@@ -8,9 +8,8 @@ A Firm Owner reads the shared [Project Calendar](project-calendar.md) mailbox wi
 <slug>`. Use `--owner <mailbox>` to select Google Calendar for that Firm with either mail suite. Use `--clear` to clear
 shared Calendar ownership. A consumer Gmail account cannot grant Workspace delegation.
 
-When the Firm has no shared owner and the Project has no recorded calendar, a participating lawyer's explicit `navigator
-project deadline sync` mirrors open timed Deadlines to their verified Workspace primary calendar. A scheduled sync uses
-the shared Project Calendar.
+Deadline sync requires the Firm's shared calendar owner. A Firm without a shared calendar can export its recorded
+Deadlines as ICS files.
 
 The Owner also sets the [Deadline](deadline.md) buffer, end-of-business time, and category effort defaults in Firm
 Settings. These settings apply to internal scheduling independently of Google Calendar enrollment.

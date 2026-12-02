@@ -46,10 +46,11 @@ Closing the Project makes writers readers and clears the [Booking Link](booking-
 links to the shared calendar under Resources until [Project Calendar Retirement](project-calendar-retirement.md)
 completes. The event backups remain available after the live calendar is deleted.
 
-When Navigator creates or reschedules a timed [Deadline](deadline.md) appearance, it invites the eligible Firm-side
-Project roster. The event holds Busy time with the Firm buffer and carries a generic title and catch-up prompt. Each
-invite uses the same Calendar event through rescheduling and cancellation. Unchanged events remain as they are, and
-all-day Deadlines carry no guests. The mirror preserves unrelated events.
+Every open, confirmed [Deadline](deadline.md) syncs to an event on the shared calendar. Navigator invites the eligible
+clerks, lawyers, admins, and owners assigned to the Project, including for all-day deadlines. The mirror reconciles the
+guest list on the same calendar event when assignments or dates change. Timed appearances reserve Busy time with the
+Firm's buffer. All-day filing deadlines show as Free. If the shared calendar is unavailable, the Deadline stays recorded
+in Navigator and can be exported as an ICS file.
 
 Run `navigator project calendar` in the Project checkout or give it `--project <code>`. It lists event IDs, summaries,
 and times for the next 24 hours by default. Use `--start` and `--end` for an RFC 3339 window of up to 31 days. The

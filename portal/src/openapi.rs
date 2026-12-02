@@ -7337,7 +7337,6 @@ fn canonical_document(base: &str) -> Value {
                     "detail": { "type": "string",
                                 "description": "Operator-facing detail, such as how many pages carry one code." },
                     "calendar_recorded": { "type": "boolean", "description": "Whether the Project has a stored Calendar ID, when known to the deadline mirror." },
-                    "calendar_target": { "type": "string", "enum": ["personal"], "description": "Present when Deadline sync targets the signed-in user's personal calendar." },
                     "pending_changes": { "type": "integer", "minimum": 0, "description": "Event changes planned by a successful deadline mirror dry run." },
                     "provider_reason": { "type": "string", "description": "Sanitized class of a Calendar provider failure." },
                     "provider_action": { "type": "string", "description": "Calendar provider operation that failed, when known." }
