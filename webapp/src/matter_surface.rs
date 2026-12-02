@@ -303,6 +303,7 @@ mod tests {
             [
                 MatterTab::Overview,
                 MatterTab::Onboarding,
+                MatterTab::Billing,
                 MatterTab::Documents,
                 MatterTab::Testimonial
             ]
@@ -312,6 +313,7 @@ mod tests {
             [
                 MatterTab::Overview,
                 MatterTab::Onboarding,
+                MatterTab::Billing,
                 MatterTab::Documents
             ]
         );
