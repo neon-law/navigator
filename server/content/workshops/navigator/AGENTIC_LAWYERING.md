@@ -242,6 +242,15 @@ accepted.
 missed calendar write or a renamed channel is repaired the next night, and a crash halfway through the firm resumes
 where it stopped. The DocuSign completion posts to the matter's channel too.
 
+### Private Slack updates
+
+![A private sample Project channel with routine and urgent updates](img/agentic-lawyering/private-project-slack.png)
+
+---
+
+The nightly post lists open Deadlines and assigned Tasks due that day. It mentions assigned firm-side participants when
+a Task is due today or a Deadline is due within 24 hours. Each channel member can choose Just mentions in Slack.
+
 ### Matter Pages
 
 ```yaml
