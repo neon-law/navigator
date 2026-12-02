@@ -13,11 +13,8 @@ operator a deliberate rollout. This flow supports the actions in [`agent-workflo
 
 ## The branch → PR → auto-merge flow
 
-1. **Task worktree + branch.** Start with **New Worktree** in Codex or Claude and verify the current path is a
-   non-primary `git worktree` entry. Then run `cargo run -p hudson -- dev worktree-env up --branch <kebab-topic>` once.
-   The CLI names that worktree's PR branch; it does not create another checkout. See
-   [`agent-workflows.md`](agent-workflows.md#create-a-pr) for the stop condition when a task did not start in New
-   Worktree.
+1. **Task worktree and branch.** Follow [Create a PR](agent-workflows.md#create-a-pr) to use a task worktree and
+   name its branch. Provision a Hudson environment for tasks that need local services.
 2. **Push + open a PR.** `git push -u origin <branch>` then `gh pr create`.
 3. **Let auto-merge land it.** `automerge.yml` enables App-owned squash auto-merge when a same-repository PR opens,
    reopens, becomes ready, or receives a push. A ready PR needs no label. Squash fires once the required gate is green

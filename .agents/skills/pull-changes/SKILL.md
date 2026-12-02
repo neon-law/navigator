@@ -16,12 +16,12 @@ Before naming a table, field, state, or UI concept, follow the **Find the term f
 linear history and squash-merge, so a merge commit on a branch is noise, and a bare fetch has not brought anything up to
 date.
 
-1. Start from a clean tree: `git status --porcelain` prints nothing. Commit work in progress; never stash.
-2. `git fetch origin && git rebase origin/main`. On `main` itself, `git pull --rebase origin main`.
+1. Start from a clean tree. For a PR branch, verify the repository and branch and record its exact remote head.
+2. `git fetch origin && git rebase -S origin/main`. On `main` itself, `git pull --rebase origin main`.
 3. On a conflict, resolve it, `git add` the files, and `git rebase --continue`. If it cannot be resolved cleanly,
    `git rebase --abort` and report what conflicted.
-4. Run `navigator project gate`.
-5. Push a pull request branch with `git push --force-with-lease`, never plain `--force`. Never force-push `main`.
+4. Run `navigator project gate` in a Project checkout or `navigator validate` in Navigator's source repository.
+5. Push a rebased PR branch with `--force-with-lease=refs/heads/<branch>:<observed-head>`. Never force-push `main`.
 
 ## Squash-merged commits
 

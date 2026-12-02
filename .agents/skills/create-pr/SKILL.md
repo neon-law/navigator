@@ -1,7 +1,7 @@
 ---
 name: create-pr
 description: >-
-  Gate and sign repository changes, open a ready PR, verify automatic merge configuration, and address review comments.
+  Gate and sign Navigator changes, open or resume a PR, and follow it through auto-merge and local cleanup.
 ---
 
 # create-pr
@@ -19,9 +19,8 @@ Read, in order:
 
 Rules:
 
-- Start every change in a Codex or Claude **New Worktree**, then run `hudson dev worktree-env up --branch
-  <topic>` once. The CLI names the linked worktree's PR branch in place; it creates a sibling only when started from the
-  primary checkout outside the app workflow.
+- Use an isolated task worktree. For work that needs local services, use `hudson dev worktree-env up --branch <topic>`.
+  For work that only needs source checks, name the branch in the task worktree with Git.
 - Run the content gate, then open the PR. Do not re-run the workspace tests, the `features` harness, or coverage here;
   CI runs them. Use the CLI crate when `navigator` is not on `PATH`:
 
@@ -38,6 +37,13 @@ Rules:
   `--message-format` consumers, and raw diagnostics on their ordinary commands. Use `rtk git` and `rtk gh` for
   human-facing status, history, diffs, and PR summaries. Keep raw `git` for porcelain, plumbing, revision values,
   rebases, and exact checks; keep raw `gh` for API/JSON, patches, auth tokens, and exact PR body or URL operations.
+- When editing a skill embedded in Project scaffolds, run the copied-skill link check and the fresh scaffold gate.
+
+  ```bash
+  cargo test -p cli --lib synced_skills_resolve_relative_links_outside_navigator
+  cargo test -p cli --test project_repository a_fresh_repository_shell_validates
+  ```
+
 - Group by blast radius: one reviewable concern per commit, staging each path explicitly.
 - **If the change removes anything, sweep before pushing.** `git grep -n '<removed-name>'` returns no obsolete
   references. Test the surviving behavior. Manifest entries, fixtures, and doc prose hide half-removals; see [[rust]].
@@ -58,17 +64,9 @@ Rules:
   same store as `web`, then sign in through Rauthy for a real session cookie.
 - **Audit the teaching surfaces (advisory).** Before pushing, run [[author-docs]] against what this branch changed.
   Fix confirmed drift or escalate per its routing, updating the surface that owns each changed fact in the same commits.
-- **Auto-merge is automatic.** Push and run `gh pr create --base main` with no `--draft`. Ready PRs from this
-  repository arm App-owned squash auto-merge without a label. Then check `gh pr view --json autoMergeRequest,state`; an
-  already-green PR may merge immediately. Report the PR URL and whether it merged or auto-merge is armed. Use `--draft`
-  when the user asks to hold the PR. Required checks and resolved review threads still govern merging.
-- **Fix CI before reporting.** The PR is not done while any check is red, `CodeQL` included (it counts only new alerts
-  in changed code). Fix each failure with [[fix-checks]] and push until every check is green. `CodeQL`
-  `rust/cleartext-logging` flags any print of a value parsed from the CLI command enum: drop the interpolation; never
-  dismiss the alert.
-- **Wait for the review comments, then answer them.** Greptile and human reviewers post after CI starts, and an
-  unresolved thread blocks auto-merge like a red check. Address every comment with [[review-pr]] (fix it, or reply with
-  the reason not to) and resolve its thread. The PR is not done, or reported done, until every thread is answered.
-- **Watch it merge, then watch it deploy.** Follow the PR to its merge commit, then follow that commit's `deploy` run
-  to a verdict, and `release-deploy` too when the commit is a release. Report the merge commit, run URL, and conclusion.
-  See [Create a PR](../../../docs/agent-workflows.md#create-a-pr) step 9 for the commands.
+- **Open or reuse a PR.** Before pushing, follow step 1 of the [delivery loop][delivery]. Open a ready PR against `main`
+  if the branch has no open PR. This arms App-owned squash auto-merge. Use draft status for an explicit draft handoff.
+- **Follow the PR to merge.** Continue the [delivery loop][delivery] to fix CI and address review feedback. Verify the
+  merge to `main`, then [finish local cleanup](../../../docs/agent-workflows.md#finish-a-merged-pr-locally).
+
+[delivery]: ../../../docs/agent-workflows.md#follow-a-pr-to-merge

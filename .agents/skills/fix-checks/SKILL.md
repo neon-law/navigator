@@ -16,3 +16,6 @@ Read the matching action in [`docs/agent-workflows.md`](../../../docs/agent-work
 - Reference planning by bare Linear issue identifier (`ENG-1234`). The roadmap is private, so no `linear.app` URL,
   issue title, or project name enters a PR body, reply, or commit. See [Linking a PR to its Linear
   issue](../../../docs/agent-workflows.md#linking-a-pr-to-its-linear-issue).
+
+When called by [create-pr](../create-pr/SKILL.md), return to its delivery loop. Confirm that the new head gets its own
+check results and review before treating the failure as cleared.

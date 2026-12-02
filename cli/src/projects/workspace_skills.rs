@@ -1382,14 +1382,14 @@ mod tests {
             std::fs::read_to_string(root.path().join("AGENTS.md")).unwrap(),
             WORKSPACE_AGENTS
         );
-        let link = root.path().join(CLAUDE_SKILLS).join("today");
+        let link = root.path().join(CLAUDE_SKILLS).join("push-changes");
         assert_eq!(
             std::fs::read_link(&link).unwrap(),
-            Path::new("../../.agents/skills/today")
+            Path::new("../../.agents/skills/push-changes")
         );
         assert_eq!(
             skill_text(&link),
-            skill_text(&root.path().join(SKILLS).join("today"))
+            skill_text(&root.path().join(SKILLS).join("push-changes"))
         );
         assert!(report.missing.is_empty(), "{:?}", report.missing);
         let again = materialize(
