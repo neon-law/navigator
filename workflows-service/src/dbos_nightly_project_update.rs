@@ -1,8 +1,8 @@
 //! DBOS entry point for the nightly Project sweep.
 //!
 //! The existing tag operations remain the business logic. DBOS checkpoints the
-//! roster, each (date, Project, tag) operation, and both Slack notices so a
-//! worker restart resumes the same daily run.
+//! roster and each (date, Project, tag) operation so a worker restart
+//! resumes the same daily run.
 
 use std::sync::Arc;
 
@@ -34,6 +34,7 @@ pub struct Providers {
 pub enum NightlyError {
     #[error("nightly Project roster could not be read")]
     Roster,
+    // A persisted delivery failure can still be present in an in-flight run.
     #[error("nightly Project update notice could not be delivered")]
     Notice,
     #[error("Project Calendar reconciliation failed while {0}")]
@@ -42,15 +43,10 @@ pub enum NightlyError {
     Step,
 }
 
-/// `slack` is the deployment's own bot, which posts the start and outcome
-/// notices to the messages channel; `bots` resolves each Project's owning
-/// Firm's bot for the Project-channel tags (ENG-392).
 #[derive(Clone)]
 pub struct Context {
     application_store: ApplicationStore,
-    slack: Arc<dyn SlackBot>,
     bots: Arc<dyn ProjectSlackBots>,
-    outcome_channel: String,
     simulated: bool,
     repository_forge: crate::nightly_project_update::repository::RepositoryForge,
     runtime_version: String,
@@ -61,17 +57,13 @@ impl Context {
     #[must_use]
     pub fn new(
         application_store: ApplicationStore,
-        slack: Arc<dyn SlackBot>,
         bots: Arc<dyn ProjectSlackBots>,
-        outcome_channel: String,
         simulated: bool,
         providers: Providers,
     ) -> Self {
         Self {
             application_store,
-            slack,
             bots,
-            outcome_channel,
             simulated,
             repository_forge: providers.repository_forge,
             runtime_version: providers.runtime_version,
@@ -143,45 +135,39 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<NightlyWorkflow> 
 
             // Folder convergence precedes Slack posting and cannot be starved by it.
             store::project_folder_reconcile::visit_nightly_roster(
-                roster.iter().filter(|project| project.open).map(|project| project.project_id).collect::<Vec<_>>(),
+                roster
+                    .iter()
+                    .filter(|project| project.open)
+                    .map(|project| project.project_id)
+                    .collect::<Vec<_>>(),
                 |project_id| {
                     let application_store = parent.context.application_store.clone();
                     async move {
-                        dbos::step(&format!("converge-project-folders-{project_id}"), move || {
-                            let application_store = application_store.clone();
-                            async move { Ok::<_, dbos::Error<NightlyError>>(
-                                store::project_folder_reconcile::nightly_from_env(&application_store, project_id).await,
-                            ) }
-                        }).await
-                    }
-                },
-            ).await?;
-
-            let slack = Arc::clone(&parent.context.slack);
-            let channel = parent.context.outcome_channel.clone();
-            let correlation = format!("nightly-project-update-{ran_on}-start");
-            let start_notice = dbos::step_with(
-                "post-start",
-                StepOptions {
-                    max_attempts: MESSAGE_ATTEMPTS,
-                    ..StepOptions::default()
-                },
-                move || {
-                    let slack = Arc::clone(&slack);
-                    let channel = channel.clone();
-                    let correlation = correlation.clone();
-                    async move {
-                        post_once(
-                            slack.as_ref(),
-                            &channel,
-                            &correlation,
-                            "*Nightly Project Update beginning*\nRepairing Slack channels, reconciling internal membership, and checking repositories.",
+                        dbos::step(
+                            &format!("converge-project-folders-{project_id}"),
+                            move || {
+                                let application_store = application_store.clone();
+                                async move {
+                                    Ok::<_, dbos::Error<NightlyError>>(
+                                        store::project_folder_reconcile::nightly_from_env(
+                                            &application_store,
+                                            project_id,
+                                        )
+                                        .await,
+                                    )
+                                }
+                            },
                         )
                         .await
-                        .map_err(dbos::Error::Application)
                     }
                 },
             )
+            .await?;
+
+            // Keep the retired delivery slots so in-flight runs replay their children.
+            let _ = dbos::step("post-start", || async {
+                Ok::<_, dbos::Error<NightlyError>>(())
+            })
             .await;
 
             let tags = if dbos::patch::<NightlyError>("nightly-project-calendar").await? {
@@ -200,10 +186,8 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<NightlyWorkflow> 
                         Tag::Repository => &parent.repository,
                     };
                     let child_id = child_workflow_id(tag, &ran_on, project_id);
-                    let request = crate::nightly_project_update::ProjectTagRequest {
-                        ran_on,
-                        project_id,
-                    };
+                    let request =
+                        crate::nightly_project_update::ProjectTagRequest { ran_on, project_id };
                     child
                         .run_with(
                             request,
@@ -214,37 +198,26 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<NightlyWorkflow> 
                         )
                         .await
                         .map_err(|error| match error {
-                            dbos::Error::Application(NightlyError::Calendar(phase)) => format!("Calendar failed while {phase}"),
+                            dbos::Error::Application(NightlyError::Calendar(phase)) => {
+                                format!("Calendar failed while {phase}")
+                            }
                             _ => "DBOS tag child failed".to_owned(),
                         })
                 }
             })
             .await;
 
-            let message = nightly::render_report(&report);
-            let slack = Arc::clone(&parent.context.slack);
-            let channel = parent.context.outcome_channel.clone();
-            let correlation = format!("nightly-project-update-{ran_on}-complete");
-            dbos::step_with(
-                "post-outcome",
-                StepOptions {
-                    max_attempts: MESSAGE_ATTEMPTS,
-                    ..StepOptions::default()
-                },
-                move || {
-                    let slack = Arc::clone(&slack);
-                    let channel = channel.clone();
-                    let correlation = correlation.clone();
-                    let message = message.clone();
-                    async move {
-                        post_once(slack.as_ref(), &channel, &correlation, &message)
-                            .await
-                            .map_err(dbos::Error::Application)
-                    }
-                },
-            )
-            .await?;
-            start_notice?;
+            let _ = dbos::step("post-outcome", || async {
+                Ok::<_, dbos::Error<NightlyError>>(())
+            })
+            .await;
+            tracing::info!(
+                %ran_on,
+                projects = report.projects,
+                failed_projects = report.failed_projects,
+                failures = report.failures(),
+                "DBOS Nightly Project Update complete"
+            );
             dbos::Result::<_, NightlyError>::Ok(report)
         }
     })
@@ -461,17 +434,6 @@ async fn project_bot(
         .map_err(|_| dbos::Error::Application(NightlyError::Step))
 }
 
-async fn post_once(
-    slack: &dyn SlackBot,
-    channel: &str,
-    correlation: &str,
-    message: &str,
-) -> Result<(), NightlyError> {
-    crate::firm_slack::post_once(slack, channel, correlation, message)
-        .await
-        .map_err(|_| NightlyError::Notice)
-}
-
 /// A registered parent workflow on a DBOS instance that never launches, so a
 /// start fails before reaching PostgreSQL. For route tests only.
 #[cfg(test)]
@@ -485,11 +447,9 @@ pub(crate) async fn unlaunched_workflow() -> NightlyWorkflow {
         Context::new(
             // Never launched, so never reads its store.
             store::application_store::ApplicationStore::uninitialized(),
-            Arc::new(workflows::CapturingSlackBot::new()),
             Arc::new(crate::firm_slack::SharedSlackBot(Arc::new(
                 workflows::CapturingSlackBot::new(),
             ))),
-            "C_STAGING_MESSAGES".to_owned(),
             true,
             Providers {
                 repository_forge: crate::nightly_project_update::repository::RepositoryForge::None,
@@ -498,18 +458,14 @@ pub(crate) async fn unlaunched_workflow() -> NightlyWorkflow {
             },
         ),
     )
-    .expect("register the parent and its three tag workflows")
+    .expect("register the parent and its tag workflows")
 }
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-    use workflows::{
-        CapturingSlackBot, SlackBot, SlackBotError, SlackChannel, SlackMessageReceipt,
-    };
-
-    use super::{child_workflow_id, post_once, unlaunched_workflow, workflow_id, NightlyError};
+    use super::{child_workflow_id, unlaunched_workflow, workflow_id};
     use crate::nightly_project_update::Tag;
+    use uuid::Uuid;
 
     #[tokio::test]
     async fn native_child_failure_message_needs_no_transport_error() {
@@ -533,41 +489,6 @@ mod tests {
             .all(|cause| cause.example == "DBOS tag child failed"));
     }
 
-    /// Slack that refuses either the receipt lookup or the post.
-    struct Refusing {
-        lookup_fails: bool,
-    }
-
-    #[async_trait::async_trait]
-    impl SlackBot for Refusing {
-        async fn create_private_channel(&self, _: &str) -> Result<SlackChannel, SlackBotError> {
-            Err(SlackBotError::Api("not_used".into()))
-        }
-        async fn post_message(&self, _: &str, _: &str) -> Result<(), SlackBotError> {
-            Err(SlackBotError::Api("channel_not_found".into()))
-        }
-        async fn user_id_by_email(&self, _: &str) -> Result<Option<String>, SlackBotError> {
-            Ok(None)
-        }
-        async fn channel_member_ids(&self, _: &str) -> Result<Vec<String>, SlackBotError> {
-            Ok(Vec::new())
-        }
-        async fn invite_to_channel(&self, _: &str, _: &[String]) -> Result<(), SlackBotError> {
-            Ok(())
-        }
-        async fn message_receipt_by_correlation(
-            &self,
-            _: &str,
-            _: &str,
-        ) -> Result<Option<SlackMessageReceipt>, SlackBotError> {
-            if self.lookup_fails {
-                Err(SlackBotError::Transport("synthetic".into()))
-            } else {
-                Ok(None)
-            }
-        }
-    }
-
     #[test]
     fn parent_and_child_ids_are_namespaced_by_utc_date_and_project() {
         assert_eq!(workflow_id("2026-10-22"), "NightlyProjectUpdate:2026-10-22");
@@ -586,37 +507,6 @@ mod tests {
         assert_eq!(
             ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
             Tag::ALL.len()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_correlated_notice_is_posted_once_across_retries() {
-        let slack = CapturingSlackBot::new();
-        for _ in 0..2 {
-            post_once(
-                &slack,
-                "C_MESSAGES",
-                "nightly-project-update-2026-10-22-start",
-                "begun",
-            )
-            .await
-            .expect("post or find the receipt");
-        }
-        assert_eq!(
-            slack.posted_messages(),
-            vec![("C_MESSAGES".to_owned(), "begun".to_owned())]
-        );
-    }
-
-    #[tokio::test]
-    async fn an_unreadable_receipt_or_refused_post_is_a_notice_failure() {
-        for lookup_fails in [true, false] {
-            let refused = post_once(&Refusing { lookup_fails }, "C", "corr", "text").await;
-            assert!(matches!(refused, Err(NightlyError::Notice)));
-        }
-        assert_eq!(
-            NightlyError::Notice.to_string(),
-            "nightly Project update notice could not be delivered"
         );
     }
 

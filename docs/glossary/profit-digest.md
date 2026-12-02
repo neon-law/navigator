@@ -1,12 +1,13 @@
 ---
 title: "Profit Digest"
 description: >-
-  The daily Slack post of each Firm's Projected Contingency Cash and Outcome Calibration, naming no matter.
+  An optional daily Slack post of the receiving Firm's Projected Contingency Cash and Outcome Calibration.
 ---
 
-The **Profit Digest** is a daily post to the firm's internal messages channel that carries the Firm page's [Projected
-Contingency Cash](projected-contingency-cash.md) and [Outcome Calibration](outcome-calibration.md) to people who have
-not opened the page. For each Firm with an open contingent matter it shows:
+The **Profit Digest** is an optional daily post to the deployment's internal messages channel. The Firm that owns the
+channel can enable it in [Firm Integrations](../third-party-integrations.md#scheduled-slack-notifications). It reports
+that Firm's [Projected Contingency Cash](projected-contingency-cash.md) and its [Outcome
+Calibration](outcome-calibration.md) when the Firm has an open contingent matter. It shows:
 
 - the expected cash, its range, and the change since the previous day's digest;
 - the costs advanced that a loss would not recover;

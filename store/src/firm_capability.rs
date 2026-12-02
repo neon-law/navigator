@@ -66,6 +66,8 @@ pub enum FirmCapability {
     ManageIntegrationSecrets,
     /// Inspect integration-secret metadata without receiving plaintext.
     ViewIntegrationSecretMetadata,
+    /// Configure the Firm's scheduled Slack notifications.
+    ManageSlackNotifications,
     /// Use the Firm's provider integrations for a Project. Owner may use this
     /// capability system-wide; an Admin must hold a membership row on the
     /// target Firm.
@@ -139,6 +141,7 @@ impl FirmCapability {
             | Self::ManageCredentials
             | Self::ManageIntegrationSecrets
             | Self::ViewIntegrationSecretMetadata
+            | Self::ManageSlackNotifications
             | Self::UseIntegrations
             | Self::ManageRecoveryArchives
             | Self::ViewCommunications
@@ -197,6 +200,7 @@ impl FirmCapability {
             Self::ManageAdminDri => "manage_admin_dri",
             Self::ManageIntegrationSecrets => "manage_integration_secrets",
             Self::ViewIntegrationSecretMetadata => "view_integration_secret_metadata",
+            Self::ManageSlackNotifications => "manage_slack_notifications",
             Self::UseIntegrations => "use_integrations",
             Self::ReadAttorneyCalendars => "read_attorney_calendars",
             Self::FirmEnvelopes => "firm_envelopes",
@@ -219,6 +223,7 @@ impl FirmCapability {
             Self::ManageIntegrationSecrets
                 | Self::RemoveAdmin
                 | Self::ViewIntegrationSecretMetadata
+                | Self::ManageSlackNotifications
                 | Self::ManageBrand
                 | Self::ManageBrandContent
                 | Self::ManageSummaryApprovals

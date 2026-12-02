@@ -129,9 +129,9 @@ Projects you can access, set *Status* to *Completed* and select *Apply*.
 
 **Slack reminders.** With Slack connected for the Firm, Slack reminders and the nightly digest include confirmed, open
 court filing dates and hearings. Older uncategorized rows qualify when they have a hearing role or court authority. The
-worker checks the current record at delivery, tags the Lawyer DRIs and the firm-side Deadline owner whose Slack accounts
-resolve, and combines reminders that fall on the same day. **Review in Navigator** opens the Project's Court date
-review.
+worker checks the current record at delivery and combines reminders that fall on the same day. When the Deadline is due
+within 24 hours, the reminder tags the Lawyer DRIs and the firm-side Deadline owner whose Slack accounts resolve.
+**Review in Navigator** opens the Project's Court date review.
 
 **Hard or soft.** A Matter Page's `deadline_board` marks each row *hard* when a statute, court rule, court order, or
 contract binds the date, and *soft* for an internal target. The mark is read from `authority_kind`, never stored.

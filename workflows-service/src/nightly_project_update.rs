@@ -12,7 +12,6 @@
 //! steps. The journal carries Project ids and aggregate counts only; directory
 //! emails and Slack identities never leave the child step that uses them.
 
-use std::fmt::Write as _;
 use std::future::Future;
 
 #[cfg(test)]
@@ -22,8 +21,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use store::application_store::ApplicationStore;
 use uuid::Uuid;
-#[cfg(test)]
-use workflows::SlackBot;
 use workflows::SlackBotError;
 
 pub(crate) mod calendar;
@@ -135,8 +132,7 @@ pub enum TagOutcome {
     Repository(RepositoryOutcome),
 }
 
-/// Aggregate counts for one run. Safe for the workflow journal and for
-/// `#messages` or `#staging-messages`.
+/// Aggregate counts for one run, safe for the workflow journal.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct NightlyProjectUpdateReport {
     pub projects: usize,
@@ -448,107 +444,6 @@ pub(crate) fn slack_error(error: SlackBotError) -> WorkflowStepError {
 }
 
 #[cfg(test)]
-const START_MESSAGE: &str = "*Nightly Project Update beginning*\nRepairing Slack channels, reconciling internal membership, and checking repositories.";
-
-#[cfg(test)]
-async fn post_start(slack: &dyn SlackBot, channel_id: &str) -> Result<(), WorkflowStepError> {
-    slack
-        .post_message(channel_id, START_MESSAGE)
-        .await
-        .map_err(slack_error)
-}
-
-/// The most causes the Slack update lists before summarizing the rest.
-const CAUSES_SHOWN: usize = 5;
-
-fn render_headline(report: &NightlyProjectUpdateReport) -> String {
-    if report.failures() == 0 {
-        return "*Nightly Project Update complete*".to_string();
-    }
-    let mut headline = format!(
-        ":rotating_light: *Nightly Project Update DEGRADED* — {} failures across {} of {} Projects",
-        report.failures(),
-        report.failed_projects,
-        report.projects
-    );
-    for cause in report.failure_causes.iter().take(CAUSES_SHOWN) {
-        let _ = write!(
-            headline,
-            "\n• {} × {} — {}: {}",
-            cause.tag, cause.count, cause.reason, cause.example
-        );
-    }
-    let hidden = report.failure_causes.len().saturating_sub(CAUSES_SHOWN);
-    if hidden > 0 {
-        let _ = write!(headline, "\n• …and {hidden} more causes");
-    }
-    headline
-}
-
-pub(crate) fn render_report(report: &NightlyProjectUpdateReport) -> String {
-    format!(
-        "{}\nProjects: {} ({} open).\nChannels checked: {}; channels created: {}; channels repaired: {}; channels archived: {}; channels unarchived: {}; Projects without a channel: {}; people invited: {}; people removed: {}; already members: {}; unmatched assignments: {}.\nCanvases created: {}; canvases edited: {}; notices posted: {}.\nRepositories created or adopted: {}. Navigator pins — current: {}; stale: {}; unreadable: {}.\nUpdate pull requests — opened: {}; awaiting merge: {}; declined: {}. Governance repaired: {}.\nShared calendars synced: {}.\nFailures by tag — membership: {}; slack: {}; repository: {}; calendar: {}.",
-        render_headline(report),
-        report.projects,
-        report.open_projects,
-        report.channels,
-        report.channels_created,
-        report.channels_repaired,
-        report.channels_archived,
-        report.channels_unarchived,
-        report.projects_without_channel,
-        report.invited,
-        report.removed,
-        report.already_members,
-        report.unmatched_assignments,
-        report.canvases_created,
-        report.canvases_edited,
-        report.notices_posted,
-        report.repositories_synced,
-        report.pins_current,
-        report.pins_stale,
-        report.pins_unreadable,
-        report.update_prs_opened,
-        report.update_prs_pending,
-        report.update_prs_declined,
-        report.governance_repaired,
-        report.calendars_synced,
-        report.membership_failures,
-        report.slack_failures,
-        report.repository_failures,
-        report.calendar_failures,
-    )
-}
-
-#[cfg(test)]
-fn outcome_channel_id<'a>(
-    simulated: bool,
-    messages: &'a str,
-    staging_messages: &'a str,
-) -> &'a str {
-    if simulated {
-        staging_messages
-    } else {
-        messages
-    }
-}
-
-#[cfg(test)]
-fn validate_configuration(channel_id: &str, slack_enabled: bool) -> Result<(), WorkflowStepError> {
-    if channel_id.is_empty() {
-        return Err(WorkflowStepError::terminal(
-            "messages channel id for this deployment is not configured",
-        ));
-    }
-    if !slack_enabled {
-        return Err(WorkflowStepError::terminal(
-            "the deployment's Slack bot must be configured for the Nightly Project Update",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
@@ -683,8 +578,6 @@ mod tests {
             ),
             (1, 1, 1, 4)
         );
-        assert!(render_report(&report)
-            .contains("Update pull requests — opened: 1; awaiting merge: 1; declined: 1."));
     }
 
     #[tokio::test]
@@ -733,7 +626,6 @@ mod tests {
         assert_eq!(report.slack_failures, 1);
         assert_eq!((report.canvases_edited, report.notices_posted), (1, 1));
         assert_eq!(report.repositories_synced, 2, "repository still ran");
-        assert!(render_report(&report).contains("slack: 1"));
     }
 
     #[tokio::test]
@@ -769,7 +661,6 @@ mod tests {
             1
         );
         assert!(calls.contains(&(roster[0].project_id, Tag::Calendar)));
-        assert!(render_report(&report).contains("calendar: 1"));
     }
 
     #[tokio::test]
@@ -826,17 +717,6 @@ mod tests {
             (1, 2),
             "repositories repaired, not controls"
         );
-        let message = render_report(&report);
-        assert!(
-            message.contains("Navigator pins — current: 1; stale: 1; unreadable: 1."),
-            "{message}"
-        );
-        assert!(
-            message.contains(
-                "Update pull requests — opened: 1; awaiting merge: 0; declined: 0. Governance repaired: 2."
-            ),
-            "{message}"
-        );
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("https://"));
         assert!(
@@ -879,31 +759,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn start_notice_uses_the_environment_report_channel() {
-        assert_eq!(
-            outcome_channel_id(false, "C-MESSAGES", "C-STAGING"),
-            "C-MESSAGES"
-        );
-        assert_eq!(
-            outcome_channel_id(true, "C-MESSAGES", "C-STAGING"),
-            "C-STAGING"
-        );
-        assert!(!START_MESSAGE.contains('@'));
-    }
-
     #[tokio::test]
-    async fn the_start_notice_posts_to_the_chosen_channel() {
-        let slack = workflows::CapturingSlackBot::new();
-        post_start(&slack, "C-STAGING").await.expect("start notice");
-        assert_eq!(
-            slack.posted_messages().last().unwrap(),
-            &("C-STAGING".to_string(), START_MESSAGE.to_string())
-        );
-    }
-
-    #[tokio::test]
-    async fn no_slack_admission_happens_only_after_every_folder_outcome() {
+    async fn every_project_folder_is_visited_after_a_blocked_outcome() {
         use store::project_folder_reconcile::{visit_nightly_roster, NightlyFolderOutcome};
         let ids = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
         let visited = std::sync::Mutex::new(Vec::new());
@@ -921,58 +778,10 @@ mod tests {
         .unwrap();
         assert_eq!(*visited.lock().unwrap(), ids);
         assert_eq!(outcomes.len(), 3);
-        assert!(
-            validate_configuration("", false).is_err(),
-            "existing Slack rejection is preserved after folder pass"
-        );
-        assert!(validate_configuration("C-MESSAGES", true).is_ok());
-    }
-
-    #[test]
-    fn configuration_requires_a_report_channel_and_an_enabled_slack_bot() {
-        assert!(validate_configuration("C-MESSAGES", true).is_ok());
-        assert!(validate_configuration("", true).is_err());
-        assert!(validate_configuration("C-MESSAGES", false).is_err());
-    }
-
-    #[test]
-    fn outcome_contains_only_aggregate_counts() {
-        let message = render_report(&NightlyProjectUpdateReport {
-            projects: 9,
-            open_projects: 8,
-            channels: 3,
-            projects_without_channel: 2,
-            invited: 4,
-            removed: 5,
-            already_members: 2,
-            unmatched_assignments: 1,
-            channels_created: 5,
-            channels_repaired: 6,
-            channels_archived: 14,
-            channels_unarchived: 2,
-            canvases_created: 10,
-            canvases_edited: 11,
-            notices_posted: 12,
-            repositories_synced: 7,
-            pins_current: 5,
-            pins_stale: 1,
-            pins_unreadable: 2,
-            governance_repaired: 3,
-            update_prs_opened: 4,
-            update_prs_pending: 1,
-            update_prs_declined: 0,
-            calendars_synced: 6,
-            ..Default::default()
-        });
-        assert_eq!(
-            message,
-            "*Nightly Project Update complete*\nProjects: 9 (8 open).\nChannels checked: 3; channels created: 5; channels repaired: 6; channels archived: 14; channels unarchived: 2; Projects without a channel: 2; people invited: 4; people removed: 5; already members: 2; unmatched assignments: 1.\nCanvases created: 10; canvases edited: 11; notices posted: 12.\nRepositories created or adopted: 7. Navigator pins — current: 5; stale: 1; unreadable: 2.\nUpdate pull requests — opened: 4; awaiting merge: 1; declined: 0. Governance repaired: 3.\nShared calendars synced: 6.\nFailures by tag — membership: 0; slack: 0; repository: 0; calendar: 0."
-        );
-        assert!(!message.contains('@'));
     }
 
     #[tokio::test]
-    async fn one_cause_repeated_for_every_project_is_one_loud_line() {
+    async fn repeated_failures_are_aggregated_by_cause() {
         let roster: Vec<_> = (0..22).map(|_| entry(true)).collect();
         let healthy = roster[0].project_id;
         let report = sweep(&roster, |tag, id| async move {
@@ -1000,38 +809,6 @@ mod tests {
                 ("membership", "slack_name_taken", 21)
             ]
         );
-        let message = render_report(&report);
-        assert!(
-            message.starts_with(
-                ":rotating_light: *Nightly Project Update DEGRADED* — 22 failures across 22 of 22 Projects\n• slack × 1 — slack_canvas_failed: "
-            ),
-            "{message}"
-        );
-        assert!(
-            message.contains("\n• membership × 21 — slack_name_taken: Slack channel name is taken"),
-            "{message}"
-        );
-        assert!(!message.contains("complete"));
-    }
-
-    #[test]
-    fn the_update_lists_five_causes_and_summarizes_the_rest() {
-        let mut report = NightlyProjectUpdateReport::default();
-        for n in 0..7 {
-            report.fail(Tag::Repository, &format!("forge {n}"));
-        }
-        assert_eq!(report.failure_causes.len(), 1, "one bounded cause");
-        report.failure_causes = (0..7)
-            .map(|n| FailureCause {
-                tag: "repository".into(),
-                reason: format!("cause_{n}"),
-                count: 1,
-                example: "forge down".into(),
-            })
-            .collect();
-        let message = render_report(&report);
-        assert_eq!(message.matches("\n• repository × 1").count(), 5);
-        assert!(message.contains("\n• …and 2 more causes"), "{message}");
     }
 
     #[test]
@@ -1096,13 +873,6 @@ mod tests {
         ] {
             assert_eq!(failure_reason(message), reason, "{message}");
         }
-    }
-
-    #[test]
-    fn an_empty_sweep_still_reports_a_completed_update() {
-        assert!(
-            render_report(&NightlyProjectUpdateReport::default()).contains("Channels checked: 0")
-        );
     }
 
     #[test]

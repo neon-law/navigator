@@ -112,8 +112,8 @@ checkpoints track each Project's preparation and publication.
 
 ## ProfitDigest
 
-The deployment's configured finance provider and Slack channel govern delivery. The workflow checkpoints the business
-query and notification separately.
+The workflow checkpoints its finance query and Slack delivery separately. The Firm that owns the deployment's reporting
+channel can enable its own report in [Firm Integrations](third-party-integrations.md#scheduled-slack-notifications).
 
 ## Linear backlog
 

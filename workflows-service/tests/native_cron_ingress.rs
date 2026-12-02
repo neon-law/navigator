@@ -36,9 +36,7 @@ async fn exercise_routes(database: &application_process::ApplicationDatabase) ->
         &executor,
         nightly::Context::new(
             inert.clone(),
-            slack.clone(),
             Arc::new(workflows_service::firm_slack::SharedSlackBot(slack.clone())),
-            "native-cron-test".into(),
             true,
             Providers {
                 repository_forge: RepositoryForge::None,
@@ -120,8 +118,7 @@ async fn verify_routes(
     .fetch_one(pg.pool())
     .await?;
     assert_eq!(unauthorized_runs, 0);
-    for replay in [false, true] {
-        let notices = slack.posted_messages().len();
+    for _ in 0..2 {
         for (path, body) in &routes {
             assert_eq!(
                 client
@@ -146,9 +143,7 @@ async fn verify_routes(
         .await??;
         assert_eq!(nightly.projects, 0);
         assert_eq!(youtube.videos, 0);
-        if replay {
-            assert_eq!(slack.posted_messages().len(), notices);
-        }
+        assert!(slack.posted_messages().is_empty());
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid = ANY($1)",
         )

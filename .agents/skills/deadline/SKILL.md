@@ -132,9 +132,10 @@ A client sees only rows that carry a client lead time.
 ## 5. Verify Slack reminders
 
 When the Firm has connected Slack, the worker sends reminders to the Project's recorded private channel. It checks the
-current open, confirmed Deadline before each post. The reminder tags the Lawyer DRIs and the firm-side deadline owner
-whose Slack accounts resolve. It includes what is due, the governing date or cutoff, the authority, the matter page, and
-the Deadline ID. For timed deadlines, Slack also displays the cutoff in the reader's local time.
+current open, confirmed Deadline before each post. When the Deadline is due within 24 hours, the reminder tags the
+Lawyer DRIs and the firm-side Deadline owner whose Slack accounts resolve. It includes what is due, the governing date
+or cutoff, the authority, the matter page, and the Deadline ID. For timed Deadlines, Slack also displays the cutoff in
+the reader's local time.
 
 Reminders go out from 8 a.m. in the governing time zone on the internal lead date, the previous weekday, and the due
 date. Earlier cutoffs move the due-day reminder earlier. Overlapping reminders produce one post. An open Deadline gets

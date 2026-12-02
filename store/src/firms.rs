@@ -17,6 +17,7 @@
 
 mod calendar;
 mod drive;
+pub mod slack_notifications;
 pub(crate) use calendar::calendar_owners_query;
 pub use calendar::{calendar_owner, with_google_calendar};
 pub use drive::{google_drive, set_google_drive};

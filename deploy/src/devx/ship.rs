@@ -401,7 +401,6 @@ const PLAINTEXT_SUBSTITUTIONS: &[(&str, &str)] = &[
     ),
     ("navigator-web-secrets", "NAVIGATOR_WEB_SECRET_NAME"),
     ("YOUR_GOOGLE_OAUTH_REQUIRED_HD", "GOOGLE_OAUTH_REQUIRED_HD"),
-    ("YOUR_SLACK_GENERAL_CHANNEL_ID", "SLACK_GENERAL_CHANNEL_ID"),
     ("YOUR_SLACK_FINANCE_CHANNEL_ID", "SLACK_FINANCE_CHANNEL_ID"),
     // The GCP region, for the resources that still live in GCP (GKE,
     // buckets, KMS). No longer part of an image reference: those come from
@@ -583,7 +582,6 @@ const DBOS_WEB_PATCH_TOKEN: &str = "  # NAVIGATOR_DBOS_WEB_PATCH\n";
 const POSTGRES_WEB_PATCH_PATH: &str = "postgres/web/web-postgres.yaml";
 
 const DBOS_SLACK_COORDINATES: &[&str] = &[
-    "SLACK_GENERAL_CHANNEL_ID",
     "SLACK_MESSAGES_CHANNEL_ID",
     "SLACK_STAGING_MESSAGES_CHANNEL_ID",
 ];
@@ -7285,19 +7283,6 @@ mod tests {
         assert_eq!(items[0]["key"].as_str(), Some("ca.crt"));
     }
 
-    fn with_schedules(
-        dbos: Option<&'static str>,
-        general_nag: Option<&'static str>,
-        dri_digest: Option<&'static str>,
-    ) -> impl Fn(&str) -> Option<String> {
-        move |key| match key {
-            NAVIGATOR_DBOS_ENABLED => dbos.map(str::to_owned),
-            "NAVIGATOR_DBOS_GENERAL_NAG_ENABLED" => general_nag.map(str::to_owned),
-            "NAVIGATOR_DBOS_DRI_DIGEST_ENABLED" => dri_digest.map(str::to_owned),
-            _ => env_getter(FULL_ENV)(key),
-        }
-    }
-
     /// The rendered GKE tree, exports included, as one YAML stream.
     fn rendered_manifests<F>(get: F) -> String
     where
@@ -7537,7 +7522,10 @@ mod tests {
     /// because nothing deleted it, so the Firm certificate never attached.
     #[test]
     fn every_roll_deletes_the_certificates_the_firm_certificate_replaced() {
-        let manifests = rendered_manifests(with_schedules(None, None, None));
+        let manifests = rendered_manifests(|key| match key {
+            NAVIGATOR_DBOS_ENABLED => None,
+            _ => env_getter(FULL_ENV)(key),
+        });
         let retired = retired_brand_certificates();
         assert_eq!(
             retired,
@@ -7561,42 +7549,13 @@ mod tests {
     }
 
     #[test]
-    fn dri_digest_on_dbos_posts_with_the_bot_to_the_general_channel() {
-        let mut deployment =
-            super::super::deployments::Deployment::load(&fixture_tree(), "example-deployment")
-                .expect("fixture row loads");
-        deployment
-            .coordinates
-            .insert(NAVIGATOR_DBOS_ENABLED.into(), "true".into());
-        deployment
-            .coordinates
-            .insert("NAVIGATOR_DBOS_DRI_DIGEST_ENABLED".into(), "true".into());
-        deployment.encrypted_keys.remove(RUNTIME_KMS_KEY);
-        let error = require_dbos_schedule_prerequisites(&deployment).unwrap_err();
-        assert!(error.to_string().contains(RUNTIME_KMS_KEY), "{error}");
-        deployment.encrypted_keys.insert(RUNTIME_KMS_KEY.into());
-        require_dbos_schedule_prerequisites(&deployment).unwrap();
-
-        let get = |channel: Option<&'static str>| {
-            move |key: &str| match key {
-                "SLACK_GENERAL_CHANNEL_ID" => channel.map(str::to_owned),
-                "NAVIGATOR_DBOS_GENERAL_NAG_ENABLED" => Some("false".into()),
-                _ => with_schedules(Some("true"), None, Some("true"))(key),
-            }
-        };
-        let error =
-            resolve_substitutions_for_deployment("synthetic-deployment", "26.9.16", get(None))
-                .unwrap_err();
-        assert!(
-            error.to_string().contains("SLACK_GENERAL_CHANNEL_ID"),
-            "{error}"
-        );
-        let manifests = rendered_manifests(get(Some("C0SYNTHETIC")));
+    fn dbos_renders_without_a_general_slack_channel() {
+        let manifests = rendered_manifests(|key| match key {
+            "SLACK_GENERAL_CHANNEL_ID" => None,
+            _ => env_getter(FULL_ENV)(key),
+        });
         let web = manifest_doc(&manifests, "Deployment", WEB_DEPLOYMENT);
-        assert_eq!(
-            web_env_value(&web, "SLACK_GENERAL_CHANNEL_ID").as_deref(),
-            Some("C0SYNTHETIC")
-        );
+        assert!(web_env_value(&web, "SLACK_GENERAL_CHANNEL_ID").is_none());
     }
 
     #[test]

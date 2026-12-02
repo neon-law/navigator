@@ -288,9 +288,7 @@ async fn resolve_slack_ids(
     Ok((user_ids, unmatched))
 }
 
-/// `<@U…>` mentions for the people a Project's channel should hold, so a post
-/// notifies them even where they have muted the channel. Empty when the
-/// Project has no membership target.
+/// Individual Slack mentions for the eligible Firm-side participants on this Project.
 pub async fn member_mentions(
     application_store: &ApplicationStore,
     slack: &dyn SlackBot,
@@ -305,6 +303,7 @@ pub async fn member_mentions(
     let (user_ids, _) = resolve_slack_ids(slack, &target).await?;
     Ok(user_ids
         .iter()
+        .filter(|user_id| crate::firm_slack::is_slack_member_id(user_id))
         .map(|user_id| format!("<@{user_id}>"))
         .collect::<Vec<_>>()
         .join(" "))

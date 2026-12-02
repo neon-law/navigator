@@ -7257,3 +7257,8 @@ CREATE TABLE project_billing_cycle (
 ALTER TABLE matter_invoice ADD COLUMN invoice_document_id UUID UNIQUE REFERENCES asset(id) ON DELETE SET NULL;
 ALTER TABLE matter_invoice ADD COLUMN invoice_number TEXT CHECK (invoice_number IS NULL OR length(btrim(invoice_number)) BETWEEN 1 AND 200);
 ALTER TABLE matter_invoice ADD CONSTRAINT matter_invoice_document_kind CHECK (invoice_document_id IS NULL OR (source <> 'stripe' AND invoice_number IS NOT NULL AND invoice_document_id IS DISTINCT FROM receipt_document_id));
+
+-- Migration: 20261202033000_firm_slack_notifications.sql
+ALTER TABLE firm ADD COLUMN slack_project_updates BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE firm ADD COLUMN slack_notation_reset BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE firm ADD COLUMN slack_profit_digest BOOLEAN NOT NULL DEFAULT false;

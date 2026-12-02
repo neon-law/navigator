@@ -98,9 +98,6 @@ async fn run_host(
     store::durable_object_handover::verify_runtime_ownership(&postgres)
         .await
         .context("verify durable object ownership")?;
-    // Drives `DriDigest` and `GeneralNag` staging disclosure and the
-    // production-only open-matters follow-up — the same flag the site-wide
-    // "simulated projects" banner reads.
     let simulated_matters =
         store::sample_matters(environment).context("resolve NAVIGATOR_SIMULATED_MATTERS")?;
     let lookup = |key: &str| std::env::var(key).ok();
@@ -144,22 +141,6 @@ async fn run_host(
         let application_store = Some(store::application_store::ApplicationStore::from(
             postgres.clone(),
         ));
-        let general_nag = {
-            let source = application_store
-                .clone()
-                .context("GeneralNag database not configured")?;
-            Some(if let Some(local) = &local_providers {
-                local.general_nag(source, postgres.clone())
-            } else {
-                workflows::dbos_engine::general_nag::Context::from_lookup(
-                    source,
-                    slack_bot.clone(),
-                    simulated_matters,
-                    lookup,
-                )
-                .context("validate GeneralNag delivery configuration")?
-            })
-        };
         let notation_reset = {
             let source = application_store
                 .clone()
@@ -189,6 +170,7 @@ async fn run_host(
                 .context("connect PostgreSQL for the profit digest")?;
             Some(
                 profit_digest::Context::from_lookup(
+                    application_store.clone(),
                     Arc::new(profit_digest::StoreProfitSource::new(application_store, pg)),
                     slack_bot.clone(),
                     simulated_matters,
@@ -209,26 +191,6 @@ async fn run_host(
             Some(local.reconcile(source, postgres.clone(), &lookup)?)
         } else {
             None
-        };
-        let dri_digest = if let Some(local) = &local_providers {
-            Some(
-                local.dri_digest(
-                    application_store
-                        .clone()
-                        .context("DriDigest database not configured")?,
-                    postgres.clone(),
-                ),
-            )
-        } else {
-            Some(
-                workflows::dbos_engine::dri_digest::Context::from_lookup(
-                    store::application_store::ApplicationStore::from(postgres.clone()),
-                    slack_bot.clone(),
-                    simulated_matters,
-                    lookup,
-                )
-                .context("configure DBOS DriDigest")?,
-            )
         };
         let billing_canary = if workflows::dbos_engine::billing_canary::enabled(lookup)
             .context("read NAVIGATOR_DBOS_BILLING_CANARY_ENABLED")?
@@ -257,8 +219,6 @@ async fn run_host(
             settings,
             dbos_engine::Schedules {
                 forge_parity: true,
-                general_nag,
-                dri_digest,
                 billing_canary,
                 billing_digest,
                 notation_reset,
@@ -337,13 +297,6 @@ async fn run_host(
                 format!("https://{host}")
             }
         });
-    // `#general`'s channel ID — unset in KIND, where the CronJob is still
-    // installed but has no live Slack destination. An empty value fails the
-    // `GeneralNag` run as a terminal error rather than posting nowhere.
-
-    // The `#finance` destination for the simulated IOLTA report. It
-    // uses the same configured Slack App as `#general`; the empty-value rule
-    // is the same too, so a run with nowhere to report is a terminal error.
     let messages_channel = std::env::var("SLACK_MESSAGES_CHANNEL_ID").unwrap_or_default();
     let staging_messages_channel =
         std::env::var("SLACK_STAGING_MESSAGES_CHANNEL_ID").unwrap_or_default();
@@ -410,16 +363,11 @@ async fn run_host(
     let deadline_slack_origin = portal_origin.clone();
     let dbos_nightly_surreal = application_store.clone();
     let dbos_notation_surreal = application_store.clone();
-    let dbos_nightly_slack = slack_bot.clone();
     let dbos_nightly_bots = project_slack_bots.clone();
     let dbos_project_slack_surreal = application_store.clone();
     let dbos_project_slack_bots = project_slack_bots.clone();
     let dbos_nightly_repository_forge = repository_forge.clone();
     let dbos_nightly_portal_origin = portal_origin.clone();
-    let dbos_nightly_messages_channel = messages_channel.clone();
-    let dbos_nightly_staging_messages_channel = staging_messages_channel.clone();
-    // Nightly Folder convergence must remain available without Slack configuration.
-    // The parent validates/posts Slack only after visiting the full Project roster.
     let summary_providers = SummaryProviders::from_env().context("configure summary providers")?;
 
     let dbos_email_storage = storage.clone();
@@ -541,11 +489,6 @@ async fn run_host(
                     ..Default::default()
                 };
                 {
-                    let outcome_channel = if simulated_matters {
-                        dbos_nightly_staging_messages_channel.clone()
-                    } else {
-                        dbos_nightly_messages_channel.clone()
-                    };
                     let token = dbos_ingress_token
                         .clone()
                         .expect("enabled DBOS ingress has a validated token");
@@ -553,9 +496,7 @@ async fn run_host(
                         dbos,
                         crate::dbos_nightly_project_update::Context::new(
                             dbos_nightly_surreal,
-                            dbos_nightly_slack,
                             dbos_nightly_bots,
-                            outcome_channel,
                             simulated_matters,
                             crate::dbos_nightly_project_update::Providers {
                                 repository_forge: dbos_nightly_repository_forge,

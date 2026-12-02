@@ -3540,6 +3540,7 @@ fn parse_secret_kind(
 struct FirmIntegrationInput {
     integration: FirmIntegration,
     provider: String,
+    notification: Option<store::firms::slack_notifications::SlackNotification>,
 }
 
 #[derive(Deserialize)]
@@ -3547,6 +3548,7 @@ struct FirmIntegrationInput {
 enum FirmIntegration {
     Workspace,
     Esign,
+    Slack,
 }
 
 async fn firm_select_integration(
@@ -3573,6 +3575,33 @@ async fn firm_select_integration(
             store::firm_esign::set_for_firm(actor.role, actor.person_id, id, &input.provider)
                 .await
                 .map(|_| ())
+        }
+        FirmIntegration::Slack => {
+            use store::firms::slack_notifications::SlackNotification;
+            let (Some(notification), "on" | "off") = (input.notification, input.provider.as_str())
+            else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            if notification != SlackNotification::ProjectUpdates {
+                let Ok(scope) = workflows::firm_slack::DeploymentSlackFirm::from_lookup(|key| {
+                    std::env::var(key).ok()
+                }) else {
+                    return not_found_response();
+                };
+                match scope.resolve(&state.application_store).await {
+                    Ok(Some(firm_id)) if firm_id == id => {}
+                    _ => return not_found_response(),
+                }
+            }
+            notification
+                .set(
+                    &state.application_store,
+                    actor.role,
+                    actor.person_id,
+                    id,
+                    input.provider == "on",
+                )
+                .await
         }
     };
     match result {

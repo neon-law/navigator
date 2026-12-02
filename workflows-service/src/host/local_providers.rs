@@ -4,7 +4,9 @@ use std::sync::Arc;
 use store::application_store::ApplicationStore;
 use store::postgres::PostgresDb;
 use store::DeploymentEnvironment;
-use workflows::{CapturingEmail, CapturingNotifier, CapturingSlackBot};
+#[cfg(test)]
+use workflows::CapturingNotifier;
+use workflows::{CapturingEmail, CapturingSlackBot};
 
 const CHANNEL: &str = "local-capture";
 const EXPLICIT_DELIVERY: &[&str] = &[
@@ -20,6 +22,7 @@ const EXPLICIT_DELIVERY: &[&str] = &[
 
 pub(super) struct LocalProviders {
     slack: Arc<CapturingSlackBot>,
+    #[cfg(test)]
     notifier: Arc<CapturingNotifier>,
     email: Arc<CapturingEmail>,
     billing: Arc<billing::StubBillingProvider>,
@@ -51,12 +54,14 @@ impl LocalProviders {
         );
         Ok(Some(Self {
             slack: Arc::new(CapturingSlackBot::new()),
+            #[cfg(test)]
             notifier: Arc::new(CapturingNotifier::new()),
             email: Arc::new(CapturingEmail::new()),
             billing: Arc::new(billing::StubBillingProvider::for_simulated_matters()),
         }))
     }
 
+    #[cfg(test)]
     pub(super) fn general_nag(
         &self,
         application_store: ApplicationStore,
@@ -71,6 +76,7 @@ impl LocalProviders {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn dri_digest(
         &self,
         application_store: ApplicationStore,
@@ -94,6 +100,7 @@ impl LocalProviders {
             slack: self.slack.clone(),
             channel_id: CHANNEL.into(),
             environment,
+            notification_firm: None,
         }
     }
 
