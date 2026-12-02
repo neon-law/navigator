@@ -1243,7 +1243,7 @@ pub fn WorkspaceTasks() -> Element {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     #[cfg(feature = "server")]
     #[test]
@@ -1346,7 +1346,7 @@ mod tests {
         assert!(html.contains("Sunday, December 6, 2026"));
     }
 
-    fn sample_agenda() -> Agenda {
+    pub(super) fn sample_agenda() -> Agenda {
         let today = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
         let pending = Entry {
             overdue: true,

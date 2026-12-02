@@ -239,11 +239,14 @@ fn agenda_card(
     let end = today + Days::new(if quiet { 7 } else { range });
     let open = |e: &&&Entry| !matches!(e.state.as_str(), "done" | "complete" | "cancelled");
     let typed = |e: &&&Entry| quiet || kind.is_empty() || e.kind == kind;
+    // Past its date and still open: a deadline past its cutoff, or a task past its due day (the prototype's
+    // `isOverdue`). Without the task arm, a late task would drop off Home entirely.
+    let late = |e: &Entry| e.overdue || (e.kind == "Task" && e.date.is_some_and(|d| d < today));
     let overdue: Vec<&Entry> = scoped
         .iter()
         .filter(open)
         .filter(typed)
-        .filter(|e| e.overdue)
+        .filter(|e| late(e))
         .copied()
         .collect();
     let mut days: Vec<(NaiveDate, Vec<&Entry>)> = Vec::new();
@@ -251,7 +254,7 @@ fn agenda_card(
         .iter()
         .filter(open)
         .filter(typed)
-        .filter(|e| !e.overdue)
+        .filter(|e| !late(e))
     {
         let Some(date) = entry.date.filter(|d| *d >= today && *d <= end) else {
             continue;
@@ -699,5 +702,30 @@ mod tests {
             .map(|(k, _)| k)
             .collect();
         assert_eq!(keys, ["firm", "mode", "range"]);
+    }
+
+    #[test]
+    fn a_task_past_its_due_day_shows_under_overdue() {
+        let mut task = entry("Task", None, "/app/projects/a/tasks");
+        task.date = NaiveDate::from_ymd_opt(2026, 12, 1);
+        task.title = "Send the hearing checklist".into();
+        let mut view = crate::workspace_agenda::tests::sample_agenda();
+        view.today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        view.entries = vec![task];
+        let scoped: Vec<&Entry> = view.entries.iter().collect();
+        let carry = Carry {
+            firm: None,
+            mode: "focused",
+            assignee: "mine",
+            range: String::new(),
+            kind: "",
+            day: None,
+        };
+        let html =
+            dioxus_ssr::render_element(agenda_card(&view, &scoped, true, false, 7, "", &carry));
+        assert!(
+            html.contains("Overdue") && html.contains("Send the hearing checklist"),
+            "{html}"
+        );
     }
 }
