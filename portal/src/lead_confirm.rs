@@ -1,9 +1,8 @@
 //! Confirming a lead's address, which signs the lead in as a Client.
 //!
-//! Every accepted lead submission is answered with an email carrying a signed,
-//! 24-hour link. The link names the lead and the address it was sent to; it is
-//! signed with the session key, so it is unforgeable without that key, and it
-//! is stateless, so a resubmission simply sends a fresh one.
+//! When a contact flow offers email confirmation, it sends a signed, 24-hour
+//! link naming the lead and the recipient address. The link is stateless, so
+//! a resubmission sends a fresh one.
 //!
 //! Following the link proves the visitor holds the mailbox. It makes the lead
 //! a Client (`store::leads::convert`, which links an existing Person holding

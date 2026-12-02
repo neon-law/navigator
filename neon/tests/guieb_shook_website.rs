@@ -64,7 +64,14 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
         if path == "/" {
             assert!(html.contains(r#"class="nav-slide-dot is-active""#));
         }
+        if path == "/contact/sent" {
+            assert!(
+                html.contains(r#"href="/consultation">Book a consultation</a>"#),
+                "{html}"
+            );
+        }
         if path == "/contact" {
+            assert!(!html.contains(r#"href="/consultation">Book a consultation</a>"#));
             assert!(html.contains(r#"action="/leads""#));
             assert!(html.contains(r#"name="concern""#));
             assert!(html.contains(r#"name="csrf_token""#));
@@ -73,6 +80,12 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
             assert!(html.contains(r#"autocomplete="email""#));
         }
     }
+    let booking = get(host, "/consultation").await.unwrap();
+    assert_eq!(booking.status(), 307);
+    assert_eq!(
+        booking.headers()["location"],
+        views::brand::GUIEB_SHOOK_BRANDING.consultation_url
+    );
     for (old, new) in [
         ("/our-story.html", "/our-story"),
         (

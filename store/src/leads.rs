@@ -188,26 +188,43 @@ pub async fn record_intake(
     crate::postgres::leads::record(&pg, new, Some(event), Some(answers)).await
 }
 
+/// A received intake submission visible to the reviewing staff member.
+pub struct LeadIntakeSubmission {
+    pub contact_name: Option<String>,
+    pub summary: String,
+}
+
 /// Read submissions in the Firm that received them, even if the Brand subsequently moves.
 pub async fn intake_history(
     lead: Uuid,
     viewer: Uuid,
     role: persons::Role,
-) -> Result<Vec<String>, LeadError> {
+) -> Result<Vec<LeadIntakeSubmission>, LeadError> {
     if !matches!(role, persons::Role::Owner | persons::Role::Admin) {
         return Ok(Vec::new());
     }
     let pg = crate::postgres::matter::authority_for(TABLE).await?;
-    sqlx::query_scalar("SELECT concat_ws(E'\\n', submitted_at::date::text,
+    let rows = sqlx::query_as::<_, (Option<String>, String)>("SELECT contact_name, concat_ws(E'\\n', submitted_at::date::text,
         CASE WHEN contact_name IS NULL THEN concat_ws(E'\\n',
             'School or district: ' || school_district, 'Relationship: ' || relationship,
             'Concern: ' || concern, 'Upcoming date: ' || coalesce(next_date::text, 'None given'))
-        ELSE concat_ws(E'\\n', 'Name: ' || contact_name, 'Inquiry: ' || concern) END)
+        ELSE concat_ws(E'\\n', 'Name: ' || contact_name, 'Inquiry: ' || concern) END) AS summary
         FROM lead_intake i WHERE lead_id=$1 AND ($2 OR EXISTS (
         SELECT 1 FROM person_firm_role m WHERE m.person_id=$3 AND m.firm_id=i.firm_id AND m.membership='admin'
     )) ORDER BY submitted_at DESC, i.id DESC")
-        .bind(lead).bind(role == persons::Role::Owner).bind(viewer)
-        .fetch_all(pg.pool()).await.map_err(|e| crate::postgres::matter::MatterAuthorityError::from(e).into())
+    .bind(lead)
+    .bind(role == persons::Role::Owner)
+    .bind(viewer)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
+    Ok(rows
+        .into_iter()
+        .map(|(contact_name, summary)| LeadIntakeSubmission {
+            contact_name,
+            summary,
+        })
+        .collect())
 }
 
 /// Record one immutable consent event and update the lead's current contact
@@ -296,11 +313,39 @@ pub async fn set_status(
 /// completes that link. This makes the two writes recoverable without risking
 /// an unlinked Person that can sign in.
 pub async fn convert(db: &ApplicationStore, id: Uuid) -> Result<Lead, LeadError> {
+    convert_lead(db, id, None).await
+}
+
+/// Convert a lead using the latest submitted name visible to the reviewing staff member.
+pub async fn convert_for_staff(
+    db: &ApplicationStore,
+    id: Uuid,
+    viewer: Uuid,
+    role: persons::Role,
+) -> Result<Lead, LeadError> {
+    convert_lead(db, id, Some((viewer, role))).await
+}
+
+async fn convert_lead(
+    db: &ApplicationStore,
+    id: Uuid,
+    reviewer: Option<(Uuid, persons::Role)>,
+) -> Result<Lead, LeadError> {
     let existing = find(db, id).await?.ok_or(LeadError::NotFound)?;
     if let Some(person) = persons::find_by_email_ci(db, &existing.email).await? {
         return link_converted(db, existing.id, person.id).await;
     }
-    let mut input = NewPerson::new(existing.email.clone(), existing.email.clone());
+    let name = match reviewer {
+        Some((viewer, role)) if existing.brand_key == "guieb-shook" => {
+            intake_history(id, viewer, role)
+                .await?
+                .into_iter()
+                .find_map(|submission| submission.contact_name)
+                .unwrap_or_else(|| existing.email.clone())
+        }
+        _ => existing.email.clone(),
+    };
+    let mut input = NewPerson::new(name, existing.email.clone());
     input.phone = existing.phone.clone();
     let person = persons::create(db, &input).await?;
     link_converted(db, existing.id, person.id).await
@@ -437,7 +482,10 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(rows.len(), 2);
-            assert!(rows[0].contains("Missed services") && rows[1].contains("Evaluation"));
+            assert!(
+                rows[0].summary.contains("Missed services")
+                    && rows[1].summary.contains("Evaluation")
+            );
             answers.submission_key = "contact".into();
             answers.concern = "Review a business agreement";
             answers.details = super::LeadIntakeDetails::Contact {
@@ -447,8 +495,11 @@ mod tests {
             let history = super::intake_history(first.id, admin, Role::Admin)
                 .await
                 .unwrap();
-            assert!(history[0].contains("Name: Example Visitor"));
-            assert!(history[0].contains("Inquiry: Review a business agreement"));
+            assert_eq!(history[0].contact_name.as_deref(), Some("Example Visitor"));
+            assert!(history[0].summary.contains("Name: Example Visitor"));
+            assert!(history[0]
+                .summary
+                .contains("Inquiry: Review a business agreement"));
             assert!(super::intake_history(first.id, Uuid::now_v7(), Role::Admin)
                 .await
                 .unwrap()

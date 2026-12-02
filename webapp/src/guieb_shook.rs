@@ -25,6 +25,7 @@ pub struct Website {
     pub practice: Vec<PracticeCopy>,
     pub attorneys: Vec<AttorneyCopy>,
     pub legal: Vec<LegalCopy>,
+    pub contact_booking_label: String,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -223,6 +224,7 @@ pub fn WebsitePage(
                             p { class: "eyebrow", "Contact us" }
                             h1 { "Thank you for reaching out." }
                             p { class: "contact-lead", "We’ll be in touch. If you need to reach us, please call " a { href: telephone(&phone), "{phone}" } "." }
+                            a { class: "btn", href: "/consultation", "{site.contact_booking_label}" }
                         }
                     },
                 }
