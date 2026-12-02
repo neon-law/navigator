@@ -3401,12 +3401,12 @@ mod interactive_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        authority_capture_folder, authority_class_belongs_in_folder, discover,
-        folder_dry_run_note, folder_reconcile, inferred_kind, is_authority_sidecar_path,
-        is_invoice_capture, is_invoice_filename, is_pointer_path, is_signed_pdf_filename,
-        legacy_layout, matches_digest, migrate_legacy_layout, normalize_created_at,
-        pointer_path_for_slug, project_sync_plans, pull_target, pull_transaction_path,
-        read_manifest, recover_interrupted_pull, slug_for_pointer, strip_pointer_extension,
+        authority_capture_folder, authority_class_belongs_in_folder, discover, folder_dry_run_note,
+        folder_reconcile, inferred_kind, is_authority_sidecar_path, is_invoice_capture,
+        is_invoice_filename, is_pointer_path, is_signed_pdf_filename, legacy_layout,
+        matches_digest, migrate_legacy_layout, normalize_created_at, pointer_path_for_slug,
+        project_sync_plans, pull_target, pull_transaction_path, read_manifest,
+        recover_interrupted_pull, slug_for_pointer, strip_pointer_extension,
         validate_folder_pointer_keys, write_pull_transaction_state, write_uploaded_pointer,
         FolderChange, ProjectSyncPlan, PullTransactionPhase, PullTransactionState,
         PullTransactionTarget, AUTHORITY_SIDECAR_EXTENSION, POINTER_EXTENSION,
