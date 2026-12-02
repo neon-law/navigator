@@ -629,6 +629,10 @@ fn proposal_minutes(input: &str) -> Option<i32> {
 /// Time Entry at once (Billable or No charge, from the row's switch) through the same approval that prices
 /// proposals. Rows that cannot be priced yet, such as a matter with no rate, stay in review with a note.
 /// Time Navigator proposes on its own (Jujutsu, record-derived) still waits for review.
+#[allow(
+    clippy::too_many_lines,
+    reason = "Saving and pricing typed rows share one scope check and one redirect."
+)]
 pub(crate) async fn save_for_review(
     State(db): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
@@ -1128,6 +1132,10 @@ pub(crate) async fn log_time(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "One block of typed work and its billing decision."
+)]
 async fn record_manual_time(
     db: &store::application_store::ApplicationStore,
     project_id: Uuid,

@@ -282,7 +282,7 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
             }
         }
     }
-    mine.sort_by(|a, b| (b.performed_on, b.inserted_at).cmp(&(a.performed_on, a.inserted_at)));
+    mine.sort_by_key(|e| std::cmp::Reverse((e.performed_on, e.inserted_at)));
     view.recent = mine
         .into_iter()
         .filter_map(|entry| {
@@ -405,7 +405,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
         .unwrap_or(0)
         .max(8 * 60);
     let mut top: Vec<_> = view.projects.iter().filter(|m| m.minutes > 0).collect();
-    top.sort_by(|a, b| b.minutes.cmp(&a.minutes));
+    top.sort_by_key(|m| std::cmp::Reverse(m.minutes));
     top.truncate(5);
     let top_max = top.first().map_or(1, |m| m.minutes.max(1));
     let yesterday = view.day.pred_opt().unwrap_or(view.day);

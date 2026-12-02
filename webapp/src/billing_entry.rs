@@ -93,7 +93,6 @@ pub fn subnav(current: &str) -> Vec<(String, String, bool)> {
 }
 
 /// The billing bar under the top bar (the prototype's billing `topbar`): the page name, the timer, and New time entry.
-#[must_use]
 pub fn billing_bar(crumb: &str, timer: Option<&str>, timer_href: &str, can_add: bool) -> Element {
     rsx! {
         header { class: "topbar",
@@ -164,7 +163,6 @@ fn bulk_row(form: &EntryForm, i: usize, id: uuid::Uuid) -> Element {
 }
 
 /// The new-entry drawers: Single (`openDrawer`) and Multiple (`openBulk`).
-#[must_use]
 #[allow(
     clippy::too_many_lines,
     reason = "Both drawers mirror the prototype's markup field for field."

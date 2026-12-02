@@ -71,7 +71,6 @@ fn icon_paths(name: &str) -> &'static str {
 }
 
 /// One prototype icon (`ic()` in `app.js`).
-#[must_use]
 pub fn ic(name: &str) -> Element {
     rsx! {
         svg {

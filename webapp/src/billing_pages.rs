@@ -401,6 +401,10 @@ pub struct InvoicesView {
 }
 
 #[server]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Drafts, sent invoices, payments and plan matters load together."
+)]
 pub async fn get_billing_invoices() -> Result<InvoicesView, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use dioxus_fullstack_core::FullstackContext;
@@ -763,7 +767,7 @@ pub fn BillingReports() -> Element {
 
 /// The prototype's two series colours: navy (here teal) for the first attorney, bronze (here violet) for the next.
 fn keeper_colour(i: usize) -> &'static str {
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         "var(--navy)"
     } else {
         "var(--bronze)"
@@ -935,6 +939,10 @@ pub fn BillingSettings() -> Element {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "The page mirrors the prototype's settings cards and both rate tables."
+)]
 fn settings_body(view: &SettingsView) -> Element {
     let (start, end) = month(view.common.today);
     let invoice_day = end.succ_opt().unwrap_or(end);

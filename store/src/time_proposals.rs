@@ -509,24 +509,7 @@ pub async fn approve(
         &narrative,
         Utc::now().date_naive(),
     )?;
-    let rate = match (approval.decision, approval.rate_cents) {
-        (Decision::Bill, Some(rate)) if (0..=10_000_000).contains(&rate) => rate,
-        (Decision::Bill, Some(_)) => {
-            return Err(ProposalError::Invalid(
-                "an entry's rate must be between $0 and $100,000 an hour",
-            ))
-        }
-        (Decision::Bill, None) => {
-            billing_annotations::billable_rate(
-                pg,
-                project,
-                current.timekeeper_id,
-                current.performed_on,
-            )
-            .await?
-        }
-        _ => 0,
-    };
+    let rate = approval_rate(pg, project, &current, approval).await?;
     let mut tx = pg.0.begin().await?;
     let locked: Option<(String, i32, NaiveDate)> = sqlx::query_as(
         "SELECT status,minutes,performed_on FROM time_entry_proposal WHERE project_id=$1 AND id=$2 FOR UPDATE",
@@ -585,6 +568,34 @@ pub async fn approve(
     .await?;
     tx.commit().await?;
     proposal_row(&row)
+}
+
+/// The hourly rate an approved proposal is priced at: the entry's own rate when the lawyer typed one, else the
+/// attorney's rate on the matter that day; no charge and plan claims price at zero here.
+async fn approval_rate(
+    pg: &PostgresDb,
+    project: Uuid,
+    current: &TimeRow,
+    approval: &Approval,
+) -> Result<i32, ProposalError> {
+    Ok(match (approval.decision, approval.rate_cents) {
+        (Decision::Bill, Some(rate)) if (0..=10_000_000).contains(&rate) => rate,
+        (Decision::Bill, Some(_)) => {
+            return Err(ProposalError::Invalid(
+                "an entry's rate must be between $0 and $100,000 an hour",
+            ))
+        }
+        (Decision::Bill, None) => {
+            billing_annotations::billable_rate(
+                pg,
+                project,
+                current.timekeeper_id,
+                current.performed_on,
+            )
+            .await?
+        }
+        _ => 0,
+    })
 }
 
 /// Approve staged Jujutsu time, which needs the invoice wording.

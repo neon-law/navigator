@@ -110,6 +110,10 @@ fn range(period: &str, today: chrono::NaiveDate) -> (chrono::NaiveDate, chrono::
 }
 
 #[server]
+#[allow(
+    clippy::too_many_lines,
+    reason = "One read scopes, filters and prices the period's entries."
+)]
 pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use dioxus_fullstack_core::FullstackContext;
@@ -219,7 +223,7 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
                 .contains(&q)
         })
         .collect();
-    rows.sort_by(|a, b| (b.day, b.inserted_at).cmp(&(a.day, a.inserted_at)));
+    rows.sort_by_key(|r| std::cmp::Reverse((r.day, r.inserted_at)));
     let rates = store::attorney_rates::resolve_hourly_rates_cents(&pg, actor, &ids, today)
         .await
         .map_err(server_error)?;
