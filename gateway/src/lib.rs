@@ -84,6 +84,10 @@ pub struct ToolSpec {
 /// for.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CompletionRequest {
+    /// Session instructions placed ahead of the rendered skills in the
+    /// system context. Empty for a session that has none.
+    #[serde(default)]
+    pub system: String,
     pub messages: Vec<Message>,
     pub active_skills: Vec<SkillId>,
     pub tools: Vec<ToolSpec>,
@@ -140,6 +144,20 @@ pub trait ModelProvider: Send + Sync {
     /// Cost of the reported usage in integer cents, at the provider's
     /// current rate.
     fn price_cents(&self, usage: &CompletionResult) -> u64;
+
+    /// The model this provider completes against, as its catalog names it.
+    fn model_id(&self) -> &str;
+
+    /// The rates [`Self::price_cents`] charges at, so a caller that sums
+    /// usage across completions can price the total once.
+    fn rates(&self) -> TokenRates;
+}
+
+/// A provider's list rates in cents per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenRates {
+    pub input_cents_per_mtok: u64,
+    pub output_cents_per_mtok: u64,
 }
 
 /// Token usage at the given rates, in integer cents. Rates are cents per
@@ -181,6 +199,7 @@ mod tests {
     #[test]
     fn a_request_and_result_round_trip_through_serde() {
         let request = CompletionRequest {
+            system: String::new(),
             messages: vec![Message {
                 role: Role::User,
                 content: "Is my lease assignable?".into(),

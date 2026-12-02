@@ -746,6 +746,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/projects/{id}/costs/workspace-usage",
+            post(crate::project_costs_api::post_workspace_usage),
+        ),
+        (
+            "POST",
             "/app/api/projects/{id}/costs/{cost_id}/confirm",
             post(crate::project_costs_api::confirm),
         ),

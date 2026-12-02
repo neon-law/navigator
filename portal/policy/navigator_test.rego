@@ -3439,6 +3439,14 @@ test_post_cost_from_receipt_requires_a_lawyer_session if {
     not authz.allow with input as {"path": path, "method": "POST", "session": null}
 }
 
+test_post_workspace_usage_requires_a_lawyer_session if {
+    path := ["app", "api", "projects", "p1", "costs", "workspace-usage"]
+    authz.allow with input as {"path": path, "method": "POST", "session": lawyer_session}
+    not authz.allow with input as {"path": path, "method": "POST", "session": clerk_session}
+    not authz.allow with input as {"path": path, "method": "POST", "session": client_session}
+    not authz.allow with input as {"path": path, "method": "POST", "session": null}
+}
+
 # Clerk and client are denied the create door at the boundary. The list read
 # (GET) rides the matter-read-cluster rule, which admits any authenticated
 # session to five-segment /app/api/projects sub-reads and leaves the tier

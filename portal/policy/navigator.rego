@@ -433,7 +433,7 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "costs"
-    input.path[5] == "from-receipt"
+    input.path[5] in {"from-receipt", "workspace-usage"}
     count(input.path) == 6
     input.method == "POST"
     is_lawyer(input.session)

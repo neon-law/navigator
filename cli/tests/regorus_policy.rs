@@ -551,9 +551,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Contact profiles and their avatars require the directory tier.
     // Project meeting imports and Task item methods require the lawyer tier.
     // Counsel block reads admit lawyers and deny clients.
+    // Posting a month's Matter Workspace usage requires the lawyer tier.
     assert_eq!(
         test_names.len(),
-        746,
+        747,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

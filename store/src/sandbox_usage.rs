@@ -108,6 +108,11 @@ pub fn billing_period(year: i32, month: u32) -> String {
 }
 
 /// Whether `period` is a billing month in [`billing_period`]'s shape.
+#[must_use]
+pub fn is_billing_period(period: &str) -> bool {
+    is_valid_period(period)
+}
+
 fn is_valid_period(period: &str) -> bool {
     let Some((year, month)) = period.split_once('-') else {
         return false;

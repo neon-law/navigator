@@ -143,6 +143,17 @@ impl ModelProvider for StubModelProvider {
             self.output_rate_cents_per_mtok,
         )
     }
+
+    fn model_id(&self) -> &'static str {
+        "stub-model"
+    }
+
+    fn rates(&self) -> crate::TokenRates {
+        crate::TokenRates {
+            input_cents_per_mtok: self.input_rate_cents_per_mtok,
+            output_cents_per_mtok: self.output_rate_cents_per_mtok,
+        }
+    }
 }
 
 #[cfg(test)]

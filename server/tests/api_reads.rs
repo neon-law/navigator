@@ -2377,3 +2377,188 @@ async fn lawyer_can_merge_an_eligible_client_into_a_lawyer_identity() {
     })
     .await;
 }
+
+const WORKSPACE_HOST: &str = "www.daybridgedivorce.com";
+
+async fn workspace_get(fx: &Fixture, path: &str, auth: &str) -> axum::http::Response<Body> {
+    workspace_get_on(fx, WORKSPACE_HOST, path, auth).await
+}
+
+async fn workspace_get_on(
+    fx: &Fixture,
+    host: &str,
+    path: &str,
+    auth: &str,
+) -> axum::http::Response<Body> {
+    let request = Request::builder()
+        .uri(path)
+        .header("host", host)
+        .header("authorization", auth)
+        .body(Body::empty())
+        .unwrap();
+    fx.app.clone().oneshot(request).await.unwrap()
+}
+
+async fn workspace_post(fx: &Fixture, auth: &str, prompt: &str) -> axum::http::Response<Body> {
+    let token = auth.strip_prefix("Bearer ").unwrap();
+    let session = SessionStore::new(KEY).decode(token).unwrap();
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/app/projects/{}/workspace/messages",
+            fx.project_code
+        ))
+        .header(
+            "cookie",
+            format!("{}={token}", portal::session::SESSION_COOKIE_NAME),
+        )
+        .header("host", WORKSPACE_HOST)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "_csrf={}&prompt={prompt}",
+            session.csrf_token
+        )))
+        .unwrap();
+    fx.app.clone().oneshot(request).await.unwrap()
+}
+
+/// The Matter Workspace opens only on a matter whose Brand offers it, only to
+/// the matter's participants, and takes questions only from the client side.
+#[tokio::test]
+async fn the_matter_workspace_admits_participants_and_bills_only_client_questions() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let path = format!("/app/projects/{}/workspace", fx.project_code);
+        let pg = PostgresDb::application().await.unwrap();
+        let set_brand = |brand: &'static str| {
+            let pg = pg.clone();
+            let id = fx.project_id;
+            async move {
+                sqlx::query(
+                    "INSERT INTO brand (name, brand_key) VALUES ('Synthetic ' || $1, $1) \
+                     ON CONFLICT (brand_key) DO NOTHING",
+                )
+                .bind(brand)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO firm_brand (firm_id, brand_key) \
+                     SELECT firm_id, $1 FROM project WHERE id=$2 ON CONFLICT DO NOTHING",
+                )
+                .bind(brand)
+                .bind(id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                sqlx::query("UPDATE project SET brand=$1 WHERE id=$2")
+                    .bind(brand)
+                    .bind(id)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+            }
+        };
+
+        set_brand("neon").await;
+        assert_eq!(
+            workspace_get_on(&fx, "www.neonlaw.com", &path, &fx.client)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND,
+            "a Brand that does not offer the workspace"
+        );
+
+        set_brand("daybridge").await;
+        for outsider in [&fx.outsider, &fx.unassigned_owner, &fx.clerk] {
+            assert_eq!(
+                workspace_get(&fx, &path, outsider).await.status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        let client_page = response_text(workspace_get(&fx, &path, &fx.client).await).await;
+        assert!(
+            client_page.contains("workspace/messages"),
+            "the client asks: {client_page}"
+        );
+        assert!(client_page.contains("not legal advice"));
+        let lawyer_page = workspace_get(&fx, &path, &fx.lawyer).await;
+        assert_eq!(lawyer_page.status(), StatusCode::OK);
+        assert!(
+            !response_text(lawyer_page)
+                .await
+                .contains("workspace/messages"),
+            "the firm reads without a composer"
+        );
+
+        assert_eq!(
+            workspace_post(&fx, &fx.lawyer, "firm+question")
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        // No model is configured here, so the exchange fails, nothing is
+        // billed, and the question is kept for the lawyer to see.
+        let asked = workspace_post(&fx, &fx.client, "When+is+my+hearing%3F").await;
+        assert_eq!(asked.status(), StatusCode::SEE_OTHER);
+        assert!(asked.headers()["location"]
+            .to_str()
+            .unwrap()
+            .ends_with("/workspace?error=completion"));
+        let lawyer_page = response_text(workspace_get(&fx, &path, &fx.lawyer).await).await;
+        assert!(lawyer_page.contains("When is my hearing?"));
+        assert!(!lawyer_page.contains("firm question"));
+        let billed: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM matter_workspace_usage WHERE project_id=$1")
+                .bind(fx.project_id)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+        assert_eq!(billed, 0);
+
+        assert_usage_posting_is_a_lawyer_command(&fx).await;
+    })
+    .await;
+}
+
+/// Posting the month's usage is a lawyer's command, and only for a closed
+/// month.
+async fn assert_usage_posting_is_a_lawyer_command(fx: &Fixture) {
+    let post_usage = |auth: &str, period: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/app/api/projects/{}/costs/workspace-usage",
+                fx.project_id
+            ))
+            .header("host", WORKSPACE_HOST)
+            .header("authorization", auth)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "period": period }).to_string(),
+            ))
+            .unwrap()
+    };
+    let now = chrono::Utc::now();
+    let open_month = now.format("%Y-%m").to_string();
+    for (auth, expected) in [
+        (fx.client.as_str(), StatusCode::FORBIDDEN),
+        (fx.lawyer.as_str(), StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let response = fx
+            .app
+            .clone()
+            .oneshot(post_usage(auth, &open_month))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let empty = fx
+        .app
+        .clone()
+        .oneshot(post_usage(&fx.lawyer, "2020-01"))
+        .await
+        .unwrap();
+    assert_eq!(empty.status(), StatusCode::OK);
+    assert!(response_text(empty).await.contains(r#""cost":null"#));
+}
