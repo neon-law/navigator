@@ -155,8 +155,9 @@ pub fn workspace_body(view: &WorkspaceView) -> Element {
         document::Stylesheet { href: "{view.tokens_href}" }
 
         main { id: "matter-workspace", class: "nav-theme portal-conversation",
-            p {
-                a { href: "/app/projects/{view.project_code}", "← {view.project_name}" }
+            crate::components::BackBreadcrumb {
+                href: format!("/app/projects/{}", view.project_code),
+                label: view.project_name.clone(),
             }
             h1 { "Matter workspace" }
             p { class: "nav-muted matter-workspace-disclosure",
