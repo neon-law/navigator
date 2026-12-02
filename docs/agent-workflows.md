@@ -33,19 +33,11 @@ bundle work outside the issue's acceptance criteria.
 
 Before changing files:
 
-1. Start the task with **New Worktree** in Codex or Claude. Confirm that `pwd -P` appears as a non-primary entry in `git
-   worktree list --porcelain`. A worktree is the task's isolated checkout; its topic branch is the PR reference. If this
-   check fails, stop before changing anything and say: **“This task was not started in a New Worktree. Please click New
-   Worktree and start it again.”** Do not create a second worktree to repair it.
-2. Name the PR branch and prepare this task's environment once:
-
-   ```bash
-   cargo run -p hudson -- dev worktree-env up --branch <topic-branch>
-   ```
-
-   The CLI fetches `origin/main` and attaches or creates the topic branch in the current linked worktree — including
-   Codex's normal detached `HEAD`. It creates `.worktrees/<topic>` only when deliberately run from the primary checkout
-   outside the app workflow. Continue in this one task checkout; never create a nested worktree by hand.
+1. Reuse this task's worktree or create one with Codex or Claude's worktree manager. Confirm that `pwd -P` appears as
+   a non-primary entry in `git worktree list --porcelain`. Use the same checkout through delivery.
+2. Name the PR branch in the task worktree. If the task needs local services, use
+   `hudson dev worktree-env up --branch <topic-branch>` to name the branch and provision them. For source-only tasks,
+   fetch `origin/main` and use Git to name the branch without provisioning a runtime.
 3. Read [`AGENTS.md`](../AGENTS.md), the narrowest docs from [`index.md`](index.md), and
    [`glossary/`](glossary/README.md). Read [`access-model.md`](access-model.md) before touching roles, participation,
    embedded Rego, sessions, or visibility.
@@ -79,32 +71,51 @@ When a dirty tree is ready to land:
    authenticate through Rauthy, never a hand-written cookie. Any product video or animated walkthrough must be a screen
    recording of the running website and real interactions; do not substitute generated video, motion graphics, mockups,
    or synthetic animation.
-7. Push and open a PR against `main`, ready for review, not as a draft, linking its Linear issue with a bare
-   `Closes ENG-NN` trailer in the body — see [Linking a PR to its Linear issue](#linking-a-pr-to-its-linear-issue).
-   Ready PRs from this repository arm App-owned auto-merge automatically. Use draft status to hold a PR. Do not run `gh
-   pr merge` yourself.
-8. Wait for the review comments before calling the PR done. Greptile and any human reviewer post after CI starts, and
-   an unresolved review thread blocks auto-merge just as a red check does. Answer every comment through [Address a PR
-   comment](#address-a-pr-comment) — fix it or reply with the reason not to — and resolve its thread. Report the PR only
-   once every thread is answered.
-9. Watch the PR merge, then watch continuous deployment for the merge commit. A merged PR is not delivered until its
-   `deploy` run for that exact commit reaches a verdict. An ordinary commit ends at `release-version` with
-   `publishable=false`; a version bump goes on to publish and dispatch `release-deploy`, which must ship staging and
-   production. Report the merge commit, the run URL, and its conclusion; a failed or missing run is unfinished work.
-
-   ```bash
-   gh pr checks <pr> --watch
-   gh pr view <pr> --json state,mergeCommit
-   gh run list --workflow deploy.yml --commit <merge-sha> --json databaseId,url,conclusion
-   gh run watch <run-id> --exit-status
-   ```
-
-   In a Project repository, `navigator project repository push` does this for you: it follows the required check and
-   merge, then watches the merge commit's deployment run.
-10. Clean up task-owned local resources before ending the session. See [Resource cleanup](#resource-cleanup).
+7. Follow step 1 of the [delivery loop](#follow-a-pr-to-merge) before pushing. Open or reuse a PR against `main`.
+   If the work fulfills a Linear issue, put its bare `Closes ENG-NN` trailer in the body. Open ready for review to arm
+   App-owned auto-merge. Use draft status for an explicit draft handoff.
+8. Continue the delivery loop and [finish local cleanup](#finish-a-merged-pr-locally). For an explicit draft handoff,
+   stop after opening the draft.
 
 If the work should become multiple PRs, decide that before committing. Use the Engineering Council for real sequencing
 questions.
+
+### Follow a PR to merge
+
+“Push changes” and “/goal push changes” start or resume this loop for Navigator's engineering PR. Record the PR URL, its
+branch and last verified head, and the checkout path. Reuse the open PR on the same branch. In a Project repository,
+[push-changes](../.agents/skills/push-changes/SKILL.md) uses `navigator jj push` for delivery.
+
+1. Before the first push and each repair push, fetch `origin/main`. Work from a clean, signed topic branch. For an
+   existing PR, verify its repository, `main` base, branch, and exact remote head. Check that the observed remote head
+   is included in the local history before rewriting it. Rebase with `git rebase -S origin/main` if the base advanced.
+   Resolve conflicts within the PR's scope, rerun affected checks and `navigator validate`, and verify signatures. Push
+   a rewritten head with `--force-with-lease=refs/heads/<branch>:<observed-head>` and an explicit branch refspec. If the
+   lease fails, fetch and inspect the new remote commits before any further push.
+2. Poll the same PR every 30–60 seconds. This read-only snapshot returns the head, state, merge commit, auto-merge
+   request, and failing checks. A failed lookup supplies no verdict. Each new head gets its own CI and review cycle.
+
+   ```bash
+   bash .agents/skills/create-pr/scripts/pr-state.sh <pr-url>
+   ```
+
+3. If GitHub reports a stale base or conflicts, return to step 1. For a failed check on the current head, follow
+   [Address a failed GitHub Action](#address-a-failed-github-action). Fix the cause, test it, and push on the same PR.
+   Retry a confirmed transient CI failure once on the same head. Read paginated review threads and use [Address a PR
+   comment](#address-a-pr-comment) for actionable findings. Leave human threads open for their authors after responding.
+   Check for new review feedback after each push.
+4. While checks or review are pending, keep following the PR. If the auto-merge request stays absent after GitHub
+   processes the latest push, inspect the `automerge.yml` run for that head and diagnose the blocker. Use the
+   repository's App-owned merge. Keep a draft, closed PR, or a blocker that requires an outside decision visible.
+   Preserve the checkout if delivery stops. A green check run alone does not establish a merge.
+5. After GitHub reports `MERGED`, record `mergeCommit` and find its `deploy` run by exact commit. Wait for the run to
+   appear and reach a verdict. For a release, also verify the `release-deploy` run for the tag emitted by that deploy.
+   Run cleanup after successful delivery. Report a missing or failed deployment as unfinished.
+
+   ```bash
+   gh run list --repo <owner/repository> --workflow deploy.yml --commit <merge-sha> --json databaseId,url,status,conclusion
+   gh run watch <run-id> --repo <owner/repository> --exit-status
+   ```
 
 ### Linking a PR to its Linear issue
 
@@ -448,6 +459,25 @@ For Docker, KIND, and browser e2e:
 
 Measure before and after cleanup when disk pressure is part of the task (`df -h .`, `docker system df`, or both), and
 report anything left running or left on disk.
+
+### Finish a merged PR locally
+
+Clean up after the PR's merge and successful deployment are verified. Use the recorded task worktree and PR identity. An
+ordinary checkout, a shared runtime or cache, and another task's resources are outside this cleanup.
+
+1. Check tracked, untracked, and ignored files in the task worktree. Verify the local head is the merged PR's head or
+   all its local work is otherwise accounted for. Preserve unrelated work and ignored files that need to survive
+   removal. If ownership or preservation is uncertain, keep the worktree and report the specific blocker.
+2. Stop task-owned app and browser processes using the handles recorded when they started. If Hudson provisioned or
+   attempted to provision the runtime, run `hudson dev worktree-env down --path <worktree>` while the checkout still
+   exists. Verify teardown with Hudson and the recorded resource identifiers. Remove any extra Docker containers or
+   images this task created by exact owned ID or task label. Remove verified task-only build outputs outside the
+   worktree. Shared Docker state and shared Cargo caches stay in place.
+3. From outside the worktree, archive a Codex-managed worktree through its attachment in the active chat. For an
+   ordinary Git worktree owned by the task, use `git worktree remove <worktree>`. If the manager refuses removal,
+   diagnose its reason and preserve data that would be lost. Never use a forced removal to get past that check.
+4. Verify the checkout was removed and the recorded processes and containers are gone. Report the PR URL, merge
+   commit, deployment run and result, and cleanup outcome. A resumed run can verify resources already removed.
 
 ### Maintenance support
 

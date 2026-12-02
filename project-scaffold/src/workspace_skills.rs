@@ -98,6 +98,7 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         "outlook-triage",
         include_str!("../../.agents/skills/outlook-triage/SKILL.md"),
     ),
+    super::PUSH_CHANGES,
     (
         "records-subpoena",
         include_str!("../../.agents/skills/records-subpoena/SKILL.md"),
@@ -194,13 +195,19 @@ mod tests {
 
     #[test]
     fn every_workspace_skill_declares_its_own_name_once() {
-        let mut seen = crate::SYNCED_SKILLS
-            .iter()
-            .map(|(name, _)| *name)
-            .collect::<HashSet<_>>();
+        let mut seen = HashSet::new();
         for (name, contents) in WORKSPACE_SKILLS {
             assert_eq!(frontmatter_name(contents).as_deref(), Some(*name));
-            assert!(seen.insert(*name), "{name} is listed twice");
+            assert!(
+                seen.insert(*name),
+                "{name} is listed twice in the workspace catalog"
+            );
+            if let Some((_, checkout_contents)) = crate::SYNCED_SKILLS
+                .iter()
+                .find(|(checkout_name, _)| checkout_name == name)
+            {
+                assert_eq!(contents, checkout_contents, "{name} differs by scope");
+            }
         }
     }
 }

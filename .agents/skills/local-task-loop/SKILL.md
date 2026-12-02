@@ -89,6 +89,7 @@ mockup, or animation. Keep the recording under `/tmp/navigator-screenshots/`, in
 ## Finish or hand off
 
 - Summarize changed behavior, focused checks, browser results, and known integration limits.
+- For PR delivery, follow [the merge and cleanup loop](../../../docs/agent-workflows.md#follow-a-pr-to-merge).
 - Keep the local environment running while the task still needs it. At handoff, inspect the worktree runtime and
   remove only this task's local resources:
 

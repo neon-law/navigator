@@ -17,11 +17,12 @@ linear history and squash-merge, so a merge commit on a branch is noise, and a b
 date.
 
 1. Start from a clean tree: `git status --porcelain` prints nothing. Commit work in progress; never stash.
-2. `git fetch origin && git rebase origin/main`. On `main` itself, `git pull --rebase origin main`.
+2. `git fetch origin && git rebase -S origin/main`. On `main` itself, `git pull --rebase origin main`.
 3. On a conflict, resolve it, `git add` the files, and `git rebase --continue`. If it cannot be resolved cleanly,
    `git rebase --abort` and report what conflicted.
-4. Run `navigator project gate`.
-5. Push a pull request branch with `git push --force-with-lease`, never plain `--force`. Never force-push `main`.
+4. Run `navigator project gate` in a Project checkout or `navigator validate` in Navigator's source repository.
+5. For Navigator PRs, follow the [delivery loop](../../../docs/agent-workflows.md#follow-a-pr-to-merge) for the exact
+   remote-head lease. For Project PRs, use `git push --force-with-lease`. Never force-push `main`.
 
 ## Squash-merged commits
 

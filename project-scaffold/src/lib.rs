@@ -71,6 +71,11 @@ pub const FORGEJO_GATE_WORKFLOW: &str = ".forgejo/workflows/gate.yml";
 /// branch protection requires: `<workflow name> / <job> (<event>)`.
 pub const FORGEJO_REQUIRED_CHECK: &str = "gate / gate (pull_request)";
 
+const PUSH_CHANGES: (&str, &str) = (
+    "push-changes",
+    include_str!("../../.agents/skills/push-changes/SKILL.md"),
+);
+
 /// The embedded Agent Skills whose procedures use a Project checkout's coordinates.
 pub const SYNCED_SKILLS: &[(&str, &str)] = &[
     (
@@ -97,10 +102,7 @@ pub const SYNCED_SKILLS: &[(&str, &str)] = &[
         "pull-changes",
         include_str!("../../.agents/skills/pull-changes/SKILL.md"),
     ),
-    (
-        "push-changes",
-        include_str!("../../.agents/skills/push-changes/SKILL.md"),
-    ),
+    PUSH_CHANGES,
     (
         "push-to-navigator",
         include_str!("../../.agents/skills/push-to-navigator/SKILL.md"),

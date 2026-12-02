@@ -1,10 +1,23 @@
 ---
 name: push-changes
 description: >-
-  Land a signed Jujutsu change through review on GitHub or Forgejo and verify deployment of the merge commit.
+  Run push changes and /goal push changes through review, merge, deployment, and task-owned cleanup.
 ---
 
 # Push changes
+
+“Push changes” and “/goal push changes” both run through merge, deployment verification, and task-owned cleanup. If a
+Codex goal is active, keep it active across CI and review cycles until delivery and cleanup are verified. Record the
+exact review URL, branch or change ID, and task worktree so a resumed run follows the same change.
+
+## Select the checkout
+
+- In Navigator's source repository, use [create-pr](../create-pr/SKILL.md) to open or resume the engineering PR.
+- In a Project checkout, use the procedure below.
+- From the Projects folder, select the named Project or the checkout uniquely identified by the active change.
+  If the intended checkout is ambiguous, get the Project code before pushing. Run the procedure from that checkout.
+
+## Deliver a Project change
 
 Follow the **Find the term first** guidance in `AGENTS.md` when naming Project concepts.
 
@@ -22,6 +35,13 @@ stages the signed-in author's explicit Billing Annotations for lawyer review and
 the configured forge. Navigator follows the required checks, the merge, and the deployment run for the exact merge
 commit. A configured secondary mirror must also synchronize.
 
-Report the review URL, merge commit, deployment URL, and result. If interrupted, resume with the same change ID. Fix a
-failed check on its existing change. A missing deployment, an unsuccessful job, or an unresolved mirror leaves the
-delivery incomplete. Fetch the updated remote bookmarks after success. Preserve unrelated work in the checkout.
+If the CLI reports a stale branch, rebase the same change, resolve conflicts, verify its signature, and rerun the gate.
+If a check fails, read its logs, fix the cause, and rerun the focused check and gate. Resume `navigator jj push` on the
+same change ID. Keep following the review while checks or required review are pending. Preserve the checkout if a
+missing deployment, an unsuccessful job, or an unresolved mirror blocks delivery.
+
+After delivery, fetch the updated remote bookmarks. If this run owns a disposable linked worktree, stop its recorded
+processes, remove its task-owned runtime and Docker resources, and remove or archive the worktree with its manager.
+Check for unrelated work and ignored files you need to preserve first. Keep the ordinary Project checkout.
+
+Report the review URL, merge commit, deployment URL and result, and what cleanup completed.
