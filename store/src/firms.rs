@@ -468,7 +468,7 @@ pub async fn set_rules_repository(
     let name = name.trim();
     let repository = (!name.is_empty()).then_some(name);
     let pg = crate::postgres::tenancy::db().await?;
-    if let Some(name) = repository {
+    let verified_organization = if let Some(name) = repository {
         if !model::workspace::is_valid_slug(name) || name == crate::firm_library::REPOSITORY {
             return Err(FirmError::InvalidRulesRepository);
         }
@@ -495,14 +495,18 @@ pub async fn set_rules_repository(
             }
             _ => return Err(FirmError::RulesRepositoryUnavailable),
         }
-    }
+        Some(organization)
+    } else {
+        None
+    };
     let updated = sqlx::query(
         "UPDATE firm SET rules_repository = $2, updated_at = now() WHERE id = $1 AND ($2 IS NULL OR (
-            EXISTS (SELECT 1 FROM firm_forgejo_organization WHERE firm_id = $1)
+            EXISTS (SELECT 1 FROM firm_forgejo_organization WHERE firm_id = $1 AND organization = $3)
             AND NOT EXISTS (SELECT 1 FROM project WHERE firm_id = $1 AND code = $2)))",
     )
     .bind(firm_id)
     .bind(repository)
+    .bind(verified_organization)
     .execute(pg.pool())
     .await?;
     if updated.rows_affected() == 0 {
