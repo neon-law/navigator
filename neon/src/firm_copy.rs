@@ -712,8 +712,6 @@ mod firm_copy_tests {
                 "Google Workspace",
                 "Linear",
                 "Mercury",
-                "Postgres",
-                "Apache AGE",
                 "DBOS",
                 "Twilio",
                 "Stripe"

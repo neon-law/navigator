@@ -59,8 +59,6 @@ bands:
       - Google Workspace
       - Linear
       - Mercury
-      - Postgres
-      - Apache AGE
       - DBOS
       - Twilio
       - Stripe
