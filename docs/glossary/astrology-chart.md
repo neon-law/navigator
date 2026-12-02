@@ -11,15 +11,19 @@ supplies calculated positions; the chart's calculation settings identify how tho
 
 The design gallery shows a calculated reference for 2000-01-01 at 12:00 UTC, at latitude and longitude zero. It collects
 no birth information. Its pinned JPL source, calculation settings, body states, and generator identity travel with the
-reference. The wheel and text tables show signed motion, house cusps, and selectable aspect relationships. Personal
-calculations use the private Project calculation endpoint.
+reference. The wheel and text tables show signed motion, house cusps, and selectable aspect relationships.
 
-A signed-in Person calculates their own chart at `/app/chart`. The form asks for a birth date, local birth time, birth
-city, and country, plus bodies and houses. `POST /app/api/astrology-chart` resolves the city through Navigator's offline
-place index to coordinates, the IANA zone, and the UTC offset in effect on that date; no place lookup leaves the server.
-By default it calculates the Sun through Pluto, Chiron, the true [Lunar Nodes](lunar-node.md), and [Lilith](lilith.md),
-with [Placidus](placidus.md) houses. CI and other scoped machine sessions and read-only client viewing sessions cannot
-calculate. It follows the same consent, purpose, no-store, and no-history rules as the Project endpoint below.
+On Vesta, a signed-in Person opens their own chart at `/me`. The profile page saves their birth date, local birth time,
+city, and country in `person_birth_details`, linked to their Person. The same Person can edit or remove those details
+from their profile. Calculation on `/me` loads those details only for that Person and creates no saved chart.
+
+A signed-in Person can also calculate their own chart at `/app/chart` using one-time inputs. The form asks for a birth
+date, local birth time, birth city, and country, plus bodies and houses. `POST /app/api/astrology-chart` resolves the
+city through Navigator's offline place index to coordinates, the IANA zone, and the UTC offset in effect on that date;
+no place lookup leaves the server. By default it calculates the Sun through Pluto, Chiron, the true [Lunar
+Nodes](lunar-node.md), and [Lilith](lilith.md), with [Placidus](placidus.md) houses. CI and other scoped machine
+sessions and read-only client viewing sessions cannot calculate. It follows the same consent, purpose, no-store, and
+no-history rules as the Project endpoint below.
 
 `POST /app/api/projects/{id}/astrology-chart` accepts birth inputs only in its JSON body, with explicit consent and
 `personal_reflection` purpose for that calculation. A participating Client or lawyer-tier viewer may calculate. Clerks,

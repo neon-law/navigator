@@ -1024,6 +1024,16 @@ async fn inject_person_id(mut req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+async fn inject_birth_details_person(mut req: Request, next: Next) -> Response {
+    let person_id = req
+        .extensions()
+        .get::<crate::session::SessionData>()
+        .and_then(crate::profile_birth_details::profile_person);
+    req.extensions_mut()
+        .insert(webapp::personal_chart::BirthDetailsPerson(person_id));
+    next.run(req).await
+}
+
 /// Resolve the client-facing intake continuation before the matter page's
 /// Dioxus server function runs. `webapp` deliberately has no workflow
 /// dependency, so the portal owns this request-layer seam and passes only the
@@ -1897,7 +1907,7 @@ pub fn matter_page_router(
         .route_layer(from_fn_with_state(auth, crate::auth::require_auth))
 }
 
-pub(crate) async fn private_matter_page_response(mut response: Response) -> Response {
+pub(crate) async fn private_page_response(mut response: Response) -> Response {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
@@ -5289,10 +5299,11 @@ pub fn project_inbox_thread_router(
     )
 }
 
-/// `/app/chart` — the signed-in Person's own Astrology Chart. Every
+/// `/app/chart` and Vesta’s `/me` — the signed-in Person’s chart. Every
 /// authenticated tier reaches it, like the profile page; the calculation
 /// door it posts to refuses machine sessions and read-only views.
 pub fn personal_chart_router(
+    path: &'static str,
     sessions: crate::session::SessionStore,
     policy: crate::policy::PolicyClient,
     auth: crate::auth::AuthConfig,
@@ -5304,8 +5315,9 @@ pub fn personal_chart_router(
         as Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>]));
     Router::<FullstackState>::new()
         .route(
-            webapp::personal_chart::PERSONAL_CHART_PATH,
+            path,
             get(render_handler)
+                .layer(from_fn(inject_birth_details_person))
                 .layer(from_fn(dioxus_document_head))
                 .layer(from_fn(inject_viewer_role))
                 .layer(from_fn(inject_csrf_token))
@@ -5342,6 +5354,7 @@ pub fn app_profile_router(
         .route(
             APP_PROFILE_PATH,
             get(render_handler)
+                .layer(from_fn(inject_birth_details_person))
                 .layer(from_fn(dioxus_document_head))
                 .layer(from_fn(inject_viewer_role))
                 .layer(from_fn(inject_person_id))

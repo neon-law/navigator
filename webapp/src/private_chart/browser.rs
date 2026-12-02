@@ -215,6 +215,7 @@ mod web {
                 .complete(&ticket, Err("Calculation input could not be prepared."));
             return;
         };
+        let personal = endpoint == super::super::PERSONAL_CHART_ENDPOINT;
         let completion_slot = Rc::clone(request_slot);
         let task = spawn(async move {
             let result = match request.send().await {
@@ -226,8 +227,12 @@ mod web {
                     401 | 403 => {
                         "Calculation is not permitted in this view. Sign in again if needed."
                     }
+                    404 if personal => {
+                        "Save your birth details in your profile to calculate your chart."
+                    }
                     404 => "This Project is unavailable.",
                     413 => "Calculation input is too large.",
+                    503 if personal => "Chart calculation is temporarily unavailable.",
                     503 => "Verified calculation sources are unavailable.",
                     400 | 422 => {
                         "Check the birth date, clock, time zone, explicit offset and location."

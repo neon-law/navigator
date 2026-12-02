@@ -1661,6 +1661,13 @@ erDiagram
         string title
         datetime updated_at
     }
+    person_birth_details {
+        datetime birth_date
+        string birth_time
+        string city
+        string country
+        uuid person_id
+    }
     person_calendar {
         string calendar_id
         uuid id
@@ -2714,6 +2721,7 @@ erDiagram
     person }o--|| outcome_estimate : references
     project }o--|| outcome_estimate : references
     firm }o--|| person : references
+    person }o--|| person_birth_details : references
     person }o--|| person_calendar : references
     person }o--|| person_delegate : references
     person }o--|| person_external_identity : references

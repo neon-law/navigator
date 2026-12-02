@@ -265,10 +265,10 @@ fn add_personal_chart_operation(document: &mut Value) {
     document["paths"]["/app/api/astrology-chart"] = json!({"post": {
         "operationId":"calculatePersonalAstrologyChart", "tags":["People"],
         "summary":"Calculate the signed-in Person's own private Astrology Chart",
-        "description":"Any interactive signed-in session may calculate with consent for personal reflection. CI and other scoped machine sessions and read-only client viewing sessions are refused. Cookie callers require a CSRF token. The birth city and country resolve through Navigator's offline place index to coordinates, the IANA zone, and the UTC offset in effect on that date; no place lookup leaves the server. Omitting the time calculates no positions. Verified local JPL kernels are required. Nothing is saved; responses and refusals are private, no-store.",
+        "description":"Any interactive signed-in session may calculate with consent for personal reflection. CI and other scoped machine sessions and read-only client viewing sessions are refused. Cookie callers require a CSRF token. The birth city and country resolve through Navigator's offline place index to coordinates, the IANA zone, and the UTC offset in effect on that date; no place lookup leaves the server. Omitting the time calculates no positions. Verified local JPL kernels are required. On Vesta, omit birth to calculate with the signed-in Person’s saved profile details. Calculation writes no profile data or results. Responses and refusals are private, no-store.",
         "requestBody":{"required":true,"content":{"application/json":{"schema":{
             "type":"object","additionalProperties":false,
-            "required":["consent","purpose","birth","bodies"],
+            "required":["consent","purpose","bodies"],
             "properties":{
                 "consent":{"type":"boolean","enum":[true]},
                 "purpose":{"type":"string","enum":["personal_reflection"]},
@@ -286,7 +286,8 @@ fn add_personal_chart_operation(document: &mut Value) {
                 "headers":{"Cache-Control":{"schema":{"type":"string"},"description":"private, no-store"}},
                 "content":{"application/json":{"schema":{"type":"object","required":["positions","house_cusps","precision","metadata"]}}}},
             "400":{"description":"Malformed input or query parameters"},
-            "401":{"description":"Unauthenticated"},"403":{"description":"CSRF, read-only view, or machine session refused"},
+            "401":{"description":"Unauthenticated"},"403":{"description":"CSRF, read-only view, machine session, or Vesta profile session required"},
+            "404":{"description":"The signed-in Person has no saved birth details"},
             "413":{"description":"Request body exceeds 16 KiB"},
             "422":{"description":"Consent required, unknown place, invalid date, time, or selection, or calculation unavailable for input (Placidus is refused inside the polar circles)"},
             "503":{"description":"Verified local calculation sources are unavailable"}

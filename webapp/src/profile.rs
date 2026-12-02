@@ -32,6 +32,9 @@ use crate::people::ViewerRole;
 
 /// The profile page path.
 pub const PROFILE_PATH: &str = "/app/profile";
+pub const BIRTH_DETAILS_HREF: &str = "/app/profile#birth-details";
+pub const BIRTH_DETAILS_PATH: &str = "/app/profile/birth-details";
+pub const REMOVE_BIRTH_DETAILS_PATH: &str = "/app/profile/birth-details/remove";
 /// The native multipart upload the page's avatar card posts to. Sibling of
 /// [`PROFILE_PATH`] so a relative resolution from that page still lands here.
 pub const PROFILE_AVATAR_PATH: &str = "/app/avatar";
@@ -55,6 +58,8 @@ pub struct ProfileQuery {
     pub signature: Option<String>,
     #[serde(default)]
     pub signature_error: Option<String>,
+    #[serde(default)]
+    pub birth_details: Option<String>,
 }
 
 /// The signature card: the attorney's stored block plus the outcome flash.
@@ -182,6 +187,44 @@ fn account_settings_href() -> String {
     format!("{origin}{PROFILE_PATH}")
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+struct BirthDetailsCard {
+    available: bool,
+    saved: bool,
+    date: String,
+    time: String,
+    city: String,
+    country: String,
+    outcome: Option<String>,
+}
+
+#[cfg(feature = "server")]
+async fn load_birth_details(
+    application_store: &store::application_store::ApplicationStore,
+    outcome: Option<String>,
+) -> Option<BirthDetailsCard> {
+    let person_id = crate::personal_chart::birth_details_person().await?;
+    let mut card = BirthDetailsCard {
+        outcome,
+        ..BirthDetailsCard::default()
+    };
+    if let Ok(db) = application_store.postgres().await {
+        match store::person_birth_details::read(&db, person_id).await {
+            Ok(Some(birth)) => {
+                card.available = true;
+                card.saved = true;
+                card.date = birth.birth_date.to_string();
+                card.time = birth.birth_time.to_string();
+                card.city = birth.city;
+                card.country = birth.country;
+            }
+            Ok(None) => card.available = true,
+            Err(_) => (),
+        }
+    }
+    Some(card)
+}
+
 /// The caller's own prefilled fields.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct ProfileFields {
@@ -198,6 +241,8 @@ pub struct ProfileFields {
     /// mail signature (LAW-280).
     #[serde(default)]
     pub signature: Option<SignatureCard>,
+    #[serde(default)]
+    birth_details: Option<BirthDetailsCard>,
 }
 
 /// Read the viewer's SSH keys for the card. A store that cannot be reached
@@ -334,14 +379,13 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
     };
 
     let firm_tier = !matches!(person.role, store::persons::Role::Client);
+    let query =
+        dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Query<ProfileQuery>, _>()
+            .await
+            .map(|axum::extract::Query(query)| query)
+            .unwrap_or_default();
+    let birth_details = load_birth_details(&application_store, query.birth_details.clone()).await;
     let (ssh_keys, signature) = if firm_tier {
-        let query = dioxus_fullstack_core::FullstackContext::extract::<
-            axum::extract::Query<ProfileQuery>,
-            _,
-        >()
-        .await
-        .map(|axum::extract::Query(query)| query)
-        .unwrap_or_default();
         (
             Some(load_ssh_keys(person_id, query.clone()).await),
             Some(load_signature(&application_store, person_id, query).await),
@@ -361,6 +405,7 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
             avatar_is_public: firm_tier,
             ssh_keys,
             signature,
+            birth_details,
         }),
         logo,
         account_settings_href: account_settings_href(),
@@ -575,6 +620,55 @@ fn signature_card(card: &SignatureCard, csrf_token: &str) -> Element {
     }
 }
 
+fn birth_details_card(card: &BirthDetailsCard, csrf_token: &str) -> Element {
+    rsx! {
+        section { id: "birth-details",
+            h2 { "Birth details" }
+            p { class: "nav-muted", "Your birth details are saved to your profile so you can calculate your own astrology chart." }
+            match card.outcome.as_deref() {
+                Some("removed") => rsx! { p { role: "status", "Birth details removed." } },
+                Some("invalid") => rsx! {
+                    p { role: "alert", "Enter a birth date from 1900 to 2049, a local time, and a recognized city and country." }
+                },
+                Some("unavailable") => rsx! { p { role: "alert", "The change could not be saved. Try again." } },
+                _ => rsx! {},
+            }
+            if card.available && !csrf_token.is_empty() {
+                form { class: "nav-form", method: "post", action: BIRTH_DETAILS_PATH, autocomplete: "off", "aria-label": "Birth details",
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
+                    label { class: "nav-field",
+                        span { class: "nav-label", "Birth date" }
+                        input { class: "nav-input", r#type: "date", name: "birth_date",
+                            min: "1900-01-01", max: "2049-12-31", value: "{card.date}", required: true }
+                    }
+                    label { class: "nav-field",
+                        span { class: "nav-label", "Local birth time" }
+                        input { class: "nav-input", r#type: "time", name: "birth_time",
+                            value: "{card.time}", step: "1", required: true }
+                    }
+                    label { class: "nav-field",
+                        span { class: "nav-label", "Birth city" }
+                        input { class: "nav-input", name: "city", value: "{card.city}", maxlength: "128", required: true }
+                    }
+                    label { class: "nav-field",
+                        span { class: "nav-label", "Birth country (name or two-letter code)" }
+                        input { class: "nav-input", name: "country", value: "{card.country}", maxlength: "128", required: true }
+                    }
+                    button { class: "nav-btn nav-btn--primary", r#type: "submit", "Save and view chart" }
+                }
+                if card.saved {
+                    form { class: "nav-form", method: "post", action: REMOVE_BIRTH_DETAILS_PATH,
+                        input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
+                        button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Remove birth details" }
+                    }
+                }
+            } else {
+                p { "Your birth details are unavailable right now." }
+            }
+        }
+    }
+}
+
 /// Render the resolved profile page.
 fn render_profile(resource: &Resource<Result<ProfileView, ServerFnError>>) -> Element {
     let view = match &*resource.read() {
@@ -615,6 +709,9 @@ fn render_profile(resource: &Resource<Result<ProfileView, ServerFnError>>) -> El
             }
             match &view.fields {
                 Some(fields) => rsx! {
+                    if let Some(card) = fields.birth_details.as_ref() {
+                        {birth_details_card(card, &fields.csrf_token)}
+                    }
                     {avatar_upload_card(&fields.csrf_token, fields.avatar_is_public)}
                     {contact_card(fields)}
                     if let Some(card) = fields.signature.as_ref() {
@@ -650,6 +747,7 @@ mod tests {
             avatar_is_public: false,
             ssh_keys: None,
             signature: None,
+            birth_details: None,
         }
     }
 

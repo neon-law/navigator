@@ -695,7 +695,35 @@ const MERGE_UNIQUE_LINKS: &[(&str, &[&str])] = &[
     ("sandbox_usage", &["period"]),
     ("person_phone", &["e164"]),
     ("person_calendar", &["calendar_id"]),
+    ("person_birth_details", &[]),
 ];
+
+async fn deduplicate_merged_links(
+    tx: &mut Transaction<'_, Postgres>,
+    keep_id: Uuid,
+    drop_id: Uuid,
+) -> Result<(), PersonError> {
+    for (table, others) in MERGE_UNIQUE_LINKS {
+        let same = std::iter::once("k.person_id = $1".to_owned())
+            .chain(
+                others
+                    .iter()
+                    .map(|column| format!("k.{column} = d.{column}")),
+            )
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        sqlx::query(AssertSqlSafe(format!(
+            "DELETE FROM {table} d WHERE d.person_id = $2 AND EXISTS \
+             (SELECT 1 FROM {table} k WHERE {same})"
+        )))
+        .bind(keep_id)
+        .bind(drop_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(database)?;
+    }
+    Ok(())
+}
 
 /// Preserve the retained Person's primary and booking calendar registrations.
 async fn prepare_merged_calendars(
@@ -848,22 +876,7 @@ async fn merge_rows_with_actor(
         .map_err(database)?;
     }
     prepare_merged_calendars(&mut tx, keep_id, drop_id).await?;
-    for (table, others) in MERGE_UNIQUE_LINKS {
-        let same = others
-            .iter()
-            .map(|column| format!("k.{column} = d.{column}"))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        sqlx::query(AssertSqlSafe(format!(
-            "DELETE FROM {table} d WHERE d.person_id = $2 AND EXISTS \
-             (SELECT 1 FROM {table} k WHERE k.person_id = $1 AND {same})"
-        )))
-        .bind(keep_id)
-        .bind(drop_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(database)?;
-    }
+    deduplicate_merged_links(&mut tx, keep_id, drop_id).await?;
     sqlx::query(
         "UPDATE relationship_log SET subject_id = $1 \
          WHERE subject_type = 'person' AND subject_id = $2",

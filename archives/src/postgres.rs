@@ -122,6 +122,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "timer",
     "ssh_public_key",
     "person",
+    "person_birth_details",
     "person_calendar",
     "person_firm_role",
     "person_project_role",
@@ -639,9 +640,8 @@ impl Kind {
             | "regnamespace" | "regclass" | "char" | "_aclitem" | "label_id" | "label_kind" => {
                 Self::Text
             }
-            // PostGIS outputs HEXEWKB, preserving coordinates, dimensions, and SRID.
-            // The paired manifest retains the original geometry type modifier.
-            "geometry" => Self::Text,
+            // Geometry text preserves coordinates, dimensions, and SRID. Time text preserves 24:00:00.
+            "geometry" | "time" => Self::Text,
             "json" | "jsonb" => Self::Json,
             "numeric" => Self::Numeric,
             "bool" => Self::Bool,

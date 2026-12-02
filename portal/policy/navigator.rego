@@ -2460,7 +2460,7 @@ route_allow if {
 
 # The signed-in Person's chart page.
 route_allow if {
-    input.path == ["app", "chart"]
+    input.path in {["app", "chart"], ["me"]}
     input.method == "GET"
     is_authenticated(input.session)
 }

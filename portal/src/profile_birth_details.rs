@@ -1,0 +1,131 @@
+//! Vesta's self-service birth details. The session supplies the sole Person id.
+
+use axum::extract::{DefaultBodyLimit, Form, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::post;
+use chrono::{Datelike, NaiveDate, NaiveTime};
+use serde::Deserialize;
+use store::person_birth_details::{self, BirthDetails};
+use uuid::Uuid;
+use views::brand::{brand_key, BrandKey};
+use webapp::personal_chart::VESTA_CHART_PATH;
+use webapp::profile::{BIRTH_DETAILS_PATH, PROFILE_PATH};
+
+use crate::admin::AdminState;
+use crate::api::AuthedSession;
+use crate::session::{SessionData, SessionSource};
+
+pub(crate) fn profile_person(session: &SessionData) -> Option<Uuid> {
+    if brand_key() != BrandKey::Vesta
+        || session.viewing_as_dri.is_some()
+        || session.scope.is_some()
+        || session.source != SessionSource::Browser
+    {
+        return None;
+    }
+    session.person_id
+}
+
+#[derive(Deserialize)]
+struct BirthDetailsForm {
+    birth_date: NaiveDate,
+    birth_time: NaiveTime,
+    city: String,
+    country: String,
+}
+
+impl BirthDetailsForm {
+    fn validate(self) -> Option<BirthDetails> {
+        let city = self.city.trim();
+        let country = self.country.trim();
+        if !(1900..=2049).contains(&self.birth_date.year())
+            || [city, country]
+                .into_iter()
+                .any(|name| name.is_empty() || name.chars().count() > 128)
+        {
+            return None;
+        }
+        geotime::resolve(city, country, self.birth_date, Some(self.birth_time)).ok()?;
+        Some(BirthDetails {
+            birth_date: self.birth_date,
+            birth_time: self.birth_time,
+            city: city.into(),
+            country: country.into(),
+        })
+    }
+}
+
+async fn save(
+    State(state): State<AdminState>,
+    AuthedSession(session): AuthedSession,
+    form: Result<Form<BirthDetailsForm>, axum::extract::rejection::FormRejection>,
+) -> Response {
+    let Some(person_id) = profile_person(&session) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Some(birth) = form.ok().and_then(|Form(form)| form.validate()) else {
+        return profile_outcome("invalid");
+    };
+    let Ok(db) = state.application_store.postgres().await else {
+        return profile_outcome("unavailable");
+    };
+    if person_birth_details::save(&db, person_id, &birth)
+        .await
+        .is_err()
+    {
+        return profile_outcome("unavailable");
+    }
+    Redirect::to(VESTA_CHART_PATH).into_response()
+}
+
+async fn remove(
+    State(state): State<AdminState>,
+    AuthedSession(session): AuthedSession,
+) -> Response {
+    let Some(person_id) = profile_person(&session) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Ok(db) = state.application_store.postgres().await else {
+        return profile_outcome("unavailable");
+    };
+    if person_birth_details::remove(&db, person_id).await.is_err() {
+        return profile_outcome("unavailable");
+    }
+    profile_outcome("removed")
+}
+
+fn profile_outcome(code: &str) -> Response {
+    Redirect::to(&format!(
+        "{PROFILE_PATH}?birth_details={code}#birth-details"
+    ))
+    .into_response()
+}
+
+pub(crate) fn routes() -> axum::Router<AdminState> {
+    axum::Router::new()
+        .route(
+            BIRTH_DETAILS_PATH,
+            post(save).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(webapp::profile::REMOVE_BIRTH_DETAILS_PATH, post(remove))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation_checks_the_same_place_index_used_for_calculation() {
+        let form = |city: &str| BirthDetailsForm {
+            birth_date: "1990-06-15".parse().unwrap(),
+            birth_time: "10:30".parse().unwrap(),
+            city: city.into(),
+            country: " US ".into(),
+        };
+        let details = form(" New York City ").validate().unwrap();
+        assert_eq!(details.city, "New York City");
+        assert_eq!(details.country, "US");
+        assert!(form("Atlantis Synthetic").validate().is_none());
+    }
+}

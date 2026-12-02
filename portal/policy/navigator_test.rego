@@ -3589,6 +3589,8 @@ test_personal_chart_admits_any_signed_in_person_but_not_ci if {
     authz.allow with input as {"path": path, "method": "POST", "session": client_session}
     authz.allow with input as {"path": path, "method": "POST", "session": clerk_session}
     authz.allow with input as {"path": ["app", "chart"], "method": "GET", "session": client_session}
+    authz.allow with input as {"path": ["me"], "method": "GET", "session": client_session}
+    not authz.allow with input as {"path": ["me"], "method": "GET", "session": null}
     not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
     not authz.allow with input as {"path": path, "method": "POST", "session": null}
     not authz.allow with input as {"path": ["app", "chart"], "method": "GET", "session": null}
