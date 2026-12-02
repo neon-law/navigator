@@ -1275,7 +1275,23 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
             }
 
             if !view.invoices.is_empty() {
-                crate::sections::InvoiceSection { rows: view.invoices.clone() }
+                section { class: "portal-detail__section",
+                    h2 { "Invoice" }
+                    for inv in view.invoices.iter() {
+                        div { class: "portal-card portal-card--split",
+                            div {
+                                div { class: "portal-card__title", "{inv.amount}" }
+                                div { class: "portal-card__meta", "Status: {inv.status}" }
+                                div { class: "portal-card__meta", "Issued: {inv.issued_on}" }
+                            }
+                            if inv.status == "Paid" {
+                                span { class: "status-chip status-chip--paid", "Paid" }
+                            } else {
+                                span { class: "status-chip status-chip--due", "Due" }
+                            }
+                        }
+                    }
+                }
             }
 
             if view.trust.any {
@@ -1384,6 +1400,30 @@ mod render_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn client_overview_keeps_invoice_status_and_dates() {
+        let html = render_page(ProjectDetailView {
+            invoices: vec![
+                InvoiceView {
+                    amount: "$1,200.00".into(),
+                    status: "Due".into(),
+                    issued_on: "2026-01-15".into(),
+                    ..Default::default()
+                },
+                InvoiceView {
+                    amount: "$800.00".into(),
+                    status: "Paid".into(),
+                    issued_on: "2026-04-15".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        for expected in ["Status: Due", "Status: Paid", "2026-01-15", "2026-04-15"] {
+            assert!(html.contains(expected), "{expected}");
+        }
     }
 
     #[test]
