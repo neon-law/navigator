@@ -59,8 +59,9 @@ fn private_dir(path: &Path) -> Result<()> {
         Err(error) => return Err(error).context("create the private release ledger"),
     }
     let metadata = path.symlink_metadata()?;
+    // The low six permission bits cover the group and other users.
     ensure!(
-        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+        metadata.is_dir() && metadata.permissions().mode().trailing_zeros() >= 6,
         "the release ledger directory must be private"
     );
     Ok(())
