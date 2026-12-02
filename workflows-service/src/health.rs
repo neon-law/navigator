@@ -57,32 +57,34 @@ async fn readyz(State(dbos): State<Option<Arc<DbosReadiness>>>) -> axum::respons
     let Some(readiness) = dbos.as_deref() else {
         return readiness_response(StatusCode::OK, "disabled");
     };
-    if !(readiness.is_running)() {
-        return readiness_response(StatusCode::SERVICE_UNAVAILABLE, "stopped");
-    }
-    let Some(url) = readiness.system_database_url.as_deref() else {
-        return readiness_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "system-database-unconfigured",
-        );
+    let dbos = readiness.status().await;
+    let status = if dbos == "ok" {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
     };
-    match tokio::time::timeout(READY_DB_TIMEOUT, system_database_ping(url)).await {
-        Ok(Ok(())) => readiness_response(StatusCode::OK, "ok"),
-        Ok(Err(reason)) => {
-            // Staged, URL-free detail for the log only; the unsigned body
-            // stays `system-database-unreachable`.
-            tracing::error!(%reason, "readiness probe: system database unreachable");
-            readiness_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "system-database-unreachable",
-            )
+    readiness_response(status, dbos)
+}
+
+impl DbosReadiness {
+    /// Check the executor and its system database. Returns a content-free status.
+    pub async fn status(&self) -> &'static str {
+        if !(self.is_running)() {
+            return "stopped";
         }
-        Err(_) => {
-            tracing::error!("readiness probe: system database ping timed out");
-            readiness_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "system-database-unreachable",
-            )
+        let Some(url) = self.system_database_url.as_deref() else {
+            return "system-database-unconfigured";
+        };
+        match tokio::time::timeout(READY_DB_TIMEOUT, system_database_ping(url)).await {
+            Ok(Ok(())) => "ok",
+            Ok(Err(reason)) => {
+                tracing::error!(%reason, "readiness probe: system database unreachable");
+                "system-database-unreachable"
+            }
+            Err(_) => {
+                tracing::error!("readiness probe: system database ping timed out");
+                "system-database-unreachable"
+            }
         }
     }
 }

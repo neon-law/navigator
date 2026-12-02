@@ -55,7 +55,7 @@ pub async fn run_embedded<F>(
     shutdown: impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
     schedules: dbos_engine::Schedules,
     register_external: F,
-    ready: tokio::sync::oneshot::Sender<()>,
+    ready: tokio::sync::oneshot::Sender<crate::health::DbosReadiness>,
 ) -> anyhow::Result<()>
 where
     F: FnOnce(&dbos::DBOS) -> dbos::Result<Vec<dbos_engine::ScheduleStarter>> + Send + 'static,
@@ -88,7 +88,7 @@ async fn run_host(
     app_schedules: Option<dbos_engine::Schedules>,
     register_external: RegisterExternal,
     mode: HostMode,
-    ready: Option<tokio::sync::oneshot::Sender<()>>,
+    ready: Option<tokio::sync::oneshot::Sender<crate::health::DbosReadiness>>,
 ) -> anyhow::Result<()> {
     let environment =
         store::DeploymentEnvironment::from_env().context("parse NAVIGATOR_ENVIRONMENT")?;
@@ -736,11 +736,20 @@ async fn run_host(
     {
         manual.builtin = dbos_executor.manual_schedules();
     }
-    let dbos_probe = Some(dbos_executor.probe());
+    let probe = dbos_executor.probe();
+    let dbos_readiness = crate::health::DbosReadiness {
+        system_database_url: probe.system_database_url().map(Arc::from),
+        is_running: Arc::new(move || probe.is_running()),
+    };
     let stop = dbos::CancellationToken::new();
-    let mut health = serve_health_listener(health_listener, dbos_ingress, dbos_probe, stop.clone());
+    let mut health = serve_health_listener(
+        health_listener,
+        dbos_ingress,
+        dbos_readiness.clone(),
+        stop.clone(),
+    );
     if let Some(ready) = ready {
-        let _ = ready.send(());
+        let _ = ready.send(dbos_readiness);
     }
     let mut health_finished = false;
     let result = tokio::select! {
@@ -780,7 +789,7 @@ async fn bind_health_listener() -> anyhow::Result<tokio::net::TcpListener> {
 fn serve_health_listener(
     health_listener: tokio::net::TcpListener,
     dbos_ingress: Arc<std::sync::RwLock<crate::dbos_ingress::WorkerIngress>>,
-    dbos_probe: Option<dbos_engine::ExecutorProbe>,
+    dbos: crate::health::DbosReadiness,
     stop: dbos::CancellationToken,
 ) -> tokio::task::JoinHandle<std::io::Result<()>> {
     let health_addr = health_listener.local_addr().ok();
@@ -790,16 +799,9 @@ fn serve_health_listener(
             .read()
             .expect("DBOS ingress lock poisoned")
             .clone();
-        let dbos = dbos_probe.map(|probe| {
-            let system_database_url = probe.system_database_url().map(Arc::from);
-            crate::health::DbosReadiness {
-                is_running: Arc::new(move || probe.is_running()),
-                system_database_url,
-            }
-        });
         axum::serve(
             health_listener,
-            crate::health::router_with_dbos_ingress(ingress, dbos),
+            crate::health::router_with_dbos_ingress(ingress, Some(dbos)),
         )
         .with_graceful_shutdown(stop.cancelled_owned())
         .await

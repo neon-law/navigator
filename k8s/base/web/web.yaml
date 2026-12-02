@@ -231,9 +231,8 @@ spec:
               path: /app/readyz
               port: 3001
             periodSeconds: 5
-            # A busy database pool delays the readiness ping. Tolerate a brief
-            # stall instead of pulling the pod and leaving one replica to
-            # carry all traffic.
+            # The handler gates on local readiness and reports shared dependency
+            # degradation from its latest sample.
             timeoutSeconds: 5
             failureThreshold: 6
           livenessProbe:
@@ -249,7 +248,7 @@ spec:
         # then falls back to the bundled catalog) or finds none to expunge.
         # Scratch space per pod is therefore enough, and it carries no
         # single-writer claim, so `web` can run more than one replica and roll
-        # with a surge pod. `/app/readyz` (portal::readyz) still fails closed
+        # with a surge pod. `/app/readyz` fails closed
         # when the root is unset.
         - name: repos
           emptyDir:

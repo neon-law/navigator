@@ -5,12 +5,13 @@ use dbos::CancellationToken;
 use std::{future::Future, sync::Arc};
 use tokio::sync::oneshot;
 use workflows::dbos_engine;
+use workflows_service::health::DbosReadiness;
 
-pub(super) async fn run(
+pub(super) async fn run<F: Future<Output = anyhow::Result<()>>>(
     schedules: dbos_engine::Schedules,
     sent_email_export: Option<Arc<dyn archives::sent_email_export::ExportSource>>,
     stop: CancellationToken,
-    server: impl Future<Output = anyhow::Result<()>>,
+    server: impl FnOnce(DbosReadiness) -> F,
 ) -> anyhow::Result<()> {
     telemetry::register_nightly_project_update();
     serve(
@@ -32,26 +33,28 @@ pub(super) async fn run(
     .await
 }
 
-pub(super) async fn serve<W, F>(
+pub(super) async fn serve<W, F, S>(
     stop: CancellationToken,
     signal: impl Future<Output = ()>,
-    serve: impl Future<Output = anyhow::Result<()>>,
+    serve: impl FnOnce(DbosReadiness) -> S,
     worker: F,
 ) -> anyhow::Result<()>
 where
     W: Future<Output = anyhow::Result<()>>,
-    F: FnOnce(CancellationToken, oneshot::Sender<()>) -> W,
+    F: FnOnce(CancellationToken, oneshot::Sender<DbosReadiness>) -> W,
+    S: Future<Output = anyhow::Result<()>>,
 {
     let (ready, started) = oneshot::channel();
     let worker_stop = CancellationToken::new();
     let worker = worker(worker_stop.clone(), ready);
-    tokio::pin!(worker, serve, signal);
+    tokio::pin!(worker, signal);
     // HTTP never accepts traffic until the sole executor has launched.
-    tokio::select! {
+    let readiness = tokio::select! {
         biased;
         result = &mut worker => return result.and_then(|()| Err(anyhow::anyhow!("workflow host stopped before readiness"))),
-        result = started => {
-            if let Err(error) = result {
+        result = started => match result {
+            Ok(readiness) => readiness,
+            Err(error) => {
                 worker_stop.cancel();
                 return worker.await.and_then(|()| Err(error.into()));
             }
@@ -60,7 +63,9 @@ where
             worker_stop.cancel();
             return worker.await;
         }
-    }
+    };
+    let serve = serve(readiness);
+    tokio::pin!(serve);
     tokio::select! {
         result = &mut worker => {
             stop.cancel();
@@ -92,6 +97,13 @@ mod tests {
         Arc,
     };
 
+    fn test_readiness() -> DbosReadiness {
+        DbosReadiness {
+            is_running: Arc::new(|| true),
+            system_database_url: None,
+        }
+    }
+
     #[tokio::test]
     async fn startup_failure_never_polls_the_application() {
         let served = Arc::new(AtomicBool::new(false));
@@ -99,7 +111,7 @@ mod tests {
         let result = serve(
             CancellationToken::new(),
             std::future::pending(),
-            async move {
+            |_| async move {
                 observed.store(true, Ordering::SeqCst);
                 Ok(())
             },
@@ -120,9 +132,9 @@ mod tests {
         let result = serve(
             CancellationToken::new(),
             std::future::pending(),
-            async { anyhow::bail!("listener failed") },
+            |_| async { anyhow::bail!("listener failed") },
             move |stop, ready| async move {
-                ready.send(()).unwrap();
+                assert!(ready.send(test_readiness()).is_ok());
                 stop.cancelled().await;
                 observed.store(true, Ordering::SeqCst);
                 Ok(())
@@ -148,14 +160,14 @@ mod tests {
             async {
                 shutdown.await.unwrap();
             },
-            async move {
+            |_| async move {
                 signal.send(()).unwrap();
                 app_stop.cancelled().await;
                 app.store(true, Ordering::SeqCst);
                 Ok(())
             },
             move |stop, ready| async move {
-                ready.send(()).unwrap();
+                assert!(ready.send(test_readiness()).is_ok());
                 stop.cancelled().await;
                 assert!(
                     app_before_worker.load(Ordering::SeqCst),

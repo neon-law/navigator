@@ -1,6 +1,6 @@
 //! PostgreSQL application checks and graph maintenance.
 
-use std::process::ExitCode;
+use std::{process::ExitCode, time::Duration};
 
 use anyhow::Context;
 use clap::Subcommand;
@@ -25,6 +25,8 @@ pub enum PostgresCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Report connection counts, longest-running queries, and lock waits using only read-only statistics.
+    Health,
     /// Activate DBOS ownership without copying workflow state.
     ActivateDbos {
         /// Environment label recorded in the ownership receipt.
@@ -82,6 +84,7 @@ pub fn run(command: PostgresCmd) -> ExitCode {
             }
         }
         PostgresCmd::Ready { json } => crate::postgres_admission::run(json),
+        PostgresCmd::Health => run_health(),
         PostgresCmd::ActivateDbos {
             environment,
             operator_writers_held: true,
@@ -90,6 +93,56 @@ pub fn run(command: PostgresCmd) -> ExitCode {
         PostgresCmd::ActivateDbos { .. } => ExitCode::from(UNAVAILABLE),
         PostgresCmd::Graph(command) => run_graph(&command),
     }
+}
+
+fn run_health() -> ExitCode {
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), health_snapshot())
+                    .await
+                    .ok()
+            })
+        });
+    match result {
+        Some(Ok(report)) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Some(Err(error)) => {
+            eprintln!("hudson: PostgreSQL health unavailable: {error}");
+            ExitCode::from(UNAVAILABLE)
+        }
+        None => {
+            eprintln!("hudson: PostgreSQL health check could not start or timed out");
+            ExitCode::from(UNAVAILABLE)
+        }
+    }
+}
+
+async fn health_snapshot() -> anyhow::Result<serde_json::Value> {
+    let db = PostgresDb::from_env().await?;
+    let mut transaction = db
+        .pool()
+        .begin_with("BEGIN READ ONLY")
+        .await
+        .context("begin read-only statistics transaction")?;
+    sqlx::query("SET LOCAL statement_timeout = '3s'")
+        .execute(&mut *transaction)
+        .await
+        .context("set statistics query timeout")?;
+    let report = sqlx::query_scalar(include_str!("postgres_health.sql"))
+        .fetch_one(&mut *transaction)
+        .await
+        .context("read PostgreSQL activity and lock waits")?;
+    transaction
+        .rollback()
+        .await
+        .context("close statistics transaction")?;
+    Ok(report)
 }
 
 fn activate_dbos(environment: &str) -> ExitCode {

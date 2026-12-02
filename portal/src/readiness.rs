@@ -1,0 +1,212 @@
+//! Local traffic admission and sampled dependency health for the web host.
+
+use std::{future::Future, time::Duration};
+
+use axum::{extract::Extension, http::StatusCode, response::IntoResponse};
+use store::application_store::ApplicationStore;
+use store::postgres::PostgresError;
+use tokio::{sync::watch, time::Instant};
+use workflows_service::health::DbosReadiness;
+
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
+const POSTGRES_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy)]
+struct Measurement {
+    status: &'static str,
+    latency_ms: u128,
+}
+
+impl Measurement {
+    async fn measure(check: impl Future<Output = &'static str>) -> Self {
+        let start = Instant::now();
+        let status = check.await;
+        Self {
+            status,
+            latency_ms: start.elapsed().as_millis(),
+        }
+    }
+
+    fn degradation(self, dependency: &str) -> Option<String> {
+        (self.status != "ok")
+            .then(|| format!("{dependency}: {} ({} ms)", self.status, self.latency_ms))
+    }
+
+    fn log_failure(self, dependency: &'static str) {
+        if self.status != "ok" {
+            tracing::warn!(
+                dependency,
+                status = self.status,
+                latency_ms = %self.latency_ms,
+                "readyz: degraded"
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DependencyHealth {
+    postgres: Measurement,
+    dbos: Measurement,
+}
+
+type Snapshot = watch::Receiver<Option<DependencyHealth>>;
+
+async fn sample(
+    postgres: impl Future<Output = Result<(), PostgresError>>,
+    dbos: impl Future<Output = &'static str>,
+) -> DependencyHealth {
+    let postgres = Measurement::measure(async {
+        match tokio::time::timeout(POSTGRES_TIMEOUT, postgres).await {
+            Ok(Ok(())) => "ok",
+            Ok(Err(PostgresError::Configuration)) => "unconfigured",
+            Ok(Err(PostgresError::History)) => "history unavailable",
+            Ok(Err(_)) => "unavailable",
+            Err(_) => "timeout",
+        }
+    });
+    let (postgres, dbos) = tokio::join!(postgres, Measurement::measure(dbos));
+    DependencyHealth { postgres, dbos }
+}
+
+pub(super) fn monitor(application_store: ApplicationStore, dbos: DbosReadiness) -> Snapshot {
+    let (updates, snapshot) = watch::channel(None);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(SAMPLE_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                () = updates.closed() => break,
+                _ = interval.tick() => {}
+            }
+            let health = sample(
+                async { application_store.postgres().await?.ping().await },
+                dbos.status(),
+            )
+            .await;
+            health.postgres.log_failure("postgres");
+            health.dbos.log_failure("dbos");
+            updates.send_replace(Some(health));
+        }
+    });
+    snapshot
+}
+
+/// The local repository configuration gates traffic. Shared dependencies
+/// are sampled independently of requests and their failures remain diagnostic.
+pub(super) async fn readyz(snapshot: Option<Extension<Snapshot>>) -> impl IntoResponse {
+    let start = Instant::now();
+    let storage = if repos::RepoStore::from_env().is_ok() {
+        "ok"
+    } else {
+        "unconfigured"
+    };
+    let storage = Measurement {
+        status: storage,
+        latency_ms: start.elapsed().as_millis(),
+    };
+    let mut failures = Vec::new();
+    let status = if let Some(failure) = storage.degradation("git repo storage") {
+        storage.log_failure("git repo storage");
+        failures.push(failure);
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    if let Some(health) = snapshot.and_then(|Extension(snapshot)| *snapshot.borrow()) {
+        failures.extend(health.postgres.degradation("postgres"));
+        failures.extend(health.dbos.degradation("dbos"));
+    }
+    let body = if failures.is_empty() {
+        "ready".to_owned()
+    } else {
+        format!("degraded\n{}", failures.join("\n"))
+    };
+    (status, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request, Router};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    async fn probe(app: &Router) -> (StatusCode, String) {
+        let response = tokio::time::timeout(
+            Duration::from_secs(1),
+            app.clone().oneshot(
+                Request::builder()
+                    .uri("/app/readyz")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect("readiness answers without waiting for the database")
+        .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn readyz_stays_ready_during_a_slow_postgres_query() {
+        let state = crate::test_support::app_state(ApplicationStore::uninitialized()).await;
+        let (updates, snapshot) = watch::channel(None);
+        let app = crate::public_ingress_routes()
+            .layer(Extension(snapshot))
+            .with_state(state);
+
+        // Both storage cases run here because the setting is process-global.
+        let previous = std::env::var_os(repos::REPO_ROOT_ENV);
+        std::env::remove_var(repos::REPO_ROOT_ENV);
+        let (unconfigured_status, unconfigured_body) = probe(&app).await;
+
+        let root = tempfile::tempdir().unwrap();
+        std::env::set_var(repos::REPO_ROOT_ENV, root.path());
+        let (query_started, started) = tokio::sync::oneshot::channel();
+        let sampling = tokio::spawn(async move {
+            let health = sample(
+                async move {
+                    query_started.send(()).unwrap();
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                    Ok(())
+                },
+                async { "ok" },
+            )
+            .await;
+            updates.send_replace(Some(health));
+            updates
+        });
+        started.await.unwrap();
+        let during_query = probe(&app).await;
+        let updates = sampling.await.unwrap();
+        let after_timeout = probe(&app).await;
+        updates.send_replace(Some(sample(async { Ok(()) }, async { "stopped" }).await));
+        let dbos_stopped = probe(&app).await;
+        updates.send_replace(Some(sample(async { Ok(()) }, async { "ok" }).await));
+        let recovered = probe(&app).await;
+
+        match previous {
+            Some(root) => std::env::set_var(repos::REPO_ROOT_ENV, root),
+            None => std::env::remove_var(repos::REPO_ROOT_ENV),
+        }
+
+        assert_eq!(unconfigured_status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(unconfigured_body.contains("git repo storage: unconfigured ("));
+        assert_eq!(during_query, (StatusCode::OK, "ready".to_owned()));
+        assert_eq!(after_timeout.0, StatusCode::OK);
+        assert!(after_timeout.1.starts_with("degraded\npostgres: timeout ("));
+        let latency = after_timeout
+            .1
+            .trim_start_matches("degraded\npostgres: timeout (")
+            .trim_end_matches(" ms)")
+            .parse::<u128>()
+            .unwrap();
+        assert!(latency >= POSTGRES_TIMEOUT.as_millis());
+        assert_eq!(dbos_stopped.0, StatusCode::OK);
+        assert!(dbos_stopped.1.starts_with("degraded\ndbos: stopped ("));
+        assert_eq!(recovered, (StatusCode::OK, "ready".to_owned()));
+    }
+}

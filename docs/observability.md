@@ -320,3 +320,22 @@ ingress liveness is required.
 The `email_delivery.state` record is authoritative. Receipt lookup functions resolve `delivery_state` from that record
 when present; the receipt's stored initial value is a fallback before any delivery exists. Database health checks
 consult the delivery record directly, so an older receipt requires no backfill to report confirmation.
+
+## Web readiness and database health
+
+`GET /app/readyz` checks the pod's Project repository configuration and reports the latest PostgreSQL and DBOS sample.
+The web host takes a sample every 15 seconds and bounds the PostgreSQL check at three seconds. A shared dependency
+failure returns HTTP 200 with `degraded`, the dependency, its status, and elapsed milliseconds. A timeout reports the
+time spent waiting. Missing local repository configuration returns HTTP 503. The web host logs each failed sample with
+the dependency, status, and latency.
+
+`hudson ops postgres health` uses the operator's configured PostgreSQL connection and a bounded read-only transaction.
+It reports connection counts, up to ten longest-running queries, and up to ten lock waits with blocking backend IDs.
+Query identifiers can be absent when PostgreSQL query ID computation is disabled. The report includes backend IDs and
+durations and omits SQL text. Use a pre-authorized monitoring login with `pg_read_all_stats` for statistics across
+roles. Otherwise the report marks the activity fields it cannot see.
+
+`hudson ops observability` applies the namespace-scoped `NavigatorWebNoReadyPods` Managed Service for Prometheus rule.
+It uses GKE's deployment state metrics and fires at the first evaluation that sees zero available web replicas. The web
+Deployment uses the default zero minimum ready time, so available replicas represent ready replicas. Enable GKE's
+`DEPLOYMENT` metrics component and route critical alerts through the deployment's Alertmanager.

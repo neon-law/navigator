@@ -222,6 +222,7 @@ pub mod project_portal;
 pub mod project_visit;
 pub mod purchases;
 pub mod rate_limit;
+mod readiness;
 pub mod retainer_walk;
 pub mod review;
 pub mod session;
@@ -791,7 +792,7 @@ pub fn gated(state: &AppState, router: Router) -> Router {
 fn public_ingress_routes() -> Router<AppState> {
     Router::new()
         .route("/app/health", get(health))
-        .route("/app/readyz", get(readyz))
+        .route("/app/readyz", get(readiness::readyz))
         .route("/version", get(version))
         .route("/assets/{*key}", get(public_asset))
         .merge(social_webhooks::routes())
@@ -4136,55 +4137,12 @@ fn record_http_response_status(
 }
 
 /// Liveness probe: the process is up. Deliberately makes no database
-/// round-trip (ENG-84) — that is `readyz`'s job — so a dependency outage
-/// fails readiness without also failing liveness and getting the pod
-/// restarted for a problem a restart cannot fix.
+/// round-trip, so a dependency outage cannot trigger a restart.
 async fn health() -> impl IntoResponse {
     (
         StatusCode::OK,
         "ok\nNothing here is legal advice without a signed retainer.",
     )
-}
-
-/// Readiness checks the admitted PostgreSQL connection and Project repository storage.
-/// DBOS must start before the host serves requests.
-async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
-    let mut failures: Vec<String> = Vec::new();
-    let postgres =
-        postgres_readiness(async { state.application_store.postgres().await?.ping().await });
-    if let Some(failure) = postgres.await {
-        failures.push(failure);
-    }
-    if let Err(e) = repos::RepoStore::from_env() {
-        failures.push(format!("git repo storage: {e}"));
-    }
-    if failures.is_empty() {
-        (StatusCode::OK, "ready").into_response()
-    } else {
-        let body = failures.join("\n");
-        tracing::warn!(failure_count = failures.len(), "readyz: degraded");
-        (StatusCode::SERVICE_UNAVAILABLE, body).into_response()
-    }
-}
-
-/// How long readiness waits on PostgreSQL. The ping shares the request pool,
-/// so a busy pool delays it; this stays under the web pod's five-second
-/// readiness probe timeout (`k8s/base/web/web.yaml`).
-const POSTGRES_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// `None` when PostgreSQL and its activation history answer in time;
-/// otherwise the readiness failure line naming it.
-async fn postgres_readiness(
-    probe: impl std::future::Future<Output = Result<(), store::postgres::PostgresError>>,
-) -> Option<String> {
-    match tokio::time::timeout(POSTGRES_READY_TIMEOUT, probe).await {
-        Ok(Ok(())) => None,
-        Ok(Err(e)) => Some(format!("postgres: {e}")),
-        Err(_) => Some(format!(
-            "postgres: no answer within {}ms",
-            POSTGRES_READY_TIMEOUT.as_millis()
-        )),
-    }
 }
 
 /// Router-level fallback for paths that no other handler matched.
@@ -4222,127 +4180,6 @@ async fn fallback_not_found(req: axum::extract::Request) -> impl IntoResponse {
 #[must_use]
 pub fn wants_json(path: &str) -> bool {
     path.starts_with("/app/api/") || path.starts_with("/app/mcp/") || path == "/app/mcp"
-}
-
-#[cfg(test)]
-mod readyz_tests {
-    use super::{postgres_readiness, readyz};
-    use store::postgres::PostgresError;
-
-    #[tokio::test]
-    async fn postgres_readiness_refuses_missing_configuration() {
-        let failure = postgres_readiness(async { Err(PostgresError::Configuration) }).await;
-        assert_eq!(
-            failure.as_deref(),
-            Some("postgres: PostgreSQL configuration is unavailable or invalid")
-        );
-    }
-
-    #[tokio::test]
-    async fn postgres_readiness_refuses_unactivated_history() {
-        let failure = postgres_readiness(async { Err(PostgresError::History) }).await;
-        assert_eq!(
-            failure.as_deref(),
-            Some("postgres: PostgreSQL application history has not been activated")
-        );
-    }
-
-    #[tokio::test]
-    async fn postgres_readiness_passes_a_database_that_answers() {
-        assert_eq!(postgres_readiness(async { Ok(()) }).await, None);
-    }
-
-    #[tokio::test]
-    async fn postgres_readiness_names_an_unavailable_database() {
-        let failure = postgres_readiness(async { Err(PostgresError::Connection) }).await;
-        assert_eq!(
-            failure.as_deref(),
-            Some("postgres: PostgreSQL is unavailable")
-        );
-    }
-
-    /// A hung connection fails readiness inside the probe's timeout instead of
-    /// holding the request until the kubelet gives up.
-    #[tokio::test]
-    async fn postgres_readiness_times_out_a_silent_database() {
-        let failure = postgres_readiness(std::future::pending()).await;
-        assert_eq!(
-            failure.as_deref(),
-            Some("postgres: no answer within 3000ms")
-        );
-    }
-    use axum::body::Body;
-    use axum::routing::get;
-    use axum::Router;
-    use http_body_util::BodyExt;
-    use tower::ServiceExt;
-
-    async fn get_readyz(app: Router) -> (axum::http::StatusCode, String) {
-        let resp = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/app/readyz")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = resp.status();
-        let body = String::from_utf8(
-            resp.into_body()
-                .collect()
-                .await
-                .unwrap()
-                .to_bytes()
-                .to_vec(),
-        )
-        .unwrap();
-        (status, body)
-    }
-
-    /// `/app/readyz` names Project repository storage when
-    /// `NAVIGATOR_GIT_REPO_ROOT` is unset, and stops naming it once that
-    /// env is set. Both cases run in one test because the env var is
-    /// process-global. PostgreSQL is unconfigured, so readiness stays
-    /// degraded; only the repository line is under test.
-    #[tokio::test]
-    async fn readyz_reports_unconfigured_repo_storage() {
-        let state = crate::test_support::app_state(
-            store::application_store::ApplicationStore::uninitialized(),
-        )
-        .await;
-        let app = Router::new()
-            .route("/app/readyz", get(readyz))
-            .with_state(state);
-
-        // Sequential within this test; no other portal `--lib` test reads
-        // `NAVIGATOR_GIT_REPO_ROOT`.
-        let previous = std::env::var(repos::REPO_ROOT_ENV).ok();
-        std::env::remove_var(repos::REPO_ROOT_ENV);
-        let (status, body) = get_readyz(app.clone()).await;
-        assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        assert!(
-            body.contains("git repo storage:"),
-            "readyz must name the missing Project repository store: {body}"
-        );
-
-        let root = std::env::temp_dir().join(format!(
-            "navigator-readyz-test-repos-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        std::env::set_var(repos::REPO_ROOT_ENV, &root);
-        let (_, body) = get_readyz(app).await;
-        assert!(
-            !body.contains("git repo storage:"),
-            "readyz must stop naming a configured Project repository store: {body}"
-        );
-
-        match previous {
-            Some(value) => std::env::set_var(repos::REPO_ROOT_ENV, value),
-            None => std::env::remove_var(repos::REPO_ROOT_ENV),
-        }
-    }
 }
 
 #[cfg(test)]
