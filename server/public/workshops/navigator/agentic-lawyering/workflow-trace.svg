@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 182" role="img" aria-labelledby="title desc">
+  <title id="title">Example workflow trace</title>
+  <desc id="desc">The workflow trigger spans 0 to 140 milliseconds. The endpoint spans 20 to 120 milliseconds.</desc>
+  <rect width="740" height="182" rx="14" fill="#f1f6ff"/>
+  <g stroke="#b5c7e5" stroke-width="1">
+    <path d="M222 43 V151 M342 43 V151 M462 43 V151 M582 43 V151 M702 43 V151"/>
+  </g>
+  <g font-family="system-ui, sans-serif" fill="#16243a">
+    <g font-size="15" fill="#455a75" text-anchor="middle">
+      <text x="222" y="31">0 ms</text>
+      <text x="342" y="31">40</text>
+      <text x="462" y="31">80</text>
+      <text x="582" y="31">120</text>
+      <text x="702" y="31">160</text>
+    </g>
+    <g font-size="18" font-weight="600">
+      <text x="24" y="79">Workflow trigger</text>
+      <text x="24" y="131">Workflow endpoint</text>
+    </g>
+    <rect x="222" y="55" width="420" height="36" rx="5" fill="#174db0"/>
+    <rect x="282" y="107" width="300" height="36" rx="5" fill="#297067"/>
+    <g fill="#fff" font-size="16" font-weight="600" text-anchor="end">
+      <text x="628" y="79">140 ms</text>
+      <text x="568" y="131">100 ms</text>
+    </g>
+  </g>
+</svg>

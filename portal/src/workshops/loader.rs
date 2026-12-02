@@ -486,14 +486,14 @@ mod tests {
     }
 
     #[test]
-    fn agentic_lawyering_offerings_start_at_step_40() {
+    fn agentic_lawyering_offerings_start_at_step_48() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../server/content/workshops");
         let materials = load_navigator(std::path::Path::new(root)).unwrap();
         let deck = materials
             .iter()
             .find(|material| material.slug == "agentic-lawyering")
             .unwrap();
-        let slides = &deck.sections[39..44];
+        let slides = &deck.sections[47..52];
         for (slide, (title, brand)) in slides.iter().zip([
             ("Guieb & Shook", "guieb-shook"),
             ("Navigator for the People", "neon"),

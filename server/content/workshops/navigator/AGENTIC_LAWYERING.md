@@ -6,10 +6,11 @@ description: Use Neon Law Navigator to guide an LLM to solve legal problems.
 
 # Agentic Lawyering
 
-A talk for the DBOS and cloud-native communities, and programmers in general. Four stories, in order: one matter, the
-durable workflows under it, one firm, and the people all of it is for. Presenter notes stay below each divider. Claims
-checked against the repository November 29, 2026.
+A talk for the DBOS and cloud-native communities, and programmers in general. We introduce the open-source tools
+Navigator builds on, then tell four stories about one matter, the durable workflows under it, one firm, and the people
+it is for. Presenter notes stay below each divider.
 
+- Standing on the Shoulders of Giants
 - I. One matter: an Oregon probate
 - II. Notation workflows on DBOS
 - III. One firm: firm management
@@ -26,20 +27,9 @@ checked against the repository November 29, 2026.
 My name is Nick. Navigator is the open-source platform my firm runs on. Every day we ask, what can we automate today to
 improve tomorrow?
 
-### Standing on the Shoulders of Giants
-
-- Rust
-- Git/Jujutsu CI/CD
-- Postgres with DBOS & Apache AGE
-- Kubernetes
-
----
-
-DBOS keeps durable workflows in the same Postgres that holds the matter. A step that crashes resumes from its last
-completed step instead of starting over. Watch for that idea; it comes back on almost every slide.
-
 ### Agenda
 
+- Standing on the Shoulders of Giants
 - One matter: an Oregon probate
 - Notation workflows on DBOS
 - One firm: firm management
@@ -47,8 +37,124 @@ completed step instead of starting over. Watch for that idea; it comes back on a
 
 ---
 
-We start with one client and one document, open the hood on the workflows that move it, zoom out to the firm, and end
-with why any of it matters.
+We start with the open-source tools under Navigator. Then we follow one client and one document, look at the workflows
+that move it, zoom out to the firm, and end with why any of it matters.
+
+## Standing on the Shoulders of Giants
+
+### Spend tokens where they count
+
+- Retrieve the context each task needs.
+- Build on tools with communities that keep them reliable at scale.
+
+---
+
+Model calls are a recurring cost. Every extra page we send takes tokens, and a larger prompt can bury the passage that
+matters. Use the database to narrow the search before asking the model to read. Favor mature tools with maintainers,
+shared knowledge, and years of use under load.
+
+### PostgreSQL is the foundation
+
+- A widely used database with decades of development.
+- Transactions and constraints protect Projects, People, and Deadlines.
+
+---
+
+A transaction commits related changes together. A foreign key can keep a Deadline tied to a valid Project. DBOS also
+stores workflow checkpoints in PostgreSQL, so a workflow can resume from completed steps after a restart.
+
+[PostgreSQL](https://www.postgresql.org/about/)
+
+### PostgreSQL follows relationships
+
+- Apache AGE adds graph queries inside PostgreSQL.
+- Follow relationships across the firm for a conflicts check.
+
+---
+
+Start with a prospective client. Follow a stored connection to an organization, then look for a connection to an
+existing client. A match gives the lawyer a relationship to review. The graph lives alongside the relational records.
+
+[Apache AGE](https://age.apache.org/)
+
+### PostgreSQL can search by meaning
+
+- pgvector stores and searches embeddings in PostgreSQL.
+- Send the most relevant passages to the model and spend fewer input tokens.
+
+---
+
+An embedding represents a passage or query as a vector. A search for a promise to pay can surface a clause about payment
+obligations even when the wording differs. Retrieve a few relevant passages and give the model that context.
+
+[pgvector](https://github.com/pgvector/pgvector)
+
+### Kubernetes keeps workloads portable
+
+- Widely adopted APIs define how workloads run, connect, and store data.
+- Run the same core workloads locally or on another cloud.
+
+---
+
+A Deployment, Service, or StatefulSet means the same thing in KIND and in a hosted Kubernetes cluster. We use those
+building blocks in both. The environment supplies details such as the load balancer, TLS certificates, and disk class.
+
+[Kubernetes overview](https://kubernetes.io/docs/concepts/overview/)
+
+### How a request reaches Navigator
+
+![Public HTTPS reaches the web pods. PostgreSQL stays inside Kubernetes.][kubernetes-request-path]
+
+[kubernetes-request-path]: /public/workshops/navigator/agentic-lawyering/kubernetes-request-path.svg
+
+---
+
+The browser sends HTTPS to the public load balancer. Kubernetes Ingress defines how that load balancer routes requests
+for the web Service to Navigator's pods. The pods contact PostgreSQL through an internal Service. The database
+StatefulSet uses a persistent volume claim to keep its data across pod replacements.
+
+[Kubernetes Icons Set](https://github.com/kubernetes/community/tree/ca9c16c32363fbb19eec444108f8d3e3cac467a7/icons) by
+the Kubernetes community, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Icons resized for this diagram.
+
+### OpenTelemetry follows work across services
+
+- Trace context links the caller and receiver.
+- Timings and status show where a request waits or fails.
+
+![Example trace. The trigger spans 0 to 140 ms. The endpoint spans 20 to 120 ms.][workflow-trace]
+
+[workflow-trace]: /public/workshops/navigator/agentic-lawyering/workflow-trace.svg
+
+---
+
+When a trigger calls Navigator's workflow endpoint, it passes trace context in the HTTP headers. The receiving span
+joins the same trace. The time bars show what happened on each side of the call. We record timing and outcome while
+keeping client content out of telemetry. OpenTelemetry gives us a common format across services and backends.
+
+[OpenTelemetry context propagation](https://opentelemetry.io/docs/concepts/context-propagation/)
+
+### Choose Apache 2.0 or MIT
+
+- Use, adapt, and share Navigator under either license, including commercially.
+- Both are permissive. Apache 2.0 includes an express patent grant.
+
+---
+
+The choice is yours. Use the license that fits your project and keep the required notices when you redistribute it.
+
+[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0.html)
+
+[MIT License](https://opensource.org/license/mit)
+
+### Don't gatekeep
+
+- Anyone can build what we build. Community is what lasts.
+- Use our free legal tools. Work with us if affordable legal services help.
+
+---
+
+I used to work at Apple. I support licensing Navigator this way because I want everyone to use it and benefit from it.
+You can build on it whether or not you hire us.
 
 ## One matter: an Oregon probate
 
