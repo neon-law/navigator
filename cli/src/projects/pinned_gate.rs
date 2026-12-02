@@ -30,6 +30,14 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if super::firm_workspace::recognizes(&root) {
+        if let Some(refusal) = super::gate::ci_flag_refusal(ci, std::env::var("CI").ok().as_deref())
+        {
+            eprintln!("{refusal}");
+            return ExitCode::from(2);
+        }
+        return super::firm_workspace::gate(&root);
+    }
     let arguments: Vec<_> = [
         (ci, "--ci"),
         (check, "--check"),
