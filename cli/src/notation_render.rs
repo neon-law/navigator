@@ -3,6 +3,7 @@ use crate::commands::{parse_answer, print_violation, severity_counts, strip_fron
 use crate::{answers_file, palette, projects, remote};
 use crate::{forms_render, rendering_letterhead as letterhead};
 use chrono::TimeZone as _;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -132,6 +133,18 @@ pub fn run_render(
     preview: bool,
     ci: bool,
 ) -> ExitCode {
+    run_render_with_sources(file, out, answers, output_extension, preview, ci, None)
+}
+
+fn run_render_with_sources(
+    file: &Path,
+    out: &Path,
+    answers: &[(String, String)],
+    output_extension: &str,
+    preview: bool,
+    ci: bool,
+    sources: Option<&BTreeMap<String, &str>>,
+) -> ExitCode {
     if !has_extension(out, output_extension) {
         eprintln!("navigator: output file extension does not match the render format");
         return ExitCode::from(2);
@@ -171,6 +184,16 @@ pub fn run_render(
         Err(code) => return code,
     };
 
+    let report_sources = |firm_name_resolved| {
+        if let Some(sources) = sources {
+            answers_file::report_pdf_sources(
+                answers_file::pdf_placeholders(&contents),
+                sources,
+                firm_name_resolved,
+            );
+        }
+    };
+
     // `form` is the AcroForm fill mode, not a Typst frame: it fills the
     // pinned blank from the vendored forms registry (or refuses loudly)
     // and never reaches the body renderer below. `Kind::Filing`'s
@@ -178,6 +201,7 @@ pub fn run_render(
     // declares no `output:` fills too — `kind:` is not a second silent
     // path into the old plain fallback.
     if profile == forms_render::FORM_PROFILE {
+        report_sources(false);
         return forms_render::run(file, &contents, out, answers, output_extension, ci);
     }
 
@@ -210,6 +234,7 @@ pub fn run_render(
     else {
         return ExitCode::from(2);
     };
+    report_sources(identity.legal_name.is_some());
     fill_firm_legal_name(identity.legal_name, &mut answer_context);
     fill_firm_office(file, &contents, &mut answer_context);
     let Ok(body) = pleading_body(file, &contents, &profile, &answer_context, preview)
@@ -1156,9 +1181,9 @@ pub fn run(action: RenderCmd) -> ExitCode {
             preview,
             ci,
         } => {
-            let answers = match answers_file {
+            let (answers, sources) = match answers_file {
                 Some(path) => match answers_file::pdf_answers(&path, answers) {
-                    Ok(answers) => answers,
+                    Ok(answers) => (answers, None),
                     Err(error) => {
                         eprintln!("navigator: {error:#}");
                         return ExitCode::from(2);
@@ -1169,14 +1194,14 @@ pub fn run(action: RenderCmd) -> ExitCode {
                     answers_from.as_deref(),
                     answers,
                 )) {
-                    Ok(answers) => answers,
+                    Ok(answers) => (answers.values, answers.sources),
                     Err(error) => {
                         eprintln!("navigator: {error:#}");
                         return ExitCode::from(2);
                     }
                 },
             };
-            run_render(&file, &out, &answers, "pdf", preview, ci)
+            run_render_with_sources(&file, &out, &answers, "pdf", preview, ci, sources.as_ref())
         }
         RenderCmd::Word {
             file,

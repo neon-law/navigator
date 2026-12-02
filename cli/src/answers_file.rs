@@ -136,24 +136,35 @@ pub fn pdf_placeholders(text: &str) -> std::collections::BTreeSet<&str> {
         .collect()
 }
 
-pub fn report_pdf_sources(
+pub(crate) fn report_pdf_sources(
     placeholders: std::collections::BTreeSet<&str>,
     sources: &BTreeMap<String, &str>,
+    firm_name_resolved: bool,
 ) {
     for field in placeholders {
-        let source = sources.get(field).copied().unwrap_or_else(|| {
-            if field.starts_with("project__") || field.starts_with("entity__client") {
-                "unanswered; check the Project store or provide --answer"
-            } else if field.starts_with("person__client_dri")
-                || field.starts_with("person__firm_attorney")
-            {
-                "unanswered; check the manifest and Project participation or provide --answer"
-            } else {
-                "unanswered; use saved Answers or provide --answer"
-            }
-        });
+        let source = pdf_answer_source(field, sources, firm_name_resolved);
         eprintln!("navigator: {field} — {source}");
     }
+}
+
+fn pdf_answer_source<'a>(
+    field: &str,
+    sources: &BTreeMap<String, &'a str>,
+    firm_name_resolved: bool,
+) -> &'a str {
+    sources.get(field).copied().unwrap_or_else(|| {
+        if firm_name_resolved && field == "firm.legal_name" {
+            "Firm identity"
+        } else if field.starts_with("project__") || field.starts_with("entity__client") {
+            "unanswered; check the Project store or provide --answer"
+        } else if field.starts_with("person__client_dri")
+            || field.starts_with("person__firm_attorney")
+        {
+            "unanswered; check the manifest and Project participation or provide --answer"
+        } else {
+            "unanswered; use saved Answers or provide --answer"
+        }
+    })
 }
 
 pub fn pdf_fields(saved: SavedAnswers) -> Result<BTreeMap<String, String>> {
@@ -249,6 +260,20 @@ fn yaml_kind(value: &serde_yaml::Value) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pdf_source_report_tracks_firm_name_resolution() {
+        let field = "firm.legal_name";
+        let mut sources = std::collections::BTreeMap::new();
+        assert_eq!(
+            super::pdf_answer_source(field, &sources, true),
+            "Firm identity"
+        );
+        assert!(super::pdf_answer_source(field, &sources, false).starts_with("unanswered"));
+        sources.insert(field.to_string(), "--answer");
+        assert_eq!(super::pdf_answer_source(field, &sources, true), "--answer");
+        assert!(super::pdf_answer_source("other", &sources, true).starts_with("unanswered"));
+    }
+
     use super::{answers_to_yaml, load_answers_file, save_answers_file, saved_scalar};
     use serde_json::json;
     use std::path::Path;
