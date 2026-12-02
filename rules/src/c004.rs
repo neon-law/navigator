@@ -3,9 +3,8 @@
 //! A matter folder does not sort chronologically when a document keeps
 //! whatever name its uploader typed, and an agent filing a new document has
 //! to guess both a name and a date. The convention is the dotted calendar
-//! date, one underscore, and a short lowercase hyphenated name —
-//! `2026.10.12_complaint-annulment.pdf` — so the folder sorts by date and
-//! the name survives any filesystem.
+//! date, an underscore, and a short lowercase hyphenated name. The filename
+//! `2026.10.12_complaint-annulment.pdf` sorts by date and survives any filesystem.
 //!
 //! The rules engine never sees the documents (they are the git-ignored
 //! `documents/` bytes: PDFs, images, DOCX), so the check does not run
@@ -18,16 +17,14 @@ use chrono::NaiveDate;
 /// The rule code the CLI's document walk reports.
 pub const CODE: &str = "C004";
 
-/// True when `filename` is `YYYY.MM.DD_name.ext`: a real calendar date with
-/// dots, exactly one underscore, and a lowercase hyphenated name.
+/// True when `filename` follows `YYYY.MM.DD_name.ext` with an allowed suffix.
 ///
 /// The date is parsed strictly, so an impossible date (Feb 31, Feb 29 off a
 /// leap year) is rejected rather than passing the gate and unsorting the
 /// folder it lands in. The name is `[a-z0-9-]+` with no leading, trailing,
-/// or doubled hyphen. The one underscore separates the date from the name —
-/// except the `_signed` suffix, which composes with the convention: a
-/// signed copy is `YYYY.MM.DD_name_signed.pdf` (the signed-copy rule
-/// requires that exact suffix on `onboarding/` and `offboarding/` bytes).
+/// or doubled hyphen. The date and name are separated by an underscore. A
+/// signed copy may add `_signed`, and a PDF completion certificate may add
+/// `_certificate`, as in `YYYY.MM.DD_name_certificate.pdf`.
 #[must_use]
 pub fn is_conventional_filename(filename: &str) -> bool {
     let Some((stem, extension)) = filename.rsplit_once('.') else {
@@ -42,7 +39,13 @@ pub fn is_conventional_filename(filename: &str) -> bool {
     if NaiveDate::parse_from_str(date_part, "%Y.%m.%d").is_err() {
         return false;
     }
-    let name = name.strip_suffix("_signed").unwrap_or(name);
+    let name = if extension.eq_ignore_ascii_case("pdf") {
+        name.strip_suffix("_certificate")
+    } else {
+        None
+    }
+    .or_else(|| name.strip_suffix("_signed"))
+    .unwrap_or(name);
     is_hyphenated_name(name)
 }
 
@@ -164,8 +167,9 @@ pub fn name_slug(stem: &str) -> Option<String> {
 pub fn finding_message(filename: &str) -> String {
     format!(
         "filename `{filename}` does not follow the document filename convention \
-         `YYYY.MM.DD_name.ext` ({CODE}) — a dotted calendar date, one underscore, \
-         and a lowercase hyphenated name, e.g. `2026.10.12_complaint-annulment.pdf`"
+         `YYYY.MM.DD_name.ext` ({CODE}). Use a dotted calendar date, an underscore, \
+         and a lowercase hyphenated name, e.g. `2026.10.12_complaint-annulment.pdf`. \
+         A PDF completion certificate may end in `_certificate.pdf`."
     )
 }
 
@@ -198,6 +202,21 @@ mod tests {
         ));
         assert!(is_conventional_filename("2026.10.12_signed.pdf"));
         assert!(!is_conventional_filename("2026.10.12_two_words.pdf"));
+    }
+
+    #[test]
+    fn a_certificate_suffix_composes_with_pdf_filenames() {
+        assert!(is_conventional_filename(
+            "2026.10.16_engagement-letter_certificate.pdf"
+        ));
+        for invalid in [
+            "2026.02.31_engagement-letter_certificate.pdf",
+            "2026.10.16_engagement-letter_certificate.txt",
+            "2026.10.16_engagement-letter_signed_certificate.pdf",
+            "2026.10.16_engagement-letter_certificate_certificate.pdf",
+        ] {
+            assert!(!is_conventional_filename(invalid), "{invalid}");
+        }
     }
 
     #[test]

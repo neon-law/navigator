@@ -3470,6 +3470,20 @@ mod tests {
         assert!(check_documents_root(dir.path()).unwrap().is_empty());
     }
 
+    #[test]
+    fn synced_engagement_documents_follow_the_filename_convention() {
+        let dir = tempfile::tempdir().unwrap();
+        let engagement = dir.path().join("Engagement");
+        std::fs::create_dir(&engagement).unwrap();
+        for name in [
+            "2026.10.16_engagement-letter_signed.pdf",
+            "2026.10.16_engagement-letter_certificate.pdf",
+        ] {
+            std::fs::write(engagement.join(name), BODY).unwrap();
+        }
+        assert!(check_documents_root(dir.path()).unwrap().is_empty());
+    }
+
     /// The folders whose naming another shipped convention governs are
     /// exempt: docket ingest's names under `Docket Filings/`, the
     /// `INV-<digits>` invoices, and an Authority sidecar.
