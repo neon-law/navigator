@@ -63,6 +63,8 @@ fn icon_paths(name: &str) -> &'static str {
         "menu" => r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#,
         "left" => r#"<path d="m15 6-6 6 6 6"/>"#,
         "right" => r#"<path d="m9 6 6 6-6 6"/>"#,
+        "arrow" => r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#,
+        "play" => r#"<path d="M8 5.5v13l10.5-6.5z"/>"#,
         "sync" => {
             r#"<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v3h3M4 13a8 8 0 0 0 14.6 4.5M20 20v-3h-3"/>"#
         }

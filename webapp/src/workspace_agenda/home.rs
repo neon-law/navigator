@@ -341,7 +341,10 @@ fn my_matters_card(view: &Agenda, scoped: &[&Entry]) -> Element {
         div { class: "card",
             div { class: "card-head", h2 { "My matters" }
                 span { class: "sub", {format!("{count} matter{} you work on", if count == 1 { "" } else { "s" })} }
-                div { class: "right", a { class: "link", href: crate::app_chrome::APP_PROJECTS_HREF, "All matters →" } }
+                div { class: "right", a { class: "link", href: crate::app_chrome::APP_PROJECTS_HREF, style: "display:inline-flex;align-items:center;gap:4px",
+                        "All matters"
+                        span { style: "display:inline-flex;width:13px;height:13px", {ic("arrow")} }
+                    } }
             }
             if rows.is_empty() { div { class: "empty", "No matters yet." } }
             for (m, nd) in rows.into_iter().take(8) {

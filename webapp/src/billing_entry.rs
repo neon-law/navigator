@@ -101,7 +101,7 @@ pub fn billing_bar(crumb: &str, timer: Option<&str>, timer_href: &str, can_add: 
             if let Some(code) = timer {
                 a { class: "timer running", href: "/app/projects/{code}/finances", span { class: "dot" } span { class: "mt", "{code}" } }
             } else {
-                a { class: "timer", href: "{timer_href}", "▸ " span { class: "t-full", "Start timer" } span { class: "t-short", "Timer" } }
+                a { class: "timer", href: "{timer_href}", span { style: "display:inline-flex;width:12px;height:12px", {crate::redesign::ic("play")} } span { class: "t-full", "Start timer" } span { class: "t-short", "Timer" } }
             }
             if can_add {
                 button { class: "btn primary new-btn", r#type: "button", "data-new-entry": "true", "+ New time entry " kbd { "N" } }

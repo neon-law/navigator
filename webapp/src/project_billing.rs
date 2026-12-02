@@ -781,7 +781,7 @@ pub fn BillingTab(
                     extra_fields: Some(rsx! {
                         input { r#type: "hidden", name: "request_id", value: "{uuid::Uuid::new_v4()}" }
                         input { r#type: "hidden", name: "billable_switch", value: "1" }
-                        label { class: "nav-label", input { r#type: "checkbox", name: "billable", value: "yes", checked: true } " Billable" }
+                        label { class: "nav-label", input { class: "nav-checkbox", r#type: "checkbox", name: "billable", value: "yes", checked: true } " Billable" }
                     }),
                     disclosure: Some(error_shown),
                     csrf_token: Some(csrf.clone()),

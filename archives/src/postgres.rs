@@ -256,6 +256,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "sandbox_usage",
     "matter_workspace_turn",
     "matter_workspace_usage",
+    "project_billing_cycle",
     "plan_intake",
 ];
 

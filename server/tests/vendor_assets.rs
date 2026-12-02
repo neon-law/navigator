@@ -167,7 +167,21 @@ fn only_approved_browser_distributions_are_vendored() {
             );
             let workspace_font = asset.name == "Plus Jakarta Sans variable"
                 && asset.served_path == "fonts/plus-jakarta-sans/PlusJakartaSans-Variable.woff2";
-            !(workspace_font || swagger || mermaid || pdfjs || graph || maplibre || clax)
+            // The redesign's typeface (navigator-redesign.css), self-hosted because the CSP allows only same-origin
+            // fonts: the pinned variable face and its SIL Open Font License.
+            let redesign_font = matches!(
+                (asset.name.as_str(), asset.served_path.as_str()),
+                ("Inter variable", "fonts/inter/InterVariable.woff2")
+                    | ("Inter SIL Open Font License", "fonts/inter/OFL.txt")
+            );
+            !(workspace_font
+                || redesign_font
+                || swagger
+                || mermaid
+                || pdfjs
+                || graph
+                || maplibre
+                || clax)
         })
         .map(|asset| format!("{} ({})", asset.name, asset.served_path))
         .collect::<Vec<_>>();
