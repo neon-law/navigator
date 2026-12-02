@@ -1130,6 +1130,66 @@ impl StripeInvoiceClient<'_> {
         Ok(invoice)
     }
 
+    /// Check this account's retained events for an email send of this invoice.
+    pub async fn invoice_was_sent(
+        &self,
+        account: &str,
+        invoice: &str,
+        since: i64,
+    ) -> Result<bool, BillingError> {
+        #[derive(Deserialize)]
+        struct Page {
+            data: Vec<Event>,
+            has_more: bool,
+        }
+
+        #[derive(Deserialize)]
+        struct Event {
+            id: String,
+            account: Option<String>,
+            livemode: bool,
+            #[serde(rename = "type")]
+            kind: String,
+            data: EventData,
+        }
+
+        #[derive(Deserialize)]
+        struct EventData {
+            object: StripeObject,
+        }
+
+        let since = since.to_string();
+        let mut cursor = None::<String>;
+        loop {
+            let mut query = vec![
+                ("type", "invoice.sent"),
+                ("created[gte]", since.as_str()),
+                ("limit", "100"),
+            ];
+            if let Some(cursor) = cursor.as_deref() {
+                query.push(("starting_after", cursor));
+            }
+            let page: Page = self.call(Method::GET, "events", None, &query).await?;
+            if page.data.iter().any(|event| {
+                event.kind == "invoice.sent"
+                    && event.livemode == self.live_mode()
+                    && event.data.object.livemode == self.live_mode()
+                    && event.account.as_deref().is_none_or(|id| id == account)
+                    && event.data.object.id == invoice
+            }) {
+                return Ok(true);
+            }
+            if !page.has_more {
+                return Ok(false);
+            }
+            let next = page.data.last().map(|event| event.id.clone());
+            if next.is_none() || next == cursor {
+                return Err(provider_error("Stripe event pagination did not advance"));
+            }
+            cursor = next;
+        }
+    }
+
     /// Read the PDF from Stripe without the invoice API's authentication.
     pub async fn download_invoice_pdf(
         &self,
@@ -1454,6 +1514,78 @@ mod one_off_tests {
         let mut client = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
         client.base = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
         client
+    }
+
+    #[tokio::test]
+    async fn send_history_matches_invoice_account_and_mode_across_pages() {
+        let server = MockServer::start().await;
+        let event = |id: &str, kind: &str, account: &str, live: bool, invoice: &str| {
+            json!({
+                "id": id, "type": kind, "account": account, "livemode": live,
+                "data": { "object": { "id": invoice, "livemode": live } }
+            })
+        };
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/events"))
+            .and(matchers::query_param("type", "invoice.sent"))
+            .and(matchers::query_param("created[gte]", "1700000000"))
+            .and(matchers::header("stripe-account", "acct_trust"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "has_more": true,
+                "data": [
+                    event("evt_wrong_account", "invoice.sent", "acct_other", false, "in_synthetic"),
+                    event("evt_finalized", "invoice.finalized", "acct_trust", false, "in_synthetic"),
+                    event("evt_wrong_mode", "invoice.sent", "acct_trust", true, "in_synthetic"),
+                    event("evt_cursor", "invoice.sent", "acct_trust", false, "in_other")
+                ]
+            })))
+            .with_priority(2)
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/events"))
+            .and(matchers::query_param("starting_after", "evt_cursor"))
+            .and(matchers::header("stripe-account", "acct_trust"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "has_more": false,
+                "data": [event("evt_sent", "invoice.sent", "acct_trust", false, "in_sent")]
+            })))
+            .with_priority(1)
+            .expect(2)
+            .mount(&server)
+            .await;
+        let mut direct_event = event(
+            "evt_direct",
+            "invoice.sent",
+            "acct_operating",
+            false,
+            "in_direct",
+        );
+        direct_event["account"] = serde_json::Value::Null;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/events"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "has_more": false, "data": [direct_event]
+            })))
+            .with_priority(3)
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(client(&server)
+            .invoice_was_sent("acct_operating", "in_direct", 1_700_000_000)
+            .await
+            .unwrap());
+        let mut stripe = client(&server);
+        stripe.connected_trust = Some("acct_trust".into());
+        assert!(!stripe
+            .invoice_was_sent("acct_trust", "in_synthetic", 1_700_000_000)
+            .await
+            .unwrap());
+        assert!(stripe
+            .invoice_was_sent("acct_trust", "in_sent", 1_700_000_000)
+            .await
+            .unwrap());
     }
 
     #[test]

@@ -1454,9 +1454,7 @@ pub(crate) async fn reconcile_invoice(
     if invoice.source != store::matter_invoices::Source::Stripe {
         return not_found_response();
     }
-    match crate::stripe_invoice_webhook::refresh(db, admin.runtime_kms.as_ref(), &invoice, false)
-        .await
-    {
+    match crate::stripe_invoice_webhook::refresh(db, admin.runtime_kms.as_ref(), &invoice).await {
         Ok(()) => back_to_billing(&code, Some("Stripe invoice refreshed."), None),
         Err(_) => back_to_billing(
             &code,

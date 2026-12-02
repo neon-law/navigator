@@ -88,8 +88,12 @@ funds sit in is derived from the matter's jurisdiction, as described in [`trust-
 
 ## Reconciliation
 
-Signed Stripe events, nightly reconciliation, and manual refresh update the ledger using the Firm account and invoice
-ID. Register a hand-issued invoice with `navigator project invoice import-stripe`. Use `project invoice link-time` and
+Signed Stripe events, nightly reconciliation, and **Refresh from Stripe** on the matter's Finances tab update the
+existing ledger row using its Stripe account and invoice ID. A matching `invoice.sent` event makes a Navigator draft
+sent from the Stripe Dashboard visible to the client. A finalized invoice stays private until there is send evidence.
+Refresh reads [Stripe’s 30-day event history](https://docs.stripe.com/api/events/list) without sending another email.
+
+Register a hand-issued invoice with `navigator project invoice import-stripe`. Use `project invoice link-time` and
 `project invoice link-cost` to associate each item with the registered invoice.
 
 ## Staging time from Jujutsu

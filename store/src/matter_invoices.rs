@@ -657,23 +657,38 @@ pub async fn stripe_refresh_queue() -> Result<Vec<(Uuid, Uuid)>, MatterInvoiceEr
     )).await?)
 }
 
-/// Apply an authoritative provider status without expanding client visibility.
-/// Terminal states and paid ledgers are protected from older in-flight reads.
+/// Apply provider status and verified delivery on the existing invoice.
+/// Preserve newer statuses and the private state of void and imported records.
 pub async fn reconcile_stripe_status(
     invoice: &MatterInvoice,
     status: Status,
+    publish: bool,
 ) -> Result<(), MatterInvoiceError> {
     let pg = authority::authority().await?;
     let query = sqlx::query(
-        "UPDATE matter_invoice SET status=$2, updated_at=now()
-         WHERE id=$1 AND source='stripe' AND status<>$2 AND (
-             (status='draft' AND $2 IN ('sent','paid','void','uncollectible')) OR
-             (status='sent' AND $2 IN ('paid','void','uncollectible')) OR
-             (status='uncollectible' AND $2 IN ('paid','void'))
-         )",
+        "WITH current_invoice AS (
+            SELECT id, status, client_visible, destination
+            FROM matter_invoice WHERE id=$1 AND project_id=$4 AND source='stripe'
+            FOR UPDATE
+         ), reconciled AS (
+            SELECT id, CASE
+                WHEN status='draft' AND $2 IN ('sent','paid','void','uncollectible') THEN $2
+                WHEN status='sent' AND $2 IN ('paid','void','uncollectible') THEN $2
+                WHEN status='uncollectible' AND $2 IN ('paid','void') THEN $2
+                ELSE status
+            END AS status,
+            client_visible OR ($3 AND destination IS NOT NULL
+                AND status NOT IN ('pending','void') AND $2 <> 'void') AS client_visible
+            FROM current_invoice
+         )
+         UPDATE matter_invoice m SET status=r.status, client_visible=r.client_visible, updated_at=now()
+         FROM reconciled r WHERE m.id=r.id AND
+            (m.status, m.client_visible) IS DISTINCT FROM (r.status, r.client_visible)",
     )
     .bind(invoice.id)
-    .bind(status.as_str());
+    .bind(status.as_str())
+    .bind(publish)
+    .bind(invoice.project_id);
     authority::execute(&pg, query).await?;
     Ok(())
 }
