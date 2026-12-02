@@ -67,13 +67,15 @@ enum ChartTarget {
     Project(Uuid),
     /// The signed-in Person's own chart, from a birth place.
     Personal,
+    /// The Vesta chart reads the session Person’s birth details at calculation time.
+    SavedProfile,
 }
 
 impl ChartTarget {
     fn endpoint(self) -> String {
         match self {
             Self::Project(project_id) => format!("/app/api/projects/{project_id}/astrology-chart"),
-            Self::Personal => PERSONAL_CHART_ENDPOINT.to_owned(),
+            Self::Personal | Self::SavedProfile => PERSONAL_CHART_ENDPOINT.to_owned(),
         }
     }
 }
@@ -83,9 +85,14 @@ pub const PERSONAL_CHART_ENDPOINT: &str = "/app/api/astrology-chart";
 
 /// The signed-in Person's own chart form: birth date, local clock, and place.
 #[component]
-pub fn PersonalChartForm(csrf_token: String) -> Element {
+pub fn PersonalChartForm(csrf_token: String, #[props(default)] saved: bool) -> Element {
+    let target = if saved {
+        ChartTarget::SavedProfile
+    } else {
+        ChartTarget::Personal
+    };
     rsx! {
-        PrivateChartForm { target: ChartTarget::Personal, csrf_token }
+        PrivateChartForm { target, csrf_token }
     }
 }
 
@@ -130,7 +137,8 @@ pub fn PrivateChartSection(view: ChartSectionView) -> Element {
 #[allow(clippy::too_many_lines)]
 #[component]
 fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
-    let personal = target == ChartTarget::Personal;
+    let saved = target == ChartTarget::SavedProfile;
+    let personal = !matches!(target, ChartTarget::Project(_));
     let blank = move || {
         if personal {
             draft::Draft::personal()
@@ -140,7 +148,7 @@ fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
     };
     let state_key = match target {
         ChartTarget::Project(project_id) => project_id,
-        ChartTarget::Personal => Uuid::nil(),
+        ChartTarget::Personal | ChartTarget::SavedProfile => Uuid::nil(),
     };
     let mut state = use_signal(move || {
         let mut initial = PageState::new(state_key);
@@ -191,8 +199,10 @@ fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
             crate::components::Panel {
                 id: "section-astrology_chart".to_owned(),
                 title: "Astrology chart".to_owned(),
-                p {
-                    "Optional personal reflection. Inputs and results belong only to this page; they are not saved as a chart or added to chart history."
+                if !saved {
+                    p {
+                        "Optional personal reflection. Inputs and results belong only to this page; they are not saved as a chart or added to chart history."
+                    }
                 }
                 noscript {
                     p { "Enable JavaScript to calculate a private chart." }
@@ -208,7 +218,7 @@ fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
                             return;
                         }
                         let payload = if personal {
-                            state.read().draft.personal_payload()
+                            state.read().draft.personal_payload(saved)
                         } else {
                             state.read().draft.payload()
                         };
@@ -226,8 +236,8 @@ fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
                         value: "{csrf_token}",
                     }
                     fieldset { disabled, class: "private-chart__fields",
-                        legend { "Birth inputs" }
-                        if personal {
+                        legend { if saved { "Chart options" } else { "Birth inputs" } }
+                        if personal && !saved {
                             PrivateInput {
                                 label: "Birth date",
                                 name: "birth-date",
@@ -261,7 +271,7 @@ fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
                             p { class: "nav-help",
                                 "The city resolves on this server, through Navigator's offline place index, to coordinates and the time-zone offset in effect on that date."
                             }
-                        } else {
+                        } else if !saved {
                             label { class: "nav-field",
                                 span { class: "nav-label", "Clock precision" }
                                 select {
@@ -404,7 +414,7 @@ fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
                             state.write().clear();
                             state.write().draft = blank();
                         },
-                        "Clear inputs and result"
+                        if saved { "Clear result" } else { "Clear inputs and result" }
                     }
                 }
                 match status {
@@ -417,6 +427,7 @@ fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
                     state::Status::Refused(message) => rsx! {
                         p { role: "alert", "{message}" }
                     },
+                    state::Status::Idle if saved => rsx! {},
                     state::Status::Idle => rsx! {
                         p { "Clear or leave this page to discard its inputs and result." }
                     },

@@ -1339,6 +1339,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "person_birth_details",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "person_calendar",
         "kind": "table",
         "accessible": true

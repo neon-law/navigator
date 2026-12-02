@@ -7262,3 +7262,12 @@ ALTER TABLE matter_invoice ADD CONSTRAINT matter_invoice_document_kind CHECK (in
 ALTER TABLE firm ADD COLUMN slack_project_updates BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE firm ADD COLUMN slack_notation_reset BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE firm ADD COLUMN slack_profit_digest BOOLEAN NOT NULL DEFAULT false;
+
+-- Migration: 20261202033100_person_birth_details.sql
+CREATE TABLE person_birth_details (
+    person_id UUID PRIMARY KEY REFERENCES person(id) ON DELETE CASCADE,
+    birth_date DATE NOT NULL CHECK (birth_date BETWEEN DATE '1900-01-01' AND DATE '2049-12-31'),
+    birth_time TIME NOT NULL,
+    city TEXT NOT NULL CHECK (char_length(city) BETWEEN 1 AND 128),
+    country TEXT NOT NULL CHECK (char_length(country) BETWEEN 1 AND 128)
+);

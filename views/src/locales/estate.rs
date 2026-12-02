@@ -32,6 +32,7 @@ pub struct EstateCopy {
     pub astrology_label: String,
     pub astrology_heading: String,
     pub astrology_body: String,
+    pub astrology_chart_link: String,
     pub cosmos_label: String,
     pub cosmos_note: String,
     pub aster_name: String,

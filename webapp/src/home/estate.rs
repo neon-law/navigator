@@ -43,6 +43,7 @@ pub struct EstateContent {
     pub astrology_label: String,
     pub astrology_heading: String,
     pub astrology_body: String,
+    pub astrology_chart_link: String,
     pub cosmos_label: String,
     pub cosmos_note: String,
     pub aster_name: String,
@@ -208,6 +209,9 @@ pub(super) fn EstateHome(
                 p { class: "vesta-eyebrow", "{estate.astrology_label}" }
                 h2 { id: "vesta-astrology-title", "{estate.astrology_heading}" }
                 p { "{estate.astrology_body}" }
+                if !estate.astrology_chart_link.is_empty() {
+                    a { class: "vesta-text-link", href: crate::personal_chart::VESTA_CHART_PATH, "{estate.astrology_chart_link}" }
+                }
                 div { class: "vesta-themes",
                     for theme in &estate.cosmos_themes {
                         details { class: "vesta-theme", "name": "vesta-reflections",

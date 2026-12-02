@@ -114,6 +114,7 @@ pub(crate) mod matter_invoice_api;
 pub(crate) mod module_records_api;
 pub(crate) mod pages_api;
 mod private_chart;
+mod profile_birth_details;
 pub(crate) mod project_billing_api;
 pub(crate) mod project_billing_forms;
 pub(crate) mod project_costs_api;
@@ -1345,6 +1346,14 @@ pub fn bootstrap_with_forgejo_oidc(
         state.application_store.clone(),
     );
     let dioxus_personal_chart = dioxus_app::personal_chart_router(
+        webapp::personal_chart::PERSONAL_CHART_PATH,
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+        state.application_store.clone(),
+    );
+    let dioxus_vesta_chart = dioxus_app::personal_chart_router(
+        webapp::personal_chart::VESTA_CHART_PATH,
         state.sessions.clone(),
         state.policy.clone(),
         state.auth.clone(),
@@ -2472,7 +2481,6 @@ pub fn bootstrap_with_forgejo_oidc(
         dioxus_owner_inbox_thread,
         dioxus_project_inbox,
         dioxus_project_inbox_thread,
-        dioxus_app_profile,
         dioxus_personal_chart,
         dioxus_firm_show,
         dioxus_firm_new,
@@ -2491,10 +2499,23 @@ pub fn bootstrap_with_forgejo_oidc(
             &boundary_auth,
         ));
     }
+    router = router
+        .merge(
+            session_boundary(dioxus_app_profile, &boundary_sessions, &boundary_auth).route_layer(
+                axum::middleware::map_response(dioxus_app::private_page_response),
+            ),
+        )
+        .merge(
+            session_boundary(dioxus_vesta_chart, &boundary_sessions, &boundary_auth)
+                .route_layer(axum::middleware::from_fn(vesta_chart_brand))
+                .route_layer(axum::middleware::map_response(
+                    dioxus_app::private_page_response,
+                )),
+        );
     // Wrap the complete session boundary: private page refusals must not be cached.
     router = router.merge(
         session_boundary(dioxus_matter_page, &boundary_sessions, &boundary_auth).route_layer(
-            axum::middleware::map_response(dioxus_app::private_matter_page_response),
+            axum::middleware::map_response(dioxus_app::private_page_response),
         ),
     );
     router = router.merge(session_boundary(
@@ -3669,6 +3690,16 @@ fn render_sitemap_xml(base: &str, paths: &std::collections::BTreeSet<String>) ->
 /// `/sitemap.xml` — absolute canonical URLs for the public GET surfaces the
 /// serving brand mounts. Content-backed pages (the firm's posts and talks) are
 /// read from the database (posts) and `AppState` (talks).
+async fn vesta_chart_brand(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if request_brand_key(&request) != views::brand::BrandKey::Vesta {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
+}
+
 fn request_brand_key(request: &axum::extract::Request) -> views::brand::BrandKey {
     request
         .extensions()

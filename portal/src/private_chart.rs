@@ -190,7 +190,7 @@ enum Houses {
 pub(crate) struct PersonalChartInput {
     consent: bool,
     purpose: Purpose,
-    birth: PlaceBirth,
+    birth: Option<PlaceBirth>,
     bodies: Vec<String>,
     #[serde(default)]
     houses: Houses,
@@ -239,14 +239,18 @@ enum PlaceRefusal {
     Invalid,
 }
 
-impl PersonalChartInput {
-    fn request(self) -> Result<AstrologyChartRequest, PlaceRefusal> {
+impl PlaceBirth {
+    fn request(
+        self,
+        bodies: &[String],
+        houses: &Houses,
+    ) -> Result<AstrologyChartRequest, PlaceRefusal> {
         let PlaceBirth {
             date,
             time,
             city,
             country,
-        } = self.birth;
+        } = self;
         if [&city, &country]
             .iter()
             .any(|name| name.trim().is_empty() || name.chars().count() > MAX_PLACE_CHARS)
@@ -267,14 +271,8 @@ impl PersonalChartInput {
                 zone: place.zone,
             }
         };
-        chart_request(
-            birth_time,
-            place.longitude,
-            place.latitude,
-            &self.bodies,
-            &self.houses,
-        )
-        .map_err(|()| PlaceRefusal::Invalid)
+        chart_request(birth_time, place.longitude, place.latitude, bodies, houses)
+            .map_err(|()| PlaceRefusal::Invalid)
     }
 }
 
@@ -393,7 +391,17 @@ pub(crate) async fn calculate(
 /// place. Any interactive session may calculate; CI and other scoped
 /// machine sessions and read-only client views are refused.
 pub(crate) async fn calculate_personal(
+    State(state): State<ApiState>,
     AuthedSession(session): AuthedSession,
+    calculator: Option<Extension<ChartCalculator>>,
+    body: Result<Json<PersonalChartInput>, JsonRejection>,
+) -> Response {
+    personal_response(&state.application_store, session, calculator, body).await
+}
+
+async fn personal_response(
+    application_store: &store::application_store::ApplicationStore,
+    session: crate::session::SessionData,
     calculator: Option<Extension<ChartCalculator>>,
     body: Result<Json<PersonalChartInput>, JsonRejection>,
 ) -> Response {
@@ -411,7 +419,37 @@ pub(crate) async fn calculate_personal(
     if !input.consent {
         return consent_refusal();
     }
-    match input.request() {
+    let birth = if let Some(birth) = input.birth {
+        birth
+    } else {
+        let Some(person_id) = crate::profile_birth_details::profile_person(&session) else {
+            return refusal(StatusCode::FORBIDDEN, "a Vesta profile session is required");
+        };
+        let Ok(db) = application_store.postgres().await else {
+            return refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "profile details are unavailable",
+            );
+        };
+        match store::person_birth_details::read(&db, person_id).await {
+            Ok(Some(birth)) => PlaceBirth {
+                date: birth.birth_date,
+                time: Some(birth.birth_time),
+                city: birth.city,
+                country: birth.country,
+            },
+            Ok(None) => {
+                return refusal(StatusCode::NOT_FOUND, "save birth details in your profile")
+            }
+            Err(_) => {
+                return refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "profile details are unavailable",
+                )
+            }
+        }
+    };
+    match birth.request(&input.bodies, &input.houses) {
         Ok(request) => respond(calculator, &request),
         Err(PlaceRefusal::Unknown) => refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -547,9 +585,14 @@ mod tests {
         if let Some(calculator) = calculator {
             let _ = chart.0.set(calculator);
         }
-        calculate_personal(AuthedSession(session), Some(Extension(chart)), Ok(body))
-            .await
-            .status()
+        personal_response(
+            &store::application_store::ApplicationStore::uninitialized(),
+            session,
+            Some(Extension(chart)),
+            Ok(body),
+        )
+        .await
+        .status()
     }
 
     fn person() -> SessionData {

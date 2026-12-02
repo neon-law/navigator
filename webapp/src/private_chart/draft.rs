@@ -93,11 +93,23 @@ impl Draft {
 
     /// The personal chart request: a birth date, local clock, and place the
     /// server resolves through its offline index.
-    pub fn personal_payload(&self) -> Result<serde_json::Value, &'static str> {
+    pub fn personal_payload(&self, saved: bool) -> Result<serde_json::Value, &'static str> {
         use chrono::Datelike;
         const INVALID: &str = "Check the birth date, local birth time, city and country.";
         if !self.consent {
             return Err("Explicit consent for personal reflection is required.");
+        }
+        if !self.selection_is_supported() {
+            return Err("Choose only supported bodies and house conventions.");
+        }
+        let mut payload = serde_json::json!({
+            "consent": true,
+            "purpose": "personal_reflection",
+            "bodies": self.bodies,
+            "houses": self.houses,
+        });
+        if saved {
+            return Ok(payload);
         }
         let date = self
             .date
@@ -113,21 +125,13 @@ impl Draft {
         {
             return Err(INVALID);
         }
-        if !self.selection_is_supported() {
-            return Err("Choose only supported bodies and house conventions.");
-        }
-        Ok(serde_json::json!({
-            "consent": true,
-            "purpose": "personal_reflection",
-            "birth": {
-                "date": date,
-                "time": time.format("%H:%M:%S").to_string(),
-                "city": self.city.trim(),
-                "country": self.country.trim(),
-            },
-            "bodies": self.bodies,
-            "houses": self.houses,
-        }))
+        payload["birth"] = serde_json::json!({
+            "date": date,
+            "time": time.format("%H:%M:%S").to_string(),
+            "city": self.city.trim(),
+            "country": self.country.trim(),
+        });
+        Ok(payload)
     }
 
     pub fn payload(&self) -> Result<serde_json::Value, &'static str> {
@@ -309,9 +313,21 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_profile_calculation_sends_consent_and_options_without_birth_fields() {
+        let mut draft = Draft::personal();
+        assert!(draft.personal_payload(true).is_err());
+        draft.consent = true;
+        let payload = draft.personal_payload(true).unwrap();
+        assert_eq!(payload["purpose"], "personal_reflection");
+        assert_eq!(payload["consent"], true);
+        assert!(payload.get("birth").is_none());
+        assert_eq!(payload["houses"], "placidus");
+    }
+
+    #[test]
     fn a_personal_payload_carries_the_place_not_coordinates() {
         let value = personal()
-            .personal_payload()
+            .personal_payload(false)
             .expect("complete personal input");
         assert_eq!(
             value["birth"],
@@ -355,7 +371,7 @@ mod tests {
                 ..personal()
             },
         ] {
-            assert!(draft.personal_payload().is_err());
+            assert!(draft.personal_payload(false).is_err());
         }
     }
 }

@@ -1026,6 +1026,7 @@ fn estate_content(
         astrology_label: copy.astrology_label,
         astrology_heading: copy.astrology_heading,
         astrology_body: copy.astrology_body,
+        astrology_chart_link: copy.astrology_chart_link,
         cosmos_label: copy.cosmos_label,
         cosmos_note: copy.cosmos_note,
         aster_name: copy.aster_name,

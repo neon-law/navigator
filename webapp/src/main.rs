@@ -45,6 +45,13 @@ fn main() {
                 .is_some_and(|document| document.get_element_by_id("intake-review").is_some());
             intake_review_root(&path, has_root)
         });
+        let is_personal_chart = web_sys::window().is_some_and(|window| {
+            let path = window.location().pathname().unwrap_or_default();
+            let rendered = window
+                .document()
+                .is_some_and(|document| document.get_element_by_id("personal-chart").is_some());
+            personal_chart_root(&path, rendered)
+        });
         let inbox = web_sys::window()
             .and_then(|window| inbox_root(&window.location().pathname().unwrap_or_default()));
         // Every SSR route already supplies its head. Preserve it during
@@ -72,6 +79,8 @@ fn main() {
             webapp::firm_move::MoveBrand
         } else if is_intake_review {
             webapp::intake_review::IntakeReview
+        } else if is_personal_chart {
+            webapp::personal_chart::PersonalChart
         } else if is_matter_page {
             webapp::sections::page::MatterPage
         } else if inbox == Some(InboxRoot::Firm) {
@@ -137,6 +146,13 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         webapp::billing_pages::SETTINGS_PATH => webapp::billing_pages::BillingSettings,
         _ => return None,
     })
+}
+
+/// Hydrate the signed-in chart page where its SSR root is present.
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+fn personal_chart_root(path: &str, rendered: bool) -> bool {
+    use webapp::personal_chart::{PERSONAL_CHART_PATH, VESTA_CHART_PATH};
+    rendered && matches!(path, VESTA_CHART_PATH | PERSONAL_CHART_PATH)
 }
 
 /// Hydrate a notation review only where its server-rendered root is present.
@@ -209,6 +225,15 @@ mod tests {
         for path in ["/dioxus-demo", "/world", "/notations/sample"] {
             assert!(super::fallback_root(path).is_some());
         }
+    }
+
+    #[test]
+    fn both_personal_chart_urls_hydrate_their_signed_in_page() {
+        for path in ["/me", "/app/chart"] {
+            assert!(super::personal_chart_root(path, true));
+            assert!(!super::personal_chart_root(path, false));
+        }
+        assert!(!super::personal_chart_root("/world", true));
     }
 
     #[test]
