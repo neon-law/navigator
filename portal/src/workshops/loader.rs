@@ -485,6 +485,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn agentic_lawyering_offerings_start_at_step_37() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../server/content/workshops");
+        let materials = load_navigator(std::path::Path::new(root)).unwrap();
+        let deck = materials
+            .iter()
+            .find(|material| material.slug == "agentic-lawyering")
+            .unwrap();
+        let slides = &deck.sections[36..41];
+        for (slide, (title, brand)) in slides.iter().zip([
+            ("Guieb & Shook P.C.", "guieb-shook"),
+            ("Navigator for the People", "neon"),
+            ("Navigator for the Bar", "neon"),
+            ("Vesta Estate Planning", "vesta"),
+            ("Daybridge Divorce Law", "daybridge"),
+        ]) {
+            assert_eq!(slide.title, title);
+            assert!(slide
+                .body_html
+                .contains(&format!("{{{{slide-brand:{brand}}}}}")));
+        }
+        assert_eq!(
+            slides[0].body_html.trim(),
+            "<h3>Guieb &amp; Shook P.C.</h3>\n<p>{{slide-brand:guieb-shook}}</p>"
+        );
+    }
+
     /// Count the `**Term** — definition` openings in one rendered list item.
     /// The separator is matched as any dash — em, en, or hyphen — with any
     /// spacing around it, because the guard below must catch a crammed

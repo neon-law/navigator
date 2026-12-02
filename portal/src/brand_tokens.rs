@@ -19,7 +19,8 @@ pub async fn intercept(State(state): State<AppState>, req: Request, next: Next) 
     let Some(key) = key_from_tokens_path(req.uri().path()) else {
         return next.run(req).await;
     };
-    tokens_css(&state, key).await
+    let slide_scope = req.uri().query() == Some("scope=slide");
+    tokens_css(&state, key, slide_scope).await
 }
 
 fn key_from_tokens_path(path: &str) -> Option<&str> {
@@ -28,7 +29,11 @@ fn key_from_tokens_path(path: &str) -> Option<&str> {
     store::projects::is_valid_code(key).then_some(key)
 }
 
-async fn tokens_css(state: &AppState, key: &str) -> Response {
+async fn tokens_css(state: &AppState, key: &str, slide_scope: bool) -> Response {
+    let compiled = views::brand::BrandKey::parse(key);
+    if slide_scope && compiled.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let row = match store::brands::find_by_key(&state.application_store, key).await {
         Ok(row) => row,
         Err(error) => {
@@ -36,7 +41,6 @@ async fn tokens_css(state: &AppState, key: &str) -> Response {
             return StatusCode::BAD_GATEWAY.into_response();
         }
     };
-    let compiled = views::brand::BrandKey::parse(key);
     // Owned, not borrowed: `row` is moved into `brand` below, and these two
     // are read again after that move.
     let typeface_id = row.as_ref().and_then(|brand| brand.typeface.clone());
@@ -55,6 +59,11 @@ async fn tokens_css(state: &AppState, key: &str) -> Response {
         compiled,
     ) {
         let display = compiled.and_then(views::brand::BrandKey::display_typeface);
+        if let Some(brand) = compiled.filter(|_| slide_scope) {
+            return css_response(views::brand::slide_tokens_stylesheet(
+                brand, face, display, palette,
+            ));
+        }
         return css_response(views::brand::tokens_stylesheet(face, display, palette));
     }
 

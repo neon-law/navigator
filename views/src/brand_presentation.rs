@@ -743,6 +743,27 @@ pub fn font_face_for(typeface_id: Option<&str>, uploaded: Option<(&str, &str)>) 
 /// Render the tokens stylesheet a request for `brand-{key}-tokens.css` serves.
 #[must_use]
 pub fn tokens_stylesheet(face: &Typeface, display: Option<&Typeface>, palette: &Palette) -> String {
+    tokens_stylesheet_for_selector(face, display, palette, ":root")
+}
+
+/// Emit the same Brand tokens on the slide face, where multiple Brands can share one page.
+#[must_use]
+pub fn slide_tokens_stylesheet(
+    key: BrandKey,
+    face: &Typeface,
+    display: Option<&Typeface>,
+    palette: &Palette,
+) -> String {
+    let selector = format!(r#"[data-slide-brand="{}"]"#, key.as_str());
+    tokens_stylesheet_for_selector(face, display, palette, &selector)
+}
+
+fn tokens_stylesheet_for_selector(
+    face: &Typeface,
+    display: Option<&Typeface>,
+    palette: &Palette,
+    selector: &str,
+) -> String {
     let mut css = String::new();
     if let Some(faces) = webfont_css(face) {
         css.push_str(&faces);
@@ -757,9 +778,12 @@ pub fn tokens_stylesheet(face: &Typeface, display: Option<&Typeface>, palette: &
             css.push('\n');
         }
     }
-    css.push_str(":root {\n");
+    css.push_str(selector);
+    css.push_str(" {\n");
     emit_scheme(&mut css, face, display, &palette.light);
-    css.push_str("}\n\n@media (prefers-color-scheme: dark) {\n  :root {\n");
+    css.push_str("}\n\n@media (prefers-color-scheme: dark) {\n  ");
+    css.push_str(selector);
+    css.push_str(" {\n");
     emit_scheme(&mut css, face, display, &palette.dark);
     css.push_str("  }\n}\n");
     css
@@ -1067,6 +1091,27 @@ pub fn scheme_bg(scheme: &PaletteScheme, dark: bool) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slide_tokens_match_site_tokens_without_changing_the_page_brand() {
+        for key in [
+            BrandKey::Neon,
+            BrandKey::GuiebShook,
+            BrandKey::Vesta,
+            BrandKey::Daybridge,
+        ] {
+            let face = key.default_typeface();
+            let display = key.display_typeface();
+            let palette = key.default_palette();
+            let css = slide_tokens_stylesheet(key, face, display, palette);
+            let selector = format!(r#"[data-slide-brand="{}"]"#, key.as_str());
+            assert_eq!(css.matches(&selector).count(), 2);
+            assert_eq!(
+                css.replace(&selector, ":root"),
+                tokens_stylesheet(face, display, palette)
+            );
+        }
+    }
 
     #[test]
     fn guieb_shook_uses_self_hosted_garamond_on_blue_and_ivory() {

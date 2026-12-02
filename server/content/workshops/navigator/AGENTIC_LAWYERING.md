@@ -610,22 +610,71 @@ answer. In Littlefoot’s matter, we ask which relationships the interview actua
 the changed clause. In litigation, we open the exhibit behind each date. The lawyer verifies the result and decides what
 to do with it.
 
-### Need a lawyer
+### Guieb & Shook P.C.
 
-[![Guieb & Shook](/public/brand/guieb-shook/favicon.svg)](https://guiebshook.com)
-
-[![Lex Tecnica](/public/brand/lex-tecnica/logo.svg)](https://lextecnica.com)
-
-**Divorce:** Daybridge Divorce Law · [daybridgedivorce.com](https://daybridgedivorce.com)
-
-**Estates & probate:** Vesta Estate Planning · [vestaestateplanning.com](https://vestaestateplanning.com)
-
-Contact us to learn more. Attorney advertisement.
+{{slide-brand:guieb-shook}}
 
 ---
 
-Guieb & Shook and Lex Tecnica both run on Navigator. Say where each one takes clients; Bigfoot's Oregon matter is
-fictional and does not mean either firm handles Oregon probate.
+Guieb & Shook is the law firm behind the work. Navigator helps us give people a place to start and gives their lawyers
+more time for the work that needs judgment.
+
+### Navigator for the People
+
+{{slide-brand:neon}}
+
+Free tools for everyday legal paperwork through Navigator MCP.
+
+---
+
+Start with the facts you know and a public template. Navigator helps you prepare a draft for familiar legal tasks. You
+can ask a lawyer to review it when you need advice.
+
+### Navigator for the Bar
+
+{{slide-brand:neon}}
+
+Agentic lawyering software, with free access for attorneys who refer cases to us.
+
+---
+
+Connect your matter files, drafts, and workflows in one Project. Navigator helps prepare the work and keeps sources
+close enough for the lawyer to verify the result.
+
+### Vesta Estate Planning
+
+{{slide-brand:vesta}}
+
+Flat-fee estate planning for your care, your property, and the people you love.
+
+---
+
+Planning for illness or death can be hard enough. We agree on the work and the fee up front so families can focus on
+what they want their plan to say. A basic plan can cover a will, a financial power of attorney, and health-care
+directives.
+
+### Daybridge Divorce Law
+
+{{slide-brand:daybridge}}
+
+**$5,000 flat fee** for legal advice and discovery work.
+
+**$500 one-time fee** for a mutual agreement, including unlimited lifetime revisions to the agreement.
+
+Court costs, outside discovery expenses, and AI usage are billed separately.
+
+---
+
+Divorce brings difficult decisions. For a contested divorce, the flat fee is paid in installments and covers the work
+set out in the retainer through final judgment. We review conflicts and obtain informed written consent when joint
+representation is available.
+
+We encourage you to start AI-assisted requests in your private Navigator matter workspace. The model runs through Google
+Cloud Vertex AI, and the legal team tailors the drafts. Your matter team can see the exchange, and model usage is passed
+through at cost.
+
+Today we pass through vendor expenses we pay on the client's behalf. We plan to let clients pay discovery providers
+directly with an authorized card on file.
 
 ## Share it
 

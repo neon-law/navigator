@@ -1113,6 +1113,70 @@
   overflow-wrap: anywhere;
 }
 
+.workshop-brand-slide {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 0.35em;
+  background: var(--nav-color-bg);
+  color: var(--nav-color-text);
+  font-family: var(--nav-font-family);
+  text-align: center;
+}
+
+.workshop-brand-slide h3 {
+  color: var(--nav-color-primary);
+}
+
+.workshop-brand-slide > :is(h3, p) {
+  margin: 0;
+}
+
+.workshop-brand-slide[data-slide-brand="guieb-shook"] {
+  background: var(--guieb-shook-paper);
+}
+
+.workshop-brand-slide[data-slide-brand="guieb-shook"] h3 {
+  color: var(--guieb-shook-navy);
+  font-family: var(--guieb-shook-font);
+  font-weight: 500;
+}
+
+.workshop-slide > .workshop-brand-slide {
+  container-type: inline-size;
+  padding: clamp(0.5rem, 2vw, 2rem);
+  row-gap: clamp(0.25rem, 1vw, 0.5rem);
+  line-height: 1.25;
+}
+
+.workshop-slide:has(> .workshop-brand-slide) {
+  border: 0;
+}
+
+.workshop-slide .workshop-brand-slide p {
+  font-size: clamp(0.75rem, 0.25rem + 2.4cqi, 2.25rem);
+}
+
+.workshop-slide .workshop-brand-slide h3 {
+  font-size: clamp(1.4rem, 6cqi, 5rem);
+  line-height: 1.05;
+}
+
+@media (max-width: 380px) {
+  .workshop-step .workshop-slide:has(> [data-slide-brand="daybridge"]) {
+    aspect-ratio: 4 / 3;
+  }
+}
+
+.slide-thumb__preview .workshop-brand-slide {
+  height: 100%;
+  padding: 0.5rem;
+}
+
+.slide-thumb__preview:has(> .workshop-brand-slide) {
+  padding: 0;
+}
+
 /* The firm's product interlude uses the exact linked practice-card component
    from `/`, but four offerings need a 2 × 2 presentation composition rather
    than the homepage's three-across row. The slide body is a flex column so the

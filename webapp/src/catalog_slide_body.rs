@@ -11,7 +11,7 @@
 
 use dioxus::prelude::*;
 
-use crate::brand_style::{BRAND_STYLESHEET_HREF, BRAND_TOKENS_HREF};
+use crate::brand_style::{brand_tokens_href, BRAND_STYLESHEET_HREF, BRAND_TOKENS_HREF};
 use crate::components::{PracticeCard, PracticeMark, PracticeMarkGlyph};
 use crate::home::{PracticeLink, HOME_STYLESHEET_HREF};
 
@@ -21,6 +21,23 @@ pub const FIRM_PRODUCT_CARDS_MARKER: &str = "{{firm-product-cards}}";
 
 /// Markdown marker that renders the Navigator identity slide.
 pub const NAVIGATOR_PRODUCT_MARKER: &str = "{{navigator-product}}";
+
+const SLIDE_BRAND_MARKER_START: &str = "<p>{{slide-brand:";
+const SLIDE_BRAND_MARKER_END: &str = "}}</p>";
+
+/// An authored brand marker occupies its own Markdown paragraph.
+fn branded_slide(body_html: &str) -> Option<(&str, String)> {
+    let (before, marker) = body_html.split_once(SLIDE_BRAND_MARKER_START)?;
+    let (key, after) = marker.split_once(SLIDE_BRAND_MARKER_END)?;
+    if key.is_empty()
+        || !key
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return None;
+    }
+    Some((key, format!("{before}{after}")))
+}
 
 /// The practice doors injected by the brand crate from `locales/en/home.yaml`.
 ///
@@ -40,6 +57,29 @@ pub fn CatalogSlideBody(
     body_html: String,
     #[props(default)] practices: Vec<PracticeLink>,
 ) -> Element {
+    if let Some((key, branded_body)) = branded_slide(&body_html) {
+        let href = format!("{}?scope=slide", brand_tokens_href(key));
+        let site_style = match key {
+            "guieb-shook" => Some("/public/css/guieb-shook-brand.css"),
+            "vesta" => Some("/public/css/vesta.css"),
+            "daybridge" => Some("/public/css/daybridge.css"),
+            _ => None,
+        };
+        return rsx! {
+            if key != "guieb-shook" {
+                document::Stylesheet { href }
+            }
+            if let Some(href) = site_style {
+                document::Stylesheet { href }
+            }
+            div {
+                class: "material-body workshop-brand-slide",
+                "data-slide-brand": "{key}",
+                dangerous_inner_html: "{branded_body}",
+            }
+        };
+    }
+
     if body_html.contains(NAVIGATOR_PRODUCT_MARKER) {
         return rsx! {
             document::Stylesheet { href: BRAND_TOKENS_HREF }
@@ -176,6 +216,19 @@ mod tests {
         assert!(html.contains("<h3>Ordinary</h3><p>Body</p>"), "{html}");
         assert!(!html.contains("workshop-product-cards"), "{html}");
         assert!(!html.contains("Litigation"), "{html}");
+    }
+
+    #[test]
+    fn branded_slides_keep_the_face_and_remove_the_marker() {
+        let html = render(
+            "Guieb & Shook P.C.",
+            "<h3>Guieb &amp; Shook P.C.</h3>\n<p>{{slide-brand:guieb-shook}}</p>\n",
+            Vec::new(),
+        );
+        assert!(html.contains(r#"data-slide-brand="guieb-shook""#), "{html}");
+        assert!(html.contains("<h3>Guieb &amp; Shook P.C.</h3>"), "{html}");
+        assert!(!html.contains("{{slide-brand:"), "{html}");
+        assert!(!html.contains("<p>"), "{html}");
     }
 
     #[test]
