@@ -2111,6 +2111,7 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         "img/agentic-lawyering/forgejo-sample-estate.jpg",
         "img/agentic-lawyering/inbox-email.jpg",
         "img/agentic-lawyering/inbox-list.jpg",
+        "img/agentic-lawyering/navigator-project-center.png",
         "img/agentic-lawyering/private-project-slack.png",
         "img/delete-your-data/01-original.png",
         "img/delete-your-data/02-signup.png",

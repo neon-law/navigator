@@ -19,10 +19,7 @@ checked against the repository November 29, 2026.
 
 ### What Navigator does
 
-- MCP tools for agentic lawyering
-- Per-Project repositories
-- An omnichannel inbox for firm communications
-- Matter Pages for every client
+![Navigator connects the tools around a Project.](img/agentic-lawyering/navigator-project-center.png)
 
 ---
 
@@ -261,6 +258,21 @@ record. Littlefoot signs in on the Brand he hired and sees his own matter, not a
 
 ## Notation workflows on DBOS
 
+### What is DBOS
+
+**Durable execution** means a workflow can resume after a crash or restart.
+
+- DBOS is the Rust library Navigator uses to run durable workflows.
+- PostgreSQL stores the result of each completed step.
+- On recovery, DBOS reuses those results and picks up at the first unfinished step.
+
+---
+
+If Navigator restarts after it saves a draft but before it asks the lawyer to review it, DBOS reuses the saved result
+and continues with the review request. An unfinished step can run again, so external writes need to be safe to retry.
+
+[DBOS Rust workflow guide](https://docs.dbos.dev/rust/tutorials/workflow-tutorial#workflow-guarantees)
+
 ### DBOS: the onboarding, drawn
 
 ```mermaid
@@ -398,6 +410,42 @@ ship today, including someone who wants to host it for others.
 [DBOS Rust license](https://github.com/dbos-inc/dbos-transact-rust/blob/main/LICENSE)
 
 [Restate server license](https://github.com/restatedev/restate/blob/main/LICENSE)
+
+### How a Project updates the lawyer and Firm graphs
+
+- A lawyer records a relationship observation in the Project’s Relationship Log.
+- Every minute, DBOS checks for changes and updates the lawyer and Firm graphs from the Project log.
+- Each derived entry points back to its source. The lawyer reviews any potential conflict.
+
+**ABA Model Rules 1.7 and 1.10(a)** cover current-client conflicts and when a lawyer’s conflict extends to the Firm.
+
+---
+
+DBOS journals one reconciliation step per changed Project. It adds references for the owning Firm and eligible firm-side
+users, including the author, the lawyer responsible for the Project, and firm-side participants. A repeat run leaves the
+same result. The workflow derives log entries. A lawyer records a typed relationship such as adversity.
+
+Rule 1.7 covers direct adversity and a significant risk of material limitation. Rule 1.10(a) generally imputes conflicts
+under Rules 1.7 and 1.9 to other lawyers in the Firm, subject to its exceptions. That is why the check looks across the
+Firm even when the relationship was recorded on one Project.
+
+[ABA Model Rules 1.7 and 1.10(a)][aba-conflicts]
+
+[aba-conflicts]:
+  <https://www.americanbar.org/content/dam/aba-cms-dotorg/products/inv/book/412676242/chap1excpt-5190567.pdf#page=10>
+
+### 50% fewer Blacksmith CI minutes
+
+- After moving from Restate to DBOS, we used 50% fewer Blacksmith CI minutes.
+- With one fewer service to set up, agents can make a workflow change and test it in fewer steps.
+
+**The best way to manage tokens is to do nothing at all.**
+
+---
+
+DBOS runs inside Navigator against PostgreSQL. Agents can edit the Rust workflow and run its focused test against the
+PostgreSQL fixture. That takes fewer setup steps and shortens the path from a change to feedback. We leave token
+management alone and remove work from the loop.
 
 ## One firm: firm management
 
