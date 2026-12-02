@@ -681,10 +681,15 @@ gate **every** Project repository runs, downloads `navigator-<version>-<platform
 (see below). If the archive jobs stop running, Project CI breaks everywhere with a download 404 and nothing in this
 repository goes red — which is exactly the kind of failure worth stating in prose, because no test here will catch it.
 
-**The Linux archive job runs on `ubuntu-24.04`; the macOS job runs on `macos-latest`.** Every macOS archive
-(`navigator`, `navigator-lsp`, `hudson`, `scorpio`) builds on the standard `macos-latest` runner, which is free for this
-public repository; `hudson` caps `CARGO_BUILD_JOBS` so compiling `portal` fits its 7 GB. The Linux `hudson` archive runs
-on `blacksmith-8vcpu-ubuntu-2404`, because compiling `portal` runs out of memory on the standard Linux runner.
+**The Linux archive job runs on `ubuntu-24.04`; the macOS job runs on `macos-latest`.** The `navigator`,
+`navigator-lsp`, and `scorpio` macOS archives build on the standard `macos-latest` runner, which is free for this public
+repository. Compiling `portal` runs out of memory on both standard runners, so the Linux `hudson` archive runs on
+`blacksmith-8vcpu-ubuntu-2404` and the macOS `hudson` archive on `blacksmith-6vcpu-macos-latest` (arm64 M4, 24 GB).
+
+**The macOS `hudson` archive ships weekly.** `release-hudson-schedule` reads the tag's date: a release dated on a Sunday
+builds and attaches the macOS `hudson` archive and tells the tap to move all three formulas. Every other release skips
+that build and tells the tap to move only `navigator` and `scorpio`, so `brew` serves the last Sunday's `hudson` until
+the next one. Build a weekday `hudson` from source with `cargo run -p hudson`.
 
 ### The Homebrew tap
 
@@ -716,12 +721,12 @@ as part of landing this workflow.
 as does the formula's `url`. `cli/tests/public_distribution.rs` holds that contract.
 
 `release-homebrew-tap` waits for `release-operator-cli-publish` to attach the Hudson and Scorpio archives, then sends a
-`repository_dispatch` carrying the release tag. The workflow verifies that all three tap formulas name that tag. The tap
-computes every `sha256` itself by downloading the artifacts it will then tell readers to download, from this
-repository's Release. A payload carrying digests would let a malformed dispatch pin the formula to bytes nobody
-verified, and would leave the tap unable to repair a bad bump from a bare tag — which matters, because `YY.M.D` admits
-no second ordinary release the same UTC day, so a bump that went wrong cannot be fixed by re-cutting the release it came
-from. The tap covers that with a `workflow_dispatch` that re-runs any tag by hand.
+`repository_dispatch` carrying the release tag and the formulas this release moves. The workflow verifies that each of
+those formulas names that tag. The tap computes every `sha256` itself by downloading the artifacts it will then tell
+readers to download, from this repository's Release. A payload carrying digests would let a malformed dispatch pin the
+formula to bytes nobody verified, and would leave the tap unable to repair a bad bump from a bare tag — which matters,
+because `YY.M.D` admits no second ordinary release the same UTC day, so a bump that went wrong cannot be fixed by
+re-cutting the release it came from. The tap covers that with a `workflow_dispatch` that re-runs any tag by hand.
 
 **The formula does not support Intel macOS or arm64 Linux.** No prebuilt archive exists for either, and the formula does
 not compile from source. It `odie`s on both with a message naming the supported alternatives, and the tap's
