@@ -3078,6 +3078,7 @@ async fn onboarding_agreements(
 struct DeadlineProjectQuery {
     include_pitch: bool,
     include_deadlines: bool,
+    participating: bool,
     deadline_schedule_timezone: Option<chrono_tz::Tz>,
     /// Deadline statuses to include; repeatable, defaulting to open.
     status: Vec<String>,
@@ -3099,6 +3100,16 @@ impl DeadlineProjectQuery {
             match key.as_ref() {
                 "include_pitch" => query.include_pitch = value == "true",
                 "include_deadlines" => query.include_deadlines = value == "true",
+                "scope" => match value.as_ref() {
+                    "dashboard" => query.participating = false,
+                    "participating" => query.participating = true,
+                    _ => {
+                        return Err(bad_request(
+                            "invalid_scope",
+                            "scope must be dashboard or participating",
+                        ))
+                    }
+                },
                 "deadline_schedule_timezone" => {
                     if query.deadline_schedule_timezone.is_none() {
                         query.deadline_schedule_timezone =
@@ -3128,6 +3139,12 @@ impl DeadlineProjectQuery {
                 }
                 _ => {}
             }
+        }
+        if query.participating && !query.include_deadlines {
+            return Err(bad_request(
+                "invalid_scope",
+                "participating scope requires include_deadlines=true",
+            ));
         }
         Ok(query)
     }
@@ -3162,9 +3179,8 @@ fn deadline_batch_filter(
     })
 }
 
-/// The dashboard inventory for deadline and readiness reporting.
-/// Keep its Firm boundary identical to `webapp::lawyer_dashboard` so an
-/// Owner/Admin with participation at another Firm does not broaden this view.
+/// Read the host Firm's dashboard inventory by default. The personal Deadline
+/// batch covers every open Project where the caller participates on the Firm side.
 async fn lawyer_deadline_projects(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
@@ -3188,43 +3204,35 @@ async fn lawyer_deadline_projects(
     .await
     .map_err(|error| ApiError::Db(error.to_string()))?;
     let firm_id = firm_id.ok_or_else(|| ApiError::Db("host brand has no Firm".into()))?;
-    let firm_brands = store::firms::brand_keys_for_firm(&state.application_store, firm_id)
-        .await
-        .map_err(|error| ApiError::Db(error.to_string()))?;
-    projects.retain(|project| {
-        deadline_project_in_dashboard_scope(
-            if query.include_pitch && project.status == "pitch" {
-                "open"
-            } else {
-                &project.status
-            },
-            project.firm_id,
-            &project.brand,
-            Some(firm_id),
-            &firm_brands,
-        )
-    });
+    if query.participating {
+        projects.retain(|project| {
+            project.status == "open" || (query.include_pitch && project.status == "pitch")
+        });
+    } else {
+        let firm_brands = store::firms::brand_keys_for_firm(&state.application_store, firm_id)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+        projects.retain(|project| {
+            deadline_project_in_dashboard_scope(
+                if query.include_pitch && project.status == "pitch" {
+                    "open"
+                } else {
+                    &project.status
+                },
+                project.firm_id,
+                &project.brand,
+                Some(firm_id),
+                &firm_brands,
+            )
+        });
+    }
     let project_ids = projects
         .iter()
         .map(|project| project.id)
         .collect::<Vec<_>>();
     let rows = projects
-        .into_iter()
-        .map(|project| {
-            let mut row = serde_json::json!({
-                "id": project.id,
-                "code": project.code,
-                "name": project.name,
-                "status": project.status
-            });
-            if query.include_pitch {
-                row["practice_area"] = serde_json::json!(project
-                    .kit_version
-                    .as_deref()
-                    .and_then(|version| version.split('/').nth(1)));
-            }
-            row
-        })
+        .iter()
+        .map(|project| deadline_project_row(project, query.include_pitch))
         .collect::<Vec<_>>();
     if query.include_deadlines {
         let filter = match deadline_batch_filter(query.status, query.due_from, query.due_to) {
@@ -3234,12 +3242,18 @@ async fn lawyer_deadline_projects(
         let deadlines = store::project_deadlines::filtered_for_projects(&project_ids, &filter)
             .await
             .map_err(|error| ApiError::Db(error.to_string()))?;
-        let scheduling_policy = store::project_deadlines::scheduling_policy(Some(firm_id))
-            .await
-            .map_err(|error| ApiError::Db(error.to_string()))?;
-        let mut response = serde_json::json!({
-            "projects": rows, "deadlines": deadlines, "scheduling_policy": scheduling_policy,
-        });
+        let mut response = serde_json::json!({"projects": rows, "deadlines": deadlines});
+        if query.participating {
+            response["scope"] = serde_json::json!("participating");
+            response["project_scheduling_policies"] = serde_json::json!(
+                deadline_project_policies(&state.application_store, &projects).await?
+            );
+        } else {
+            let policy = store::project_deadlines::scheduling_policy(Some(firm_id))
+                .await
+                .map_err(|error| ApiError::Db(error.to_string()))?;
+            response["scheduling_policy"] = serde_json::json!(policy);
+        }
         if let (Some(zone), Some(person)) = (query.deadline_schedule_timezone, lawyer.0.person_id) {
             response["work_schedule"] = match crate::deadline_scheduling::plan(
                 &state.application_store,
@@ -3260,6 +3274,55 @@ async fn lawyer_deadline_projects(
         return Ok(Json(serde_json::json!({"projects": rows})).into_response());
     }
     Ok(Json(rows).into_response())
+}
+
+fn deadline_project_row(
+    project: &store::projects::Project,
+    include_pitch: bool,
+) -> serde_json::Value {
+    let mut row = serde_json::json!({
+        "id": project.id,
+        "code": project.code,
+        "name": project.name,
+        "status": project.status
+    });
+    if include_pitch {
+        row["practice_area"] = serde_json::json!(project
+            .kit_version
+            .as_deref()
+            .and_then(|version| version.split('/').nth(1)));
+    }
+    row
+}
+
+async fn deadline_project_policies(
+    application_store: &store::application_store::ApplicationStore,
+    projects: &[store::projects::Project],
+) -> Result<std::collections::BTreeMap<Uuid, model::project_deadlines::SchedulingPolicy>, ApiError>
+{
+    use std::collections::{btree_map::Entry, BTreeMap};
+
+    let mut firm_policies = BTreeMap::new();
+    let mut project_policies = BTreeMap::new();
+    for project in projects {
+        let firm = if project.firm_id.is_some() {
+            project.firm_id
+        } else {
+            store::firms::firm_id_for_brand_key(application_store, &project.brand)
+                .await
+                .map_err(|error| ApiError::Db(error.to_string()))?
+        };
+        let policy = match firm_policies.entry(firm) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => *entry.insert(
+                store::project_deadlines::scheduling_policy(firm)
+                    .await
+                    .map_err(|error| ApiError::Db(error.to_string()))?,
+            ),
+        };
+        project_policies.insert(project.id, policy);
+    }
+    Ok(project_policies)
 }
 
 fn deadline_project_in_dashboard_scope(

@@ -268,7 +268,10 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
     Mock::given(method("GET"))
         .and(path("/app/api/lawyer/deadline-projects"))
         .and(query_param("include_deadlines", "true"))
+        .and(query_param("scope", "participating"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "scope": "participating",
+            "project_scheduling_policies": {(project.to_string()): [15, "17:00:00"]},
             "projects": [{"id": project, "code": "sample-matter", "name": "Sample Matter", "status": "open"}],
             "deadlines": [{"id": uuid::Uuid::new_v4(), "project_id": project, "title": "Synthetic hearing",
              "due_at": "2099-03-08T15:00:00Z", "status": "open", "category": "hearing"}]
@@ -302,6 +305,7 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
     assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["entries"][0]["title"], "Synthetic hearing");
+    assert_eq!(report["coverage"]["deadlines"]["complete"], true);
     assert_eq!(
         report["coverage"]["calendar"]["detail"]["unreadable"][0]["missing"],
         "scope"
@@ -368,4 +372,114 @@ async fn search_returns_project_events_and_unmirrored_deadlines_when_personal_re
     assert_eq!(report["project"][0]["id"], "shared");
     assert_eq!(report["deadlines"].as_array().unwrap().len(), 1);
     assert_eq!(report["deadlines"][0]["title"], "File response");
+}
+
+#[tokio::test]
+async fn deadline_reports_require_confirmed_participation_scope() {
+    for confirmed in [true, false] {
+        let server = MockServer::start().await;
+        let root = TempDir::new().unwrap();
+        let host = server.uri();
+        let credentials = credentials(root.path(), &host);
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        let mut dashboard = json!({
+            "projects": [{"id": first, "name": "Synthetic First", "code": "first-firm-project", "status": "open"}],
+            "deadlines": [{"id": uuid::Uuid::new_v4(), "project_id": first, "title": "Synthetic response",
+                "due_at": "2099-03-08T15:00:00Z", "status": "open", "category": "internal"}]
+        });
+        if confirmed {
+            let mut participating = dashboard.clone();
+            participating["scope"] = json!("participating");
+            participating["project_scheduling_policies"] = json!({
+                (first.to_string()): [15, "17:00:00"],
+                (second.to_string()): [45, "18:00:00"]
+            });
+            participating["projects"].as_array_mut().unwrap().push(json!({
+                "id": second, "name": "Synthetic Second", "code": "second-firm-project", "status": "open"
+            }));
+            participating["deadlines"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "id": uuid::Uuid::new_v4(), "project_id": second, "title": "Synthetic hearing",
+                    "due_at": "2099-03-08T16:00:00Z", "status": "open", "category": "hearing"
+                }));
+            Mock::given(method("GET"))
+                .and(path("/app/api/lawyer/deadline-projects"))
+                .and(query_param("scope", "participating"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(participating))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            dashboard["scope"] = json!("dashboard");
+        }
+        Mock::given(method("GET"))
+            .and(path("/app/api/lawyer/deadline-projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(dashboard))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/events"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+
+        let run = |args: &[&str]| {
+            let output = Command::cargo_bin("navigator")
+                .unwrap()
+                .current_dir(root.path())
+                .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+                .args(args)
+                .args(["--timezone", "UTC", "--json"])
+                .output()
+                .unwrap();
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["complete"], confirmed, "{report}");
+            assert_eq!(output.status.success(), confirmed, "{report}");
+            report
+        };
+        let brief = run(&[
+            "project",
+            "deadline",
+            "brief",
+            "--all-hosts",
+            "--due-by",
+            "2099-03-08",
+        ]);
+        let agenda = run(&["calendar", "--host", &host, "--date", "2099-03-08"]);
+        assert_deadline_coverage(&brief["hosts"][0]["report"], &agenda, confirmed);
+    }
+}
+
+fn assert_deadline_coverage(brief: &Value, agenda: &Value, confirmed: bool) {
+    for coverage in [
+        &brief["coverage"],
+        &agenda["coverage"]["deadlines"]["projects"],
+    ] {
+        assert_eq!(coverage["scope_confirmed"], confirmed);
+        assert_eq!(coverage["scope_error"].as_str().is_none(), confirmed);
+        assert_eq!(
+            coverage["inventory_projects"],
+            if confirmed { 2 } else { 1 }
+        );
+    }
+    for rows in [&brief["deadlines"], &agenda["entries"]] {
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), if confirmed { 2 } else { 1 });
+        let response = rows
+            .iter()
+            .find(|row| row["project_code"] == "first-firm-project")
+            .unwrap();
+        assert_eq!(response["submit_by"], "2099-03-08T14:45:00+00:00");
+        if confirmed {
+            let hearing = rows
+                .iter()
+                .find(|row| row["project_code"] == "second-firm-project")
+                .unwrap();
+            assert_eq!(hearing["title"], "Synthetic hearing");
+            assert_eq!(hearing["busy_window"][0], "2099-03-08T15:15:00+00:00");
+        }
+    }
 }
