@@ -140,6 +140,10 @@ pub struct MatterInvoice {
     pub memo: Option<String>,
     pub status_reason: Option<String>,
     pub client_visible: bool,
+    #[serde(default)]
+    pub invoice_document_id: Option<Uuid>,
+    #[serde(default)]
+    pub invoice_number: Option<String>,
     pub stripe_account_id: Option<String>,
     pub destination: Option<String>,
     pub inserted_at: DateTime<Utc>,
@@ -156,6 +160,12 @@ pub struct InvoiceReplacement {
 }
 
 impl MatterInvoice {
+    /// Issued invoices shared with the client, including their closed history.
+    #[must_use]
+    pub const fn visible_to_client(&self) -> bool {
+        self.client_visible && !matches!(self.status, Status::Pending | Status::Draft)
+    }
+
     /// Invoice value before applying payments from an approved replacement.
     #[must_use]
     pub fn reported_total_cents(&self) -> i64 {
@@ -496,6 +506,108 @@ async fn record_with_account(
     Ok(existing)
 }
 
+/// The values a lawyer confirms from a manually issued invoice PDF.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachInvoicePdf {
+    pub document_id: Uuid,
+    pub invoice_number: String,
+    pub amount_cents: i64,
+    pub currency: String,
+}
+
+/// The file must be a live invoice Document for the client lens. The receipt
+/// links also cover older records whose Document was filed under another kind.
+macro_rules! invoice_pdf_asset_filter {
+    () => {
+        " AND a.kind='invoice' AND a.content_type='application/pdf' AND a.visibility='client'
+          AND a.deleted_at IS NULL AND a.purged_at IS NULL
+          AND NOT EXISTS (SELECT FROM project_costs c WHERE c.project_id=a.project_id AND c.receipt_document_id=a.id)
+          AND NOT EXISTS (SELECT FROM matter_invoice r WHERE r.project_id=a.project_id AND r.receipt_document_id=a.id)"
+    };
+}
+
+/// Read the storage key of the exact attached revision if it is still shared.
+pub async fn invoice_pdf_storage_key(
+    invoice: &MatterInvoice,
+) -> Result<Option<String>, MatterInvoiceError> {
+    let (Some(id), Some(_)) = (invoice.invoice_document_id, &invoice.invoice_number) else {
+        return Ok(None);
+    };
+    if !invoice.visible_to_client() || invoice.source == Source::Stripe {
+        return Ok(None);
+    }
+    let pg = authority::authority().await?;
+    Ok(authority::maybe(
+        &pg,
+        sqlx::query(concat!(
+            "SELECT to_jsonb(a.storage_key) AS row FROM asset a WHERE a.project_id=$1 AND a.id=$2",
+            invoice_pdf_asset_filter!()
+        ))
+        .bind(invoice.project_id)
+        .bind(id),
+    )
+    .await?)
+}
+
+/// Attach one shared invoice revision to an existing non-Stripe ledger row.
+/// The human confirmation binds the PDF number and its printed total and currency.
+pub async fn attach_invoice_pdf(
+    project: Uuid,
+    invoice: Uuid,
+    input: &AttachInvoicePdf,
+) -> Result<MatterInvoice, MatterInvoiceError> {
+    let number = input.invoice_number.trim();
+    if number.is_empty() || !text(Some(&input.invoice_number), 200) {
+        return Err(MatterInvoiceError::Invalid(
+            "supply the number printed on the invoice PDF",
+        ));
+    }
+    let existing = find(project, invoice)
+        .await?
+        .ok_or(MatterInvoiceError::NotFound)?;
+    if !existing.visible_to_client()
+        || existing.source == Source::Stripe
+        || existing.amount_cents != input.amount_cents
+        || existing.currency != input.currency
+    {
+        return Err(MatterInvoiceError::Invalid(
+            "select a shared, issued non-Stripe invoice and confirm its total and currency",
+        ));
+    }
+    let pg = authority::authority().await?;
+    let query = sqlx::query(concat!(
+        "UPDATE matter_invoice m SET invoice_document_id=$3, invoice_number=$4, updated_at=now()
+         WHERE m.project_id=$1 AND m.id=$2 AND m.source <> 'stripe' AND m.client_visible
+           AND m.status NOT IN ('pending', 'draft') AND m.amount_cents=$5 AND m.currency=$6
+           AND (m.invoice_document_id IS NULL OR (m.invoice_document_id=$3 AND m.invoice_number=$4))
+           AND EXISTS (SELECT FROM asset a WHERE a.id=$3 AND a.project_id=m.project_id",
+        invoice_pdf_asset_filter!(),
+        ")"
+    ))
+    .bind(project)
+    .bind(invoice)
+    .bind(input.document_id)
+    .bind(number)
+    .bind(input.amount_cents)
+    .bind(&input.currency);
+    let changed = match authority::execute(&pg, query).await {
+        Ok(changed) => changed,
+        Err(error) if error.violates("matter_invoice_invoice_document_id_key") => {
+            return Err(MatterInvoiceError::Conflict("invoice document"));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if changed == 0 {
+        return Err(MatterInvoiceError::Invalid(
+            "select an unlinked, shared invoice PDF on this Project",
+        ));
+    }
+    find(project, invoice)
+        .await?
+        .ok_or(MatterInvoiceError::NotFound)
+}
+
 /// The invoice one issuer id names on `project`.
 ///
 /// # Errors
@@ -545,23 +657,38 @@ pub async fn stripe_refresh_queue() -> Result<Vec<(Uuid, Uuid)>, MatterInvoiceEr
     )).await?)
 }
 
-/// Apply an authoritative provider status without expanding client visibility.
-/// Terminal states and paid ledgers are protected from older in-flight reads.
+/// Apply provider status and verified delivery on the existing invoice.
+/// Preserve newer statuses and the private state of void and imported records.
 pub async fn reconcile_stripe_status(
     invoice: &MatterInvoice,
     status: Status,
+    publish: bool,
 ) -> Result<(), MatterInvoiceError> {
     let pg = authority::authority().await?;
     let query = sqlx::query(
-        "UPDATE matter_invoice SET status=$2, updated_at=now()
-         WHERE id=$1 AND source='stripe' AND status<>$2 AND (
-             (status='draft' AND $2 IN ('sent','paid','void','uncollectible')) OR
-             (status='sent' AND $2 IN ('paid','void','uncollectible')) OR
-             (status='uncollectible' AND $2 IN ('paid','void'))
-         )",
+        "WITH current_invoice AS (
+            SELECT id, status, client_visible, destination
+            FROM matter_invoice WHERE id=$1 AND project_id=$4 AND source='stripe'
+            FOR UPDATE
+         ), reconciled AS (
+            SELECT id, CASE
+                WHEN status='draft' AND $2 IN ('sent','paid','void','uncollectible') THEN $2
+                WHEN status='sent' AND $2 IN ('paid','void','uncollectible') THEN $2
+                WHEN status='uncollectible' AND $2 IN ('paid','void') THEN $2
+                ELSE status
+            END AS status,
+            client_visible OR ($3 AND destination IS NOT NULL
+                AND status NOT IN ('pending','void') AND $2 <> 'void') AS client_visible
+            FROM current_invoice
+         )
+         UPDATE matter_invoice m SET status=r.status, client_visible=r.client_visible, updated_at=now()
+         FROM reconciled r WHERE m.id=r.id AND
+            (m.status, m.client_visible) IS DISTINCT FROM (r.status, r.client_visible)",
     )
     .bind(invoice.id)
-    .bind(status.as_str());
+    .bind(status.as_str())
+    .bind(publish)
+    .bind(invoice.project_id);
     authority::execute(&pg, query).await?;
     Ok(())
 }

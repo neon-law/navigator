@@ -9,9 +9,10 @@ Batch](matter-billing-batch.md), or from the lines, discounts, write-offs, credi
 matter without one may use the Firm's Nevada IOLTA where the Firm has confirmed it is permitted. A missing route never
 selects Operating: only an [Invoice Destination Approval](invoice-destination-approval.md) does. The draft retains the
 state, Stripe account, and invoice identifiers so that a retry keeps its destination, and becomes a [Matter
-Invoice](matter-invoice.md). It reaches the client only through `navigator project invoice send`. Time Entries and
-Project Costs stay reserved for reconciliation. Before sending a draft, the lawyer verifies the fee agreement, ownership
-of the payment, the bank account receiving the payout, and how processor fees and reversals are funded. A Stripe account
+Invoice](matter-invoice.md). The lawyer sends it through Navigator or the Stripe Dashboard. Navigator checks Stripe’s
+`invoice.sent` history when it refreshes the ledger so the client can see a confirmed send. Time Entries and Project
+Costs stay reserved for reconciliation. Before sending a draft, the lawyer verifies the fee agreement, ownership of the
+payment, the bank account receiving the payout, and how processor fees and reversals are funded. A Stripe account
 identifier alone does not establish those facts.
 
 Run the two-account provider test with `cargo test -p billing two_account_invoice_lifecycle -- --nocapture`. It reads

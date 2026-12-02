@@ -141,6 +141,7 @@ pub mod ci_auth;
 pub mod clauses;
 pub mod clax_feedback;
 pub mod cli_auth;
+mod client_invoice_pdf;
 mod client_portal;
 pub mod config;
 pub mod content_loader;
@@ -1197,6 +1198,7 @@ pub fn bootstrap_with_forgejo_oidc(
         runtime_kms: state.runtime_kms.clone(),
         twilio_registry: state.twilio_registry.clone(),
     };
+    let invoice_pdf_lookup = client_invoice_pdf::lookup(admin_state.clone());
     // #956 Phase 4: the client self-serve intake page renders through Dioxus at
     // /app/projects/{project_code}/intake/{notation_id}. Its pre-layer resolves the
     // current step (which needs `workflows`, so it cannot happen in `webapp`)
@@ -2096,7 +2098,8 @@ pub fn bootstrap_with_forgejo_oidc(
         state.sessions.clone(),
         state.policy.clone(),
         state.auth.clone(),
-    );
+    )
+    .layer(axum::Extension(invoice_pdf_lookup.clone()));
     // The lawyer project forms render through Dioxus: matter-open at
     // `/app/projects/new` (with its two inline "New entity" / "New client"
     // creates), the descriptive edit at `/app/projects/{project_code}/edit`, and
@@ -2137,7 +2140,8 @@ pub fn bootstrap_with_forgejo_oidc(
         state.sessions.clone(),
         state.policy.clone(),
         state.auth.clone(),
-    );
+    )
+    .layer(axum::Extension(invoice_pdf_lookup));
     // #641 Phase 3: the comment-only client document-review page renders through
     // Dioxus at /app/projects/{project_code}/review/{doc_id}; the comment data API
     // (`…/comments` GET/POST, driven by the document-review custom element)

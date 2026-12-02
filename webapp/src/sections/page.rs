@@ -322,9 +322,13 @@ pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<Page
         ],
         MatterViewer::ClientDri => vec![
             MatterTab::Documents.page_tab(code),
+            MatterTab::Billing.page_tab(code),
             MatterTab::Testimonial.page_tab(code),
         ],
-        MatterViewer::Client => vec![MatterTab::Documents.page_tab(code)],
+        MatterViewer::Client => vec![
+            MatterTab::Documents.page_tab(code),
+            MatterTab::Billing.page_tab(code),
+        ],
     }
 }
 
@@ -508,6 +512,7 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         slug: slug.clone(),
         draft: page.draft.clone(),
         document_on_page: sections.contains(&rules::dashboard::Section::NotationDocument),
+        invoice_on_page: sections.contains(&rules::dashboard::Section::Invoice),
         side: side_filter(&query),
         discovery: super::discovery::discovery_filter(&query),
         viewer_person_id: person_id,
@@ -678,6 +683,7 @@ struct PageAddress {
     /// The page shows `notation_document` on this lens, so checklist steps
     /// link to their paragraphs.
     document_on_page: bool,
+    invoice_on_page: bool,
     discovery: super::DiscoveryFilter,
     /// The signed-in Person, whom firm work product is read as.
     viewer_person_id: Option<uuid::Uuid>,
@@ -843,6 +849,18 @@ async fn load_context(
     )
     .await
     .map_err(ServerFnError::new)?;
+    if address.invoice_on_page {
+        let client_lens = lens == PageLens::Client;
+        cx.invoices = crate::portal_project_detail::invoice_views(
+            application_store,
+            project.id,
+            &project.code,
+            client_lens,
+            client_lens && crate::app_chrome::request_brand().await.as_str() == project.brand,
+        )
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    }
     cx.authorities.cards = super::authorities::derive::load(application_store, project.id, lens)
         .await
         .map_err(ServerFnError::new)?;
@@ -1005,6 +1023,19 @@ async fn load_records(
             status: String::new(),
         })
         .collect();
+    cx.project_costs =
+        load_project_costs(application_store, project_id, project_code, client_lens).await;
+    Ok(())
+}
+
+#[cfg(feature = "server")]
+pub(crate) async fn load_project_costs(
+    application_store: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+    project_code: &str,
+    client_lens: bool,
+) -> super::ProjectCostsView {
+    let mut view = super::ProjectCostsView::default();
     match store::postgres::PostgresDb::from_env().await {
         Ok(pg) => {
             let costs = if client_lens {
@@ -1021,7 +1052,7 @@ async fn load_records(
                             .or_default();
                         *total = total.saturating_add(cost.amount_cents);
                     }
-                    cx.project_costs.totals = totals
+                    view.totals = totals
                         .into_iter()
                         .map(
                             |((amount_status, currency), cents)| super::ProjectCostTotal {
@@ -1031,7 +1062,7 @@ async fn load_records(
                             },
                         )
                         .collect();
-                    cx.project_costs.rows = costs
+                    view.rows = costs
                         .into_iter()
                         .map(|cost| {
                             let whole = cost.amount_cents / 100;
@@ -1051,50 +1082,12 @@ async fn load_records(
                         })
                         .collect();
                 }
-                Err(_) => cx.project_costs.unavailable = true,
+                Err(_) => view.unavailable = true,
             }
         }
-        Err(_) => cx.project_costs.unavailable = true,
+        Err(_) => view.unavailable = true,
     }
-    cx.invoices = invoice_rows(
-        store::matter_invoices::for_projects(application_store, &[project_id])
-            .await
-            .map_err(|e| e.to_string())?,
-        client_lens,
-    );
-    Ok(())
-}
-
-/// The matter's invoices as the page lists them. A client sees only
-/// invoices sent to them; a lawyer also sees drafts.
-#[cfg(feature = "server")]
-fn invoice_rows(
-    invoices: Vec<store::matter_invoices::MatterInvoice>,
-    client_lens: bool,
-) -> Vec<super::SectionRow> {
-    invoices
-        .into_iter()
-        .filter(|invoice| !client_lens || invoice.client_visible)
-        .filter_map(|invoice| {
-            use store::matter_invoices::Status;
-            let status = match invoice.status {
-                Status::Sent => "Due",
-                Status::Paid => "Paid",
-                Status::Void => "Void",
-                Status::Uncollectible => "Unpaid",
-                Status::Draft if !client_lens => "Draft",
-                Status::Pending | Status::Draft => return None,
-            };
-            Some(super::SectionRow {
-                label: crate::portal_project_detail::format_usd(invoice.amount_cents),
-                detail: invoice.issued_on.map_or_else(
-                    || invoice.reference.clone(),
-                    |issued| format!("Issued {}", issued.format("%Y-%m-%d")),
-                ),
-                status: status.to_string(),
-            })
-        })
-        .collect()
+    view
 }
 
 /// The deadline rows a section shows on `lens`: open deadlines, soonest
@@ -1502,6 +1495,7 @@ mod tests {
                     "/app/projects/m",
                     "/app/projects/m/timeline",
                     "/app/projects/m/documents",
+                    "/app/projects/m/finances",
                     "/app/projects/m/testimonial"
                 ]
             );
@@ -1510,7 +1504,8 @@ mod tests {
                 [
                     "/app/projects/m",
                     "/app/projects/m/timeline",
-                    "/app/projects/m/documents"
+                    "/app/projects/m/documents",
+                    "/app/projects/m/finances"
                 ]
             );
         }

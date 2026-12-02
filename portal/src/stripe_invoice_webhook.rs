@@ -18,7 +18,7 @@ fn matching_invoice<'a>(
     event: &'a Value,
     account: &str,
     livemode: bool,
-) -> Result<Option<(&'a str, bool)>, StatusCode> {
+) -> Result<Option<&'a str>, StatusCode> {
     let invalid = StatusCode::BAD_REQUEST;
     if event["livemode"].as_bool() != Some(livemode)
         || (!event["account"].is_null() && event["account"].as_str() != Some(account))
@@ -44,7 +44,7 @@ fn matching_invoice<'a>(
         | "invoice.marked_uncollectible" => Some(id),
         _ => None,
     };
-    Ok(invoice.map(|id| (id, kind == "invoice.sent")))
+    Ok(invoice)
 }
 
 fn valid_signature(secret: &str, header: &str, body: &[u8], now: i64) -> bool {
@@ -129,12 +129,11 @@ pub(crate) async fn webhook(
     let Ok(mode) = store::firm_secrets::stripe_mode() else {
         return StatusCode::BAD_REQUEST;
     };
-    let (id, confirmed_sent) =
-        match matching_invoice(&event, &account, mode == store::firm_secrets::Mode::Live) {
-            Ok(Some(notification)) => notification,
-            Ok(None) => return StatusCode::NO_CONTENT,
-            Err(status) => return status,
-        };
+    let id = match matching_invoice(&event, &account, mode == store::firm_secrets::Mode::Live) {
+        Ok(Some(id)) => id,
+        Ok(None) => return StatusCode::NO_CONTENT,
+        Err(status) => return status,
+    };
     let result = async {
         let invoice = matter_invoices::for_stripe_account(&account, id).await?;
         let project = match &invoice {
@@ -150,7 +149,6 @@ pub(crate) async fn webhook(
                 &state.application_store,
                 state.runtime_kms.as_ref(),
                 &invoice,
-                confirmed_sent,
             )
             .await?;
         }
@@ -168,7 +166,6 @@ pub(crate) async fn refresh(
     store: &store::application_store::ApplicationStore,
     kms: &dyn cloud::RuntimeKms,
     invoice: &MatterInvoice,
-    confirmed_sent: bool,
 ) -> anyhow::Result<()> {
     let id = invoice
         .external_id
@@ -179,8 +176,34 @@ pub(crate) async fn refresh(
         crate::matter_invoice_api::client_for(store, kms, &mut key, invoice.project_id, invoice)
             .await?;
     let snapshot = stripe.invoice_snapshot(id).await?;
-    apply_snapshot(&stripe, invoice, &snapshot, confirmed_sent).await?;
+    // Look up delivery on the frozen account for both notification and recovery.
+    let delivery = match &invoice.stripe_account_id {
+        Some(account) if can_publish(invoice, &snapshot) => {
+            stripe
+                .invoice_was_sent(account, id, invoice.inserted_at.timestamp())
+                .await
+        }
+        _ => Ok(false),
+    };
+    // A temporary event-history failure still allows the payment ledger to catch up.
+    apply_snapshot(&stripe, invoice, &snapshot, matches!(delivery, Ok(true))).await?;
+    delivery?;
     Ok(())
+}
+
+fn can_publish(invoice: &MatterInvoice, snapshot: &billing::stripe::SentInvoice) -> bool {
+    // Imported records retain their sharing setting. Replacements need the
+    // same review as a send through Navigator.
+    !invoice.client_visible
+        && invoice.destination.is_some()
+        && invoice.status != Status::Void
+        && invoice
+            .replacement_state
+            .as_ref()
+            .is_none_or(|row| row.approved)
+        && invoice.amount_cents > 0
+        && invoice.amount_cents == snapshot.total
+        && matches!(snapshot.status.as_str(), "open" | "paid" | "uncollectible")
 }
 
 pub(crate) async fn apply_snapshot(
@@ -195,6 +218,7 @@ pub(crate) async fn apply_snapshot(
         )
         .into());
     }
+    let publish = confirmed_sent && can_publish(invoice, snapshot);
     let status = match snapshot.status.as_str() {
         "draft" => return Ok(()),
         "open"
@@ -246,14 +270,14 @@ pub(crate) async fn apply_snapshot(
                         external_id: Some(external_id),
                         payer: None,
                         memo: None,
-                        client_visible: invoice.client_visible,
+                        client_visible: invoice.client_visible || publish,
                     },
                 )
                 .await?;
             }
         }
     }
-    matter_invoices::reconcile_stripe_status(invoice, status).await?;
+    matter_invoices::reconcile_stripe_status(invoice, status, publish).await?;
     Ok(())
 }
 
@@ -280,7 +304,6 @@ impl workflows::dbos_engine::invoice_reconciliation::Source for NightlySource {
             &self.0.application_store,
             self.0.runtime_kms.as_ref(),
             &invoice,
-            false,
         )
         .await
         .is_ok()
@@ -317,7 +340,7 @@ mod tests {
         });
         assert_eq!(
             matching_invoice(&event, "acct_sample", false),
-            Ok(Some(("in_sample", true)))
+            Ok(Some("in_sample"))
         );
         assert_eq!(
             matching_invoice(&event, "acct_other", false),
@@ -332,7 +355,7 @@ mod tests {
         event["data"]["object"] = serde_json::json!({"id": "inpay_sample", "invoice": "in_sample"});
         assert_eq!(
             matching_invoice(&event, "acct_sample", false),
-            Ok(Some(("in_sample", false)))
+            Ok(Some("in_sample"))
         );
         event["data"]["object"]["invoice"] = Value::from(true);
         assert_eq!(
@@ -364,7 +387,7 @@ mod tests {
         });
         assert_eq!(
             matching_invoice(&event, "acct_sample", false),
-            Ok(Some(("in_sample", true)))
+            Ok(Some("in_sample"))
         );
         for kind in [
             "invoice.created",
@@ -378,7 +401,7 @@ mod tests {
             event["type"] = Value::from(kind);
             assert_eq!(
                 matching_invoice(&event, "acct_sample", false),
-                Ok(Some(("in_sample", false))),
+                Ok(Some("in_sample")),
                 "{kind}"
             );
         }
@@ -645,6 +668,8 @@ mod tests {
             total,
             amount_paid,
             hosted_invoice_url: None,
+            number: None,
+            invoice_pdf: None,
         }
     }
 
@@ -740,6 +765,79 @@ mod tests {
                     .unwrap();
                 assert_eq!(stored.status, expect, "{external_id}");
             }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn confirmed_delivery_publishes_the_original_draft_and_preserves_private_records() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (project, _) = seeded_firm(&db, "confirmed invoice delivery").await;
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Synthetic Payer", "synthetic-payer@example.com"),
+            )
+            .await
+            .unwrap();
+            let today = Utc::now().date_naive();
+            let plan = matter_invoices::DraftPlan {
+                project_id: project.id,
+                request_id: uuid::Uuid::now_v7(),
+                reference: "Synthetic invoice".into(),
+                amount_cents: 2_500,
+                currency: "USD".into(),
+                issued_on: today,
+                due_on: today,
+                memo: None,
+                composition: serde_json::json!({}),
+                destination: "trust",
+                trust_state: Some("NV".into()),
+                stripe_account_id: "acct_synthetic".into(),
+                destination_approval_id: None,
+                billed_person_id: person.id,
+                created_by: person.id,
+            };
+            let pending = matter_invoices::insert_pending(&plan).await.unwrap();
+            let draft = matter_invoices::attach_stripe(project.id, pending.id, "in_confirmed")
+                .await
+                .unwrap();
+            let stripe =
+                billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
+            let open = snapshot("in_confirmed", "open", 2_500, 0);
+            apply_snapshot(&stripe, &draft, &open, false).await.unwrap();
+            let stored = matter_invoices::find(project.id, draft.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.status, Status::Draft);
+            assert!(!stored.visible_to_client());
+
+            // Apply a newer payment snapshot first, then replay older send evidence.
+            let paid = snapshot("in_confirmed", "paid", 2_500, 0);
+            apply_snapshot(&stripe, &draft, &paid, false).await.unwrap();
+            for _ in 0..2 {
+                apply_snapshot(&stripe, &draft, &open, true).await.unwrap();
+            }
+            let stored = matter_invoices::for_stripe_account("acct_synthetic", "in_confirmed")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.id, draft.id);
+            assert_eq!(stored.status, Status::Paid);
+            assert!(stored.visible_to_client());
+
+            let private = ledger_invoice(project.id, "in_private", Status::Sent).await;
+            let open = snapshot("in_private", "open", 2_500, 0);
+            apply_snapshot(&stripe, &private, &open, true)
+                .await
+                .unwrap();
+            let stored = matter_invoices::find(project.id, private.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!stored.visible_to_client());
         })
         .await;
     }

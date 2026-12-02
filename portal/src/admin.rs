@@ -143,11 +143,7 @@ pub struct AdminState {
     /// Malware scanner every brand logo/font upload is checked against
     /// (ENG-586) — same `Arc` as `AppState.attachment_scanner`.
     pub attachment_scanner: Arc<dyn crate::attachment_scanner::AttachmentScanner>,
-    /// Runtime KMS handle for Firm integration-secret envelope encryption
-    /// (ENG-491) — same `Arc` as `AppState.runtime_kms`. Used only by the
-    /// `firm_secrets_*` doors below; every other handler on this state goes
-    /// through `store::firm_secrets::resolve_project_credential` indirectly,
-    /// via `AppState.integration_providers`, and never touches this field.
+    /// Runtime KMS for managing Firm integration secrets and reading finalized Stripe invoices.
     pub runtime_kms: Arc<dyn cloud::RuntimeKms>,
     /// The Firm registry of Twilio receiving numbers — the configuration
     /// the inbox's outbound-text surface resolves firm and Brand through.
@@ -913,6 +909,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         .route(
             &format!("{prefix}/{{project_code}}/documents/{{doc_id}}/download"),
             get(crate::project_documents::download),
+        )
+        .route(
+            &format!("{prefix}/{{project_code}}/finances/invoices/{{invoice_id}}/pdf"),
+            get(crate::client_invoice_pdf::download),
         )
         // "Download all matter documents" — a ZIP of the matter's current
         // files (repo HEAD). The firm gets every asset; a client gets the

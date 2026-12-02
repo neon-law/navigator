@@ -232,6 +232,8 @@ mod tests {
             memo: None,
             status_reason: None,
             client_visible: true,
+            invoice_document_id: None,
+            invoice_number: None,
             stripe_account_id: None,
             destination: None,
             inserted_at: Utc::now(),

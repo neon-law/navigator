@@ -950,6 +950,23 @@ pub struct SentInvoice {
     pub amount_paid: i64,
     #[serde(default)]
     pub hosted_invoice_url: Option<String>,
+    #[serde(default)]
+    pub number: Option<String>,
+    #[serde(default)]
+    pub invoice_pdf: Option<String>,
+}
+
+/// A PDF reference from a finalized Stripe Invoice.
+pub struct FinalizedInvoicePdf<'a> {
+    number: &'a str,
+    url: Url,
+}
+
+impl FinalizedInvoicePdf<'_> {
+    #[must_use]
+    pub const fn number(&self) -> &str {
+        self.number
+    }
 }
 
 #[derive(Deserialize)]
@@ -976,6 +993,28 @@ pub struct PaymentReference {
 }
 
 impl SentInvoice {
+    /// The provider's invoice document and invoice number.
+    #[must_use]
+    pub fn finalized_pdf(&self) -> Option<FinalizedInvoicePdf<'_>> {
+        if !matches!(
+            self.status.as_str(),
+            "open" | "paid" | "void" | "uncollectible"
+        ) {
+            return None;
+        }
+        let number = self
+            .number
+            .as_deref()
+            .filter(|number| !number.trim().is_empty())?;
+        let raw = self.invoice_pdf.as_deref()?;
+        let url = Url::parse(raw).ok()?;
+        (trusted_stripe_url(raw, "pay.stripe.com")
+            && url.port().is_none()
+            && url.path().starts_with("/invoice/")
+            && url.path().ends_with("/pdf"))
+        .then_some(FinalizedInvoicePdf { number, url })
+    }
+
     /// Paid in full in USD: the only state that turns a Purchase on.
     #[must_use]
     pub fn paid(&self, amount_cents: i64) -> bool {
@@ -1089,6 +1128,95 @@ impl StripeInvoiceClient<'_> {
             return Err(provider_error("Stripe invoice snapshot does not match"));
         }
         Ok(invoice)
+    }
+
+    /// Check this account's retained events for an email send of this invoice.
+    pub async fn invoice_was_sent(
+        &self,
+        account: &str,
+        invoice: &str,
+        since: i64,
+    ) -> Result<bool, BillingError> {
+        #[derive(Deserialize)]
+        struct Page {
+            data: Vec<Event>,
+            has_more: bool,
+        }
+
+        #[derive(Deserialize)]
+        struct Event {
+            id: String,
+            account: Option<String>,
+            livemode: bool,
+            #[serde(rename = "type")]
+            kind: String,
+            data: EventData,
+        }
+
+        #[derive(Deserialize)]
+        struct EventData {
+            object: StripeObject,
+        }
+
+        let since = since.to_string();
+        let mut cursor = None::<String>;
+        loop {
+            let mut query = vec![
+                ("type", "invoice.sent"),
+                ("created[gte]", since.as_str()),
+                ("limit", "100"),
+            ];
+            if let Some(cursor) = cursor.as_deref() {
+                query.push(("starting_after", cursor));
+            }
+            let page: Page = self.call(Method::GET, "events", None, &query).await?;
+            if page.data.iter().any(|event| {
+                event.kind == "invoice.sent"
+                    && event.livemode == self.live_mode()
+                    && event.data.object.livemode == self.live_mode()
+                    && event.account.as_deref().is_none_or(|id| id == account)
+                    && event.data.object.id == invoice
+            }) {
+                return Ok(true);
+            }
+            if !page.has_more {
+                return Ok(false);
+            }
+            let next = page.data.last().map(|event| event.id.clone());
+            if next.is_none() || next == cursor {
+                return Err(provider_error("Stripe event pagination did not advance"));
+            }
+            cursor = next;
+        }
+    }
+
+    /// Read the PDF from Stripe without the invoice API's authentication.
+    pub async fn download_invoice_pdf(
+        &self,
+        pdf: &FinalizedInvoicePdf<'_>,
+    ) -> Result<Vec<u8>, BillingError> {
+        const MAX_PDF_BYTES: usize = 20 * 1024 * 1024;
+        let failure = || provider_error("Stripe invoice PDF unavailable");
+        let mut response = self
+            .client
+            .get(pdf.url.clone())
+            .send()
+            .await
+            .map_err(|_| failure())?;
+        if !response.status().is_success() {
+            return Err(failure());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| failure())? {
+            if bytes.len() + chunk.len() > MAX_PDF_BYTES {
+                return Err(failure());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !bytes.starts_with(b"%PDF-") {
+            return Err(failure());
+        }
+        Ok(bytes)
     }
 
     /// Paid Stripe allocations, paginated by Invoice Payment identity.
@@ -1386,6 +1514,130 @@ mod one_off_tests {
         let mut client = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
         client.base = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
         client
+    }
+
+    #[tokio::test]
+    async fn send_history_matches_invoice_account_and_mode_across_pages() {
+        let server = MockServer::start().await;
+        let event = |id: &str, kind: &str, account: &str, live: bool, invoice: &str| {
+            json!({
+                "id": id, "type": kind, "account": account, "livemode": live,
+                "data": { "object": { "id": invoice, "livemode": live } }
+            })
+        };
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/events"))
+            .and(matchers::query_param("type", "invoice.sent"))
+            .and(matchers::query_param("created[gte]", "1700000000"))
+            .and(matchers::header("stripe-account", "acct_trust"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "has_more": true,
+                "data": [
+                    event("evt_wrong_account", "invoice.sent", "acct_other", false, "in_synthetic"),
+                    event("evt_finalized", "invoice.finalized", "acct_trust", false, "in_synthetic"),
+                    event("evt_wrong_mode", "invoice.sent", "acct_trust", true, "in_synthetic"),
+                    event("evt_cursor", "invoice.sent", "acct_trust", false, "in_other")
+                ]
+            })))
+            .with_priority(2)
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/events"))
+            .and(matchers::query_param("starting_after", "evt_cursor"))
+            .and(matchers::header("stripe-account", "acct_trust"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "has_more": false,
+                "data": [event("evt_sent", "invoice.sent", "acct_trust", false, "in_sent")]
+            })))
+            .with_priority(1)
+            .expect(2)
+            .mount(&server)
+            .await;
+        let mut direct_event = event(
+            "evt_direct",
+            "invoice.sent",
+            "acct_operating",
+            false,
+            "in_direct",
+        );
+        direct_event["account"] = serde_json::Value::Null;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/events"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "has_more": false, "data": [direct_event]
+            })))
+            .with_priority(3)
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(client(&server)
+            .invoice_was_sent("acct_operating", "in_direct", 1_700_000_000)
+            .await
+            .unwrap());
+        let mut stripe = client(&server);
+        stripe.connected_trust = Some("acct_trust".into());
+        assert!(!stripe
+            .invoice_was_sent("acct_trust", "in_synthetic", 1_700_000_000)
+            .await
+            .unwrap());
+        assert!(stripe
+            .invoice_was_sent("acct_trust", "in_sent", 1_700_000_000)
+            .await
+            .unwrap());
+    }
+
+    #[test]
+    fn invoice_pdf_uses_the_finalized_invoice_url_and_number() {
+        let mut body = sent("open", 0);
+        body["number"] = json!("INV-42");
+        body["invoice_pdf"] = json!("https://pay.stripe.com/invoice/synthetic/pdf?s=ap");
+        let invoice: SentInvoice = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(invoice.finalized_pdf().unwrap().number(), "INV-42");
+
+        for (field, value) in [
+            ("status", json!("draft")),
+            ("number", serde_json::Value::Null),
+            ("invoice_pdf", serde_json::Value::Null),
+            (
+                "invoice_pdf",
+                json!("https://pay.stripe.com.example.com/invoice/synthetic/pdf"),
+            ),
+            (
+                "invoice_pdf",
+                json!("https://pay.stripe.com/invoice/synthetic/receipt"),
+            ),
+        ] {
+            let mut invalid = body.clone();
+            invalid[field] = value;
+            let invoice: SentInvoice = serde_json::from_value(invalid).unwrap();
+            assert!(invoice.finalized_pdf().is_none(), "{field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn invoice_pdf_bytes_are_fetched_without_the_stripe_api_key() {
+        let server = MockServer::start().await;
+        let bytes = b"%PDF-1.7\nSynthetic invoice";
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/invoice/synthetic/pdf"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.to_vec()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let pdf = FinalizedInvoicePdf {
+            number: "INV-42",
+            url: Url::parse(&format!("{}/invoice/synthetic/pdf", server.uri())).unwrap(),
+        };
+
+        assert_eq!(
+            client(&server).download_invoice_pdf(&pdf).await.unwrap(),
+            bytes
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(!requests[0].headers.contains_key("authorization"));
+        assert!(!requests[0].headers.contains_key("stripe-account"));
     }
 
     #[tokio::test]

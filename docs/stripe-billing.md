@@ -88,8 +88,12 @@ funds sit in is derived from the matter's jurisdiction, as described in [`trust-
 
 ## Reconciliation
 
-Signed Stripe events, nightly reconciliation, and manual refresh update the ledger using the Firm account and invoice
-ID. Register a hand-issued invoice with `navigator project invoice import-stripe`. Use `project invoice link-time` and
+Signed Stripe events, nightly reconciliation, and **Refresh from Stripe** on the matter's Finances tab update the
+existing ledger row using its Stripe account and invoice ID. A matching `invoice.sent` event makes a Navigator draft
+sent from the Stripe Dashboard visible to the client. A finalized invoice stays private until there is send evidence.
+Refresh reads [Stripe’s 30-day event history](https://docs.stripe.com/api/events/list) without sending another email.
+
+Register a hand-issued invoice with `navigator project invoice import-stripe`. Use `project invoice link-time` and
 `project invoice link-cost` to associate each item with the registered invoice.
 
 ## Staging time from Jujutsu
@@ -119,3 +123,17 @@ before generating the batch. Review an unsent Stripe draft in the mapped account
 verify the client's cleared and undisputed funds for this matter, the earned fee or incurred expense, and any required
 notice. Allocate the verified transfer to the invoice and reconcile it in the Firm journal. Request only the remainder
 from the client.
+
+## Client invoice PDFs
+
+The matter's client Finances tab shows issued, client-visible Matter Invoices. Stripe invoices use the finalized PDF
+from the invoice's recorded Stripe account. Clients see an unavailable state when a PDF cannot be resolved.
+
+For an invoice recorded outside Stripe, file the PDF on the same Project as a client-visible Document of kind `invoice`.
+A lawyer on the matter reads the number, total, and currency from the PDF and confirms them against the ledger.
+
+```bash
+navigator project invoice attach-pdf <invoice-uuid> <document-uuid> --invoice-number INV-42 --amount 125.00 --currency USD
+```
+
+The link points to that exact Document revision. Project Cost receipts retain their own receipt links.

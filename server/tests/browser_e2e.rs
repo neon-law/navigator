@@ -1560,6 +1560,134 @@ async fn the_finances_tab_opens_and_preserves_existing_billing_links() {
     c.close().await.unwrap();
 }
 
+/// Client Finances renders a download for an issued invoice and enforces its Project boundary.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn client_finances_downloads_only_its_shared_issued_invoice_pdf() {
+    use store::matter_invoices::{self, AttachInvoicePdf, MatterInvoice};
+
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    let db = postgres_browser_store().await.unwrap();
+    let storage = cloud::from_env().await.unwrap();
+    let client = store::persons::find_by_email_ci(&db, "client@neonlaw.com")
+        .await
+        .unwrap()
+        .unwrap();
+    let project = store::test_support::seed_project(&db, "Synthetic invoice download").await;
+    let other = store::test_support::seed_project(&db, "Synthetic other invoice").await;
+    store::projects::add_participation(&db, project.id, client.id, "client")
+        .await
+        .unwrap();
+
+    let record = |project, status: &str| {
+        let input = serde_json::from_value(serde_json::json!({
+            "source": "check", "external_id": Uuid::now_v7(), "amount_cents": 12500,
+            "currency": "CAD", "issued_on": "2026-10-15", "status": status, "client_visible": true,
+        }))
+        .unwrap();
+        async move {
+            matter_invoices::record(project, None, &input)
+                .await
+                .unwrap()
+        }
+    };
+    let attach = |invoice: MatterInvoice| {
+        let pdf = b"%PDF-1.7\nInvoice INV-42\nCAD 125.00";
+        let db = db.clone();
+        let storage = storage.clone();
+        async move {
+            let doc = store::documents::ingest_bytes(
+                &db,
+                &storage,
+                &store::documents::IngestArgs {
+                    project_id: invoice.project_id,
+                    source: "upload",
+                    filename: "INV-42.pdf",
+                    kind: "invoice",
+                    content_type: "application/pdf",
+                    description: None,
+                    visibility: "client",
+                    secondary_storage_key: None,
+                },
+                pdf,
+            )
+            .await
+            .unwrap();
+            matter_invoices::attach_invoice_pdf(
+                invoice.project_id,
+                invoice.id,
+                &AttachInvoicePdf {
+                    document_id: doc.asset_id,
+                    invoice_number: "INV-42".into(),
+                    amount_cents: 12500,
+                    currency: "CAD".into(),
+                },
+            )
+            .await
+            .unwrap();
+            (pdf, doc.asset_id)
+        }
+    };
+    let paid = record(project.id, "paid").await;
+    let sent_without_pdf = record(project.id, "sent").await;
+    let draft = record(project.id, "draft").await;
+    let foreign = record(other.id, "sent").await;
+    let (expected, document_id) = attach(paid.clone()).await;
+    attach(foreign.clone()).await;
+
+    login_as_client(&browser).await;
+    let finances = |code: &str| format!("/app/projects/{code}/finances");
+    let download = |code: &str, invoice: &MatterInvoice| {
+        format!("{}/invoices/{}/pdf", finances(code), invoice.id)
+    };
+    browser
+        .goto(&format!("{}{}", base_url(), finances(&project.code)))
+        .await
+        .unwrap();
+    let link_text = "Download invoice PDF for INV-42";
+    wait_for_text(&browser, "Invoice PDF unavailable", Duration::from_secs(20)).await;
+    let link = browser
+        .find(Locator::Css(&format!("a[aria-label='{link_text}']")))
+        .await
+        .unwrap();
+    let own_url = download(&project.code, &paid);
+    assert!(link
+        .attr("href")
+        .await
+        .unwrap()
+        .unwrap()
+        .ends_with(&own_url));
+    assert_eq!(
+        fetch_content_type(&browser, &own_url).await,
+        "application/pdf"
+    );
+    assert_eq!(fetch_bytes(&browser, &own_url).await, expected);
+    for (code, invoice) in [
+        (project.code.as_str(), &sent_without_pdf),
+        (project.code.as_str(), &draft),
+        (project.code.as_str(), &foreign),
+        (other.code.as_str(), &foreign),
+    ] {
+        assert_eq!(fetch_status(&browser, &download(code, invoice)).await, 404);
+    }
+    let html = browser.source().await.unwrap();
+    assert!(html.contains("CAD 125.00"));
+    assert!(!html.contains(&draft.id.to_string()));
+    if let Some(path) = env::var_os("NAV_INVOICE_CAPTURE") {
+        std::fs::write(path, browser.screenshot().await.unwrap()).unwrap();
+    }
+    assert_eq!(
+        store::assets::set_visibility(&db, project.id, document_id, "internal")
+            .await
+            .unwrap(),
+        Some(true),
+    );
+    assert_eq!(fetch_status(&browser, &own_url).await, 404);
+    browser.close().await.unwrap();
+}
+
 /// Run the shared synthetic portfolio scenarios through the real local
 /// Rauthy login and browser renderer. The same table drives the API runner;
 /// every visible and absent fact, route, actor, and screenshot path is read

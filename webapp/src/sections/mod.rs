@@ -163,7 +163,7 @@ pub enum SectionView {
     PackageManifest(Vec<SectionRow>),
     DownloadList(Vec<SectionRow>),
     EngagementLetter(EngagementLetterView),
-    Invoice(Vec<SectionRow>),
+    Invoice(Vec<crate::portal_project_detail::InvoiceView>),
     ProjectCosts(ProjectCostsView),
     PrebillReview(Vec<SectionRow>),
     CaseCaption(CaptionView),
@@ -471,7 +471,49 @@ list_section!(
     "Files",
     "No files are available here yet."
 );
-list_section!(InvoiceSection, "invoice", "Invoices", "No invoices yet.");
+#[component]
+pub(crate) fn InvoiceSection(rows: Vec<crate::portal_project_detail::InvoiceView>) -> Element {
+    use crate::portal_project_detail::InvoicePdfView;
+
+    rsx! {
+        section { class: "matter-section", "data-section": "invoice", aria_labelledby: "invoice-heading",
+            crate::components::Card {
+                header: rsx! { h2 { id: "invoice-heading", "Invoices" } },
+                if rows.is_empty() {
+                    p { class: "matter-section__empty", "No invoices yet." }
+                } else {
+                    ul { class: "matter-section__rows",
+                        for row in &rows {
+                            li { class: "matter-section__row",
+                                if let InvoicePdfView::Ready { number, .. } = &row.pdf {
+                                    span { "Invoice {number} · " }
+                                }
+                                strong { "{row.amount}" }
+                                if !row.issued_on.is_empty() {
+                                    span { " · Issued {row.issued_on}" }
+                                } else if !row.reference.is_empty() {
+                                    span { " · {row.reference}" }
+                                }
+                                " "
+                                span { class: "status-chip", "{row.status}" }
+                                match &row.pdf {
+                                    InvoicePdfView::Ready { number, href } => rsx! {
+                                        " · "
+                                        a { class: "nav-link", href: "{href}", aria_label: "Download invoice PDF for {number}",
+                                            "Download invoice PDF"
+                                        }
+                                    },
+                                    InvoicePdfView::Unavailable => rsx! { span { class: "nav-muted", " · Invoice PDF unavailable" } },
+                                    InvoicePdfView::Hidden => rsx! {},
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 list_section!(
     ActivityLogSection,
@@ -517,7 +559,7 @@ list_section!(
 );
 
 #[component]
-fn ProjectCostsSection(view: ProjectCostsView) -> Element {
+pub(crate) fn ProjectCostsSection(view: ProjectCostsView) -> Element {
     rsx! {
         section { class: "matter-section", "data-section": "project_costs",
             h2 { "Project costs" }
