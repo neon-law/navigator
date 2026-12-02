@@ -1,0 +1,113 @@
+//! `navigator project trademark` drives the offline Trademark Application
+//! rules through the real binary: exit codes, findings, and the fee quote.
+
+use assert_cmd::Command;
+use predicates::prelude::PredicateBooleanExt;
+use predicates::str;
+use tempfile::TempDir;
+
+const LICENSED: &str = r"
+mark:
+  text: EXAMPLEMARK
+  type: standard_characters
+owner:
+  name: Example Holdings LLC
+  entity_type: limited liability company
+  jurisdiction: Nevada
+classes:
+  - number: 9
+    basis: use_in_commerce
+    identification: Downloadable mobile applications for booking wardrobe styling appointments
+    first_use: 2025-01-15
+    first_use_in_commerce: 2025-02-01
+    specimens:
+      - path: blobs/specimens/2026.11.30_app-listing.png.yaml
+        kind: app_store
+        url: https://apps.example.com/examplemark
+        accessed_on: 2026-11-30
+        platform_seller: Pat Example
+license:
+  kind: written_license
+  pointer: blobs/2025.01.10_trademark-license.pdf.yaml
+";
+
+fn trademark(args: &[&str]) -> Command {
+    let mut command = Command::cargo_bin("navigator").unwrap();
+    command
+        .env("NO_COLOR", "1")
+        .args(["project", "trademark"])
+        .args(args);
+    command
+}
+
+fn write(dir: &TempDir, name: &str, contents: &str) -> String {
+    let path = dir.path().join(name);
+    std::fs::write(&path, contents).unwrap();
+    path.display().to_string()
+}
+
+#[test]
+fn a_licensed_use_application_passes_and_quotes_the_firm_fee_separately() {
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "examplemark.yaml", LICENSED);
+    trademark(&[
+        "check",
+        &path,
+        "--as-of",
+        "2026-12-01",
+        "--firm-fee-per-class",
+        "500",
+    ])
+    .assert()
+    .success()
+    .stdout(
+        str::contains("fill_in (ex-009-0001)")
+            .and(str::contains("$350.00"))
+            .and(str::contains("Firm fee"))
+            .and(str::contains("$850.00"))
+            .and(str::contains("ready to file")),
+    );
+}
+
+#[test]
+fn a_seller_mismatch_without_a_license_fails() {
+    let dir = TempDir::new().unwrap();
+    let unlicensed = LICENSED.split("license:").next().unwrap();
+    let path = write(&dir, "examplemark.yaml", unlicensed);
+    trademark(&["check", &path, "--as-of", "2026-12-01", "--json"])
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(str::contains("\"TM009\"").and(str::contains("\"ok\": false")));
+}
+
+#[test]
+fn a_file_that_is_not_an_application_exits_two() {
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "other.yaml", "records: []\n");
+    trademark(&["check", &path]).assert().code(2);
+}
+
+#[test]
+fn parse_tsdr_prints_application_yaml() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../model/tests/fixtures/trademark/st96-info.xml"
+    );
+    trademark(&["parse-tsdr", fixture])
+        .assert()
+        .success()
+        .stdout(
+            str::contains("text: EXAMPLEMARK")
+                .and(str::contains("serial_number: '99000001'"))
+                .and(str::contains("basis: intent_to_use")),
+        );
+}
+
+#[test]
+fn id_search_filters_by_class() {
+    trademark(&["id-search", "clothing", "--class", "45"])
+        .assert()
+        .success()
+        .stdout(str::contains("ex-045-0002").and(str::contains("ex-035-0001").not()));
+}

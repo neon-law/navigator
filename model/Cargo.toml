@@ -23,6 +23,8 @@ include_dir.workspace = true
 mail-parser.workspace = true
 reqwest.workspace = true
 rules.workspace = true
+# `trademark::st96` reads USPTO TSDR ST.96 `info.xml` status files.
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

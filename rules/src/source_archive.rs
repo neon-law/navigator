@@ -73,6 +73,7 @@ pub const HEADLESS_ROOTS: &[&str] = &[
     "seeds",
     "templates",
     "tests",
+    "trademarks",
 ];
 
 /// Directory names that are dependency or build output wherever they appear.

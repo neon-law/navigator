@@ -1,0 +1,249 @@
+//! `navigator project trademark` — offline checks for a Trademark
+//! Application kept at `trademarks/<slug>.yaml` in a Project checkout.
+//!
+//! The rules, the ID Manual matcher, and the ST.96 reader live in
+//! [`model::trademark`]; this module reads files and prints.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use chrono::NaiveDate;
+use clap::Subcommand;
+use model::trademark::{self, id_manual, CheckReport, FeeQuote, Severity};
+
+use crate::commands::diagnostic_line;
+
+/// `navigator project trademark` verbs.
+#[derive(Debug, Subcommand)]
+pub enum TrademarkCmd {
+    /// Check a Trademark Application YAML file and quote its USPTO fees.
+    ///
+    /// Exits non-zero when any finding is an error. Warnings, such as
+    /// free-form identification wording, report without failing.
+    Check {
+        /// The application file, such as `trademarks/examplemark.yaml`.
+        path: PathBuf,
+        /// A Firm fee per class, in dollars, quoted on its own lines.
+        #[arg(long, value_parser = parse_firm_fee)]
+        firm_fee_per_class: Option<u64>,
+        /// The date the check runs as of (default: today, local time).
+        #[arg(long, hide = true)]
+        as_of: Option<NaiveDate>,
+        /// Print the findings and quote as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read a TSDR `info.xml` (WIPO ST.96) and print it as application YAML.
+    ParseTsdr {
+        /// The saved TSDR case-status XML file.
+        path: PathBuf,
+    },
+    /// Search the compiled-in ID Manual extract by words.
+    IdSearch {
+        /// Words to match against entry wording.
+        #[arg(required = true)]
+        words: Vec<String>,
+        /// Only entries in this Nice class.
+        #[arg(long = "class")]
+        class: Option<u8>,
+        /// Print matches as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn parse_firm_fee(raw: &str) -> Result<u64, String> {
+    trademark::parse_dollars(raw)
+}
+
+/// Run one `navigator project trademark` verb.
+#[must_use]
+pub fn run(action: TrademarkCmd) -> ExitCode {
+    match action {
+        TrademarkCmd::Check {
+            path,
+            firm_fee_per_class,
+            as_of,
+            json,
+        } => run_check(
+            &path,
+            firm_fee_per_class,
+            as_of.unwrap_or_else(|| chrono::Local::now().date_naive()),
+            json,
+        ),
+        TrademarkCmd::ParseTsdr { path } => run_parse_tsdr(&path),
+        TrademarkCmd::IdSearch { words, class, json } => {
+            run_id_search(&words.join(" "), class, json)
+        }
+    }
+}
+
+fn run_check(path: &Path, firm_fee: Option<u64>, today: NaiveDate, json: bool) -> ExitCode {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) => {
+            eprintln!("navigator: read {}: {error}", path.display());
+            return ExitCode::from(2);
+        }
+    };
+    let application = match trademark::parse_yaml(&raw) {
+        Ok(application) => application,
+        Err(error) => {
+            eprintln!(
+                "navigator: {} is not a Trademark Application: {error}",
+                path.display()
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let report = trademark::check(&application, id_manual::extract(), today);
+    let quote = trademark::quote(&application, &report.identifications, firm_fee);
+    if json {
+        let body = serde_json::json!({
+            "path": path.display().to_string(),
+            "as_of": today,
+            "ok": !report.has_errors(),
+            "findings": report.findings,
+            "identifications": report.identifications,
+            "fees": quote,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string())
+        );
+    } else {
+        print!(
+            "{}",
+            human_report(path, &application.mark.text, &report, &quote)
+        );
+    }
+    if report.has_errors() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn human_report(path: &Path, mark: &str, report: &CheckReport, quote: &FeeQuote) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for finding in &report.findings {
+        let severity = match finding.severity {
+            Severity::Error => rules::Severity::Error,
+            Severity::Warning => rules::Severity::Warning,
+        };
+        let location = format!("{}: {}", path.display(), finding.location);
+        let _ = writeln!(
+            out,
+            "{}",
+            diagnostic_line(severity, &location, Some(finding.code), &finding.message)
+        );
+    }
+    let _ = writeln!(out, "\nID Manual");
+    for identification in &report.identifications {
+        let kind = match identification.kind {
+            id_manual::IdMatchKind::Exact => "exact",
+            id_manual::IdMatchKind::FillIn => "fill_in",
+            id_manual::IdMatchKind::FreeForm => "free_form",
+        };
+        let _ = writeln!(
+            out,
+            "  Class {:>2}  {kind}{}",
+            identification.class,
+            identification
+                .entry_id
+                .as_deref()
+                .map(|id| format!(" ({id})"))
+                .unwrap_or_default()
+        );
+    }
+    let _ = writeln!(out, "\nFee quote");
+    for line in &quote.lines {
+        let class = line
+            .class
+            .map(|class| format!("Class {class:>2}"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  {class}  {:<64} {:>12}",
+            line.description,
+            trademark::dollars(line.cents)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "  {:<74} {:>12}",
+        "USPTO total",
+        trademark::dollars(quote.uspto_cents)
+    );
+    if quote.firm_cents > 0 {
+        let _ = writeln!(
+            out,
+            "  {:<74} {:>12}",
+            "Firm total",
+            trademark::dollars(quote.firm_cents)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "  {:<74} {:>12}",
+        "Total",
+        trademark::dollars(quote.total_cents)
+    );
+    let errors = report
+        .findings
+        .iter()
+        .filter(|finding| finding.severity == Severity::Error)
+        .count();
+    let warnings = report.findings.len() - errors;
+    let verdict = if errors == 0 { "ready" } else { "not ready" };
+    let _ = writeln!(
+        out,
+        "\n{mark}: {verdict} to file — {errors} error(s), {warnings} warning(s)"
+    );
+    out
+}
+
+fn run_parse_tsdr(path: &Path) -> ExitCode {
+    let xml = match std::fs::read_to_string(path) {
+        Ok(xml) => xml,
+        Err(error) => {
+            eprintln!("navigator: read {}: {error}", path.display());
+            return ExitCode::from(2);
+        }
+    };
+    let application = match trademark::st96::parse(&xml) {
+        Ok(application) => application,
+        Err(error) => {
+            eprintln!("navigator: {}: {error}", path.display());
+            return ExitCode::from(2);
+        }
+    };
+    match serde_yaml::to_string(&application) {
+        Ok(yaml) => {
+            print!("{yaml}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("navigator: write YAML: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_id_search(query: &str, class: Option<u8>, json: bool) -> ExitCode {
+    let found = id_manual::nearest(query, class, id_manual::extract(), 20);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&found).unwrap_or_else(|_| "[]".into())
+        );
+    } else if found.is_empty() {
+        println!("No ID Manual entry matches `{query}`.");
+    } else {
+        for entry in found {
+            println!("{}\tClass {}\t{}", entry.id, entry.class, entry.text);
+        }
+    }
+    ExitCode::SUCCESS
+}
