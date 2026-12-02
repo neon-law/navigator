@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="350" viewBox="0 0 760 350"
+     role="img" aria-labelledby="title">
+  <title id="title">Questionnaires, Workflow, and Templates in a three-arrow cycle</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="3" markerHeight="3" orient="auto">
+      <path d="M0 0 12 6 0 12 3 6Z" fill="#236651"/>
+    </marker>
+  </defs>
+  <rect width="760" height="350" rx="24" fill="#f2f8f5"/>
+  <g fill="none" stroke="#236651" stroke-width="16" stroke-linecap="round" marker-end="url(#arrow)">
+    <path d="M418 94C471 108 519 159 530 217"/>
+    <path d="M498 257C439 308 321 308 262 257"/>
+    <path d="M230 217C241 159 289 108 342 94"/>
+  </g>
+  <g fill="#163e33" font-family="system-ui, sans-serif" font-size="32" font-weight="650" text-anchor="middle">
+    <text x="380" y="60">Questionnaires</text>
+    <text x="630" y="274">Workflow</text>
+    <text x="130" y="274">Templates</text>
+  </g>
+</svg>
