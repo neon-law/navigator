@@ -113,6 +113,16 @@ navigator project create \
 Creating a Project opens the matter, its repository, and its `navigator.yaml`. The lawyer attests that the conflict
 check is clear; the command refuses to guess.
 
+### What makes a Notation
+
+![Questionnaires, Workflow, and Templates form a three-arrow loop](/public/workshops/navigator/notation-cycle.svg)
+
+---
+
+The questionnaire collects the facts and choices. The template combines those answers with reusable Clauses to produce
+the document. The workflow governs what happens next, including lawyer review, signature, and filing. For Littlefoot's
+retainer, the template supplies the agreed structure and the questionnaire supplies the scope of this engagement.
+
 ### Notations: onboarding
 
 ```yaml

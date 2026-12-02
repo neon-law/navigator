@@ -30,6 +30,7 @@ pub mod feedback_check;
 pub mod finance;
 pub mod find;
 pub mod firm_envelope;
+mod firm_workspace;
 pub mod forge;
 pub mod forge_forgejo;
 pub mod forge_github;

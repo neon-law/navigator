@@ -69,7 +69,16 @@ const LIBRARY: &str = include_str!("../clauses/library.yaml");
 /// # Errors
 /// Returns a malformed library or source name error.
 pub fn library_clauses() -> Result<Vec<LibraryClause>, String> {
-    let mut clauses = library()?
+    parse_library(LIBRARY)
+}
+
+/// Read a versioned Clause library in the bundled catalog's source format.
+///
+/// # Errors
+/// Returns a malformed library, invalid source name, or conflicting reserved heading.
+pub fn parse_library(source: &str) -> Result<Vec<LibraryClause>, String> {
+    let mut clauses = serde_yaml::from_str::<BTreeMap<String, Clause>>(source)
+        .map_err(|error| error.to_string())?
         .into_iter()
         .map(|(source, clause)| {
             let (code, version) = source
