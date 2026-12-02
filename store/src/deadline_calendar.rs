@@ -572,22 +572,14 @@ fn event_with_policy(
     let submit_by = (!appearance && deadline.status == project_deadlines::STATUS_OPEN)
         .then(|| policy.submit_by(start, deadline.due_on.as_ref()))
         .flatten();
-    let kind = invitation.then(|| invitation_title(category, appearance));
-    let mut description = event_details(deadline, project_code, base_url, |details| {
-        kind.map_or_else(
-            || details.description(),
-            |kind| {
-                model::project_deadlines::EventDetails {
-                    title: Some(kind),
-                    authority: "",
-                    notes: None,
-                    source_document: None,
-                    ..*details
-                }
-                .description()
-            },
+    let (summary, mut description) = if invitation {
+        invitation_text(deadline, project_code, base_url, category, appearance)
+    } else {
+        (
+            event_summary(deadline, project_code),
+            event_description(deadline, project_code, base_url),
         )
-    });
+    };
     if let Some((from, until)) = window {
         push_line(
             &mut description,
@@ -610,19 +602,7 @@ fn event_with_policy(
         }
     }
     Ok(CalendarEvent {
-        summary: kind.map_or_else(
-            || event_summary(deadline, project_code),
-            |kind| {
-                model::project_deadlines::calendar_summary(
-                    project_code,
-                    kind,
-                    &deadline.calendar_role,
-                    "",
-                    category,
-                    &deadline.status,
-                )
-            },
-        ),
+        summary,
         description: Some(description),
         location: if invitation {
             None
@@ -659,6 +639,35 @@ fn event_with_policy(
             ),
         ]),
     })
+}
+
+fn invitation_text(
+    deadline: &Deadline,
+    project_code: &str,
+    base_url: Option<&str>,
+    category: Option<Category>,
+    appearance: bool,
+) -> (String, String) {
+    let kind = invitation_title(category, appearance);
+    let summary = model::project_deadlines::calendar_summary(
+        project_code,
+        kind,
+        &deadline.calendar_role,
+        "",
+        category,
+        &deadline.status,
+    );
+    let description = event_details(deadline, project_code, base_url, |details| {
+        model::project_deadlines::EventDetails {
+            title: Some(kind),
+            authority: "",
+            notes: None,
+            source_document: None,
+            ..*details
+        }
+        .description()
+    });
+    (summary, description)
 }
 
 fn invitation_title(category: Option<Category>, appearance: bool) -> &'static str {
