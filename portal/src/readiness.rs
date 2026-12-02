@@ -79,10 +79,10 @@ pub(super) fn monitor(application_store: ApplicationStore, dbos: DbosReadiness) 
                 () = updates.closed() => break,
                 _ = interval.tick() => {}
             }
-            let health = sample(
+            let health = Box::pin(sample(
                 async { application_store.postgres().await?.ping().await },
                 dbos.status(),
-            )
+            ))
             .await;
             health.postgres.log_failure("postgres");
             health.dbos.log_failure("dbos");
