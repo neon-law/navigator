@@ -157,6 +157,11 @@ pub struct PublicChrome {
     /// Last known public GitHub star count; absent until GitHub responds.
     #[serde(default)]
     pub github_stars: Option<u64>,
+    /// Whether the header and home hero lead with "Star this Repo" in place
+    /// of the click-to-call action. Neon Law only: its site publishes the
+    /// open-source Navigator rather than a practice's voice line.
+    #[serde(default)]
+    pub star_repo: bool,
     /// The resolved brand's tokens stylesheet href — `/public/css/brand-
     /// <key>-tokens.css`. Resolved from [`views::brand::brand_key`], the same
     /// registry key that produced the rest of this chrome, so the palette
@@ -214,6 +219,7 @@ pub fn PublicHeader(
             utility: links(&chrome.utility),
             menu_id,
             phone: chrome.firm_phone.clone(),
+            star_repo: chrome.star_repo.then_some(chrome.github_stars),
         }
     }
 }
@@ -472,6 +478,7 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
         // rather than ever rendering a bare, unstamped line.
         navigator_version: crate::cli_release::release_version(),
         github_stars: crate::source_repository::known_stars(),
+        star_repo: views::brand::brand_key() == views::brand::BrandKey::Neon,
         tokens_href: crate::brand_style::brand_tokens_href(views::brand::brand_key().as_str()),
         companion_image: (views::brand::brand_key() == views::brand::BrandKey::Vesta)
             .then(|| views::assets::asset_url(views::assets::ASTER_BOARD_KEY)),

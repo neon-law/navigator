@@ -2545,7 +2545,12 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["cards", "steps", "downloads"]);
         let text = serde_yaml::to_string(&content).expect("home serializes");
-        assert!(text.contains("Represent yourself"));
+        assert!(text.contains("developed by Guieb & Shook P.C."));
+        assert!(!text.contains("Represent yourself"));
+        let Band::Cards { items, .. } = &content.bands[0] else {
+            panic!("the home opens on its cards");
+        };
+        assert_eq!(items.len(), 3, "the home publishes three doors");
         assert!(text.contains("does not create an attorney-client relationship"));
         assert!(text.contains("href: /lawyers"));
         assert!(!text.contains("href: /navigator"));
