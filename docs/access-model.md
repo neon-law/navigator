@@ -246,7 +246,7 @@ The anonymous allowlist is explicit, small, and pinned by `portal/tests/router_c
 - the `/app/health` and `/app/readyz` probes and the `/version` deploy-identity probe. `/app/health` is liveness and
   answers without a database round-trip. `/app/readyz` gates traffic on the local Project repository configuration and
   reports sampled PostgreSQL and DBOS degradation with elapsed milliseconds. Both probes bypass canonical-host
-  enforcement because Kubernetes dials a pod IP; redirecting the probe would mark every backend unhealthy;
+  enforcement because Kubernetes dials a pod IP. A redirect would mark every backend unhealthy.
 - webhook ingress whose sender authenticates by signature or path secret — SendGrid inbound mail and delivery events,
   and the e-signature completion callback. The GitHub webhook receiver is not on this list: it lives on
   `workflows-service`, a separate host, and `web` answers `404` for it
