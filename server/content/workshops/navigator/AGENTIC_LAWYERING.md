@@ -783,7 +783,7 @@ links require a staging login with access.
 
 If it helps you build something, we’d appreciate a GitHub star.
 
-[github.com/neon-law/navigator](https://github.com/neon-law/navigator)
+[github.com/neon-law/navigator](https://github.com/neon-law/navigator) <span role="status" data-github-stars></span>
 
 [![Scan to open the Navigator repository](/public/brand/navigator-github-qr.svg)](https://github.com/neon-law/navigator)
 

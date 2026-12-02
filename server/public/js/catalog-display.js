@@ -25,6 +25,37 @@
     return;
   }
 
+  var stars = root.querySelector("[data-github-stars]");
+  if (stars) {
+    var starFormat = new Intl.NumberFormat("en-US");
+
+    async function refreshStars(nextDelay = 15000) {
+      try {
+        var response = await fetch("/presentations/github-stars.json", {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) {
+          return;
+        }
+        var count = await response.json();
+        if (Number.isSafeInteger(count) && count >= 0) {
+          var text =
+            " · " + starFormat.format(count) + (count === 1 ? " GitHub star" : " GitHub stars");
+          if (stars.textContent !== text) {
+            stars.textContent = text;
+          }
+        }
+      } catch {
+        // Keep the last count through a network failure.
+      } finally {
+        setTimeout(refreshStars, nextDelay);
+      }
+    }
+
+    // The first request may have started the server's background refresh.
+    refreshStars(2500);
+  }
+
   // Returns true when a live control existed and was activated, so the
   // caller only suppresses the key's default action when navigation
   // actually happens (nothing is swallowed at the deck's ends).

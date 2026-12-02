@@ -1805,6 +1805,15 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         secure_cookies(state),
         practice_catalog.clone(),
     ));
+    routers.push(Router::new().route(
+        crate::PRESENTATION_STARS_PATH,
+        axum::routing::get(|| async {
+            (
+                [(axum::http::header::CACHE_CONTROL, "no-store")],
+                axum::Json(webapp::source_repository::presentation_stars().await),
+            )
+        }),
+    ));
     // The Navigator classes, anonymous like the talks.
     // The certificate `POST` keeps its own gate: who may claim a completion
     // certificate is an authorization question, and it stays one even when the
