@@ -21,7 +21,8 @@ gh pr view "$1" \
         state, mergeStateStatus, reviewDecision, mergeCommit: .mergeCommit.oid,
         autoMergeArmed: (.autoMergeRequest != null), failedChecks: $failures,
         next: (
-            if .state == "MERGED" and .mergeCommit.oid != null then "verify-deployment"
+            if .baseRefName != "main" or .isCrossRepository then "hold"
+            elif .state == "MERGED" and .mergeCommit.oid != null then "cleanup"
             elif .state != "OPEN" or .isDraft then "hold"
             elif .mergeable == "CONFLICTING" or .mergeStateStatus == "BEHIND" then "rebase"
             elif ($failures | length) > 0 then "inspect-failed-checks"

@@ -1,4 +1,4 @@
 interface:
   display_name: "Create PR"
-  short_description: "Open a PR and follow it through merge, deploy, and cleanup."
-  default_prompt: "Use $create-pr to open or resume my PR and follow it through auto-merge, deployment, and cleanup."
+  short_description: "Open a PR and follow it through merge and cleanup."
+  default_prompt: "Use $create-pr to open or resume my PR and follow it through auto-merge and cleanup."

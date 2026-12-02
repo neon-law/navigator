@@ -73,7 +73,7 @@ pub const FORGEJO_REQUIRED_CHECK: &str = "gate / gate (pull_request)";
 
 const PUSH_CHANGES: (&str, &str) = (
     "push-changes",
-    include_str!("../../.agents/skills/push-changes/SKILL.md"),
+    include_str!("../skills/push-changes/SKILL.md"),
 );
 
 /// The embedded Agent Skills whose procedures use a Project checkout's coordinates.

@@ -83,8 +83,8 @@ questions.
 ### Follow a PR to merge
 
 “Push changes” and “/goal push changes” start or resume this loop for Navigator's engineering PR. Record the PR URL, its
-branch and last verified head, and the checkout path. Reuse the open PR on the same branch. In a Project repository,
-[push-changes](../.agents/skills/push-changes/SKILL.md) uses `navigator jj push` for delivery.
+branch and last verified head, and the checkout path. Reuse the open PR on the same branch. Project repositories use
+[their own push-changes skill](../project-scaffold/skills/push-changes/SKILL.md) to verify the Project deployment.
 
 1. Before the first push and each repair push, fetch `origin/main`. Work from a clean, signed topic branch. For an
    existing PR, verify its repository, `main` base, branch, and exact remote head. Check that the observed remote head
@@ -108,14 +108,9 @@ branch and last verified head, and the checkout path. Reuse the open PR on the s
    processes the latest push, inspect the `automerge.yml` run for that head and diagnose the blocker. Use the
    repository's App-owned merge. Keep a draft, closed PR, or a blocker that requires an outside decision visible.
    Preserve the checkout if delivery stops. A green check run alone does not establish a merge.
-5. After GitHub reports `MERGED`, record `mergeCommit` and find its `deploy` run by exact commit. Wait for the run to
-   appear and reach a verdict. For a release, also verify the `release-deploy` run for the tag emitted by that deploy.
-   Run cleanup after successful delivery. Report a missing or failed deployment as unfinished.
-
-   ```bash
-   gh run list --repo <owner/repository> --workflow deploy.yml --commit <merge-sha> --json databaseId,url,status,conclusion
-   gh run watch <run-id> --repo <owner/repository> --exit-status
-   ```
+5. When GitHub reports `MERGED`, record `mergeCommit`. Fetch `origin/main` and confirm the merge commit is an ancestor
+   of it with `git merge-base --is-ancestor <merge-sha> origin/main`. Then [finish local
+   cleanup](#finish-a-merged-pr-locally).
 
 ### Linking a PR to its Linear issue
 
@@ -462,8 +457,8 @@ report anything left running or left on disk.
 
 ### Finish a merged PR locally
 
-Clean up after the PR's merge and successful deployment are verified. Use the recorded task worktree and PR identity. An
-ordinary checkout, a shared runtime or cache, and another task's resources are outside this cleanup.
+Clean up after the Navigator PR is verified on `main`. Use the recorded task worktree and PR identity. An ordinary
+checkout, a shared runtime or cache, and another task's resources are outside this cleanup.
 
 1. Check tracked, untracked, and ignored files in the task worktree. Verify the local head is the merged PR's head or
    all its local work is otherwise accounted for. Preserve unrelated work and ignored files that need to survive
@@ -477,7 +472,7 @@ ordinary checkout, a shared runtime or cache, and another task's resources are o
    ordinary Git worktree owned by the task, use `git worktree remove <worktree>`. If the manager refuses removal,
    diagnose its reason and preserve data that would be lost. Never use a forced removal to get past that check.
 4. Verify the checkout was removed and the recorded processes and containers are gone. Report the PR URL, merge
-   commit, deployment run and result, and cleanup outcome. A resumed run can verify resources already removed.
+   commit, and cleanup outcome. A resumed run can verify resources already removed.
 
 ### Maintenance support
 

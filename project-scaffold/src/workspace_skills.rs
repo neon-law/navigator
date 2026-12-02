@@ -7,8 +7,7 @@
 //! Navigator. A Firm's own vendors, accounts, people, and voice live in that
 //! Firm's companion skills, never in this list.
 
-/// `(name, SKILL.md)` for every workspace-level skill, each embedded from
-/// Navigator's canonical `.agents/skills/`.
+/// `(name, SKILL.md)` for every workspace-level skill, embedded from its canonical file.
 pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
     (
         "benton-county-wa-efiling",

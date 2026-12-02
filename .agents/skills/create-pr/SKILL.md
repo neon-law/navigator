@@ -1,7 +1,7 @@
 ---
 name: create-pr
 description: >-
-  Gate and sign Navigator changes, open or resume a PR, and follow it through auto-merge, deploy, and local cleanup.
+  Gate and sign Navigator changes, open or resume a PR, and follow it through auto-merge and local cleanup.
 ---
 
 # create-pr
@@ -59,8 +59,7 @@ Rules:
   Fix confirmed drift or escalate per its routing, updating the surface that owns each changed fact in the same commits.
 - **Open or reuse a PR.** Before pushing, follow step 1 of the [delivery loop][delivery]. Open a ready PR against `main`
   if the branch has no open PR. This arms App-owned squash auto-merge. Use draft status for an explicit draft handoff.
-- **Own delivery.** Continue the [delivery loop][delivery] to fix CI, handle new review feedback, and verify the merge
-  commit's deployment. For a delivery request, run [Finish a merged PR
-  locally](../../../docs/agent-workflows.md#finish-a-merged-pr-locally) before calling it done.
+- **Follow the PR to merge.** Continue the [delivery loop][delivery] to fix CI and address review feedback. Verify the
+  merge to `main`, then [finish local cleanup](../../../docs/agent-workflows.md#finish-a-merged-pr-locally).
 
 [delivery]: ../../../docs/agent-workflows.md#follow-a-pr-to-merge
