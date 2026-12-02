@@ -583,12 +583,13 @@ mod tests {
             let (app, sessions) = test_app_with_state(state, RateLimit::disabled());
             let token = "synthetic-contact-token";
             let address = "visitor@example.test";
+            let submitted_name = "contact-fixture-01";
             let fields = [
                 ("email", address),
                 ("source_path", "/contact"),
                 ("consent_version", CONSENT),
                 ("csrf_token", token),
-                ("name", "Example Visitor"),
+                ("name", submitted_name),
                 ("concern", "Review a business agreement"),
             ];
             let mut req = request(encoded(&fields), Some(csrf_cookie(&sessions, token)));
@@ -623,7 +624,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(converted.person_id, Some(person.id));
-            assert_eq!(person.name, "Example Visitor");
+            assert_eq!(person.name, submitted_name);
             assert!(!person.email_confirmed);
         })
         .await;
