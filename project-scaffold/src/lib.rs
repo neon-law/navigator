@@ -105,6 +105,7 @@ pub const SYNCED_SKILLS: &[(&str, &str)] = &[
         "push-to-navigator",
         include_str!("../../.agents/skills/push-to-navigator/SKILL.md"),
     ),
+    ("save", include_str!("../../.agents/skills/save/SKILL.md")),
     (
         "matter-calendar-events",
         include_str!("../../.agents/skills/matter-calendar-events/SKILL.md"),
