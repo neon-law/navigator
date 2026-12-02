@@ -458,7 +458,7 @@ async fn native_project_operations_propagate_database_failure() {
         .connect_lazy("postgresql://postgres:synthetic@127.0.0.1:1/smoke")
         .unwrap();
     pool.close().await;
-    let pg = PostgresDb(pool);
+    let pg = PostgresDb::from_pool(pool);
     let id = Uuid::new_v4();
     let input = NewProject::default();
     assert!(records::find_by_id_on(&pg, id).await.is_err());

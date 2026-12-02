@@ -91,6 +91,7 @@ async fn application_scope_rechecks_history_and_never_falls_back_to_another_admi
                         .await
                         .unwrap();
                     assert_eq!(damaged_schema.rows_affected(), 1, "the owned native schema attestation must actually be damaged");
+                    damaged.expire_application_admission().await;
                     assert!(matches!(
                         PostgresDb::application().await,
                         Err(PostgresError::History)
@@ -246,6 +247,7 @@ async fn calendar_and_brand_management_use_the_owning_application_pool() {
                     .await
                     .unwrap();
                 assert_eq!(damaged_schema.rows_affected(), 1, "the owned native schema attestation must actually be damaged");
+                owned.expire_application_admission().await;
                 assert!(matches!(
                     crate::firms::set_calendar_owner(
                         &db,

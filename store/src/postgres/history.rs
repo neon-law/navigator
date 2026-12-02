@@ -204,6 +204,11 @@ pub async fn require_runtime_scopes(pg: &PostgresDb) -> Result<(), FamilyError> 
     if crate::postgres::native_origin::admits(pg).await? {
         return Ok(());
     }
+    require_captured_runtime_scopes(pg).await
+}
+
+/// Check all captured-source scopes after native-origin admission returns absent.
+pub(super) async fn require_captured_runtime_scopes(pg: &PostgresDb) -> Result<(), FamilyError> {
     let completed = validated_completed_scopes(pg).await?;
     if Family::all()
         .iter()
@@ -232,7 +237,7 @@ async fn validated_completed_scopes(pg: &PostgresDb) -> Result<Vec<Family>, Fami
     let mut completed = Vec::new();
     for scope in scopes {
         let family = Family::from_scope(&scope).ok_or(FamilyError::Receipt)?;
-        require_scope(pg, family).await?;
+        validated_scope(pg, family).await?;
         completed.push(family);
     }
     Ok(completed)

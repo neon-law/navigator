@@ -434,7 +434,7 @@ mod tests {
             .connect_with(options(&database))
             .await
             .expect("connect to the test database");
-        let pg = PostgresDb(pool);
+        let pg = PostgresDb::from_pool(pool);
         pg.migrate_embedded(None)
             .await
             .expect("migrate the test database");
