@@ -580,20 +580,26 @@ async fn stripe_identity_refresh_status_and_hand_payments_follow_the_ledger() {
 
         let draft = manual(Source::Stripe, "in_DraftStatus", Status::Draft, 4_000);
         let draft = record(project, None, &draft).await.unwrap();
-        reconcile_stripe_status(&draft, Status::Uncollectible)
+        reconcile_stripe_status(&draft, Status::Uncollectible, false)
             .await
             .unwrap();
-        reconcile_stripe_status(&draft, Status::Sent).await.unwrap();
+        reconcile_stripe_status(&draft, Status::Sent, false)
+            .await
+            .unwrap();
         let still = find(project, draft.id).await.unwrap().unwrap();
         assert_eq!(still.status, Status::Uncollectible);
-        reconcile_stripe_status(&still, Status::Paid).await.unwrap();
+        reconcile_stripe_status(&still, Status::Paid, false)
+            .await
+            .unwrap();
         assert_eq!(
             find(project, draft.id).await.unwrap().unwrap().status,
             Status::Paid
         );
         let open = manual(Source::Stripe, "in_Open", Status::Sent, 2_000);
         let open = record(project, None, &open).await.unwrap();
-        reconcile_stripe_status(&open, Status::Paid).await.unwrap();
+        reconcile_stripe_status(&open, Status::Paid, false)
+            .await
+            .unwrap();
         assert_eq!(
             find(project, open.id).await.unwrap().unwrap().status,
             Status::Paid

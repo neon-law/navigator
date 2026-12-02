@@ -449,10 +449,10 @@ async fn stripe_refresh_replays_payments_and_an_old_open_event_cannot_reopen_a_v
             .unwrap()
             .unwrap();
         assert_eq!(partial.balance_due_cents(), 75_000);
-        matter_invoices::reconcile_stripe_status(&invoice, Status::Void)
+        matter_invoices::reconcile_stripe_status(&invoice, Status::Void, false)
             .await
             .unwrap();
-        matter_invoices::reconcile_stripe_status(&invoice, Status::Sent)
+        matter_invoices::reconcile_stripe_status(&invoice, Status::Sent, false)
             .await
             .unwrap();
         let closed = matter_invoices::find(project, invoice.id)
