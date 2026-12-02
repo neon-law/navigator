@@ -453,7 +453,7 @@ fn postgres_gke_overlays_target_the_deployment_namespace_and_retain_storage() {
         assert_eq!(
             container(postgres, "postgres")["image"].as_str(),
             Some(
-                "ghcr.io/neon-law/navigator/postgres@sha256:977ff28cdc30648612b50c7a25963670b867f9aa03d361db1baf45a64e01621b"
+                "ghcr.io/neon-law/navigator/postgres@sha256:0cdc46fd7ead7076f0670c7413cebec96b332bb8decf43edb61f5ebc9699cd3f"
             ),
             "GKE must consume the tested immutable PostgreSQL image digest"
         );
