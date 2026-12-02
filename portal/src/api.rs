@@ -8211,12 +8211,10 @@ async fn upload_document_door(
         source: store::documents::source::UPLOAD,
         filename,
         kind,
-        content_type: input
-            .content_type
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("application/octet-stream"),
+        content_type: store::documents::upload_content_type(
+            input.content_type.as_deref(),
+            filename,
+        ),
         description: input
             .description
             .as_deref()
@@ -8475,12 +8473,10 @@ fn streaming_session_args<'a>(
         project_id: id,
         filename,
         kind,
-        content_type: input
-            .content_type
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("application/octet-stream"),
+        content_type: store::documents::upload_content_type(
+            input.content_type.as_deref(),
+            filename,
+        ),
         visibility,
         description: input
             .description
@@ -10871,7 +10867,12 @@ async fn verify_dropbox_sign_door(
         .map_err(ApiError::Asset)?
         .filter(|asset| asset.project_id == Some(project_id) && asset.deleted_at.is_none())
         .ok_or(ApiError::NotFound)?;
-    if asset.kind.as_deref() != Some("onboarding") || asset.content_type != "application/pdf" {
+    if asset.kind.as_deref() != Some("onboarding")
+        || store::documents::upload_content_type(
+            Some(&asset.content_type),
+            asset.slug.as_deref().unwrap_or_default(),
+        ) != "application/pdf"
+    {
         return Err(ApiError::EnvelopeAdoption(
             "File the signed PDF as Onboarding before verification.",
         ));

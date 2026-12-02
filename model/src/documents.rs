@@ -521,6 +521,74 @@ fn suggested_slug(filename: &str, slug: &str) -> Option<String> {
     Some(format!("{stem}.{extension}"))
 }
 
+/// The MIME type a document's filename extension names — the one mapping
+/// `project sync`, `site document upload`, and the upload doors share, so a
+/// `.pdf` never files as `application/octet-stream` by one path and as
+/// `application/pdf` by another.
+#[must_use]
+pub fn content_type_for(filename: &str) -> &'static str {
+    let extension = filename
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("txt") => "text/plain",
+        // An Authority capture under `documents/cases/` or `documents/rules/`
+        // is an archived HTML page more often than any other kind this
+        // function names.
+        Some("html" | "htm") => "text/html",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The content type an upload files under: the declared type, unless it is
+/// absent or the generic `application/octet-stream`, in which case the
+/// filename's extension decides.
+#[must_use]
+pub fn upload_content_type<'a>(declared: Option<&'a str>, filename: &str) -> &'a str {
+    declared
+        .map(str::trim)
+        .filter(|declared| !declared.is_empty() && *declared != "application/octet-stream")
+        .unwrap_or_else(|| content_type_for(filename))
+}
+
+#[cfg(test)]
+mod content_type_tests {
+    use super::{content_type_for, upload_content_type};
+
+    #[test]
+    fn content_types_follow_the_extension_unless_declared() {
+        for (name, expected) in [
+            ("a.pdf", "application/pdf"),
+            ("2026.12.01_engagement-letter_signed.PDF", "application/pdf"),
+            ("a.png", "image/png"),
+            ("a.jpg", "image/jpeg"),
+            ("a.jpeg", "image/jpeg"),
+            ("a.txt", "text/plain"),
+            ("roe.html", "text/html"),
+            ("roe.htm", "text/html"),
+            (
+                "a.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+            ("a.gif", "application/octet-stream"),
+            ("no-extension", "application/octet-stream"),
+        ] {
+            assert_eq!(content_type_for(name), expected, "{name}");
+        }
+        assert_eq!(upload_content_type(None, "a.pdf"), "application/pdf");
+        assert_eq!(upload_content_type(Some(" "), "a.pdf"), "application/pdf");
+        assert_eq!(
+            upload_content_type(Some("application/octet-stream"), "a.pdf"),
+            "application/pdf"
+        );
+        assert_eq!(upload_content_type(Some("text/csv"), "a.pdf"), "text/csv");
+    }
+}
+
 #[cfg(test)]
 mod onboarding_envelope_tests {
     use super::{validate_onboarding_envelope, Signing, SigningMethod};

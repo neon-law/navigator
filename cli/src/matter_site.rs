@@ -169,7 +169,7 @@ pub enum DocumentAction {
         /// Optional description stored with the document.
         #[arg(long)]
         description: Option<String>,
-        /// MIME type. Defaults to `application/octet-stream`.
+        /// MIME type. Defaults to the one the file extension names.
         #[arg(long)]
         content_type: Option<String>,
         /// Stable document identity: a path relative to `documents/`, mirrored

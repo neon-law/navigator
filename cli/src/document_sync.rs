@@ -3339,23 +3339,7 @@ fn inferred_kind(relative: &Path) -> &'static str {
 }
 
 fn content_type(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("pdf") => "application/pdf",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("txt") => "text/plain",
-        // An Authority capture under `documents/cases/` or `documents/rules/`
-        // is an archived HTML page more often than any other kind this
-        // function names.
-        Some("html" | "htm") => "text/html",
-        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        _ => "application/octet-stream",
-    }
+    model::documents::content_type_for(&path.to_string_lossy())
 }
 
 pub fn slash_path(path: &Path) -> Result<String> {
@@ -3417,7 +3401,7 @@ mod interactive_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        authority_capture_folder, authority_class_belongs_in_folder, content_type, discover,
+        authority_capture_folder, authority_class_belongs_in_folder, discover,
         folder_dry_run_note, folder_reconcile, inferred_kind, is_authority_sidecar_path,
         is_invoice_capture, is_invoice_filename, is_pointer_path, is_signed_pdf_filename,
         legacy_layout, matches_digest, migrate_legacy_layout, normalize_created_at,
@@ -4094,12 +4078,6 @@ mod tests {
     }
 
     #[test]
-    fn html_authority_captures_get_a_real_content_type() {
-        assert_eq!(content_type(Path::new("roe.html")), "text/html");
-        assert_eq!(content_type(Path::new("roe.htm")), "text/html");
-    }
-
-    #[test]
     fn only_a_manifest_with_a_pages_key_syncs_pages() {
         assert!(!super::declares(
             "version: 26.10.6\nproject:\n  name: acme\n",
@@ -4734,21 +4712,6 @@ mod tests {
         let proposed = super::propose_conventional_slug(root.path(), "Work Product/complaint.pdf")
             .expect("proposal");
         assert!(proposed.ends_with("2026.10.14_complaint.pdf"), "{proposed}");
-        for (name, expected) in [
-            ("a.pdf", "application/pdf"),
-            ("a.PDF", "application/pdf"),
-            ("a.png", "image/png"),
-            ("a.jpg", "image/jpeg"),
-            ("a.jpeg", "image/jpeg"),
-            ("a.txt", "text/plain"),
-            (
-                "a.docx",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            ),
-            ("a.gif", "application/octet-stream"),
-        ] {
-            assert_eq!(content_type(Path::new(name)), expected, "{name}");
-        }
         assert!(super::validate_invoice_filename(Path::new("INV-7.pdf")).is_ok());
         let error = super::validate_invoice_filename(Path::new("invoice.pdf")).unwrap_err();
         assert!(error.to_string().contains("INV-<digits>"));
