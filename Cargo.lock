@@ -6884,6 +6884,7 @@ dependencies = [
  "include_dir",
  "mail-parser",
  "reqwest 0.13.5",
+ "roxmltree 0.21.2",
  "rules",
  "serde",
  "serde_json",

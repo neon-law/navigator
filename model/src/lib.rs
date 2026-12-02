@@ -37,6 +37,7 @@ pub mod project_surfaces;
 pub mod projects;
 pub mod question_registry;
 pub mod seed;
+pub mod trademark;
 pub mod workspace;
 
 pub mod brand_letterheads;

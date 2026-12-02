@@ -278,6 +278,7 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "sync",
             "task",
             "time",
+            "trademark",
             "watch",
             "help"
         ]

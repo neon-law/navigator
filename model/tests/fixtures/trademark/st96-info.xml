@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Synthetic TSDR casestatus info.xml in the WIPO ST.96 shape. Every value is invented. -->
+<ns2:TrademarkTransaction xmlns:ns1="http://www.wipo.int/standards/XMLSchema/ST96/Common" xmlns:ns2="http://www.wipo.int/standards/XMLSchema/ST96/Trademark">
+  <ns2:TrademarkTransactionBody>
+    <ns2:TransactionContentBag>
+      <ns2:TransactionData>
+        <ns2:TrademarkBag>
+          <ns2:Trademark>
+            <ns1:ApplicationNumber>
+              <ns1:ApplicationNumberText>99000001</ns1:ApplicationNumberText>
+            </ns1:ApplicationNumber>
+            <ns2:ApplicationDate>2025-03-04-05:00</ns2:ApplicationDate>
+            <ns1:RegistrationNumber>9000001</ns1:RegistrationNumber>
+            <ns2:RegistrationDate>2026-02-10-05:00</ns2:RegistrationDate>
+            <ns2:MarkCurrentStatusExternalDescriptionText>Registered.</ns2:MarkCurrentStatusExternalDescriptionText>
+            <ns2:MarkRepresentation>
+              <ns2:MarkFeatureCategory>Standard character mark</ns2:MarkFeatureCategory>
+              <ns2:MarkReproduction>
+                <ns2:WordMarkSpecification>
+                  <ns2:MarkVerbalElementText>EXAMPLEMARK</ns2:MarkVerbalElementText>
+                </ns2:WordMarkSpecification>
+              </ns2:MarkReproduction>
+            </ns2:MarkRepresentation>
+            <ns2:GoodsServicesBag>
+              <ns2:GoodsServices>
+                <ns2:ClassDescriptionBag>
+                  <ns2:ClassDescription>
+                    <ns2:ClassNumber>009</ns2:ClassNumber>
+                    <ns2:ClassificationKindCode>Nice</ns2:ClassificationKindCode>
+                    <ns2:GoodsServicesDescriptionText>Downloadable mobile applications for booking wardrobe styling appointments</ns2:GoodsServicesDescriptionText>
+                  </ns2:ClassDescription>
+                  <ns2:ClassDescription>
+                    <ns2:ClassNumber>021</ns2:ClassNumber>
+                    <ns2:ClassificationKindCode>Domestic</ns2:ClassificationKindCode>
+                  </ns2:ClassDescription>
+                </ns2:ClassDescriptionBag>
+                <ns2:NationalFilingBasis>
+                  <ns2:BasisUseIndicator>true</ns2:BasisUseIndicator>
+                </ns2:NationalFilingBasis>
+                <ns2:FirstUsedDate>20240115</ns2:FirstUsedDate>
+                <ns2:FirstUsedCommerceDate>2024-02-01</ns2:FirstUsedCommerceDate>
+              </ns2:GoodsServices>
+              <ns2:GoodsServices>
+                <ns2:ClassDescriptionBag>
+                  <ns2:ClassDescription>
+                    <ns2:ClassNumber>045</ns2:ClassNumber>
+                    <ns2:ClassificationKindCode>Nice</ns2:ClassificationKindCode>
+                  </ns2:ClassDescription>
+                </ns2:ClassDescriptionBag>
+                <ns2:GoodsServicesDescriptionText>Personal wardrobe styling services</ns2:GoodsServicesDescriptionText>
+                <ns2:NationalFilingBasis>
+                  <ns2:BasisIntentToUseIndicator>true</ns2:BasisIntentToUseIndicator>
+                </ns2:NationalFilingBasis>
+              </ns2:GoodsServices>
+            </ns2:GoodsServicesBag>
+            <ns2:ApplicantBag>
+              <ns2:Applicant>
+                <ns1:Contact>
+                  <ns1:Name>
+                    <ns1:EntityName>
+                      <ns1:OrganizationStandardName>Example Holdings LLC</ns1:OrganizationStandardName>
+                    </ns1:EntityName>
+                  </ns1:Name>
+                </ns1:Contact>
+                <ns2:LegalEntityName>limited liability company</ns2:LegalEntityName>
+                <ns1:IncorporationState>NV</ns1:IncorporationState>
+              </ns2:Applicant>
+            </ns2:ApplicantBag>
+          </ns2:Trademark>
+        </ns2:TrademarkBag>
+      </ns2:TransactionData>
+    </ns2:TransactionContentBag>
+  </ns2:TrademarkTransactionBody>
+</ns2:TrademarkTransaction>

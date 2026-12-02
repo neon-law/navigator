@@ -74,6 +74,7 @@ pub mod surfaces;
 pub mod surfaces_reconcile;
 pub mod task;
 pub mod time;
+pub mod trademark;
 pub mod watch;
 mod workspace;
 pub mod workspace_root;

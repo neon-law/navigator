@@ -205,6 +205,9 @@ const ALLOWED_ROOTS: &[&str] = &[
     // than filing under it: one file per model, using the standard
     // `lookup_fields` / `records` shape, and nothing generated.
     SEED_DIRECTORY,
+    // Trademark Applications, one YAML file per mark, checked offline by
+    // `navigator project trademark check`.
+    model::trademark::DIRECTORY,
     TEMPLATE_DIRECTORY,
     DRAFT_DIRECTORY,
     "tests",
@@ -4092,6 +4095,20 @@ jobs:
         std::fs::write(
             root.path().join("seeds/Person.yaml"),
             "lookup_fields:\n  - email\nrecords: []\n",
+        )
+        .unwrap();
+
+        assert_eq!(layout_findings(root.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_checkout_carrying_a_trademark_application_has_no_layout_finding() {
+        let root = tempfile::tempdir().unwrap();
+        scaffold_minimal(root.path());
+        std::fs::create_dir_all(root.path().join("trademarks")).unwrap();
+        std::fs::write(
+            root.path().join("trademarks/examplemark.yaml"),
+            "mark:\n  text: EXAMPLEMARK\n  type: standard_characters\n",
         )
         .unwrap();
 

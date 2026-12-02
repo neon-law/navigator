@@ -1,0 +1,24 @@
+# A small extract shaped like the USPTO Trademark ID Manual. The ids are
+# local to this extract, not USPTO record numbers. Text in braces is a
+# fill-in the applicant completes.
+- id: ex-009-0001
+  class: 9
+  text: Downloadable mobile applications for {specify the function of the programs}
+- id: ex-009-0002
+  class: 9
+  text: Downloadable computer software for {specify the function of the programs}
+- id: ex-035-0001
+  class: 35
+  text: Online retail store services featuring clothing
+- id: ex-035-0002
+  class: 35
+  text: Online retail store services featuring {indicate field or type of goods}
+- id: ex-042-0001
+  class: 42
+  text: Software as a service (SAAS) services featuring software for {specify the function of the software}
+- id: ex-045-0001
+  class: 45
+  text: Personal wardrobe styling services
+- id: ex-045-0002
+  class: 45
+  text: Rental of clothing

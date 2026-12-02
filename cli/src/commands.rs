@@ -1620,6 +1620,13 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: ProjectSkillCmd,
     },
+    /// Check a Trademark Application kept at `trademarks/<slug>.yaml`, quote
+    /// its USPTO fees, read a TSDR ST.96 record, and search the ID Manual
+    /// extract. Offline: no site, network, or database.
+    Trademark {
+        #[command(subcommand)]
+        action: projects::trademark::TrademarkCmd,
+    },
     /// Repair this CLI release's canonical Agent Skills and `AGENTS.md`.
     Repository {
         #[command(subcommand)]
@@ -3893,6 +3900,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             host,
         } => projects::invite::run(host.host.as_deref(), &project_code, draft_id).await,
         ProjectsCmd::Skill { action } => run_project_skill(action).await,
+        ProjectsCmd::Trademark { action } => projects::trademark::run(action),
         ProjectsCmd::Jj { action } => projects::jj_commands::run(action).await,
         ProjectsCmd::Repository { action } => match action {
             ProjectRepositoryCmd::RepairMirror { dir, host, dry_run } => {

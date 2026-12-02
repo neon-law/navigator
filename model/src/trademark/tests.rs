@@ -1,0 +1,260 @@
+use chrono::NaiveDate;
+
+use super::id_manual::{extract, IdMatchKind};
+use super::{
+    check, dollars, long_identification_blocks, parse_dollars, parse_yaml, quote, Rule, Severity,
+    TrademarkApplication,
+};
+
+const TODAY: &str = "2026-12-01";
+
+/// A passing 1(a) Class 9 application: fill-in wording, the owner as seller.
+const USE_APPLICATION: &str = r"
+mark:
+  text: EXAMPLEMARK
+  type: standard_characters
+owner:
+  name: Example Holdings LLC
+  entity_type: limited liability company
+  jurisdiction: Nevada
+classes:
+  - number: 9
+    basis: use_in_commerce
+    identification: Downloadable mobile applications for booking wardrobe styling appointments
+    id_manual: ex-009-0001
+    first_use: 2025-01-15
+    first_use_in_commerce: 2025-02-01
+    specimens:
+      - path: documents/specimens/app-listing.png
+        kind: app_store
+        url: https://apps.example.com/examplemark
+        accessed_on: 2026-11-30
+        platform_seller: Example Holdings LLC
+signer:
+  name: Pat Example
+  capacity: Managing Member
+";
+
+fn today() -> NaiveDate {
+    TODAY.parse().unwrap()
+}
+
+fn application() -> TrademarkApplication {
+    parse_yaml(USE_APPLICATION).unwrap()
+}
+
+fn codes(application: &TrademarkApplication) -> Vec<&'static str> {
+    check(application, extract(), today())
+        .findings
+        .iter()
+        .map(|finding| finding.code)
+        .collect()
+}
+
+#[test]
+fn a_complete_use_application_passes_with_a_fill_in_match() {
+    let report = check(&application(), extract(), today());
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert!(!report.has_errors());
+    assert_eq!(report.identifications[0].kind, IdMatchKind::FillIn);
+    assert_eq!(
+        report.identifications[0].entry_id.as_deref(),
+        Some("ex-009-0001")
+    );
+}
+
+#[test]
+fn an_unknown_field_is_refused_when_parsing() {
+    let raw = USE_APPLICATION.replace("signer:", "signatory:");
+    assert!(parse_yaml(&raw).is_err());
+}
+
+#[test]
+fn a_use_class_needs_both_dates_and_a_specimen() {
+    let mut application = application();
+    application.classes[0].first_use = None;
+    application.classes[0].specimens.clear();
+    assert_eq!(
+        codes(&application),
+        [Rule::UseDatesRequired.code(), Rule::SpecimenRequired.code()]
+    );
+}
+
+#[test]
+fn first_use_after_first_use_in_commerce_is_refused() {
+    let mut application = application();
+    application.classes[0].first_use = Some("2025-03-01".parse().unwrap());
+    assert_eq!(codes(&application), [Rule::UseDatesOutOfOrder.code()]);
+}
+
+#[test]
+fn a_date_after_today_is_refused() {
+    let mut application = application();
+    application.classes[0].first_use_in_commerce = Some("2026-12-02".parse().unwrap());
+    application.classes[0].specimens[0].accessed_on = Some("2027-01-01".parse().unwrap());
+    assert_eq!(
+        codes(&application),
+        [Rule::FutureDate.code(), Rule::FutureDate.code()]
+    );
+}
+
+#[test]
+fn a_web_or_app_store_specimen_needs_its_url_and_access_date() {
+    let mut application = application();
+    application.classes[0].specimens[0].url = None;
+    assert_eq!(codes(&application), [Rule::SpecimenSourceRequired.code()]);
+
+    let mut application = self::application();
+    application.classes[0].specimens[0].accessed_on = None;
+    assert_eq!(codes(&application), [Rule::SpecimenSourceRequired.code()]);
+
+    let mut application = self::application();
+    application.classes[0].specimens[0].kind = super::SpecimenKind::Physical;
+    application.classes[0].specimens[0].url = None;
+    application.classes[0].specimens[0].accessed_on = None;
+    assert!(codes(&application).is_empty());
+}
+
+#[test]
+fn a_seller_other_than_the_owner_needs_a_license() {
+    let mut application = application();
+    application.classes[0].specimens[0].platform_seller = Some("Pat Example".into());
+    let report = check(&application, extract(), today());
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].rule, Rule::SellerNotOwner);
+    assert!(report.findings[0].message.contains("15 U.S.C. 1055"));
+    assert!(report.findings[0].message.contains("TMEP 1201.03"));
+
+    application.license = Some(super::License {
+        kind: super::LicenseKind::WrittenLicense,
+        pointer: "blobs/2026.01.01_license.pdf.yaml".into(),
+    });
+    assert!(codes(&application).is_empty());
+}
+
+#[test]
+fn the_seller_comparison_ignores_case_and_surrounding_space() {
+    let mut application = application();
+    application.classes[0].specimens[0].platform_seller = Some("  example  HOLDINGS llc ".into());
+    assert!(codes(&application).is_empty());
+}
+
+#[test]
+fn an_intent_to_use_class_carries_no_use_dates_or_specimens() {
+    let mut application = application();
+    application.classes[0].basis = super::FilingBasis::IntentToUse;
+    assert_eq!(codes(&application), [Rule::IntentToUseCarriesUse.code()]);
+
+    application.classes[0].first_use = None;
+    application.classes[0].first_use_in_commerce = None;
+    application.classes[0].specimens.clear();
+    assert!(codes(&application).is_empty());
+}
+
+#[test]
+fn a_class_outside_nice_or_listed_twice_is_refused() {
+    let mut application = application();
+    application.classes[0].number = 46;
+    assert!(codes(&application).contains(&Rule::ClassOutOfRange.code()));
+
+    let mut application = self::application();
+    let twin = application.classes[0].clone();
+    application.classes.push(twin);
+    assert!(codes(&application).contains(&Rule::DuplicateClass.code()));
+}
+
+#[test]
+fn missing_owner_details_and_classes_are_refused() {
+    let mut application = application();
+    application.owner.jurisdiction = " ".into();
+    application.classes.clear();
+    assert_eq!(
+        codes(&application),
+        [Rule::MissingField.code(), Rule::MissingField.code()]
+    );
+}
+
+#[test]
+fn free_form_wording_warns_with_nearest_entries_and_does_not_block() {
+    let mut application = application();
+    application.classes[0].identification = "Mobile software for wardrobe planning".into();
+    application.classes[0].id_manual = None;
+    let report = check(&application, extract(), today());
+    assert!(!report.has_errors());
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].rule, Rule::FreeFormIdentification);
+    assert_eq!(report.findings[0].severity, Severity::Warning);
+    assert!(report.findings[0].message.contains("ex-009-0001"));
+    assert!(!report.identifications[0].suggestions.is_empty());
+}
+
+#[test]
+fn an_id_manual_reference_that_does_not_match_warns() {
+    let mut application = application();
+    application.classes[0].id_manual = Some("ex-009-0002".into());
+    let report = check(&application, extract(), today());
+    assert_eq!(report.findings[0].rule, Rule::IdManualMismatch);
+    assert!(report.findings[0].message.contains("ex-009-0001"));
+}
+
+#[test]
+fn the_quote_is_the_base_fee_per_class_for_manual_wording() {
+    let application = application();
+    let report = check(&application, extract(), today());
+    let quote = quote(&application, &report.identifications, None);
+    assert_eq!(quote.uspto_cents, 35_000);
+    assert_eq!(quote.firm_cents, 0);
+    assert_eq!(quote.total_cents, 35_000);
+}
+
+#[test]
+fn free_form_and_long_wording_add_surcharges_per_class_and_the_firm_fee_is_separate() {
+    let mut application = application();
+    application.classes[0].identification = format!("Mobile software {}", "x".repeat(2_100));
+    let mut rental = application.classes[0].clone();
+    rental.number = 45;
+    rental.identification = "Rental of clothing".into();
+    rental.basis = super::FilingBasis::IntentToUse;
+    rental.first_use = None;
+    rental.first_use_in_commerce = None;
+    rental.specimens.clear();
+    rental.id_manual = None;
+    application.classes.push(rental);
+
+    let report = check(&application, extract(), today());
+    let quote = quote(&application, &report.identifications, Some(50_000));
+    // Class 9: $350 base + $200 free-form + 2 × $200 over 1,000 characters.
+    // Class 45: $350 base, exact ID Manual wording.
+    assert_eq!(quote.uspto_cents, 35_000 + 20_000 + 40_000 + 35_000);
+    assert_eq!(quote.firm_cents, 100_000);
+    assert_eq!(quote.total_cents, quote.uspto_cents + quote.firm_cents);
+    assert_eq!(
+        quote
+            .lines
+            .iter()
+            .filter(|line| line.description == "Firm fee")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn long_identification_blocks_count_each_started_thousand_after_the_first() {
+    assert_eq!(long_identification_blocks(&"x".repeat(1_000)), 0);
+    assert_eq!(long_identification_blocks(&"x".repeat(1_001)), 1);
+    assert_eq!(long_identification_blocks(&"x".repeat(2_000)), 1);
+    assert_eq!(long_identification_blocks(&"x".repeat(2_001)), 2);
+}
+
+#[test]
+fn dollar_amounts_parse_and_format_in_cents() {
+    assert_eq!(parse_dollars("500"), Ok(50_000));
+    assert_eq!(parse_dollars("$1,250.5"), Ok(125_050));
+    assert_eq!(parse_dollars(".25"), Ok(25));
+    for bad in ["", "abc", "1.234", "-5", "1.2.3"] {
+        assert!(parse_dollars(bad).is_err(), "{bad}");
+    }
+    assert_eq!(dollars(125_050), "$1,250.50");
+    assert_eq!(dollars(35_000), "$350.00");
+    assert_eq!(dollars(123_456_700), "$1,234,567.00");
+}
