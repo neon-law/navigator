@@ -93,11 +93,14 @@ pub async fn evidence(pg: &PostgresDb, project: Uuid) -> Result<OnboardingEviden
         .await?
         .remove(&project)
         .unwrap_or_default();
-    // Current revisions of live onboarding PDFs.
+    // Current revisions of live onboarding PDFs. A `.pdf` filed as
+    // `application/octet-stream` by an older `site document upload` is the
+    // same PDF; its name counts, so no repair has to touch the filed row
+    // (ENG-1450).
     let rows: Vec<(String, String, bool)> = sqlx::query_as(
         "SELECT coalesce(a.slug,a.filename,''),a.sha256_hex,a.signing IS NOT NULL FROM asset a
          WHERE a.project_id=$1 AND a.kind='onboarding' AND a.deleted_at IS NULL
-           AND a.content_type='application/pdf'
+           AND (a.content_type='application/pdf' OR lower(coalesce(a.slug,a.filename,'')) LIKE '%.pdf')
            AND NOT EXISTS (SELECT 1 FROM asset newer WHERE newer.project_id=a.project_id
                            AND newer.slug=a.slug AND newer.id>a.id)
          ORDER BY a.inserted_at, a.id",
@@ -115,17 +118,23 @@ pub async fn evidence(pg: &PostgresDb, project: Uuid) -> Result<OnboardingEviden
         .map(|(name, ..)| name.clone());
     let official = !methods.is_empty();
     let mut missing = Vec::new();
+    // Name what is filed, so a rejected row is visible rather than reported
+    // as nothing filed at all (ENG-1450).
+    let filed = if rows.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<_> = rows.iter().map(|(name, ..)| name.as_str()).collect();
+        format!(" Filed onboarding PDFs: {}.", names.join(", "))
+    };
     if official && signed.is_none() {
-        missing.push(
-            "The onboarding is signed but no signed engagement letter PDF is filed; file it as              YYYY.MM.DD_engagement-letter_signed.pdf."
-                .to_owned(),
-        );
+        missing.push(format!(
+            "The onboarding is signed but no signed engagement letter PDF is filed; file it as YYYY.MM.DD_engagement-letter_signed.pdf.{filed}"
+        ));
     }
     if methods.contains(&SigningMethod::Docusign) && certificate.is_none() {
-        missing.push(
-            "The onboarding was signed through DocuSign but its Certificate of Completion is not              filed; file it as YYYY.MM.DD_engagement-letter_certificate.pdf."
-                .to_owned(),
-        );
+        missing.push(format!(
+            "The onboarding was signed through DocuSign but its Certificate of Completion is not filed; file it as YYYY.MM.DD_engagement-letter_certificate.pdf.{filed}"
+        ));
     }
     let mut by_digest = std::collections::BTreeMap::<&str, Vec<&str>>::new();
     for (name, sha, _) in &rows {
@@ -190,7 +199,7 @@ pub async fn record_verified_document(
                      AND other.participation='client' AND other.is_client_dri)))
            AND a.sha256_hex=$6 AND p.status IN ('pitch','open')
            AND a.deleted_at IS NULL AND a.kind='onboarding' AND a.slug IS NOT NULL
-           AND a.content_type='application/pdf'
+           AND (a.content_type='application/pdf' OR lower(a.slug) LIKE '%.pdf')
            AND (a.signing IS NULL OR (a.signing->>'method'='dropbox_sign' AND a.signing->>'signed_on'=$7::date::text))
            AND NOT EXISTS (SELECT 1 FROM asset newer
                            WHERE newer.project_id=p.id AND newer.slug=a.slug AND newer.id>a.id)

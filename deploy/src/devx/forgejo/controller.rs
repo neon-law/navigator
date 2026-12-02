@@ -45,6 +45,9 @@ const ORPHAN_GRACE: Duration = Duration::from_mins(2);
 pub(in crate::devx) struct Options {
     pub(in crate::devx) url: String,
     pub(in crate::devx) repository: Option<String>,
+    /// Every repository of one organization: a Firm's whole fleet, with no
+    /// hand-kept allowlist (ENG-1449).
+    pub(in crate::devx) owner: Option<String>,
     pub(in crate::devx) runner_namespace: String,
     /// `None` in-cluster: the pod's own service account.
     pub(in crate::devx) context: Option<String>,
@@ -117,8 +120,15 @@ impl Forgejo {
     }
 
     /// Repository id → count of jobs waiting for a `self-hosted` runner.
-    async fn waiting(&self, scope: Option<&(u64, String)>) -> Result<BTreeMap<u64, usize>> {
-        let runners = runner_path(scope.map(|(_, repository)| repository.as_str()));
+    async fn waiting(
+        &self,
+        scope: Option<&(u64, String)>,
+        owner: Option<&str>,
+    ) -> Result<BTreeMap<u64, usize>> {
+        let runners = match owner {
+            Some(owner) => format!("/orgs/{owner}/actions/runners"),
+            None => runner_path(scope.map(|(_, repository)| repository.as_str())),
+        };
         let listed = self
             .get(&format!("{runners}/jobs?labels={RUNNER_LABEL}"))
             .await?
@@ -323,6 +333,7 @@ pub(in crate::devx) struct Controller {
     dns: Ipv4Addr,
     max_runners: usize,
     repository_scope: Option<(u64, String)>,
+    owner: Option<String>,
     in_flight: Arc<Mutex<InFlight>>,
     repositories: HashMap<u64, String>,
     mirrored: HashSet<String>,
@@ -446,6 +457,20 @@ fn cd_missed(
 }
 
 impl Controller {
+    /// Whether `repository` is inside the selected scope.
+    fn in_scope(&self, repository: &str) -> bool {
+        let repository_ok = self
+            .repository_scope
+            .as_ref()
+            .is_none_or(|(_, name)| repository == name);
+        let owner_ok = self.owner.as_ref().is_none_or(|owner| {
+            repository
+                .split_once('/')
+                .is_some_and(|(found, _)| found == owner)
+        });
+        repository_ok && owner_ok
+    }
+
     fn in_flight(&self) -> std::sync::MutexGuard<'_, InFlight> {
         self.in_flight
             .lock()
@@ -483,10 +508,8 @@ impl Controller {
                 .as_str()
                 .and_then(|id| id.parse::<u64>().ok());
             let repository = annotations[REPOSITORY_ANNOTATION].as_str();
-            if self
-                .repository_scope
-                .as_ref()
-                .is_some_and(|(_, name)| repository != Some(name.as_str()))
+            if (self.repository_scope.is_some() || self.owner.is_some())
+                && !repository.is_some_and(|name| self.in_scope(name))
             {
                 continue;
             }
@@ -502,14 +525,49 @@ impl Controller {
         // A registration without a Job: the launch stopped between
         // registering and creating its Job. Seen twice, so a launch in
         // progress elsewhere is never raced.
-        let repository = self
-            .repository_scope
-            .as_ref()
-            .map(|(_, name)| name.as_str());
-        let registrations = self
-            .runtime
-            .block_on(self.forgejo.runner_registrations(repository))?;
+        // Registrations are repository-scoped, so an organization scope
+        // reads each of its repositories' own list.
+        let lists: Vec<Option<String>> = if let Some((_, name)) = &self.repository_scope {
+            vec![Some(name.clone())]
+        } else if self.owner.is_some() {
+            self.observer
+                .watched
+                .iter()
+                .filter(|name| self.in_scope(name))
+                .cloned()
+                .map(Some)
+                .collect()
+        } else {
+            vec![None]
+        };
         let mut unowned = BTreeSet::new();
+        for repository in &lists {
+            let repository = repository.as_deref();
+            let registrations = self
+                .runtime
+                .block_on(self.forgejo.runner_registrations(repository))?;
+            removed += self.recover_registrations(
+                repository,
+                registrations,
+                &job_names,
+                &owned,
+                &mut unowned,
+            )?;
+        }
+        self.unowned_registrations = unowned;
+        Ok(removed)
+    }
+
+    /// Remove `forgejo-job-*` registrations seen without a Job on two ticks.
+    fn recover_registrations(
+        &self,
+        repository: Option<&str>,
+        registrations: Vec<AdminRunner>,
+        job_names: &HashSet<String>,
+        owned: &HashSet<String>,
+        unowned: &mut BTreeSet<u64>,
+    ) -> Result<usize> {
+        let mut removed = 0;
         for registration in registrations {
             if is_runner_job_name(&registration.name)
                 && self
@@ -531,7 +589,6 @@ impl Controller {
                 }
             }
         }
-        self.unowned_registrations = unowned;
         Ok(removed)
     }
 
@@ -606,18 +663,21 @@ impl Controller {
             5
         };
         for page in 1..=discovery_pages {
-            let Ok(Some(found)) = self.runtime.block_on(
-                self.forgejo
-                    .get(&format!("/repos/search?limit=50&page={page}")),
-            ) else {
+            let listing = match &self.owner {
+                Some(owner) => format!("/orgs/{owner}/repos?limit=50&page={page}"),
+                None => format!("/repos/search?limit=50&page={page}"),
+            };
+            let Ok(Some(found)) = self.runtime.block_on(self.forgejo.get(&listing)) else {
                 break;
             };
-            let names: Vec<String> = found["data"]
+            let names: Vec<String> = found
+                .get("data")
+                .unwrap_or(&found)
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|repository| repository["full_name"].as_str().map(str::to_owned))
-                .filter(|name| runner::repository_scope(name).is_ok())
+                .filter(|name| runner::repository_scope(name).is_ok() && self.in_scope(name))
                 .collect();
             let done = names.len() < 50;
             self.observer.watched.extend(names);
@@ -742,7 +802,9 @@ impl Controller {
             0
         });
         let scope = self.repository_scope.as_ref();
-        let by_id = self.runtime.block_on(self.forgejo.waiting(scope))?;
+        let by_id = self
+            .runtime
+            .block_on(self.forgejo.waiting(scope, self.owner.as_deref()))?;
         let mut waiting = BTreeMap::new();
         for (id, count) in by_id {
             let repository = if let Some((_, name)) = scope {
@@ -754,7 +816,9 @@ impl Controller {
                 self.repositories.insert(id, name.clone());
                 name
             };
-            waiting.insert(repository, count);
+            if self.in_scope(&repository) {
+                waiting.insert(repository, count);
+            }
         }
         let waiting_count = waiting.values().sum();
         waiting.retain(|repository, _| {
@@ -906,6 +970,12 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
                 .map(|id| (id, name.clone()))
         })
         .transpose()?;
+    if let Some(owner) = &options.owner {
+        ensure!(
+            options.repository.is_none() && runner::repository_scope(&format!("{owner}/x")).is_ok(),
+            "--owner names one organization and excludes --repository"
+        );
+    }
     let mut observer = Observer::new();
     if let Some((_, name)) = &repository_scope {
         observer.watched.insert(name.clone());
@@ -921,6 +991,7 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
         dns: runner::dns_address(&options.dns_ip)?,
         max_runners: options.max_runners,
         repository_scope,
+        owner: options.owner.clone(),
         in_flight: Arc::default(),
         repositories: HashMap::new(),
         mirrored: HashSet::new(),
@@ -1247,6 +1318,7 @@ mod tests {
             dns: Ipv4Addr::new(169, 254, 20, 10),
             max_runners: 4,
             repository_scope: None,
+            owner: None,
             in_flight: Arc::default(),
             repositories: HashMap::new(),
             mirrored: HashSet::new(),
@@ -1449,6 +1521,7 @@ mod tests {
             dns: Ipv4Addr::new(169, 254, 20, 10),
             max_runners: 4,
             repository_scope: None,
+            owner: None,
             in_flight: Arc::default(),
             repositories: HashMap::new(),
             mirrored: HashSet::new(),
@@ -1539,6 +1612,7 @@ mod tests {
             dns: Ipv4Addr::new(169, 254, 20, 10),
             max_runners: 4,
             repository_scope: None,
+            owner: None,
             in_flight: Arc::default(),
             repositories: HashMap::new(),
             mirrored: HashSet::new(),
@@ -1569,6 +1643,7 @@ mod tests {
             dns: Ipv4Addr::new(169, 254, 20, 10),
             max_runners: 4,
             repository_scope: None,
+            owner: None,
             in_flight: Arc::default(),
             repositories: HashMap::new(),
             mirrored: HashSet::new(),
@@ -1642,6 +1717,77 @@ mod tests {
             }
         );
         assert!(controller.unowned_registrations.is_empty());
+    }
+
+    /// `--owner` covers every repository of one organization — a Firm's
+    /// whole fleet — with no hand-kept allowlist, and nothing outside it
+    /// (ENG-1449).
+    #[test]
+    fn owner_scope_serves_every_repository_of_its_organization_only() {
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            for (url, body) in [
+                ("/api/v1/orgs/fleet/actions/runners/jobs", json!([
+                    {"repo_id": 7, "status": "waiting"},
+                    {"repo_id": 8, "status": "waiting"},
+                    {"repo_id": 9, "status": "waiting"}
+                ])),
+                ("/api/v1/repositories/7", json!({"full_name": "fleet/sample-estate"})),
+                ("/api/v1/repositories/8", json!({"full_name": "fleet/github-only"})),
+                ("/api/v1/repositories/9", json!({"full_name": "elsewhere/other"})),
+                ("/api/v1/orgs/fleet/repos", json!([
+                    {"full_name": "fleet/sample-estate"},
+                    {"full_name": "fleet/github-only"}
+                ])),
+                ("/api/v1/repos/fleet/sample-estate/actions/runners", json!([
+                    {"id": 21, "name": "forgejo-job-0123456789abcdef0123456789abcdef", "repo_id": 7}
+                ])),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(url))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(&server)
+                    .await;
+            }
+            for url in [
+                "/api/v1/repos/search",
+                "/api/v1/admin/actions/runners/jobs",
+                "/api/v1/admin/actions/runners",
+                "/api/v1/repos/elsewhere/other/actions/runners",
+                "/api/v1/repos/elsewhere/other/actions/runs",
+            ] {
+                Mock::given(path(url))
+                    .respond_with(ResponseTemplate::new(403))
+                    .expect(0)
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(method("DELETE"))
+                .and(path("/api/v1/repos/fleet/sample-estate/actions/runners/21"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+            server
+        });
+        let mut controller = idle_controller(&server.uri());
+        controller.owner = Some("fleet".into());
+        controller.max_runners = 0;
+        let first = controller.tick().unwrap();
+        assert_eq!(first.waiting, 2, "both fleet repositories, gate.yml or not");
+        assert_eq!(
+            controller.observer.watched,
+            BTreeSet::from(["fleet/github-only".into(), "fleet/sample-estate".into()])
+        );
+        // A registration with no Job is removed the second tick it is seen.
+        assert_eq!(controller.tick().unwrap().orphans_cleaned, 0);
+        assert_eq!(controller.unowned_registrations, BTreeSet::from([21]));
+        assert_eq!(controller.tick().unwrap().orphans_cleaned, 1);
     }
 
     /// `--once` is one whole pass: an empty queue succeeds, an unreadable

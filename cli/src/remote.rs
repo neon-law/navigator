@@ -2105,7 +2105,7 @@ impl DocumentClient {
         let mut body = serde_json::json!({
             "filename": filename,
             "content_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
-            "content_type": content_type.unwrap_or("application/octet-stream"),
+            "content_type": model::documents::upload_content_type(content_type, filename),
             "kind": kind,
             "visibility": visibility.unwrap_or("internal"),
         });
@@ -2193,7 +2193,7 @@ impl DocumentClient {
             .unwrap_or(filename);
         let mut body = serde_json::json!({
             "filename": filename,
-            "content_type": content_type.unwrap_or("application/octet-stream"),
+            "content_type": model::documents::upload_content_type(content_type, filename),
             "kind": kind,
             "visibility": visibility.unwrap_or("internal"),
             "declared_size": bytes.len(),
@@ -12722,7 +12722,8 @@ mod tests {
                 .contains("parse document pointer response"),
             "{unparsed:#}"
         );
-        // Defaults apply when no content type, visibility, or real description is given.
+        // Defaults apply when no visibility or real description is given; the
+        // content type follows the extension (ENG-1450).
         let requests = server.received_requests().await.unwrap();
         // The conditional-upload pre-read (a best-effort head read) precedes the
         // buffered door POST, so assert on the first door body, not index 0.
@@ -12733,7 +12734,7 @@ mod tests {
             .body
             .clone();
         let first: serde_json::Value = serde_json::from_slice(&door_post).unwrap();
-        assert_eq!(first["content_type"], "application/octet-stream");
+        assert_eq!(first["content_type"], "text/plain");
         assert_eq!(first["visibility"], "internal");
         assert!(first.get("description").is_none());
         assert!(first.get("slug").is_none());

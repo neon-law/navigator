@@ -7768,19 +7768,27 @@ async fn verified_upload_metadata(
             ));
         }
     } else if let Some(provider) = scoped.as_ref() {
-        let firm = store::projects::find_by_id(db, project_id)
+        let project = store::projects::find_by_id(db, project_id)
             .await
             .map_err(internal)?
-            .and_then(|project| project.firm_id)
             .ok_or(ApiError::NotFound)?;
+        let firm = project.firm_id.ok_or(ApiError::NotFound)?;
         let (fields, names) = provider
             .envelope_project_hints(id)
             .await
             .map_err(internal)?;
-        let matched =
-            crate::docusign_completion::identify_project(db, firm, &envelope, &fields, &names)
-                .await
-                .map_err(internal)?;
+        // The upload names this Project, which settles a client who signs
+        // for several open Projects (ENG-1447).
+        let matched = crate::docusign_completion::identify_chosen_project(
+            db,
+            firm,
+            &envelope,
+            &fields,
+            &names,
+            Some(&project.code),
+        )
+        .await
+        .map_err(internal)?;
         if !matched.is_ok_and(|project| project.id == project_id) {
             return Err(ApiError::EnvelopeAdoption(
                 "The completed DocuSign envelope could not be matched to this Project.",
@@ -8208,12 +8216,10 @@ async fn upload_document_door(
         source: store::documents::source::UPLOAD,
         filename,
         kind,
-        content_type: input
-            .content_type
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("application/octet-stream"),
+        content_type: store::documents::upload_content_type(
+            input.content_type.as_deref(),
+            filename,
+        ),
         description: input
             .description
             .as_deref()
@@ -8472,12 +8478,10 @@ fn streaming_session_args<'a>(
         project_id: id,
         filename,
         kind,
-        content_type: input
-            .content_type
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("application/octet-stream"),
+        content_type: store::documents::upload_content_type(
+            input.content_type.as_deref(),
+            filename,
+        ),
         visibility,
         description: input
             .description
@@ -10868,7 +10872,12 @@ async fn verify_dropbox_sign_door(
         .map_err(ApiError::Asset)?
         .filter(|asset| asset.project_id == Some(project_id) && asset.deleted_at.is_none())
         .ok_or(ApiError::NotFound)?;
-    if asset.kind.as_deref() != Some("onboarding") || asset.content_type != "application/pdf" {
+    if asset.kind.as_deref() != Some("onboarding")
+        || store::documents::upload_content_type(
+            Some(&asset.content_type),
+            asset.slug.as_deref().unwrap_or_default(),
+        ) != "application/pdf"
+    {
         return Err(ApiError::EnvelopeAdoption(
             "File the signed PDF as Onboarding before verification.",
         ));

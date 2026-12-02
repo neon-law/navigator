@@ -140,6 +140,25 @@ async fn a_completed_envelope_files_one_canonical_copy_and_a_missing_copy_is_fla
         assert_eq!(flagged.signed_pdf, None);
         assert_eq!(flagged.missing.len(), 1, "{:?}", flagged.missing);
         assert!(flagged.missing[0].contains("no signed engagement letter PDF"));
+        assert!(
+            flagged.missing[0]
+                .contains("Filed onboarding PDFs: 2026.11.02_engagement-letter_certificate.pdf."),
+            "{:?}",
+            flagged.missing
+        );
+
+        // `site document upload` once filed PDFs as octet-stream; the `.pdf`
+        // name still counts, with the filed row untouched (ENG-1450).
+        sqlx::query("UPDATE asset SET content_type='application/octet-stream' WHERE project_id=$1 AND kind='onboarding'")
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let octet = store::onboarding::evidence(&pg, project).await.unwrap();
+        assert_eq!(
+            octet.certificate.as_deref(),
+            Some("2026.11.02_engagement-letter_certificate.pdf")
+        );
     })
     .await;
 }

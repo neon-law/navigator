@@ -2280,8 +2280,12 @@ See docs/forgejo-deployment.md."
         #[arg(long)]
         url: String,
         /// Limit launches, observation and recovery to one private owner/repository.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "owner")]
         repository: Option<String>,
+        /// Limit launches, observation and recovery to every repository of one organization,
+        /// such as a Firm's whole fleet of Project repositories.
+        #[arg(long)]
+        owner: Option<String>,
         /// Existing dedicated runner namespace.
         #[arg(long)]
         runner_namespace: String,
