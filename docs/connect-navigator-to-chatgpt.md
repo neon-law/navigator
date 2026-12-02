@@ -32,6 +32,8 @@ revoked access on an existing connection and confirm an anonymous tool call rece
 
 Zip the contents of the [plugin package](../plugins/neon-law-navigator/) at the archive root, including the MCP
 manifest. Upload the ZIP to the [publisher dashboard](https://platform.openai.com/plugins) under the verified
-organization. Verify the domain, connect the OAuth client, and scan the hosted tools. Run the review cases with an
-invited synthetic account, supply the recording and reviewer credentials through the dashboard, and submit the tested
-version. [OpenAI submission guide](https://developers.openai.com/plugins/deploy/submission)
+organization. Set `NAVIGATOR_OPENAI_APP_CHALLENGE` in the target deployment to the exact token from the dashboard. The
+website serves it as plain text at `/.well-known/openai-apps-challenge` on the deployment's canonical host. Verify the
+domain in the dashboard, connect the OAuth client, and scan the hosted tools. Run the review cases with an invited
+synthetic account, supply the recording and reviewer credentials through the dashboard, and submit the tested version.
+[OpenAI submission guide](https://developers.openai.com/plugins/deploy/submission)
