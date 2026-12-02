@@ -2672,21 +2672,56 @@ jobs:
             dist/hudson-${{ needs.release-version.outputs.tag }}-linux.tar.gz.sha256
           if-no-files-found: error
 
+  release-hudson-schedule:
+    name: is this a macOS hudson release?
+    # The macOS `hudson` archive ships once a week, for a release whose tag is
+    # dated on a Sunday, to keep its paid runner off the daily bill. Every
+    # other release still attaches the Linux `hudson` archive, and tells the
+    # Homebrew tap to move only `navigator` and `scorpio`, so `brew` keeps
+    # serving the last Sunday's `hudson`. The date comes from the tag, not the
+    # clock, so a re-run decides the same way the first run did.
+    needs: [release-version]
+    if: needs.release-version.outputs.publishable == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      macos: ${{ steps.day.outputs.macos }}
+      formulas: ${{ steps.day.outputs.formulas }}
+    steps:
+      - name: read the weekday off the release tag
+        id: day
+        env:
+          TAG: ${{ needs.release-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          IFS=. read -r yy mm dd <<< "${TAG%%-*}"
+          weekday="$(date -u -d "20${yy}-${mm}-${dd}" +%u)"
+          if [ "${weekday}" = 7 ]; then
+              echo "macos=true" >> "$GITHUB_OUTPUT"
+              echo "formulas=navigator hudson scorpio" >> "$GITHUB_OUTPUT"
+              echo "${TAG} is dated on a Sunday: building and publishing the macOS hudson archive"
+          else
+              echo "macos=false" >> "$GITHUB_OUTPUT"
+              echo "formulas=navigator scorpio" >> "$GITHUB_OUTPUT"
+              echo "${TAG} is not dated on a Sunday: the macOS hudson archive waits for Sunday's release"
+          fi
+
   release-deploy-cli-build-macos:
     name: build macOS hudson release archive
-    needs: [integration, release-version, release-tag]
-    if: needs.release-version.outputs.publishable == 'true'
+    needs: [integration, release-version, release-tag, release-hudson-schedule]
+    if: needs.release-version.outputs.publishable == 'true' && needs.release-hudson-schedule.outputs.macos == 'true'
     # `hudson`: the operator CLI (`dev`, `ops`, site, mail,
     # notation, firm). It links the web client, the cloud SDKs, and the KIND
     # tooling, which is why it builds apart from the lean `navigator`. The
     # standard 7 GB `macos-latest` runner SIGKILLed rustc on `portal` even with
-    # `CARGO_BUILD_JOBS` capped, so this job runs on the paid, arm64
-    # `macos-latest-xlarge` runner, which has twice the memory.
-    runs-on: macos-latest-xlarge
+    # `CARGO_BUILD_JOBS` capped at 2, so this job runs on Blacksmith's arm64 M4
+    # runner, which has 24 GB, and only on Sundays (`release-hudson-schedule`).
+    runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 240
     env:
       CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "2"
+      CARGO_BUILD_JOBS: "4"
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     permissions:
@@ -3228,8 +3263,23 @@ jobs:
         release-scorpio-build-linux,
         release-scorpio-build-macos,
         release-version,
+        release-hudson-schedule,
       ]
-    if: needs.release-version.outputs.publishable == 'true'
+    # The macOS `hudson` build is skipped on every release not dated on a
+    # Sunday, and a skipped `need` skips this job unless the gate names each
+    # result itself. So it does: every build must succeed, except that the
+    # macOS `hudson` build may be skipped when the schedule skipped it.
+    if: >-
+      !cancelled()
+      && needs.release-version.outputs.publishable == 'true'
+      && needs.release-cli-publish.result == 'success'
+      && needs.release-deploy-cli-build-linux.result == 'success'
+      && needs.release-scorpio-build-linux.result == 'success'
+      && needs.release-scorpio-build-macos.result == 'success'
+      && needs.release-hudson-schedule.result == 'success'
+      && (needs.release-deploy-cli-build-macos.result == 'success'
+        || (needs.release-deploy-cli-build-macos.result == 'skipped'
+          && needs.release-hudson-schedule.outputs.macos == 'false'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -3247,14 +3297,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-version.outputs.tag }}
+          HUDSON_MACOS: ${{ needs.release-hudson-schedule.outputs.macos }}
         run: |
           set -euo pipefail
           GH_HOST="${GITHUB_SERVER_URL#https://}"
           export GH_HOST
           gh release upload "${TAG}" dist/hudson-${TAG}-linux.tar.gz \
               dist/hudson-${TAG}-linux.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
-          gh release upload "${TAG}" dist/hudson-${TAG}-macos.tar.gz \
-              dist/hudson-${TAG}-macos.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
+          if [ "${HUDSON_MACOS}" = true ]; then
+              gh release upload "${TAG}" dist/hudson-${TAG}-macos.tar.gz \
+                  dist/hudson-${TAG}-macos.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
+          fi
           gh release upload "${TAG}" dist/scorpio-${TAG}-linux.tar.gz \
               dist/scorpio-${TAG}-linux.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
           gh release upload "${TAG}" dist/scorpio-${TAG}-macos.tar.gz \
@@ -3262,7 +3315,7 @@ jobs:
 
   release-homebrew-tap:
     name: hand the release to the Homebrew tap
-    needs: [release-operator-cli-publish, release-version]
+    needs: [release-operator-cli-publish, release-version, release-hudson-schedule]
     # TWO CONDITIONS, and they answer different questions.
     #
     # `publishable` is "did this commit cut a release?" The Release must also
@@ -3291,7 +3344,15 @@ jobs:
     # binary that does not write every output this job reads. The specific
     # lesson is here: a gate that narrows below `publishable` must earn its
     # place, because its failure mode is a silent skip rather than a red run.
-    if: needs.release-version.outputs.publishable == 'true'
+    #
+    # The result checks are not a narrowing. On a weekday the macOS `hudson`
+    # build upstream is skipped, and without an explicit status check a skipped
+    # ancestor skips this job too, which is that same silent skip.
+    if: >-
+      !cancelled()
+      && needs.release-version.outputs.publishable == 'true'
+      && needs.release-operator-cli-publish.result == 'success'
+      && needs.release-hudson-schedule.result == 'success'
     runs-on: ubuntu-24.04
     # Outlasts the confirmation wait below, which is the long pole. A job that
     # dies on its own clock reports a timeout rather than the stale formula that
@@ -3327,6 +3388,7 @@ jobs:
           # workflow that reach.
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ needs.release-version.outputs.tag }}
+          FORMULAS: ${{ needs.release-hudson-schedule.outputs.formulas }}
           TAP_REPO: neon-law/homebrew-navigator
         run: |
           set -euo pipefail
@@ -3349,8 +3411,9 @@ jobs:
           # `github.event.client_payload.tag`.
           gh api --method POST "/repos/${TAP_REPO}/dispatches" \
               -f "event_type=navigator-release" \
-              -f "client_payload[tag]=${TAG}"
-          echo "dispatched navigator-release ${TAG} to ${TAP_REPO}"
+              -f "client_payload[tag]=${TAG}" \
+              -f "client_payload[formulas]=${FORMULAS}"
+          echo "dispatched navigator-release ${TAG} (${FORMULAS}) to ${TAP_REPO}"
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
@@ -3372,6 +3435,7 @@ jobs:
           # `actions: read`.
           PUBLIC_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-version.outputs.tag }}
+          FORMULAS: ${{ needs.release-hudson-schedule.outputs.formulas }}
           TAP_REPO: neon-law/homebrew-navigator
           SINCE: ${{ steps.dispatch.outputs.since }}
           # A CEILING, NOT A PLAN. The bump answers in well under a minute, and
@@ -3388,7 +3452,8 @@ jobs:
           while :; do
               # A failed read leaves that formula pending until the next poll.
               published=()
-              for formula in navigator hudson scorpio; do
+              # Word-split on purpose: one formula per word.
+              for formula in ${FORMULAS}; do
                   contents="$(gh api -H "Accept: application/vnd.github.raw" \
                       "/repos/${TAP_REPO}/contents/Formula/${formula}.rb" || true)"
                   version="$(sed -n 's/^[[:space:]]*version "\([^"]*\)"$/\1/p' <<< "${contents}")"
@@ -3398,12 +3463,12 @@ jobs:
                   published+=("${formula}=${version:-missing}")
               done
               if [ "${#published[@]}" -eq 0 ]; then
-                  echo "the tap publishes Navigator, Hudson, and Scorpio at ${TAG}"
+                  echo "the tap publishes ${FORMULAS} at ${TAG}"
                   exit 0
               fi
 
               # A completed failure can end the wait early. A successful run
-              # still needs all three versions to be visible in the tap.
+              # still needs every dispatched version to be visible in the tap.
               conclusion="$(GH_TOKEN="${PUBLIC_TOKEN}" gh api \
                   "/repos/${TAP_REPO}/actions/workflows/bump.yml/runs?event=repository_dispatch&created=%3E%3D${SINCE}&per_page=1" \
                   --jq '.workflow_runs[0] | select(.status == "completed") | .conclusion' 2>/dev/null || true)"
@@ -3875,6 +3940,7 @@ jobs:
         release-lsp-build-linux,
         release-lsp-build-macos,
         release-deploy-cli-build-linux,
+        release-hudson-schedule,
         release-deploy-cli-build-macos,
         release-scorpio-build-linux,
         release-scorpio-build-macos,

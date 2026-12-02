@@ -28,9 +28,15 @@ const JOB: &str = "release-homebrew-tap";
 /// release with no review to add.
 const TAP_REPO: &str = "neon-law/homebrew-navigator";
 
-/// The one file a bump changes, and the one the release reads back to prove the
-/// bump landed.
-const FORMULAS: &str = "navigator hudson scorpio";
+/// The formulas a release moves, as `release-hudson-schedule` lists them. The
+/// macOS `hudson` archive ships only for a release dated on a Sunday, so every
+/// other release moves `navigator` and `scorpio` and leaves `hudson` on the last
+/// Sunday's release.
+const SUNDAY_FORMULAS: &str = "navigator hudson scorpio";
+const WEEKDAY_FORMULAS: &str = "navigator scorpio";
+
+/// The job that decides whether this release ships the macOS `hudson` archive.
+const SCHEDULE_JOB: &str = "release-hudson-schedule";
 
 /// The CEILING on how long the release waits for the tap to publish the
 /// formula. The bump itself runs in under a minute, and a bump that FAILS is
@@ -288,7 +294,7 @@ fn an_accepted_dispatch_is_not_proof_the_formula_moved() {
     let workflow = deploy_workflow();
 
     assert!(
-        workflow.contains(&format!("for formula in {FORMULAS}; do"))
+        workflow.contains("for formula in ${FORMULAS}; do")
             && workflow.contains("/repos/${TAP_REPO}/contents/Formula/${formula}.rb"),
         "`{JOB}` must read the tap's formula back — a 204 from `POST /dispatches` only says \
          GitHub queued the event, not that the bump landed"
@@ -492,4 +498,57 @@ fn only_the_formula_proves_the_bump_landed() {
         confirm.contains("exit 0"),
         "the only success path must be the formula reporting this tag"
     );
+}
+
+/// The macOS `hudson` archive ships once a week, and the tap is told which
+/// formulas this release moves.
+///
+/// Its build is the costliest job in the release (a paid macOS runner, over an
+/// hour). A release dated on a Sunday builds and attaches it and moves all three
+/// formulas; every other release skips it and moves only `navigator` and
+/// `scorpio`. The tap bump digests every archive it names, so dispatching
+/// `hudson` on a weekday would fail on a 404 for an archive nothing built.
+#[test]
+fn the_macos_hudson_archive_ships_on_sundays_and_the_tap_is_told_which_formulas_move() {
+    let schedule = serde_yaml::to_string(&deploy_job(SCHEDULE_JOB)).expect("the job serializes");
+    for required in [
+        "TAG%%-*",
+        "+%u",
+        &format!("formulas={SUNDAY_FORMULAS}"),
+        &format!("formulas={WEEKDAY_FORMULAS}"),
+    ] {
+        assert!(
+            schedule.contains(required),
+            "`{SCHEDULE_JOB}` must decide from the tag's own date and list the formulas; \
+             missing `{required}`"
+        );
+    }
+
+    let build_gate = deploy_job("release-deploy-cli-build-macos")["if"]
+        .as_str()
+        .expect("the macOS hudson build declares an `if:` gate")
+        .to_string();
+    assert!(
+        build_gate.contains("needs.release-hudson-schedule.outputs.macos == 'true'"),
+        "the macOS hudson build must run only when the schedule says so, got: {build_gate:?}"
+    );
+
+    let workflow = deploy_workflow();
+    assert!(
+        workflow.contains("-f \"client_payload[formulas]=${FORMULAS}\"")
+            && workflow.contains("FORMULAS: ${{ needs.release-hudson-schedule.outputs.formulas }}"),
+        "the dispatch must tell the tap which formulas this release moves"
+    );
+
+    for job in ["release-operator-cli-publish", JOB] {
+        let gate = deploy_job(job)["if"]
+            .as_str()
+            .unwrap_or_else(|| panic!("`{job}` declares an `if:` gate"))
+            .to_string();
+        assert!(
+            gate.contains("!cancelled()"),
+            "`{job}` must name its needs' results: a skipped macOS hudson build would \
+             otherwise skip it silently, got: {gate:?}"
+        );
+    }
 }
