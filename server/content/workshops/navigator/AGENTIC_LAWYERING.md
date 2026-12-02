@@ -596,20 +596,6 @@ Shook is where we send clients.
 Littlefoot came to us about an estate. A founder might walk through the same door with a financing agreement, or a
 tenant with a disputed lease. The first question is always what the person needs from us.
 
-### How one model helps across practices
-
-- Probate: turn an intake interview into a family tree and a list of missing facts.
-- Contracts: compare two drafts and show which obligations changed.
-- Litigation: build a chronology and link each event to the record.
-
----
-
-LLMs let us start almost any kind of knowledge work with the material a person already has. We can give the same model
-an interview, two contracts, or a stack of exhibits. What changes is the question we ask and what counts as a good
-answer. In Littlefoot’s matter, we ask which relationships the interview actually establishes. In a contract, we read
-the changed clause. In litigation, we open the exhibit behind each date. The lawyer verifies the result and decides what
-to do with it.
-
 ### Guieb & Shook P.C.
 
 {{slide-brand:guieb-shook}}
@@ -675,6 +661,20 @@ through at cost.
 
 Today we pass through vendor expenses we pay on the client's behalf. We plan to let clients pay discovery providers
 directly with an authorized card on file.
+
+### How one model helps across practices
+
+- Probate: turn an intake interview into a family tree and a list of missing facts.
+- Contracts: compare two drafts and show which obligations changed.
+- Litigation: build a chronology and link each event to the record.
+
+---
+
+LLMs let us start almost any kind of knowledge work with the material a person already has. We can give the same model
+an interview, two contracts, or a stack of exhibits. What changes is the question we ask and what counts as a good
+answer. In Littlefoot’s matter, we ask which relationships the interview actually establishes. In a contract, we read
+the changed clause. In litigation, we open the exhibit behind each date. The lawyer verifies the result and decides what
+to do with it.
 
 ## Share it
 
