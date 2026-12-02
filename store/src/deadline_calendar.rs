@@ -1,26 +1,20 @@
 //! The Deadline mirror onto a Project's shared Google Calendar.
 //!
-//! Each open or completed Deadline renders as one event with its authority,
-//! matter-page link, one-minute block, and configured reminder. Cancelling a
-//! Deadline removes the managed event. The ICS feed retains its cancellation.
+//! Each open or completed Deadline renders as one event with its schedule,
+//! matter-page link, and configured reminders. Cancelling a Deadline removes
+//! the managed event. The ICS feed retains its cancellation.
 //!
-//! The mirror is row-authoritative. A change made directly in Google — a
-//! recolor, a moved time, a cancelled event — is the person's, and the
-//! mirror leaves it alone unless the row itself changes. Reconciling a row
-//! compares the content sha recorded in the event's private extended
-//! properties against the sha the row now renders: equal means the event is
-//! already in sync, different means the row changed since the write, and no
-//! event at all means the row was never mirrored or its event was deleted
-//! outside Navigator. Events whose Deadline row is gone are deleted; a
-//! closed matter is skipped entirely, and a recorded-but-gone calendar is
-//! reported rather than replaced with a second calendar.
+//! Reconciliation compares the recorded Deadline and current Project roster
+//! with the last verified event. Direct calendar edits require review before
+//! a write. A closed Project is skipped, and a missing recorded calendar is
+//! reported for review.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use chrono::DateTime;
 use cloud::calendar::{CalendarError, CalendarEvent, CalendarService, StoredEvent};
-use model::project_deadlines::{is_appearance, SchedulingPolicy};
+use model::project_deadlines::{is_appearance, Category, SchedulingPolicy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -194,28 +188,6 @@ pub async fn reconcile(
     .await
 }
 
-/// Reconcile timed, open Deadlines on the signed-in attorney's primary calendar.
-pub async fn reconcile_personal(
-    application_store: &ApplicationStore,
-    calendar: &dyn CalendarService,
-    project: &Project,
-    base_url: Option<&str>,
-    dry_run: bool,
-) -> Result<MirrorReport, MirrorError> {
-    if project.status != "open" {
-        return Ok(MirrorReport::empty(MirrorOutcome::SkippedClosed, dry_run));
-    }
-    reconcile_rows(
-        application_store,
-        calendar,
-        "primary",
-        project,
-        base_url,
-        dry_run,
-    )
-    .await
-}
-
 /// The diff half of a pass, shared by the applied and dry-run paths: read
 /// the rows and the mirrored events, then write (or plan) the difference.
 #[allow(clippy::too_many_lines)]
@@ -231,14 +203,8 @@ async fn reconcile_rows(
     let mut rows = project_deadlines::list(application_store, project.id)
         .await
         .map_err(|error| MirrorError::Db(error.to_string()))?;
-    let personal = calendar_id == "primary";
-    let marker = if personal {
-        format!("deadline:{}", project.id)
-    } else {
-        MARKER_VALUE.to_owned()
-    };
     let stored = calendar
-        .mirrored_events(calendar_id, MARKER_KEY, &marker)
+        .mirrored_events(calendar_id, MARKER_KEY, MARKER_VALUE)
         .await?;
     let policy = project_deadlines::scheduling_policy(project.firm_id)
         .await
@@ -262,40 +228,63 @@ async fn reconcile_rows(
     });
     let mut slots = BTreeSet::new();
     let mut live: BTreeSet<String> = BTreeSet::new();
-    let mut roster = None;
-    for deadline in rows.iter().filter(|row| {
-        if personal {
-            row.status == project_deadlines::STATUS_OPEN && row.due_on.is_none()
-        } else {
-            row.status != project_deadlines::STATUS_CANCELLED
-        }
-    }) {
+    let empty_roster = BTreeMap::new();
+    let roster = if rows
+        .iter()
+        .any(|row| row.status == project_deadlines::STATUS_OPEN && !row.calendar_review_pending)
+    {
+        project_calendar::deadline_guests(project, calendar_id, calendar).await
+    } else {
+        Ok(BTreeMap::new())
+    };
+    for deadline in rows
+        .iter()
+        .filter(|row| row.status != project_deadlines::STATUS_CANCELLED)
+    {
         let id = deadline.id.to_string();
         if deadline.calendar_review_pending {
             live.insert(id);
             continue;
         }
-        let mut event = match event_with_policy(deadline, &project.code, base_url, policy) {
-            Ok(event) => event,
-            Err(error) => {
-                live.insert(id);
-                report.failures.push(error.to_string());
-                continue;
+        let existing = by_deadline.get(&id).copied();
+        let guests = if deadline.status == project_deadlines::STATUS_OPEN {
+            match &roster {
+                Ok(guests) => guests,
+                Err(error) => {
+                    live.insert(id);
+                    report
+                        .failures
+                        .push(format!("deadline {}: {error}", deadline.id));
+                    continue;
+                }
             }
+        } else {
+            &empty_roster
         };
-        if !slots.insert(slot_key(&event)) {
+        // Keep the payload redacted when removing the last guest, since Google
+        // may include event details in its cancellation notices.
+        let invitation =
+            !guests.is_empty() || existing.is_some_and(StoredEvent::has_project_guests);
+        let mut event =
+            match event_with_policy(deadline, &project.code, base_url, policy, invitation) {
+                Ok(event) => event,
+                Err(error) => {
+                    live.insert(id);
+                    report.failures.push(error.to_string());
+                    continue;
+                }
+            };
+        if !slots.insert(slot_key(&event, deadline, &project.code)) {
             continue;
         }
-        live.insert(id.clone());
-        if personal {
-            event
-                .private_properties
-                .insert(MARKER_KEY.into(), marker.clone());
-            event
-                .private_properties
-                .insert("personal_project_id".into(), project.id.to_string());
+        live.insert(id);
+        if invitation {
+            event.set_project_guests(
+                guests
+                    .iter()
+                    .map(|(person, email)| (person.simple(), email.as_str())),
+            );
         }
-        let existing = by_deadline.get(&id).copied();
         let adopted = if existing.is_none() {
             match calendar.deadline_slot_match(calendar_id, &event).await {
                 Ok(row) => row,
@@ -310,24 +299,6 @@ async fn reconcile_rows(
             None
         };
         let existing = existing.or(adopted.as_ref());
-        if !personal && !dry_run {
-            if let Err(error) = prepare_invitation(
-                calendar,
-                project,
-                base_url,
-                deadline,
-                &mut event,
-                existing,
-                &mut roster,
-            )
-            .await
-            {
-                report
-                    .failures
-                    .push(format!("deadline {}: {error}", deadline.id));
-                continue;
-            }
-        }
         reconcile_event(
             calendar,
             calendar_id,
@@ -383,7 +354,7 @@ async fn reconcile_event(
     report: &mut MirrorReport,
 ) {
     if let Some(stored) = existing {
-        let unchanged = matches_source(stored, event);
+        let unchanged = matches_source(stored, event) && stored.matches_project_guests(event);
         if unchanged
             && (stored.can_write() || (!stored.has_baseline() && !stored.has_project_guests()))
         {
@@ -421,91 +392,6 @@ fn matches_source(stored: &StoredEvent, event: &CalendarEvent) -> bool {
         .is_some_and(|recorded| Some(recorded) == event.private_properties.get(BODY_SHA_KEY))
 }
 
-type InvitationRoster = Option<Result<BTreeMap<Uuid, String>, ProjectCalendarError>>;
-
-async fn prepare_invitation(
-    calendar: &dyn CalendarService,
-    project: &Project,
-    base_url: Option<&str>,
-    deadline: &Deadline,
-    event: &mut CalendarEvent,
-    existing: Option<&StoredEvent>,
-    roster: &mut InvitationRoster,
-) -> Result<(), String> {
-    if existing.is_some_and(|saved| matches_source(saved, event) || !saved.can_write()) {
-        return Ok(());
-    }
-    let managed = existing.is_some_and(StoredEvent::has_project_guests);
-    let invite = matches!(event.timing, cloud::calendar::EventTiming::Hearing(_))
-        && existing.is_none_or(|saved| {
-            managed
-                || !saved.private_properties.contains_key(DEADLINE_ID_KEY)
-                || !saved.same_timed_slot(event)
-        });
-    let guests = if invite {
-        if roster.is_none() {
-            *roster = Some(project_calendar::appearance_guests(project, calendar).await);
-        }
-        roster
-            .as_ref()
-            .map(Result::as_ref)
-            .transpose()
-            .map_err(ToString::to_string)?
-    } else {
-        None
-    };
-    if managed || guests.is_some_and(|guests| !guests.is_empty()) {
-        event.set_project_guests(
-            guests
-                .into_iter()
-                .flatten()
-                .map(|(person, email)| (person.simple(), email.as_str())),
-        );
-        redact_invitation(event, deadline, &project.code, base_url);
-    }
-    Ok(())
-}
-
-fn redact_invitation(
-    event: &mut CalendarEvent,
-    deadline: &Deadline,
-    code: &str,
-    base: Option<&str>,
-) {
-    use model::project_deadlines::{calendar_summary, Category, EventDetails};
-    let category = deadline
-        .category
-        .as_deref()
-        .and_then(|value| value.parse::<Category>().ok());
-    let kind = match category {
-        Some(Category::TrialDay) => "Trial day",
-        Some(Category::Deposition) => "Deposition",
-        Some(Category::Conference) => "Conference",
-        Some(Category::Consult) => "Consultation",
-        Some(Category::Call) => "Call",
-        _ => "Hearing",
-    };
-    event.summary = calendar_summary(
-        code,
-        kind,
-        &deadline.calendar_role,
-        "",
-        category,
-        &deadline.status,
-    );
-    event.description = Some(event_details(deadline, code, base, |details| {
-        EventDetails {
-            title: Some(kind),
-            authority: "",
-            notes: None,
-            source_document: None,
-            ..*details
-        }
-        .description()
-    }));
-    event.location = None;
-}
-
 /// The plan a first pass would make, before the Project has a calendar.
 async fn plan_rows(
     application_store: &ApplicationStore,
@@ -524,8 +410,10 @@ async fn plan_rows(
     for deadline in rows.iter().filter(|row| {
         !row.calendar_review_pending && row.status != project_deadlines::STATUS_CANCELLED
     }) {
-        match event_with_policy(deadline, &project.code, base_url, policy) {
-            Ok(event) if slots.insert(slot_key(&event)) => report.upserted.push(deadline.id),
+        match event_with_policy(deadline, &project.code, base_url, policy, false) {
+            Ok(event) if slots.insert(slot_key(&event, deadline, &project.code)) => {
+                report.upserted.push(deadline.id);
+            }
             Ok(_) => {}
             Err(error) => report.failures.push(error.to_string()),
         }
@@ -535,10 +423,14 @@ async fn plan_rows(
 
 /// Duplicate rows for one appearance share its timed slot. All-day items on
 /// the same date are distinct unless their titles also match.
-fn slot_key(event: &CalendarEvent) -> (cloud::calendar::CalendarSlot, Option<String>) {
+fn slot_key(
+    event: &CalendarEvent,
+    deadline: &Deadline,
+    code: &str,
+) -> (cloud::calendar::CalendarSlot, Option<String>) {
     let slot = event.slot();
-    let summary =
-        matches!(slot, cloud::calendar::CalendarSlot::AllDay(_)).then(|| event.summary.clone());
+    let summary = matches!(slot, cloud::calendar::CalendarSlot::AllDay(_))
+        .then(|| event_summary(deadline, code));
     (slot, summary)
 }
 
@@ -647,6 +539,7 @@ pub fn deadline_event(
         project_code,
         base_url,
         SchedulingPolicy::default(),
+        false,
     )
 }
 
@@ -655,17 +548,16 @@ fn event_with_policy(
     project_code: &str,
     base_url: Option<&str>,
     policy: SchedulingPolicy,
+    invitation: bool,
 ) -> Result<CalendarEvent, MirrorError> {
     let start = DateTime::parse_from_rfc3339(deadline.due_at.trim()).map_err(|error| {
         MirrorError::InvalidDeadline(deadline.id, format!("unreadable due_at: {error}"))
     })?;
-    let appearance = is_appearance(
-        &deadline.calendar_role,
-        deadline
-            .category
-            .as_deref()
-            .and_then(|category| category.parse().ok()),
-    );
+    let category = deadline
+        .category
+        .as_deref()
+        .and_then(|value| value.parse().ok());
+    let appearance = is_appearance(&deadline.calendar_role, category);
     let window = (appearance && deadline.status == project_deadlines::STATUS_OPEN)
         .then(|| {
             policy.appearance(
@@ -680,7 +572,14 @@ fn event_with_policy(
     let submit_by = (!appearance && deadline.status == project_deadlines::STATUS_OPEN)
         .then(|| policy.submit_by(start, deadline.due_on.as_ref()))
         .flatten();
-    let mut description = event_description(deadline, project_code, base_url);
+    let (summary, mut description) = if invitation {
+        invitation_text(deadline, project_code, base_url, category, appearance)
+    } else {
+        (
+            event_summary(deadline, project_code),
+            event_description(deadline, project_code, base_url),
+        )
+    };
     if let Some((from, until)) = window {
         push_line(
             &mut description,
@@ -703,12 +602,16 @@ fn event_with_policy(
         }
     }
     Ok(CalendarEvent {
-        summary: event_summary(deadline, project_code),
+        summary,
         description: Some(description),
-        location: deadline
-            .hearing
-            .as_ref()
-            .and_then(|hearing| hearing.location.clone()),
+        location: if invitation {
+            None
+        } else {
+            deadline
+                .hearing
+                .as_ref()
+                .and_then(|hearing| hearing.location.clone())
+        },
         color_id: category_color(deadline.category.as_deref()).map(str::to_string),
         start: window.map_or(start, |(from, _)| from),
         timing: if let Some((from, until)) = window {
@@ -736,6 +639,51 @@ fn event_with_policy(
             ),
         ]),
     })
+}
+
+fn invitation_text(
+    deadline: &Deadline,
+    project_code: &str,
+    base_url: Option<&str>,
+    category: Option<Category>,
+    appearance: bool,
+) -> (String, String) {
+    let kind = invitation_title(category, appearance);
+    let summary = model::project_deadlines::calendar_summary(
+        project_code,
+        kind,
+        &deadline.calendar_role,
+        "",
+        category,
+        &deadline.status,
+    );
+    let description = event_details(deadline, project_code, base_url, |details| {
+        model::project_deadlines::EventDetails {
+            title: Some(kind),
+            authority: "",
+            notes: None,
+            source_document: None,
+            ..*details
+        }
+        .description()
+    });
+    (summary, description)
+}
+
+fn invitation_title(category: Option<Category>, appearance: bool) -> &'static str {
+    match category {
+        Some(Category::TrialDay) => "Trial day",
+        Some(Category::Deposition) => "Deposition",
+        Some(Category::Conference) => "Conference",
+        Some(Category::Consult) => "Consultation",
+        Some(Category::Call) => "Call",
+        _ if appearance => "Hearing",
+        Some(Category::Court) => "Court deadline",
+        Some(Category::Discovery) => "Discovery deadline",
+        Some(Category::Internal) => "Internal deadline",
+        Some(Category::Tickler) => "Tickler",
+        _ => "Deadline",
+    }
 }
 
 /// The summary the ICS feed renders: the title, or the fallback by calendar
@@ -948,7 +896,7 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
-    async fn a_shared_appearance_uses_its_project_roster_and_replays_without_reinviting() {
+    async fn shared_deadlines_reconcile_the_project_roster_without_duplicate_events() {
         use crate::firms::{self, FirmMembership, NewPersonFirmRole};
         use crate::participation::{
             add_participant, remove_participant, AddParticipantCommand, DriActor, DriRequest,
@@ -964,6 +912,7 @@ mod tests {
                 SELECT 'another-calendar', 'Another calendar', 'open', brand, entity_id, firm_id FROM project WHERE id=$1 RETURNING id")
                 .bind(project_id).fetch_one(pg.pool()).await.unwrap();
             let mut departing = Uuid::nil();
+            let mut joining = Uuid::nil();
             for (name, role, membership, confirmed, projects) in [
                 ("lawyer", Role::Lawyer, Some(FirmMembership::Lawyer), true, vec![project_id, other]),
                 ("clerk", Role::Clerk, Some(FirmMembership::Clerk), true, vec![project_id]),
@@ -974,6 +923,7 @@ mod tests {
                 ("elsewhere", Role::Lawyer, Some(FirmMembership::Lawyer), true, vec![other]),
             ] {
                 let person = persons::create(&db, &NewPerson::with_role(name, format!("{name}@calendar.test"), role)).await.unwrap();
+                if name == "unconfirmed" { joining = person.id; }
                 if confirmed { persons::set_email_confirmed(&db, person.id, true).await.unwrap(); }
                 if let Some(membership) = membership {
                     firms::add_membership(&db, &NewPersonFirmRole { person_id: person.id, firm_id, membership, is_dri: false }).await.unwrap();
@@ -1006,10 +956,16 @@ mod tests {
             }).await.unwrap();
             let other_row = project_deadlines::create(&db, &NewDeadline { project_id: other, ..appearance }).await.unwrap();
             let calendar = FakeCalendar::default();
-            let sync = |id| reconcile(&db, &calendar, id, Some("https://firm.example.test"), false);
+            super::project_calendar::ensure(&db, project_id, &calendar).await.unwrap();
+            let first_id = super::find_project(&db, project_id).await.unwrap().calendar_id.unwrap();
+            let base = Some("https://firm.example.test");
+            let project = super::find_project(&db, project_id).await.unwrap();
+            let without_guests = deadline_event(&all_day, &project.code, base).unwrap();
+            let previous = calendar.insert_event(&first_id, &without_guests).await.unwrap();
+
+            let sync = |id| reconcile(&db, &calendar, id, base, false);
             assert_eq!(sync(project_id).await.unwrap().upserted.len(), 2);
             assert_eq!(sync(other).await.unwrap().upserted, [other_row.id]);
-            let first_id = super::find_project(&db, project_id).await.unwrap().calendar_id.unwrap();
             let second_id = super::find_project(&db, other).await.unwrap().calendar_id.unwrap();
             let saved = |calendar_id, id: Uuid| calendar.events(calendar_id).into_iter()
                 .find(|event| event.private_properties[DEADLINE_ID_KEY] == id.to_string()).unwrap();
@@ -1018,7 +974,17 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>();
             let before = saved(&first_id, row.id);
             assert_eq!(guests(&before), ["admin", "clerk", "lawyer", "owner"].map(|name| format!("{name}@calendar.test")).into());
-            assert!(guests(&saved(&first_id, all_day.id)).is_empty());
+            let all_day_event = saved(&first_id, all_day.id);
+            assert_eq!(all_day_event.id, previous.id);
+            assert_eq!(guests(&all_day_event), guests(&before));
+            let events = calendar.events_in_window(
+                &first_id,
+                DateTime::parse_from_rfc3339("2026-11-01T00:00:00Z").unwrap(),
+                DateTime::parse_from_rfc3339("2026-11-04T00:00:00Z").unwrap(),
+            ).await.unwrap();
+            let all_day_entry = events.iter().find(|event| event.id == all_day_event.id).unwrap();
+            assert_eq!(all_day_entry.transparency.as_deref(), Some("transparent"));
+            assert_eq!(all_day_entry.summary.as_deref(), Some("calendar-test: Internal deadline"));
             assert_eq!(guests(&saved(&second_id, other_row.id)), ["elsewhere@calendar.test".into(), "lawyer@calendar.test".into()].into());
             assert_eq!(sync(project_id).await.unwrap().in_sync, 2);
 
@@ -1026,6 +992,18 @@ mod tests {
             super::project_calendar::sync_membership(&db, project_id, &calendar).await.unwrap();
             assert!(!guests(&saved(&first_id, row.id)).contains("admin@calendar.test"));
             assert_eq!(sync(project_id).await.unwrap().in_sync, 2);
+            assert!(!guests(&saved(&first_id, all_day.id)).contains("admin@calendar.test"));
+
+            persons::set_email_confirmed(&db, joining, true).await.unwrap();
+            let preview = reconcile(&db, &calendar, project_id, Some("https://firm.example.test"), true).await.unwrap();
+            assert_eq!(preview.upserted.len(), 2);
+            assert!(!guests(&saved(&first_id, all_day.id)).contains("unconfirmed@calendar.test"));
+            assert_eq!(sync(project_id).await.unwrap().upserted.len(), 2);
+            let updated_all_day = saved(&first_id, all_day.id);
+            assert_eq!(updated_all_day.id, all_day_event.id);
+            assert!(guests(&updated_all_day).contains("unconfirmed@calendar.test"));
+            assert_eq!(sync(project_id).await.unwrap().in_sync, 2);
+
             project_deadlines::update(&db, project_id, row.id, &project_deadlines::DeadlinePatch {
                 due_at: Some("2026-11-09T17:00:00-08:00".into()), ..Default::default()
             }).await.unwrap();
@@ -1335,50 +1313,6 @@ mod tests {
                     Some(expected.summary.as_str())
                 );
             }
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn personal_mirror_adopts_moves_and_removes_only_this_projects_event() {
-        with_project(async |db, project_id| {
-            // Only timed appearances reach a personal calendar; all-day items stay off it.
-            let call = NewDeadline {
-                category: Some("call".into()),
-                ..internal_task(project_id)
-            };
-            let row = project_deadlines::create(db, &call).await.unwrap();
-            let project = super::find_project(db, project_id).await.unwrap();
-            let base = Some("https://firm.example.test");
-            let calendar = FakeCalendar::default();
-            let mut manual = super::deadline_event(&row, &project.code, base).unwrap();
-            manual.summary = row.title.clone().unwrap();
-            manual.description = None;
-            manual.private_properties.clear();
-            calendar.put_event("primary", "handmade", manual.clone());
-            manual.summary = "Separate appointment".into();
-            calendar.put_event("primary", "separate", manual);
-            let sync = || super::reconcile_personal(db, &calendar, &project, base, false);
-            assert_eq!(sync().await.unwrap().upserted, [row.id]);
-            assert_eq!(sync().await.unwrap().in_sync, 1);
-            assert_eq!(calendar.events("primary").len(), 2);
-            project_deadlines::update(
-                db,
-                project_id,
-                row.id,
-                &project_deadlines::DeadlinePatch {
-                    due_at: Some("2099-01-09T13:00:00Z".into()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-            assert_eq!(sync().await.unwrap().upserted, [row.id]);
-            project_deadlines::complete(db, project_id, row.id)
-                .await
-                .unwrap();
-            assert_eq!(sync().await.unwrap().deleted, ["handmade"]);
-            assert_eq!(calendar.events("primary")[0].id, "separate");
         })
         .await;
     }

@@ -455,9 +455,10 @@ async fn reconcile_reader_grants(
 type RosterRow = (Uuid, String, bool, String, String, bool, Option<String>);
 type Roster = (BTreeMap<Uuid, String>, Vec<ParticipantSync>);
 
-/// The scoped roster for direct reader grants also receives appearance invites.
-pub(crate) async fn appearance_guests(
+/// The scoped roster for direct reader grants also receives Deadline invitations.
+pub(crate) async fn deadline_guests(
     project: &Project,
+    calendar_id: &str,
     calendar: &dyn CalendarService,
 ) -> Result<BTreeMap<Uuid, String>, ProjectCalendarError> {
     let Some(firm_id) = project.firm_id else {
@@ -478,6 +479,7 @@ pub(crate) async fn appearance_guests(
         &owner,
         CalendarPurpose::Access,
     )?;
+    verify_private_calendar(calendar, &project.code, calendar_id).await?;
     for (&person_id, email) in &desired {
         calendar
             .verify_workspace_member(email)

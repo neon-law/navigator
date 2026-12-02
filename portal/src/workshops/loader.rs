@@ -495,7 +495,7 @@ mod tests {
             .unwrap();
         let slides = &deck.sections[36..41];
         for (slide, (title, brand)) in slides.iter().zip([
-            ("Guieb & Shook P.C.", "guieb-shook"),
+            ("Guieb & Shook", "guieb-shook"),
             ("Navigator for the People", "neon"),
             ("Navigator for the Bar", "neon"),
             ("Vesta Estate Planning", "vesta"),
@@ -508,7 +508,7 @@ mod tests {
         }
         assert_eq!(
             slides[0].body_html.trim(),
-            "<h3>Guieb &amp; Shook P.C.</h3>\n<p>{{slide-brand:guieb-shook}}</p>"
+            "<h3>Guieb &amp; Shook</h3>\n<p>{{slide-brand:guieb-shook}}</p>"
         );
     }
 

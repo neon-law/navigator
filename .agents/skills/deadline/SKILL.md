@@ -146,11 +146,11 @@ When completing or cancelling a Deadline, post a status note with its ID if Slac
 Use the channel's actual message when verifying delivery. Keep client identities and matter facts out of any manual
 follow-up beyond what the private channel already holds.
 
-## 6. Calendar mirror (optional)
+## 6. Shared calendar
 
-Mirror a Deadline to Google Calendar only when the lawyer asks and names the calendar. Title the event as the
-`matter-calendar-events` skill says: the Project code, a colon, then the action. Put the matter-page link in the
-description, and leave client names and case facts out of the title.
+Verify that the Deadline appears on the shared Project Calendar and that the event includes eligible clerks, lawyers,
+admins, and owners assigned to the Project. Follow the `matter-calendar-events` skill for naming and ICS exports when
+the shared calendar is unavailable.
 
 ## 7. Court appearance registration is separate
 

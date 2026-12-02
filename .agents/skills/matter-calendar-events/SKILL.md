@@ -24,8 +24,9 @@ belongs to when several matter calendars show together.
 ## Sharing and attendance
 
 Create each event once on the shared calendar. Membership gives eligible participants calendar access and includes Busy
-events in their Navigator availability. Invite a person to an individual event when attendance or an RSVP is needed.
-Before removing an existing invitation, verify calendar access, the scheduling result, and the organizer's intent.
+events in their Navigator availability. Record matter events as Navigator Deadlines so the mirror invites eligible
+clerks, lawyers, admins, and owners assigned to the Project. Before removing an existing invitation, verify calendar
+access, the scheduling result, and the organizer's intent.
 
 ## Event titles
 
@@ -59,9 +60,8 @@ safe match.
 
 ## When the Firm has no Project Calendar
 
-With a missing shared calendar owner, an explicit single-Project sync can mirror open timed Deadlines to the signed-in
-lawyer's primary Google calendar. Record every date in Navigator. Use an ICS file when the calendar is unavailable or
-the lawyer needs a civil-date event on their own calendar.
+Record every date in Navigator. When the shared Project Calendar is unavailable, use an ICS export and report the shared
+calendar issue.
 
 1. **Record the Deadline and write the file in one step.** Use the court's or the meeting's own time zone, and save the
    file in `~/Downloads`, named after the Project code and the event:

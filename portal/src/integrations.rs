@@ -228,13 +228,6 @@ pub trait IntegrationProviders: Send + Sync {
         calendar_from_resolution(cloud::GoogleCalendar::for_owner(&owner).await.map(Some))
     }
 
-    async fn personal_calendar(
-        &self,
-        email: &str,
-    ) -> Result<Arc<dyn cloud::CalendarService>, IntegrationError> {
-        calendar_from_resolution(cloud::GoogleCalendar::for_owner(email).await.map(Some))
-    }
-
     /// The firm members' own Google Contacts, opened through the same
     /// Workspace delegation as the calendar.
     async fn contacts(&self) -> Result<Arc<dyn cloud::ContactBooks>, IntegrationError> {
@@ -559,13 +552,6 @@ impl IntegrationProviders for FakeIntegrations {
 
     async fn contacts(&self) -> Result<Arc<dyn cloud::ContactBooks>, IntegrationError> {
         Ok(Arc::new(self.contacts.clone()))
-    }
-
-    async fn personal_calendar(
-        &self,
-        _email: &str,
-    ) -> Result<Arc<dyn cloud::CalendarService>, IntegrationError> {
-        Ok(Arc::new(self.calendar.clone()))
     }
 
     async fn attorney_calendars(

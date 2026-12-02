@@ -596,7 +596,7 @@ Shook is where we send clients.
 Littlefoot came to us about an estate. A founder might walk through the same door with a financing agreement, or a
 tenant with a disputed lease. The first question is always what the person needs from us.
 
-### Guieb & Shook P.C.
+### Guieb & Shook
 
 {{slide-brand:guieb-shook}}
 

@@ -1,20 +1,20 @@
 ---
 title: "Deadline"
-description: "A Deadline is a dated obligation or scheduled event on a Project's docket."
+description: "A Deadline is the Navigator record for a Project event such as a filing date, hearing, or call."
 ---
 
-A dated obligation or scheduled event on a [Project](project.md)'s docket. A motion due or a statutory window closing
-appears as an all-day event on its governing date. A hearing or client consultation occupies a timed slot. A
-[Task](task.md) records the work that prepares for the date, such as drafting the motion or preparing for the
-consultation.
+A dated obligation or scheduled [Event](event.md) on a [Project](project.md)'s docket. A motion due or a statutory
+window closing appears as an all-day event on its governing date. A [Hearing](hearing.md) or client consultation
+occupies a timed slot. A [Task](task.md) tracks the work that prepares for the date.
 
 Review upcoming and overdue Deadlines daily and when new information changes the schedule. Verify and calculate the date
 from its source and trigger, obtain lawyer confirmation through Court date review for court dates, and record the
 confirmed result in Navigator. The portal and calendar use the recorded schedule. Use a Task to obtain a missing trigger
 and surface the confirmed date once it is known.
 
-The table is `project_deadlines`. [Matter](matter.md) is client-English for the same row, and lawyer-facing copy may say
-"matter deadline", but the schema speaks `project` without exception — every other table already does.
+The table is `project_deadlines`. Deadline is the storage and CLI term. Event is the general term on the shared [Project
+Calendar](project-calendar.md). Use the specific name, such as Hearing or Filing deadline, when it tells the reader what
+to expect.
 
 **Title.** `title` is an optional short name for what is due — an answer, a reply brief — of at most 200 characters. A
 row recorded without one reads back with no title. The matter page, the `deadline_board`, and the Project's ICS calendar
@@ -73,8 +73,8 @@ submit-by alarm or buffered appearance window.
 **Calendar description.** Google Calendar, the ICS export, and focus blocks render one description in a fixed order:
 *What*, *Binds* (hard with its authority, or soft for an internal target), *Due*, *Notes*, the source document, the
 matter page, a *Catch up* prompt to paste into Claude, and the Deadline id. The prompt names the Project code and never
-client facts, so it reads the current matter when used. An existing event takes the new description when its Deadline
-next changes.
+client facts, so it reads the current matter when used. Invitations use a generic event title and omit the authority
+citation, notes, source-document link, and location. The matter page carries those details.
 
 **Effort and capacity.** Use `--effort 30m`, `--effort 4h`, `--effort 3d`, or `--effort 0` on creation or update. A day
 represents eight hours of effort. Firm Settings supplies the court, discovery, internal, and tickler defaults when work
