@@ -4,6 +4,9 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod home;
+pub use home::MatterRow;
+
 #[cfg(feature = "server")]
 pub type CalendarProvider = std::sync::Arc<
     dyn Fn(
@@ -57,6 +60,9 @@ struct Entry {
     project: String,
     href: String,
     state: String,
+    /// Where a task is marked done (its matter's transition form), for Home's check-off.
+    #[serde(default)]
+    done_href: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -138,6 +144,12 @@ pub struct Agenda {
     review: Vec<(String, String, String, Uuid)>,
     filters: Filters,
     matters: Vec<(String, String)>,
+    /// The signed-in person, for the redesigned shell's person menu and the home greeting.
+    #[serde(default)]
+    shell_person: Option<crate::redesign::ShellPerson>,
+    /// The matters on the home page's "My matters" card, with their case stages.
+    #[serde(default)]
+    matter_rows: Vec<MatterRow>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -416,8 +428,87 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
                 (url.scheme() == "https").then(|| (project.name.clone(), url.to_string()))
             })
             .collect(),
+        shell_person: shell_person(&db, actor, role).await?,
+        matter_rows: matter_rows(&pg, &projects).await?,
         matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
     })
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn role_label(role: crate::people::ViewerRole) -> &'static str {
+    use crate::people::ViewerRole;
+    match role {
+        ViewerRole::Owner => "Owner",
+        ViewerRole::Admin => "Admin",
+        ViewerRole::Lawyer => "Lawyer",
+        ViewerRole::Clerk => "Clerk",
+        ViewerRole::Client => "Client",
+    }
+}
+
+#[cfg(feature = "server")]
+async fn shell_person(
+    db: &store::application_store::ApplicationStore,
+    actor: Option<Uuid>,
+    role: crate::people::ViewerRole,
+) -> Result<Option<crate::redesign::ShellPerson>, ServerFnError> {
+    let Some(id) = actor else { return Ok(None) };
+    Ok(store::persons::find_by_id(db, id)
+        .await
+        .map_err(crate::lawyer_project_detail::server_error)?
+        .map(|person| crate::redesign::ShellPerson {
+            name: person.name,
+            role: role_label(role).into(),
+        }))
+}
+
+/// Each visible matter with its current case stage and that stage's place in the Firm's stage list.
+#[cfg(feature = "server")]
+async fn matter_rows(
+    pg: &store::postgres::PostgresDb,
+    projects: &[store::projects::Project],
+) -> Result<Vec<MatterRow>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
+    let stages = store::case_stages::board_stages(pg, &ids)
+        .await
+        .map_err(server_error)?;
+    let mut by_firm: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    for firm in projects
+        .iter()
+        .filter_map(|p| p.firm_id)
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let mut labels: Vec<String> = Vec::new();
+        for definition in store::case_stages::list_definitions(pg, firm)
+            .await
+            .map_err(server_error)?
+        {
+            if !labels.contains(&definition.label) {
+                labels.push(definition.label);
+            }
+        }
+        by_firm.insert(firm, labels);
+    }
+    Ok(projects
+        .iter()
+        .filter(|p| p.status != "closed")
+        .map(|p| {
+            let stage = stages.get(&p.code).cloned();
+            let stage_step = p.firm_id.and_then(|firm| {
+                let labels = by_firm.get(&firm)?;
+                let at = labels.iter().position(|l| Some(l) == stage.as_ref())?;
+                Some((at, labels.len()))
+            });
+            MatterRow {
+                code: p.code.clone(),
+                name: p.name.clone(),
+                stage,
+                stage_step,
+            }
+        })
+        .collect())
 }
 
 #[cfg(feature = "server")]
@@ -504,6 +595,7 @@ async fn recorded_agenda_entries(
             project: p.name.clone(),
             href: format!("/app/projects/{}/deadlines", p.code),
             state: d.status,
+            done_href: None,
         });
     }
     for t in tasks {
@@ -521,6 +613,10 @@ async fn recorded_agenda_entries(
             project: p.name.clone(),
             href: format!("/app/projects/{}/tasks", p.code),
             state: t.state.as_str().to_owned(),
+            done_href: Some(format!(
+                "/app/projects/{}/tasks/{}/transition",
+                p.code, t.id
+            )),
         });
     }
     for a in appearances {
@@ -538,6 +634,7 @@ async fn recorded_agenda_entries(
             project: p.name.clone(),
             href: format!("/app/projects/{}", p.code),
             state: "scheduled".into(),
+            done_href: None,
         });
     }
     Ok(entries)
@@ -690,6 +787,7 @@ fn calendar_entry(
         project: name.into(),
         href: format!("/app/projects/{code}"),
         state: "scheduled".into(),
+        done_href: None,
     })
 }
 
@@ -843,6 +941,26 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
             by_matter.entry(&entry.href).or_insert(entry);
             by_matter
         });
+    if surface == Surface::Home {
+        let alerts = overdue + view.review.len();
+        return rsx! {
+            document::Title { "{surface.label()} · Navigator" }
+            if view.person.is_some() {
+                document::Script { src: "/public/js/workspace-home.js", defer: true }
+            }
+            crate::redesign::Shell {
+                destinations,
+                active: "Home",
+                logo: view.logo.clone(),
+                person: view.shell_person.clone(),
+                firms: crate::redesign::ShellFirms { firms: view.firms.clone(), selected: view.firm, path: surface.path().into() },
+                alerts,
+                div { id: "workspace-filters", "data-home-person": view.person.map(|id| id.to_string()),
+                    {home::home(view, mode, everyone, range, kind)}
+                }
+            }
+        };
+    }
     rsx! {
         document::Title { "{surface.label()} · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
@@ -1125,7 +1243,7 @@ pub fn WorkspaceTasks() -> Element {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     #[cfg(feature = "server")]
     #[test]
@@ -1228,7 +1346,7 @@ mod tests {
         assert!(html.contains("Sunday, December 6, 2026"));
     }
 
-    fn sample_agenda() -> Agenda {
+    pub(super) fn sample_agenda() -> Agenda {
         let today = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
         let pending = Entry {
             overdue: true,
@@ -1241,6 +1359,7 @@ mod tests {
             project: "Sample litigation".into(),
             href: "/app/projects/sample-litigation/deadlines".into(),
             state: "open".into(),
+            done_href: None,
         };
         let finished = Entry {
             overdue: false,
@@ -1263,6 +1382,8 @@ mod tests {
             calendar_unavailable: false,
             review: Vec::new(),
             matters: Vec::new(),
+            shell_person: None,
+            matter_rows: Vec::new(),
             filters: Filters {
                 status: Some("overdue".into()),
                 ..Default::default()
@@ -1424,10 +1545,15 @@ mod tests {
         for mode in ["focused", "detailed"] {
             view.filters.mode = Some(mode.into());
             let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Home));
-            let (_, metric) = html.rsplit_once("Overdue deadlines</a>").unwrap();
-            assert!(metric.starts_with("</dt><dd>1</dd>"), "{mode}");
             let decoded = html.replace("&#38;", "&").replace("&amp;", "&");
-            assert!(decoded.contains("href=\"/app/deadlines?status=overdue&assignee=mine\""));
+            let (_, tile) = decoded
+                .split_once("href=\"/app/deadlines?status=overdue&assignee=mine\"")
+                .unwrap();
+            let tile = &tile[..tile.find("</a>").unwrap()];
+            assert!(
+                tile.contains("Overdue") && tile.contains(">1</span>"),
+                "{mode}: {tile}"
+            );
         }
     }
 

@@ -1,0 +1,352 @@
+//! The redesigned application shell (Waleed's prototype, `navigator/v1`, approved by Nicholas Shook on
+//! 2026-11-30 to be ported byte for byte).
+//!
+//! `/public/css/navigator-redesign.css` is the prototype's stylesheet, unchanged. These components emit the
+//! prototype's markup and class names (its `shell()` in `app.js`), filled with Navigator's real destinations,
+//! so the stylesheet renders the page exactly as the prototype does. Change the markup only together with the
+//! prototype, and compare screenshots side by side.
+use dioxus::prelude::*;
+
+use crate::components::{AppLogo, AppNavLink};
+
+/// The prototype stylesheet (`navigator-redesign.css`, unchanged), loaded in the lowest cascade layer.
+pub const STYLESHEET_HREF: &str = "/public/css/navigator-redesign-layered.css";
+/// Inter, self-hosted (the CSP allows same-origin fonts only).
+pub const FONT_STYLESHEET_HREF: &str = "/public/css/inter.css";
+/// Navigator-only additions the prototype has no need for (skip link, native disclosure markers).
+pub const APP_STYLESHEET_HREF: &str = "/public/css/navigator-redesign-app.css";
+/// The shell's menus, popovers and mobile drawer.
+pub const SCRIPT_SRC: &str = "/public/js/navigator-redesign.js";
+
+/// The prototype's icon paths (`P` in `app.js`), drawn on a 24-unit grid.
+fn icon_paths(name: &str) -> &'static str {
+    match name {
+        "home" => {
+            r#"<path d="M3.5 10.5 12 4l8.5 6.5V19a1 1 0 0 1-1 1h-5v-5.5h-5V20h-5a1 1 0 0 1-1-1z"/>"#
+        }
+        "cal" => {
+            r#"<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/>"#
+        }
+        "flag" => r#"<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>"#,
+        "check" => r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
+        "tasks" => {
+            r#"<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="m7.5 9 1.5 1.5L12 7.5M7.5 15l1.5 1.5L12 13.5M14.5 9h3M14.5 15h3"/>"#
+        }
+        "brief" => {
+            r#"<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 12.5h18"/>"#
+        }
+        "users" => {
+            r#"<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 5.2a3.5 3.5 0 0 1 0 6.6M18 14.8c2 .6 3.2 2.4 3.5 5.2"/>"#
+        }
+        "inbox" => {
+            r#"<path d="M3 13.5 5.5 5h13l2.5 8.5V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13.5h5l1.5 2.5h5l1.5-2.5h5"/>"#
+        }
+        "folder" => {
+            r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#
+        }
+        "clock" => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#,
+        "chart" => r#"<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>"#,
+        "form" => {
+            r#"<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>"#
+        }
+        "megaphone" => {
+            r#"<path d="M3 10v4a1 1 0 0 0 1 1h2l5 4V5L6 9H4a1 1 0 0 0-1 1zM15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/>"#
+        }
+        "building" => {
+            r#"<path d="M4 21V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v16M15 9h4a1 1 0 0 1 1 1v11M2 21h20M8 8h3M8 12h3M8 16h3"/>"#
+        }
+        "shield" => r#"<path d="M12 3 4.5 6v5.5c0 4.5 3.2 8.3 7.5 9.5 4.3-1.2 7.5-5 7.5-9.5V6z"/>"#,
+        "layers" => r#"<path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/>"#,
+        "search" => r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>"#,
+        "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "bell" => r#"<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0"/>"#,
+        "menu" => r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#,
+        "left" => r#"<path d="m15 6-6 6 6 6"/>"#,
+        "right" => r#"<path d="m9 6 6 6-6 6"/>"#,
+        "arrow" => r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#,
+        "play" => r#"<path d="M8 5.5v13l10.5-6.5z"/>"#,
+        "sync" => {
+            r#"<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v3h3M4 13a8 8 0 0 0 14.6 4.5M20 20v-3h-3"/>"#
+        }
+        _ => "",
+    }
+}
+
+/// One prototype icon (`ic()` in `app.js`).
+pub fn ic(name: &str) -> Element {
+    rsx! {
+        svg {
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.8",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            dangerous_inner_html: icon_paths(name),
+        }
+    }
+}
+
+/// Navigator's own mark: the ship's wheel from neonlaw.com in the light round frame (`LOGO` in `app.js`).
+const LOGO: &str = r##"<svg viewBox="0 0 32 32" role="img" aria-label="Navigator"><circle cx="16" cy="16" r="15.4" fill="#f1f8f9" stroke="#cfe2e5" stroke-width="0.8"/><g transform="translate(5.2 5.2) scale(0.9)" fill="none" stroke="#007C91" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.25"/><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="m4.93 4.93 2.12 2.12m9.9 9.9 2.12 2.12m0-14.14-2.12 2.12m-9.9 9.9-2.12 2.12"/></g></svg>"##;
+
+/// The prototype's icon and label for each Navigator destination. `None` keeps a destination out of the
+/// sidebar (Profile and Sign out live in the person menu).
+fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
+    Some(match label {
+        "Home" => ("home", "Home"),
+        "Calendar" => ("cal", "Calendar"),
+        "Deadlines" => ("flag", "Deadlines"),
+        "Tasks" => ("tasks", "Tasks"),
+        "Projects" => ("brief", "Matters"),
+        "Inbox" => ("inbox", "Inbox"),
+        "Contacts" => ("users", "Contacts"),
+        "Documents" => ("folder", "Documents"),
+        "Billing" => ("clock", "Billing"),
+        "Reports" => ("chart", "Reports"),
+        "Notations" => ("form", "Forms"),
+        "Content" => ("megaphone", "Content"),
+        "Firm" => ("building", "Firm"),
+        "Admin" => ("shield", "Admin"),
+        "Profile" | "Sign out" => return None,
+        _ => ("layers", label),
+    })
+}
+
+fn group_before(label: &str) -> Option<&'static str> {
+    match label {
+        "Billing" => Some("Practice"),
+        "Firm" => Some("Firm"),
+        _ => None,
+    }
+}
+
+/// Initials for an avatar: the first letter of the first and last words.
+#[must_use]
+pub fn initials(name: &str) -> String {
+    let mut words = name.split_whitespace();
+    let first = words.next().and_then(|w| w.chars().next());
+    let last = words.last().and_then(|w| w.chars().next());
+    first
+        .into_iter()
+        .chain(last)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// A firm's name as the switcher shows it: without a trailing "P.C." (Waleed, 2026-11-30).
+#[must_use]
+pub fn switcher_name(name: &str) -> &str {
+    let trimmed = name.trim_end();
+    for suffix in [", P.C.", " P.C.", ", PC", " PC"] {
+        if let Some(short) = trimmed.strip_suffix(suffix) {
+            return short.trim_end();
+        }
+    }
+    trimmed
+}
+
+/// The person shown at the foot of the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ShellPerson {
+    pub name: String,
+    pub role: String,
+}
+
+/// The firm switcher's choices: every Firm the person works in, and the one selected.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ShellFirms {
+    pub firms: Vec<(uuid::Uuid, String)>,
+    pub selected: Option<uuid::Uuid>,
+    /// Where the switcher links point (the current page's path).
+    pub path: String,
+}
+
+/// The redesigned shell: sidebar, top bar, content area and the phone tab bar.
+#[component]
+pub fn Shell(
+    destinations: Vec<AppNavLink>,
+    active: String,
+    #[props(default)] logo: Option<AppLogo>,
+    person: Option<ShellPerson>,
+    firms: ShellFirms,
+    /// Overdue deadlines and Deadline Proposals, for the bell's dot.
+    alerts: usize,
+    /// The pages listed under the active destination (Billing's Dashboard, Time entries, …): label, link, current.
+    #[props(default)]
+    subnav: Vec<(String, String, bool)>,
+    children: Element,
+) -> Element {
+    let (account, workspace): (Vec<_>, Vec<_>) = destinations
+        .into_iter()
+        .partition(|link| sidebar_entry(&link.label).is_none());
+    let find = |label: &str| {
+        workspace
+            .iter()
+            .find(|link| link.label == label)
+            .map(|link| link.href.clone())
+    };
+    let deadlines = find("Deadlines").unwrap_or_else(|| "/app/deadlines".into());
+    let overdue = workspace
+        .iter()
+        .find(|l| l.label == "Deadlines")
+        .and_then(|l| l.count)
+        .unwrap_or(0);
+    let separator = if deadlines.contains('?') { '&' } else { '?' };
+    let firm_name = firms
+        .selected
+        .and_then(|id| firms.firms.iter().find(|(f, _)| *f == id))
+        .map(|(_, name)| name.clone())
+        .or_else(|| (firms.firms.len() == 1).then(|| firms.firms[0].1.clone()))
+        .or_else(|| logo.as_ref().map(|l| l.brand_name.clone()))
+        .unwrap_or_else(|| "All my Firms".into());
+    let badge = logo
+        .as_ref()
+        .map(|l| l.src.clone())
+        .filter(|src| !src.is_empty());
+    let bottom = [
+        ("Home", "home"),
+        ("Calendar", "cal"),
+        ("Deadlines", "flag"),
+        ("Projects", "brief"),
+    ];
+    rsx! {
+        document::Stylesheet { href: FONT_STYLESHEET_HREF }
+        document::Stylesheet { href: STYLESHEET_HREF }
+        document::Stylesheet { href: APP_STYLESHEET_HREF }
+        document::Script { src: SCRIPT_SRC, defer: true }
+        crate::keyboard::ShortcutHost {}
+        a { class: "workspace-skip", href: "#workspace-main", "Skip to main content" }
+        div { class: "shell", id: "shell",
+            aside { class: "sidebar", "aria-label": "Application",
+                div { class: "logo", span { dangerous_inner_html: LOGO } b { "Navigator" } }
+                button { class: "workspace", r#type: "button", "data-pop": "ws-menu", "aria-haspopup": "menu",
+                    if let Some(src) = badge { img { class: "ws-badge", src: "{src}", alt: "" } }
+                    span { "{switcher_name(&firm_name)}" }
+                    span { class: "chev", "⌄" }
+                }
+                template { id: "ws-menu",
+                    a { class: "mi", href: "{firms.path}", "All my Firms" }
+                    for (id, name) in &firms.firms {
+                        a { class: "mi", href: "{firms.path}?firm={id}", "{switcher_name(name)}" }
+                    }
+                }
+                nav { class: "nav", "aria-label": "Workspace",
+                    for link in &workspace {
+                        if let Some(group) = group_before(&link.label) {
+                            div { class: "group label", "{group}" }
+                        }
+                        {
+                            let (icon, label) = sidebar_entry(&link.label).unwrap_or(("layers", ""));
+                            let on = link.label == active;
+                            rsx! {
+                                a { class: if on { "active" } else { "" }, href: "{link.href}", "aria-current": if on { "page" },
+                                    {ic(icon)}
+                                    "{label}"
+                                    if let Some(count) = link.count.filter(|_| matches!(link.label.as_str(), "Deadlines" | "Tasks" | "Inbox")) {
+                                        if link.label != "Deadlines" || count > 0 {
+                                            span { class: if link.label == "Deadlines" { "count alert" } else { "count" }, "{count}" }
+                                        }
+                                    }
+                                }
+                                if on && !subnav.is_empty() {
+                                    div { class: "subnav",
+                                        for (label, href, current) in &subnav {
+                                            a { class: if *current { "on" } else { "" }, href: "{href}", "aria-current": if *current { "page" }, "{label}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                button { class: "me", r#type: "button", "data-pop": "me-menu", "aria-haspopup": "menu",
+                    if let Some(p) = &person {
+                        span { class: "avatar c1", "{initials(&p.name)}" }
+                        div { b { "{p.name}" } span { "{p.role}" } }
+                    } else {
+                        span { class: "avatar c1", "?" }
+                        div { b { "Account" } }
+                    }
+                    span { class: "chev", "⌄" }
+                }
+                template { id: "me-menu",
+                    for link in &account { a { class: "mi", href: "{link.href}", "{link.label}" } }
+                }
+            }
+            div { class: "main",
+                header { class: "topbar",
+                    button { class: "icon-btn menu-btn", r#type: "button", "data-act": "nav-open", "aria-label": "Menu", {ic("menu")} }
+                    button { class: "search", r#type: "button", "data-nav-palette-open": "true", "aria-haspopup": "dialog", "aria-keyshortcuts": "Meta+K Control+K",
+                        {ic("search")}
+                        span { "Search matters, people, deadlines…" }
+                        kbd { "⌘K" }
+                    }
+                    div { class: "spacer" }
+                    crate::project_billing::RedesignTimer {}
+                    button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu",
+                        {ic("plus")} span { class: "new-label", "New" }
+                    }
+                    template { id: "new-menu",
+                        a { class: "mi", href: "/app/projects/new", "New matter" }
+                        a { class: "mi", href: "{deadlines}#deadline-proposals", "Review a proposed deadline or court date" }
+                        if let Some(calendar) = find("Calendar") { a { class: "mi", href: "{calendar}#book-meeting", "Book a meeting" } }
+                        if let Some(tasks) = find("Tasks") { a { class: "mi", href: "{tasks}#new-task", "Task" } }
+                        a { class: "mi", href: "{crate::billing_dashboard::PATH}#quick", "Time entry" }
+                    }
+                    button { class: "icon-btn", r#type: "button", "data-pop": "bell-menu", "aria-label": "Reminders",
+                        {ic("bell")}
+                        if alerts > 0 { span { class: "dot" } }
+                    }
+                    template { id: "bell-menu",
+                        a { class: "mi", href: "{deadlines}{separator}status=overdue", "Overdue deadlines" }
+                        a { class: "mi", href: "{deadlines}{separator}status=week", "Due this week" }
+                        a { class: "mi", href: "{deadlines}#deadline-proposals", "Deadline Proposals" }
+                    }
+                }
+                main { class: "content", id: "workspace-main", tabindex: "-1", {children} }
+            }
+        }
+        nav { class: "bottom-nav", "aria-label": "Workspace shortcuts",
+            for (label, icon) in bottom {
+                if let Some(href) = find(label) {
+                    a { class: if label == active { "active" } else { "" }, href: "{href}",
+                        {ic(icon)}
+                        {sidebar_entry(label).map_or(label, |(_, l)| l)}
+                        if label == "Deadlines" && overdue > 0 { span { class: "badge", "{overdue}" } }
+                    }
+                }
+            }
+            a { href: "#shell", "data-act": "nav-open", {ic("menu")} "More" }
+        }
+        div { id: "overlay", hidden: true }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials_take_the_first_and_last_words() {
+        assert_eq!(initials("Nicholas Shook"), "NS");
+        assert_eq!(initials("Waleed Amer"), "WA");
+        assert_eq!(initials("Cher"), "C");
+        assert_eq!(initials(""), "");
+    }
+
+    #[test]
+    fn the_switcher_drops_the_professional_corporation_suffix() {
+        assert_eq!(switcher_name("Guieb & Shook P.C."), "Guieb & Shook");
+        assert_eq!(switcher_name("Guieb & Shook PC"), "Guieb & Shook");
+        assert_eq!(switcher_name("Example Law"), "Example Law");
+    }
+
+    #[test]
+    fn sidebar_names_follow_the_prototype() {
+        assert_eq!(sidebar_entry("Projects"), Some(("brief", "Matters")));
+        assert_eq!(sidebar_entry("Notations"), Some(("form", "Forms")));
+        assert_eq!(sidebar_entry("Sign out"), None);
+    }
+}

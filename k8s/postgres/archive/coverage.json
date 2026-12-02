@@ -1157,6 +1157,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "project_billing_cycle",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "mcp_authorization_code",
         "kind": "table",
         "accessible": true

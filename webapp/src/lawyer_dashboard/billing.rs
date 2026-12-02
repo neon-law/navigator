@@ -1,84 +1,129 @@
-//! Daily manual billing and a Project-grouped review of a lawyer's time.
-#[cfg(any(feature = "server", test))]
-use std::collections::BTreeMap;
-
+//! Time entries: the lawyer's time, and the firm's, in the billing prototype's layout (`timeView` in
+//! `guieb-shook/billing/v1/app.js`). Filters are plain GET values, entries are grouped by day with each day's hours
+//! and value, and new time is entered in the shared Single and Multiple drawers. A link that names one `day` (or one
+//! `attorney`), as the old daily billing page did, still opens that day (or that attorney's time).
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{people::ViewerRole, portal_project_detail::format_usd};
+use crate::billing_entry::{day_label, dollars, dollars_cents, hours, EntryForm, EntryMatter};
+use crate::people::ViewerRole;
 
 pub const PATH: &str = "/app/lawyer/billing";
 
-#[derive(Clone, Serialize, Deserialize)]
-struct ProjectOption {
-    code: String,
-    name: String,
-    rate: Option<i32>,
-    entries: Group,
-}
+const LOCK: &str = r#"<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>"#;
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Line {
-    description: String,
-    minutes: i32,
-    rate: i32,
-    cents: i64,
-    status: String,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct Group {
-    lines: Vec<Line>,
-    minutes: i64,
-    cents: i64,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub enum BillingPage {
-    ChooseDay { attorney: Option<Uuid> },
-    Day(Box<BillingDay>),
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct BillingDay {
-    day: chrono::NaiveDate,
-    actor: Uuid,
-    selected: Uuid,
-    attorneys: Vec<(Uuid, String)>,
-    projects: Vec<ProjectOption>,
-    role: ViewerRole,
-    logo: Option<crate::components::AppLogo>,
-    tokens: String,
-    csrf: String,
-    flash: Option<String>,
-    error: Option<String>,
-}
-
-#[cfg(feature = "server")]
-#[derive(Deserialize)]
-struct BillingFilter {
-    attorney: Option<Uuid>,
+/// The query values the toolbar submits.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filters {
+    /// `me`, `all`, or one attorney's id.
+    #[serde(default)]
+    who: Option<String>,
+    /// `cur`, `prev`, `week`, `last7` or `year`.
+    #[serde(default)]
+    period: Option<String>,
+    /// One day, as the old daily page linked to it.
+    #[serde(default)]
     day: Option<chrono::NaiveDate>,
+    /// One attorney, as the old daily page linked to it.
+    #[serde(default)]
+    attorney: Option<Uuid>,
+    #[serde(default)]
+    matter: Option<String>,
+    /// `all`, `unbilled` or `billed`.
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
     flash: Option<String>,
+    #[serde(default)]
     error: Option<String>,
+}
+
+/// One time entry as a row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Row {
+    day: chrono::NaiveDate,
+    attorney: String,
+    matter_code: String,
+    matter_name: String,
+    description: String,
+    activity: Option<String>,
+    minutes: i32,
+    billable: bool,
+    rate_cents: i32,
+    cents: i64,
+    /// `unbilled`, `reserved`, `invoiced` or `written_off`.
+    status: String,
+    inserted_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl Row {
+    fn locked(&self) -> bool {
+        self.status != "unbilled"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimeEntriesView {
+    role: ViewerRole,
+    today: chrono::NaiveDate,
+    person: Option<crate::redesign::ShellPerson>,
+    filters: Filters,
+    who: String,
+    period: String,
+    start: chrono::NaiveDate,
+    end: chrono::NaiveDate,
+    attorneys: Vec<(Uuid, String)>,
+    matters: Vec<EntryMatter>,
+    rows: Vec<Row>,
+    timer: Option<String>,
+    csrf: String,
+    row_ids: Vec<Uuid>,
+}
+
+/// The month around `day` (the billing period), and the one before it.
+fn month(day: chrono::NaiveDate) -> (chrono::NaiveDate, chrono::NaiveDate) {
+    use chrono::Datelike;
+    let start = day.with_day(1).unwrap_or(day);
+    let end = start
+        .checked_add_months(chrono::Months::new(1))
+        .and_then(|d| d.pred_opt())
+        .unwrap_or(day);
+    (start, end)
+}
+
+fn range(period: &str, today: chrono::NaiveDate) -> (chrono::NaiveDate, chrono::NaiveDate) {
+    use chrono::Datelike;
+    let days = |n: u64| chrono::Days::new(n);
+    match period {
+        "prev" => month(month(today).0 - days(1)),
+        "week" => {
+            let monday = today - days(u64::from(today.weekday().num_days_from_monday()));
+            (monday, monday + days(6))
+        }
+        "last7" => (today - days(6), today),
+        "year" => (today - days(365), today),
+        _ => month(today),
+    }
 }
 
 #[server]
-pub async fn get_billing_day() -> Result<BillingPage, ServerFnError> {
+#[allow(
+    clippy::too_many_lines,
+    reason = "One read scopes, filters and prices the period's entries."
+)]
+pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use dioxus_fullstack_core::FullstackContext;
     let role = crate::admin_listing::require_lawyer().await?;
     let actor = crate::admin_listing::injected_person_id()
         .await
         .ok_or_else(|| ServerFnError::new("A signed-in attorney is required."))?;
-    let axum::extract::Query(query) =
-        FullstackContext::extract::<axum::extract::Query<BillingFilter>, _>().await?;
-    let Some(day) = query.day else {
-        return Ok(BillingPage::ChooseDay {
-            attorney: query.attorney,
-        });
-    };
+    let axum::extract::Query(filters) =
+        FullstackContext::extract::<axum::extract::Query<Filters>, _>().await?;
+    let today = chrono::Utc::now().date_naive();
     let db = consume_context::<store::application_store::ApplicationStore>();
     let brand = crate::app_chrome::request_brand().await;
     let mut projects = store::access::visible_lawyer_projects_for_brand(
@@ -94,210 +139,340 @@ pub async fn get_billing_day() -> Result<BillingPage, ServerFnError> {
         .await
         .map_err(server_error)?;
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
-    let entries = store::time_entries::for_project_day(&pg, &ids, day)
-        .await
-        .map_err(server_error)?;
     let attorneys = store::time_entries::project_timekeepers(&pg, &ids, actor)
         .await
         .map_err(server_error)?;
-    let selected = query
+    let who = filters
         .attorney
-        .filter(|id| attorneys.iter().any(|(attorney, _)| attorney == id))
-        .unwrap_or(actor);
-    let mut groups = BTreeMap::new();
-    for entry in entries.into_iter().filter(|e| e.attorney_id == selected) {
-        let written_off = matches!(
-            entry.billing_status,
-            store::time_entries::BillingStatus::WrittenOff { .. }
-        );
-        let cents = if entry.billable && !written_off {
-            store::time_entries::entry_amount_cents(entry.minutes, entry.rate_cents_per_hour)
-        } else {
-            0
-        };
-        add_line(
-            &mut groups,
-            entry.project_id,
-            Line {
-                description: entry.description,
-                minutes: entry.minutes,
-                rate: entry.rate_cents_per_hour,
-                cents,
-                status: if written_off {
-                    "Written off"
-                } else if !entry.billable {
-                    "No charge"
-                } else {
-                    ""
-                }
-                .into(),
-            },
-        );
-    }
-    let rates = store::attorney_rates::resolve_hourly_rates_cents(&pg, actor, &ids, day)
+        .map(|id| id.to_string())
+        .or_else(|| filters.who.clone())
+        .filter(|w| w == "all" || w == "me" || attorneys.iter().any(|(id, _)| id.to_string() == *w))
+        .unwrap_or_else(|| "me".into());
+    let period = filters.period.clone().unwrap_or_else(|| "cur".into());
+    let (start, end) = match filters.day {
+        Some(day) => (day, day),
+        None => range(&period, today),
+    };
+    let entries = store::time_entries::for_project_period(&pg, &ids, start, end)
         .await
         .map_err(server_error)?;
-    let projects = projects
+    let names: std::collections::HashMap<_, _> = attorneys.iter().cloned().collect();
+    let by_id: std::collections::HashMap<_, _> = projects.iter().map(|p| (p.id, p)).collect();
+    let q = filters.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let status = filters.status.as_deref().unwrap_or("all");
+    let mut rows: Vec<Row> = entries
         .into_iter()
-        .map(|p| ProjectOption {
-            rate: rates.get(&p.id).copied(),
-            code: p.code,
-            name: p.name,
-            entries: groups.remove(&p.id).unwrap_or_default(),
+        .filter(|e| (start..=end).contains(&e.performed_on))
+        .filter(|e| match who.as_str() {
+            "all" => true,
+            "me" => e.attorney_id == actor,
+            id => e.attorney_id.to_string() == id,
+        })
+        .filter_map(|e| {
+            let project = by_id.get(&e.project_id)?;
+            let status_key = match &e.billing_status {
+                store::time_entries::BillingStatus::Unbilled => "unbilled",
+                store::time_entries::BillingStatus::Reserved => "reserved",
+                store::time_entries::BillingStatus::Invoiced { .. } => "invoiced",
+                store::time_entries::BillingStatus::WrittenOff { .. } => "written_off",
+            };
+            let counted = e.billable && status_key != "written_off";
+            Some(Row {
+                day: e.performed_on,
+                attorney: names
+                    .get(&e.attorney_id)
+                    .cloned()
+                    .unwrap_or_else(|| "Attorney".into()),
+                matter_code: project.code.clone(),
+                matter_name: project.name.clone(),
+                cents: if counted {
+                    store::time_entries::entry_amount_cents(e.minutes, e.rate_cents_per_hour)
+                } else {
+                    0
+                },
+                description: e.description,
+                activity: e.activity,
+                minutes: e.minutes,
+                billable: e.billable,
+                rate_cents: e.rate_cents_per_hour,
+                status: status_key.into(),
+                inserted_at: e.inserted_at,
+            })
+        })
+        .filter(|r| {
+            filters
+                .matter
+                .as_deref()
+                .is_none_or(|m| m.is_empty() || r.matter_code == m)
+        })
+        .filter(|r| match status {
+            "unbilled" => !r.locked(),
+            "billed" => r.locked(),
+            _ => true,
+        })
+        .filter(|r| {
+            q.is_empty()
+                || format!(
+                    "{} {} {} {}",
+                    r.description,
+                    r.activity.as_deref().unwrap_or(""),
+                    r.matter_code,
+                    r.matter_name
+                )
+                .to_lowercase()
+                .contains(&q)
         })
         .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse((r.day, r.inserted_at)));
+    let rates = store::attorney_rates::resolve_hourly_rates_cents(&pg, actor, &ids, today)
+        .await
+        .map_err(server_error)?;
+    let timer = store::timers::running_for_person(&pg, actor)
+        .await
+        .map_err(server_error)?
+        .and_then(|t| by_id.get(&t.project_id).map(|p| p.code.clone()));
+    let person = store::persons::find_by_id(&db, actor)
+        .await
+        .map_err(server_error)?
+        .map(|p| crate::redesign::ShellPerson {
+            name: p.name,
+            role: crate::workspace_agenda::role_label(role).into(),
+        });
     let axum::Extension(csrf) =
         FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>().await?;
-    Ok(BillingPage::Day(Box::new(BillingDay {
-        actor,
-        selected,
-        day,
+    Ok(TimeEntriesView {
         role,
-        projects,
+        today,
+        person,
+        filters,
+        who,
+        period,
+        start,
+        end,
         attorneys,
+        matters: projects
+            .iter()
+            .map(|p| EntryMatter {
+                code: p.code.clone(),
+                name: p.name.clone(),
+                rate_cents: rates.get(&p.id).copied(),
+            })
+            .collect(),
+        rows,
+        timer,
         csrf: csrf.0,
-        flash: query.flash,
-        error: query.error,
-        tokens: crate::app_chrome::app_tokens_href_from_context().await,
-        logo: crate::app_chrome::app_logo_from_context().await,
-    })))
-}
-
-#[cfg(any(feature = "server", test))]
-fn add_line(groups: &mut BTreeMap<Uuid, Group>, project: Uuid, line: Line) {
-    let group = groups.entry(project).or_default();
-    group.minutes += i64::from(line.minutes);
-    group.cents += line.cents;
-    group.lines.push(line);
-}
-
-fn hours(minutes: i64) -> String {
-    if minutes % 6 == 0 {
-        format!("{}.{}", minutes / 60, (minutes % 60) / 6)
-    } else {
-        // Existing timers and manual entries can contain individual minutes.
-        format!("{}h {}m", minutes / 60, minutes % 60)
-    }
+        row_ids: (0..11).map(|_| Uuid::now_v7()).collect(),
+    })
 }
 
 #[component]
 pub fn DailyBilling() -> Element {
-    let result = use_server_future(get_billing_day)?;
-    let day = result.read();
-    match &*day {
-        Some(Ok(BillingPage::Day(view))) => billing_body(view),
-        Some(Ok(BillingPage::ChooseDay { attorney })) => rsx! {
-            document::Title { "Daily billing" }
-            document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-            document::Script { src: "/public/js/billing-work-date.js", defer: true }
-            main { class: "nav-theme daily-billing",
-                h1 { "Daily billing" }
-                form { method: "get", action: PATH,
-                    if let Some(id) = attorney { input { r#type: "hidden", name: "attorney", value: "{id}" } }
-                    label { class: "nav-label", "Work date"
-                        input { class: "nav-input", r#type: "date", name: "day", required: true }
-                    }
-                    button { class: "nav-btn nav-btn--secondary", r#type: "submit", "View entries" }
-                }
-            }
-        },
-        Some(Err(_)) => rsx! { main { p { role: "alert", "Billing is unavailable." } } },
+    let result = use_server_future(get_time_entries)?;
+    let view = result.read();
+    match &*view {
+        Some(Ok(view)) => time_body(view),
+        Some(Err(_)) => {
+            rsx! { main { h1 { "Time entries" } p { role: "alert", "Billing is unavailable." } } }
+        }
         None => rsx! { main { p { "Loading billing…" } } },
     }
 }
 
-fn billing_body(view: &BillingDay) -> Element {
-    let selected = view.selected;
+fn pill(row: &Row) -> Element {
+    let (class, label, lock) = match row.status.as_str() {
+        "written_off" => ("pill nonbill", "Written off", true),
+        "invoiced" => ("pill billed", "Billed", true),
+        "reserved" => ("pill billed", "Billing", true),
+        _ if !row.billable => ("pill nonbill", "No charge", false),
+        _ => ("pill unbilled", "Unbilled", false),
+    };
     rsx! {
-        document::Title { "Daily billing" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens}" }
-        crate::components::AppNavbar { destinations: crate::app_chrome::app_destinations(view.role), logo: view.logo.clone() }
-        main { class: "nav-theme daily-billing",
-            a { class: "nav-link", href: "/app/lawyer", "Lawyer workbench" }
-            h1 { "Daily billing" }
-            form { class: "daily-billing__filters", method: "get", action: PATH,
-                label { class: "nav-label", "Attorney"
-                    select { class: "nav-select", name: "attorney",
-                        for (id, label) in &view.attorneys {
-                            option { value: "{id}", selected: *id == selected, "{label}" }
-                        }
-                    }
-                }
-                label { class: "nav-label", "Work date"
-                    input { class: "nav-input", r#type: "date", name: "day", value: "{view.day}", required: true }
-                }
-                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "View entries" }
-            }
-            if let Some(message) = &view.error { p { role: "alert", class: "nav-form-error", "{message}" } }
-            if let Some(message) = &view.flash { p { role: "status", "{message}" } }
-            if selected == view.actor {
-                if view.projects.is_empty() {
-                    p { "You have no Projects available for time entry." }
-                } else {
-                    form { class: "daily-billing__entry", method: "post", action: PATH, aria_label: "Add my time",
-                        input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
-                        input { r#type: "hidden", name: "performed_on", value: "{view.day}" }
-                        label { class: "nav-label daily-billing__project", "Project · hourly rate"
-                            select { class: "nav-select", name: "project", required: true,
-                                option { value: "", "Choose a Project" }
-                                for p in &view.projects {
-                                    option { value: "{p.code}",
-                                        "{p.name} ({p.code}) · "
-                                        if let Some(rate) = p.rate { "{format_usd(i64::from(rate))}/hr" }
-                                        else { "No hourly rate" }
-                                    }
-                                }
-                            }
-                        }
-                        label { class: "nav-label", "Work performed"
-                            textarea { class: "nav-input", name: "description", rows: 2, maxlength: 2000, required: true }
-                        }
-                        label { class: "nav-label", "Minutes"
-                            input { class: "nav-input", r#type: "number", name: "minutes", min: "1", max: "1440", step: "1", inputmode: "numeric", required: true }
-                        }
-                        input { r#type: "hidden", name: "request_id", value: "{Uuid::new_v4()}" }
-                        button { class: "nav-btn nav-btn--primary", r#type: "submit", "Save for review" }
-                    }
-                }
-            } else {
-                a { class: "nav-link", href: "{PATH}?day={view.day}", "Enter my time" }
-            }
-            {ledger(&view.projects)}
+        span { class,
+            if lock { span { dangerous_inner_html: LOCK } " " }
+            "{label}"
         }
     }
 }
 
-fn ledger(projects: &[ProjectOption]) -> Element {
-    let groups: Vec<_> = projects
-        .iter()
-        .filter(|p| !p.entries.lines.is_empty())
-        .collect();
-    let minutes = groups.iter().map(|p| p.entries.minutes).sum();
-    let cents = groups.iter().map(|p| p.entries.cents).sum();
+fn entry_row(row: &Row) -> Element {
+    let initials = crate::redesign::initials(&row.attorney);
     rsx! {
-        div { class: "nav-table-wrap",
-            table { class: "nav-table daily-billing__ledger", aria_label: "Entries grouped by Project",
-                thead { tr { th { scope: "col", "Project / work performed" } th { scope: "col", "Hours" }
-                    th { scope: "col", "Rate" } th { scope: "col", "Amount" } } }
-                if groups.is_empty() { tbody { tr { td { colspan: 4, "No entries for this attorney on this date." } } } }
-                for project in groups {
-                    tbody {
-                        tr { class: "daily-billing__group", th { scope: "rowgroup", colspan: 4,
-                            a { class: "nav-link", href: "/app/projects/{project.code}/finances", "{project.name} ({project.code})" }
-                        } }
-                        for line in &project.entries.lines {
-                            tr { td { "{line.description}" if !line.status.is_empty() { " · {line.status}" } }
-                                td { "{hours(i64::from(line.minutes))}" }
-                                td { "{format_usd(i64::from(line.rate))}" } td { "{format_usd(line.cents)}" }
+        a { class: "erow", href: "/app/projects/{row.matter_code}/finances",
+            "data-csv": "{row.day}\t{row.attorney}\t{row.matter_code}\t{row.activity.clone().unwrap_or_default()}\t{row.description}\t{hours(i64::from(row.minutes))}\t{row.rate_cents}\t{row.cents}\t{row.status}",
+            span { class: "avatar", title: "{row.attorney}", "{initials}" }
+            div { class: "what",
+                div { class: "m", "{row.matter_name}" code { "{row.matter_code}" } }
+                div { class: "d", "{row.description}" }
+            }
+            div { class: "act", "{row.activity.clone().unwrap_or_default()}" }
+            div { class: "h num", "{hours(i64::from(row.minutes))}" }
+            div { class: "amt num", if row.billable { "{dollars_cents(row.cents)}" } else { "—" } }
+            div { class: "st", {pill(row)} }
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "The page mirrors the prototype's toolbar, summary and grouped rows."
+)]
+fn time_body(view: &TimeEntriesView) -> Element {
+    let f = &view.filters;
+    let rows = &view.rows;
+    let total: i64 = rows.iter().map(|r| i64::from(r.minutes)).sum();
+    let billable: i64 = rows
+        .iter()
+        .filter(|r| r.billable)
+        .map(|r| i64::from(r.minutes))
+        .sum();
+    let value: i64 = rows.iter().map(|r| r.cents).sum();
+    let unbilled: i64 = rows.iter().filter(|r| !r.locked()).map(|r| r.cents).sum();
+    let mut days: Vec<(chrono::NaiveDate, Vec<&Row>)> = Vec::new();
+    for row in rows {
+        match days.last_mut() {
+            Some((day, list)) if *day == row.day => list.push(row),
+            _ => days.push((row.day, vec![row])),
+        }
+    }
+    let (cur_start, cur_end) = range("cur", view.today);
+    let (prev_start, prev_end) = range("prev", view.today);
+    let short = |d: chrono::NaiveDate| d.format("%b %-d").to_string();
+    let periods = [
+        (
+            "cur",
+            format!("This period ({} – {})", short(cur_start), short(cur_end)),
+        ),
+        (
+            "prev",
+            format!("Last period ({} – {})", short(prev_start), short(prev_end)),
+        ),
+        ("week", "This week".to_owned()),
+        ("last7", "Last 7 days".to_owned()),
+        ("year", "Last 12 months".to_owned()),
+    ];
+    let matter = f.matter.clone().unwrap_or_default();
+    let status = f.status.clone().unwrap_or_else(|| "all".into());
+    let q = f.q.clone().unwrap_or_default();
+    let named = view
+        .attorneys
+        .iter()
+        .find(|(id, _)| id.to_string() == view.who)
+        .map(|(_, n)| n.clone());
+    let form = EntryForm {
+        csrf: view.csrf.clone(),
+        name: view
+            .person
+            .as_ref()
+            .map_or_else(|| "You".into(), |p| p.name.clone()),
+        day: view.today,
+        row_ids: view.row_ids.clone(),
+        matters: view.matters.clone(),
+        return_to: PATH.into(),
+    };
+    let can_add = !view.matters.is_empty();
+    let hidden = |except: &str| -> Vec<(&'static str, String)> {
+        let mut out = vec![
+            ("who", view.who.clone()),
+            ("matter", matter.clone()),
+            ("status", status.clone()),
+            ("q", q.clone()),
+        ];
+        match f.day {
+            Some(day) => out.push(("day", day.to_string())),
+            None => out.push(("period", view.period.clone())),
+        }
+        out.retain(|(k, v)| *k != except && !v.is_empty());
+        out
+    };
+    rsx! {
+        document::Title { "Time entries · Navigator" }
+        document::Stylesheet { href: "/public/css/billing-redesign.css" }
+        document::Script { src: "/public/js/billing-redesign.js", defer: true }
+        crate::redesign::Shell {
+            destinations: crate::app_chrome::app_destinations(view.role),
+            active: "Billing",
+            person: view.person.clone(),
+            firms: crate::redesign::ShellFirms { path: PATH.into(), ..Default::default() },
+            alerts: 0,
+            subnav: crate::billing_entry::subnav("Time entries"),
+            div { class: "billing-embed", div { class: "billing-app", "data-today": "{view.today}", div { class: "main",
+                {crate::billing_entry::billing_bar("Time entries", view.timer.as_deref(), &format!("{PATH}?day={}", view.today), can_add)}
+                div { class: "content",
+                    div { class: "page-head",
+                        div {
+                            h1 { "Time entries" }
+                            p { "Your own entries stay editable until their invoice goes out." }
+                        }
+                        div { class: "actions",
+                            button { class: "btn", r#type: "button", "data-export-csv": "true", "Export CSV" }
+                            if can_add { button { class: "btn primary hide-sm", r#type: "button", "data-new-entry": "true", "+ New time entry" } }
+                        }
+                    }
+                    if let Some(error) = &f.error { div { class: "card", role: "alert", style: "margin-bottom:14px", div { class: "card-body", style: "color:var(--red)", "{error}" } } }
+                    if let Some(flash) = &f.flash { div { class: "card", role: "status", style: "margin-bottom:14px", div { class: "card-body", "{flash}" } } }
+                    div { class: "card",
+                        div { class: "toolbar",
+                            form { class: "seg", method: "get", action: PATH,
+                                for (k, v) in hidden("who") { input { r#type: "hidden", name: k, value: "{v}" } }
+                                button { name: "who", value: "me", class: if view.who == "me" { "on" } else { "" }, "Mine" }
+                                button { name: "who", value: "all", class: if view.who == "all" { "on" } else { "" }, "Everyone" }
+                                if let Some(name) = &named { button { name: "who", value: "{view.who}", class: "on", "{name}" } }
+                            }
+                            form { method: "get", action: PATH, "data-autosubmit": "true", style: "display:contents",
+                                for (k, v) in hidden("period").into_iter().filter(|(k, _)| *k != "day") { input { r#type: "hidden", name: k, value: "{v}" } }
+                                select { class: "field", name: "period", "aria-label": "Period",
+                                    if let Some(day) = f.day { option { value: "", selected: true, {day.format("%a, %b %-d, %Y").to_string()} } }
+                                    for (v, label) in periods { option { value: v, selected: f.day.is_none() && view.period == v, "{label}" } }
+                                }
+                            }
+                            form { method: "get", action: PATH, "data-autosubmit": "true", style: "display:contents",
+                                for (k, v) in hidden("matter") { input { r#type: "hidden", name: k, value: "{v}" } }
+                                select { class: "field", name: "matter", "aria-label": "Matter",
+                                    option { value: "", "All matters" }
+                                    for m in &view.matters { option { value: "{m.code}", selected: matter == m.code, "{m.name}" } }
+                                }
+                            }
+                            form { method: "get", action: PATH, "data-autosubmit": "true", style: "display:contents",
+                                for (k, v) in hidden("status") { input { r#type: "hidden", name: k, value: "{v}" } }
+                                select { class: "field", name: "status", "aria-label": "Status",
+                                    option { value: "all", selected: status == "all", "Any status" }
+                                    option { value: "unbilled", selected: status == "unbilled", "Unbilled (editable)" }
+                                    option { value: "billed", selected: status == "billed", "Billed (locked)" }
+                                }
+                            }
+                            form { class: "search", method: "get", action: PATH, role: "search",
+                                for (k, v) in hidden("q") { input { r#type: "hidden", name: k, value: "{v}" } }
+                                span { dangerous_inner_html: r#"<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"# }
+                                input { class: "field", name: "q", placeholder: "Search descriptions", value: "{q}", "aria-label": "Search descriptions" }
+                            }
+                            noscript { form { method: "get", action: PATH, button { class: "btn sm", "Apply" } } }
+                        }
+                        div { class: "summary-bar",
+                            div { b { class: "num", "{rows.len()}" } "Entries" }
+                            div { b { class: "num", "{hours(total)}" } "Hours" }
+                            div { b { class: "num", "{hours(billable)}" } "Billable hours" }
+                            div { b { class: "num", "{dollars(value)}" } "Value" }
+                            div { b { class: "num", "{dollars(unbilled)}" } "Unbilled" }
+                        }
+                        div { class: "entries", id: "time-rows",
+                            div { class: "erow head", div {} div { "Matter · description" } div { class: "act", "Activity" } div { class: "h", "Hours" } div { class: "amt", "Amount" } div { class: "st", "Status" } }
+                            if days.is_empty() { div { class: "empty", b { "No entries match" } "Try a different period or filter." } }
+                            for (day, list) in &days {
+                                div { class: "day-head",
+                                    b { "data-day": "{day}", "{day_label(view.today, *day)}" }
+                                    span { class: "muted", "data-day-short": "{day}", if *day == view.today || Some(*day) == view.today.pred_opt() { {day.format("%b %-d").to_string()} } }
+                                    span { class: "tot",
+                                        b { class: "num", {format!("{} h", hours(list.iter().map(|r| i64::from(r.minutes)).sum()))} }
+                                        {format!(" · {}", dollars_cents(list.iter().map(|r| r.cents).sum()))}
+                                    }
+                                }
+                                for row in list { {entry_row(row)} }
                             }
                         }
-                        tr { class: "daily-billing__subtotal", th { scope: "row", "Project subtotal" }
-                            td { "{hours(project.entries.minutes)}" } td {} td { "{format_usd(project.entries.cents)}" } }
                     }
+                    if can_add { {crate::billing_entry::drawers(&form)} }
                 }
-                tfoot { tr { th { scope: "row", "Billing total" } td { "{hours(minutes)}" } td {} td { "{format_usd(cents)}" } } }
-            }
+            } } }
         }
     }
 }
@@ -306,81 +481,76 @@ fn ledger(projects: &[ProjectOption]) -> Element {
 mod tests {
     use super::*;
 
-    #[test]
-    fn daily_billing_only_offers_entry_for_the_signed_in_attorney() {
-        let actor = Uuid::from_u128(1);
-        let other = Uuid::from_u128(2);
-        let mut day = BillingDay {
-            day: chrono::NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(),
-            actor,
-            selected: actor,
-            attorneys: vec![
-                (actor, "First attorney".into()),
-                (other, "Second attorney".into()),
-            ],
-            projects: vec![ProjectOption {
+    fn row(day: u32, minutes: i32, cents: i64, status: &str, billable: bool) -> Row {
+        Row {
+            day: chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap(),
+            attorney: "Waleed Amer".into(),
+            matter_code: "sample".into(),
+            matter_name: "Sample matter".into(),
+            description: "Reviewed the file".into(),
+            activity: Some("Review".into()),
+            minutes,
+            billable,
+            rate_cents: 32_500,
+            cents,
+            status: status.into(),
+            inserted_at: chrono::Utc::now(),
+        }
+    }
+
+    fn view(rows: Vec<Row>) -> TimeEntriesView {
+        TimeEntriesView {
+            role: ViewerRole::Lawyer,
+            today: chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
+            person: None,
+            filters: Filters::default(),
+            who: "me".into(),
+            period: "cur".into(),
+            start: chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            end: chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            attorneys: Vec::new(),
+            matters: vec![EntryMatter {
                 code: "sample".into(),
                 name: "Sample matter".into(),
-                rate: Some(32500),
-                entries: Group::default(),
+                rate_cents: Some(32_500),
             }],
-            role: ViewerRole::Lawyer,
-            logo: None,
-            tokens: String::new(),
-            csrf: "test".into(),
-            flash: None,
-            error: None,
-        };
-        let own = dioxus_ssr::render_element(billing_body(&day));
-        assert!(own.contains("method=\"post\""));
-        assert!(own.contains("name=\"minutes\""), "enter actual minutes");
-        assert!(own.contains("Save for review"));
-        assert!(own.contains("name=\"request_id\""));
-        assert!(own.contains("$325.00/hr"));
-        day.projects[0].rate = None;
-        let unrated = dioxus_ssr::render_element(billing_body(&day));
-        let option = unrated.split("value=\"sample\"").nth(1).unwrap();
-        assert!(!option.split('>').next().unwrap().contains("disabled"));
-        day.selected = other;
-        let review = dioxus_ssr::render_element(billing_body(&day));
-        assert!(!review.contains("aria-label=\"Add my time\""));
-        assert!(review.contains("Enter my time"));
+            rows,
+            timer: None,
+            csrf: "t".into(),
+            row_ids: vec![Uuid::nil(); 11],
+        }
     }
 
     #[test]
-    fn daily_billing_groups_interleaved_entries_and_sums_line_amounts() {
-        let mut groups = BTreeMap::new();
-        for (project, mins, cents) in [(1, 30, 5000), (2, 36, 7200), (1, 6, 1000)] {
-            add_line(
-                &mut groups,
-                Uuid::from_u128(project),
-                Line {
-                    description: "Reviewed correspondence".into(),
-                    minutes: mins,
-                    rate: 10000,
-                    cents,
-                    status: String::new(),
-                },
-            );
+    fn rows_group_by_day_with_totals_and_status_pills() {
+        let html = dioxus_ssr::render_element(time_body(&view(vec![
+            row(2, 72, 39_000, "unbilled", true),
+            row(2, 30, 0, "unbilled", false),
+            row(1, 60, 32_500, "invoiced", true),
+        ])));
+        assert!(html.contains("Today") && html.contains("Yesterday"));
+        assert!(html.contains("1.7 h"), "today's hours: {html}");
+        assert!(html.contains("$390.00") && html.contains("No charge") && html.contains("Billed"));
+        // Summary: 3 entries, 2.7 hours, 2.2 billable, $715 value, $390 unbilled.
+        for text in ["<b class=\"num\">3</b>", "2.7", "2.2", "$715", "$390"] {
+            assert!(html.contains(text), "{text}");
         }
-        assert_eq!(groups.len(), 2);
-        let first = &groups[&Uuid::from_u128(1)];
-        assert_eq!(
-            (first.lines.len(), first.minutes, first.cents),
-            (2, 36, 6000)
-        );
-        let projects: Vec<_> = groups
-            .into_iter()
-            .map(|(id, entries)| ProjectOption {
-                code: id.to_string(),
-                name: "Sample".into(),
-                rate: Some(10000),
-                entries,
-            })
-            .collect();
-        let html = dioxus_ssr::render_element(ledger(&projects));
-        assert!(html.contains("$132.00"));
-        assert!(html.contains("1.2"));
-        assert_eq!(hours(61), "1h 1m");
+        assert!(html.contains("Review") && html.contains("Export CSV"));
+    }
+
+    #[test]
+    fn periods_follow_the_billing_month() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let d = |m, d| chrono::NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        assert_eq!(range("cur", today), (d(12, 1), d(12, 31)));
+        assert_eq!(range("prev", today), (d(11, 1), d(11, 30)));
+        assert_eq!(range("week", today), (d(11, 30), d(12, 6)));
+        assert_eq!(range("last7", today), (d(11, 26), d(12, 2)));
+    }
+
+    #[test]
+    fn an_empty_period_says_so() {
+        let html = dioxus_ssr::render_element(time_body(&view(Vec::new())));
+        assert!(html.contains("No entries match"));
     }
 }

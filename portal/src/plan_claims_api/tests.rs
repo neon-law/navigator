@@ -199,7 +199,7 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
             description: "Synthetic plan advice".into(),
             billable: true,
             rate_cents_per_hour: 10_000,
-            source: TimeEntrySource::Manual,
+            source: TimeEntrySource::Manual, activity: None,
         }).await.unwrap().id;
 
         let app = crate::router(app_state(db.clone()).await);

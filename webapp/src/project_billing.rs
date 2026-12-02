@@ -443,6 +443,31 @@ pub(crate) fn RunningTimer() -> Element {
     }
 }
 
+/// The redesign's top-bar timer chip (Waleed's prototype, `navigator/v1`): the
+/// running timer with its matter code, or a "Start timer" chip that opens
+/// Billing when none is running. Same server read as [`RunningTimer`].
+#[component]
+pub(crate) fn RedesignTimer() -> Element {
+    let resource = use_server_future(get_workspace_timer)?;
+    let value = resource.read();
+    let Some(Ok(Some(timer))) = value.as_ref() else {
+        return rsx! {
+            a { class: "timer-chip", href: crate::billing_dashboard::PATH,
+                {crate::redesign::ic("clock")}
+                span { class: "tlabel", "Start timer" }
+            }
+        };
+    };
+    rsx! {
+        document::Script { src: "/public/js/timer-widget.js", defer: true }
+        a { class: "timer-chip on", href: "/app/projects/{timer.code}/finances",
+            span { class: "pulse" }
+            span { id: "timer-t", role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
+            span { class: "tlabel", "{timer.code}" }
+        }
+    }
+}
+
 /// The matter header's running-timer widget, rendered on every tab. The
 /// ticking display is the only JS: `timer-widget.js` animates the elapsed
 /// label from `started_at`; the Postgres row is the source of truth and the
@@ -752,8 +777,12 @@ pub fn BillingTab(
                 FormCard {
                     title: "Log time by hand".to_string(),
                     action: "/app/projects/{code}/time-entries",
-                    submit_label: "Save for review".to_string(),
-                    extra_fields: Some(rsx! { input { r#type: "hidden", name: "request_id", value: "{uuid::Uuid::new_v4()}" } }),
+                    submit_label: "Save time".to_string(),
+                    extra_fields: Some(rsx! {
+                        input { r#type: "hidden", name: "request_id", value: "{uuid::Uuid::new_v4()}" }
+                        input { r#type: "hidden", name: "billable_switch", value: "1" }
+                        label { class: "nav-label", input { class: "nav-checkbox", r#type: "checkbox", name: "billable", value: "yes", checked: true } " Billable" }
+                    }),
                     disclosure: Some(error_shown),
                     csrf_token: Some(csrf.clone()),
                     fields: vec![
@@ -2047,7 +2076,11 @@ mod tests {
         assert!(html.contains("—"), "missing [—]");
         assert!(html.contains("Timer"), "missing [Timer]");
         assert!(html.contains("Manual"), "missing [Manual]");
-        assert!(html.contains("Save for review") && html.contains("name=\"request_id\""));
+        assert!(
+            html.contains("Save time")
+                && html.contains("name=\"request_id\"")
+                && html.contains("name=\"billable\"")
+        );
         assert!(
             html.contains("/app/projects/acme/time-entries"),
             "missing [/app/projects/acme/time-entries]"

@@ -315,6 +315,7 @@ pub(crate) async fn create_entry(
         billable: input.billable,
         rate_cents_per_hour,
         source: time_entries::TimeEntrySource::Manual,
+        activity: None,
     };
     match time_entries::create(&pg, project_id, actor_id, &entry).await {
         Ok(row) => Ok((StatusCode::CREATED, Json(entry_view(&row))).into_response()),
@@ -508,6 +509,7 @@ pub(crate) async fn stop_timer(
         billable: input.billable,
         rate_cents_per_hour,
         source: time_entries::TimeEntrySource::Timer,
+        activity: None,
     };
     match timers::stop_timer(&pg, timer.id, actor_id, entry).await {
         Ok(captured) => Ok(Json(entry_view(&captured)).into_response()),

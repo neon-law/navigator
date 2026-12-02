@@ -10,7 +10,8 @@ Read [`docs/design-mockups.md`](../../../docs/design-mockups.md),
 [`docs/public-contributor-safety.md`](../../../docs/public-contributor-safety.md).
 
 - Port the intended layout, states, and copy through the existing Dioxus components. Do not merge external prototype
-  markup or add a client-side authorization decision.
+  markup or add a client-side authorization decision. The one exception is the application redesign, whose stylesheet is
+  ported byte for byte (`docs/design-mockups.md`, "The one exception").
 - Build every named state, keep authorization server-side, add an SSR test, and use a browser check when needed.
 - Design references and captures must be synthetic or firm-owned and contain no client data, legal files, real contact
   details, or production identifiers.

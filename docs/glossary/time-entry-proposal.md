@@ -4,7 +4,9 @@ description: Time a lawyer recorded or Navigator proposed from a Project's recor
 ---
 
 A **Time Entry Proposal** is one block of work on a [Project](project.md) that is not yet a priced [Time
-Entry](time-entry.md). In Billing, a lawyer chooses **Save for review** for one entry or a batch. The Billing form
+Entry](time-entry.md). Time a lawyer types in Billing, on the daily entries page, or on a matter's Finances tab is the
+lawyer's own reviewed work: it is saved and approved in the same step, Billable or No charge from the form's switch, and
+only stays a proposal when it cannot be priced yet (for example, a matter with no rate for that date). The Billing form
 rounds each duration up to a whole six-minute unit. The CLI records one with `navigator project time add`, or `navigator
 project time backfill` proposes one from a dated record: a [Communication](communication.md), a filed document, a
 completed [Deadline](deadline.md), or an e-filing. It names the timekeeper, the day of the work, whole minutes, and a

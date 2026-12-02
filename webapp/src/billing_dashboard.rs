@@ -26,6 +26,31 @@ pub struct Dashboard {
     flash: Option<String>,
     error: Option<String>,
     projects: Vec<Matter>,
+    /// The signed-in person, for the redesign's shell and greeting.
+    #[serde(default)]
+    person: Option<crate::redesign::ShellPerson>,
+    /// Fresh request ids for the entry forms' rows (each row saves once).
+    #[serde(default)]
+    row_ids: Vec<uuid::Uuid>,
+    /// This week, Monday first: the day, and the person's billable and non-billable minutes.
+    #[serde(default)]
+    week: Vec<(chrono::NaiveDate, i64, i64)>,
+    /// The person's entries today.
+    #[serde(default)]
+    today_count: usize,
+    /// The person's billable minutes and amount in the selected period.
+    #[serde(default)]
+    period_billable_minutes: i64,
+    #[serde(default)]
+    period_billable_cents: i64,
+    /// The person's work not yet on an invoice: minutes and amount.
+    #[serde(default)]
+    unbilled_minutes: i64,
+    #[serde(default)]
+    unbilled_cents: i64,
+    /// How many of these matters bill on a cycle of their own rather than the default.
+    #[serde(default)]
+    own_cycles: usize,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -45,6 +70,9 @@ struct Matter {
     code: String,
     name: String,
     minutes: i64,
+    /// The signed-in person's hourly rate on this matter today, for the entry forms' amount.
+    #[serde(default)]
+    rate: Option<i32>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -54,6 +82,8 @@ struct RecentEntry {
     day: chrono::NaiveDate,
     description: String,
     minutes: i32,
+    #[serde(default)]
+    locked: bool,
 }
 
 #[server]
@@ -102,11 +132,29 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
         flash: query.flash,
         error: query.error,
         projects: Vec::new(),
+        person: None,
+        row_ids: (0..12).map(|_| uuid::Uuid::now_v7()).collect(),
+        week: Vec::new(),
+        today_count: 0,
+        period_billable_minutes: 0,
+        period_billable_cents: 0,
+        unbilled_minutes: 0,
+        unbilled_cents: 0,
+        own_cycles: 0,
     };
+    let db = consume_context::<store::application_store::ApplicationStore>();
+    if let Some(id) = actor {
+        view.person = store::persons::find_by_id(&db, id)
+            .await
+            .map_err(server_error)?
+            .map(|person| crate::redesign::ShellPerson {
+                name: person.name,
+                role: crate::workspace_agenda::role_label(role).into(),
+            });
+    }
     if clerk {
         return Ok(view);
     }
-    let db = consume_context::<store::application_store::ApplicationStore>();
     let brand = crate::app_chrome::request_brand().await;
     let mut projects = store::access::visible_lawyer_projects_for_brand(
         &db,
@@ -124,6 +172,10 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
     let axum::Extension(csrf) =
         FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>().await?;
     view.csrf = csrf.0;
+    view.own_cycles = store::billing_cycles::for_projects(&pg, &ids)
+        .await
+        .map_err(server_error)?
+        .len();
     view.work_in_progress = store::time_entries::wip_totals(&pg, &ids)
         .await
         .map_err(server_error)?
@@ -176,41 +228,90 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
         .map(|project| (project.id, project))
         .collect();
     let mut totals = std::collections::HashMap::<_, i64>::new();
-    for entry in store::time_entries::for_project_period(&pg, &ids, week, day)
+    // One read covers the period, this week, and the last year of the person's unbilled work.
+    let from = start.min(week).min(day - chrono::Days::new(365));
+    let entries = store::time_entries::for_project_period(&pg, &ids, from, end.max(day))
         .await
-        .map_err(server_error)?
-    {
+        .map_err(server_error)?;
+    let cents = |entry: &store::time_entries::TimeEntry| {
+        i64::from(entry.minutes) * i64::from(entry.rate_cents_per_hour) / 60
+    };
+    view.week = (0..7)
+        .map(|offset| (week + chrono::Days::new(offset), 0, 0))
+        .collect();
+    let mut mine: Vec<&store::time_entries::TimeEntry> = Vec::new();
+    for entry in &entries {
         let minutes = i64::from(entry.minutes);
-        view.week_minutes += minutes;
-        if entry.performed_on == day {
-            view.today_minutes += minutes;
-        }
-    }
-    for entry in store::time_entries::for_project_period(&pg, &ids, start, end)
-        .await
-        .map_err(server_error)?
-    {
-        let minutes = i64::from(entry.minutes);
+        let own = Some(entry.attorney_id) == actor;
         if (start..=end).contains(&entry.performed_on) {
             *totals.entry(entry.project_id).or_default() += minutes;
-            if let Some(project) = matter_index
-                .get(&entry.project_id)
-                .filter(|_| view.recent.len() < 8)
+        }
+        if !own {
+            continue;
+        }
+        mine.push(entry);
+        if (week..=day).contains(&entry.performed_on) {
+            view.week_minutes += minutes;
+            if let Some(slot) = view
+                .week
+                .iter_mut()
+                .find(|(d, _, _)| *d == entry.performed_on)
             {
-                view.recent.push(RecentEntry {
-                    matter_code: project.code.clone(),
-                    matter_name: project.name.clone(),
-                    day: entry.performed_on,
-                    description: entry.description,
-                    minutes: entry.minutes,
-                });
+                if entry.billable {
+                    slot.1 += minutes;
+                } else {
+                    slot.2 += minutes;
+                }
+            }
+        }
+        if entry.performed_on == day {
+            view.today_minutes += minutes;
+            view.today_count += 1;
+        }
+        if entry.billable && (start..=end).contains(&entry.performed_on) {
+            view.period_billable_minutes += minutes;
+            view.period_billable_cents += cents(entry);
+        }
+        if matches!(
+            entry.billing_status,
+            store::time_entries::BillingStatus::Unbilled
+        ) {
+            view.unbilled_minutes += minutes;
+            if entry.billable {
+                view.unbilled_cents += cents(entry);
             }
         }
     }
+    mine.sort_by_key(|e| std::cmp::Reverse((e.performed_on, e.inserted_at)));
+    view.recent = mine
+        .into_iter()
+        .filter_map(|entry| {
+            let project = matter_index.get(&entry.project_id)?;
+            Some(RecentEntry {
+                matter_code: project.code.clone(),
+                matter_name: project.name.clone(),
+                day: entry.performed_on,
+                description: entry.description.clone(),
+                minutes: entry.minutes,
+                locked: !matches!(
+                    entry.billing_status,
+                    store::time_entries::BillingStatus::Unbilled
+                ),
+            })
+        })
+        .take(7)
+        .collect();
     view.minutes = totals.values().sum();
+    let rates = match actor {
+        Some(actor) => store::attorney_rates::resolve_hourly_rates_cents(&pg, actor, &ids, day)
+            .await
+            .map_err(server_error)?,
+        None => std::collections::HashMap::new(),
+    };
     view.projects = projects
         .into_iter()
         .map(|p| Matter {
+            rate: rates.get(&p.id).copied(),
             minutes: totals.remove(&p.id).unwrap_or_default(),
             name: p.name,
             code: p.code,
@@ -245,115 +346,262 @@ pub fn BillingDashboard() -> Element {
     }
 }
 
+use crate::billing_entry::{day_label, dollars, hours};
+
+impl Dashboard {
+    fn entry_form(&self) -> crate::billing_entry::EntryForm {
+        crate::billing_entry::EntryForm {
+            csrf: self.csrf.clone(),
+            name: self
+                .person
+                .as_ref()
+                .map_or_else(|| "You".into(), |p| p.name.clone()),
+            day: self.day,
+            row_ids: self.row_ids.clone(),
+            matters: self
+                .projects
+                .iter()
+                .map(|m| crate::billing_entry::EntryMatter {
+                    code: m.code.clone(),
+                    name: m.name.clone(),
+                    rate_cents: m.rate,
+                })
+                .collect(),
+            return_to: PATH.into(),
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)] // One dashboard has one period and action context.
 fn dashboard_body(view: &Dashboard) -> Element {
-    use crate::portal_project_detail::format_usd;
+    use chrono::Datelike;
     let entry = crate::lawyer_dashboard::billing::PATH;
+    let month_start = view.day.with_day(1).unwrap_or(view.day);
+    let invoice_day = month_start
+        .checked_add_months(chrono::Months::new(1))
+        .unwrap_or(view.day);
+    let custom = view.start != month_start || view.end != view.day;
+    let days_left = (invoice_day - view.day).num_days();
+    // The monthly period runs to the month's last day, as the prototype shows it.
+    let period_end_shown = if custom {
+        view.end
+    } else {
+        invoice_day.pred_opt().unwrap_or(view.end)
+    };
+    let name = view.person.as_ref().map_or("", |p| p.name.as_str());
+    let first = name.split_whitespace().next().unwrap_or("");
+    let initials = crate::redesign::initials(name);
+    let target = 30 * 60;
+    let week_pct = (view.week_minutes * 100 / target).min(100);
+    let period_end = if custom { view.end } else { invoice_day };
+    let span = (period_end - view.start).num_days().max(1);
+    let elapsed = (view.day - view.start).num_days().clamp(0, span);
+    let period_pct = elapsed * 100 / span;
+    let max_day = view
+        .week
+        .iter()
+        .map(|(_, b, n)| b + n)
+        .max()
+        .unwrap_or(0)
+        .max(8 * 60);
+    let mut top: Vec<_> = view.projects.iter().filter(|m| m.minutes > 0).collect();
+    top.sort_by_key(|m| std::cmp::Reverse(m.minutes));
+    top.truncate(5);
+    let top_max = top.first().map_or(1, |m| m.minutes.max(1));
+    let yesterday = view.day.pred_opt().unwrap_or(view.day);
     rsx! {
-        document::Title { "Billing dashboard" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        div { class: "billing-dashboard-shell nav-theme",
-            crate::components::AppNavbar { main_id: "workspace-main", destinations: crate::app_chrome::app_destinations(view.role) }
-            main { id: "workspace-main", tabindex: "-1", class: "billing-dashboard-main",
-                h1 { "Billing dashboard" }
+        document::Title { "Billing · Navigator" }
+        document::Stylesheet { href: "/public/css/billing-redesign.css" }
+        document::Script { src: "/public/js/billing-redesign.js", defer: true }
+        crate::redesign::Shell {
+            destinations: crate::app_chrome::app_destinations(view.role),
+            active: "Billing",
+            person: view.person.clone(),
+            firms: crate::redesign::ShellFirms { path: PATH.into(), ..Default::default() },
+            alerts: view.pending.len(),
+            subnav: crate::billing_entry::subnav("Dashboard"),
+            div { class: "billing-embed", div { class: "billing-app", "data-today": "{view.day}", div { class: "main",
+                {crate::billing_entry::billing_bar("Dashboard", if view.clerk { None } else { view.timer.as_deref() }, &format!("{entry}?day={}", view.day), !view.clerk && !view.projects.is_empty())}
+                div { class: "content",
+                div { class: "page-head",
+                    div { h1 { "data-greet-name": "{first}", "Hello, {first}" } p { {view.day.format("%A, %B %-d").to_string()} } }
+                }
                 if view.clerk {
-                    p { "Open Projects to work on your assigned matters." }
+                    div { class: "card", div { class: "card-body", "Open Matters to work on your assigned matters." } }
                 } else {
-                    form { aria_label: "Billing period", class: "billing-dashboard-period", method: "get", action: PATH,
-                        label { "From" input { class: "nav-input", name: "start", r#type: "date", value: "{view.start}", required: true } }
-                        label { "Through" input { class: "nav-input", name: "end", r#type: "date", value: "{view.end}", required: true } }
-                        button { class: "nav-btn nav-btn--secondary", "Apply dates" }
-                    }
-                    dl { class: "billing-dashboard-metrics",
-                        div { dt { "Today" } dd { a { href: "{entry}?day={view.day}", "{view.today_minutes / 60}h {view.today_minutes % 60}m" } } }
-                        div { dt { "This week" } dd { "{view.week_minutes / 60}h {view.week_minutes % 60}m" } }
-                        div { dt { "Selected period" } dd { a { href: "#billing-dashboard-recent", "{view.minutes / 60}h {view.minutes % 60}m recorded" } } }
-                        div { dt { "Unbilled time" } dd { "{format_usd(view.work_in_progress)}" } }
-                        div { dt { "Outstanding invoices" } dd { "{format_usd(view.outstanding)}" } }
-                    }
-                    if let Some(code) = &view.timer {
-                        a { class: "nav-link", href: "/app/projects/{code}/finances", "Open running timer" }
-                    }
-                    if let Some(error) = &view.error { p { role: "alert", "{error}" } }
-                    if let Some(flash) = &view.flash { p { role: "status", "{flash}" } }
-                    if !view.projects.is_empty() {
-                        h2 { id: "record-time-heading", "Record time" }
-                        document::Script { src: "/public/js/billing-proposals.js", defer: true }
-                        div {id:"billing-entry-mode",hidden:true,
-                            label {"Entry mode" select { class: "nav-select", id:"billing-mode",option {value:"1","Single"} option {value:"5","Multiple · 5 rows"} option {value:"10","Multiple · 10 rows"}}}
+                    if let Some(error) = &view.error { div { class: "card", role: "alert", style: "margin-bottom:14px", div { class: "card-body", style: "color:var(--red)", "{error}" } } }
+                    if let Some(flash) = &view.flash { div { class: "card", role: "status", style: "margin-bottom:14px", div { class: "card-body", "{flash}" } } }
+                    div { class: "card period", style: "margin-bottom:18px",
+                        div { class: "card-body", style: "display:flex;gap:24px;align-items:center;flex-wrap:wrap",
+                            div { style: "flex:1;min-width:240px",
+                                div { class: "eyebrow", if custom { "Selected period" } else { "Current billing period · monthly" } }
+                                div { style: "font-size:17px;font-weight:600;margin-top:6px",
+                                    {format!("{} – {} ", view.start.format("%b %-d"), period_end_shown.format("%b %-d"))}
+                                    if !custom { span { class: "muted", style: "font-weight:500", {format!("· invoices go out {}", invoice_day.format("%b %-d"))} } }
+                                }
+                                div { class: "meter", style: "max-width:520px", i { style: "width:{period_pct}%" } }
+                                div { class: "help",
+                                    if !custom { {format!("{days_left} day{} left to review. You can edit your entries until {}. ", if days_left == 1 { "" } else { "s" }, invoice_day.format("%b %-d"))} }
+                                    "Once an invoice goes out to the client or legal plan network, its entries are locked."
+                                    if view.own_cycles > 0 {
+                                        " "
+                                        a { href: crate::billing_pages::MATTERS_PATH, {format!("{} matter{} bill{} on {} own cycle.", view.own_cycles, if view.own_cycles == 1 { "" } else { "s" }, if view.own_cycles == 1 { "s" } else { "" }, if view.own_cycles == 1 { "its" } else { "their" })} }
+                                    }
+                                }
+                                details { class: "help", style: "margin-top:6px",
+                                    summary { style: "cursor:pointer", "Change dates" }
+                                    form { method: "get", action: PATH, "aria-label": "Billing period", style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px",
+                                        input { class: "field", style: "width:auto", name: "start", r#type: "date", value: "{view.start}", required: true, "aria-label": "From" }
+                                        span { class: "muted", "–" }
+                                        input { class: "field", style: "width:auto", name: "end", r#type: "date", value: "{view.end}", required: true, "aria-label": "Through" }
+                                        button { class: "btn sm", "Apply" }
+                                        if custom { a { class: "btn sm ghost", href: PATH, "This month" } }
+                                    }
+                                }
+                            }
+                            div { style: "text-align:right",
+                                div { class: "muted", style: "font-size:12.5px", "Your unbilled work" }
+                                div { style: "font-size:22px;font-weight:600", "{hours(view.unbilled_minutes)} h · {dollars(view.unbilled_cents)}" }
+                                div { style: "display:flex;gap:6px;justify-content:flex-end;margin-top:8px;flex-wrap:wrap",
+                                    a { class: "btn sm", href: crate::billing_pages::INVOICES_PATH, "Invoices" }
+                                    a { class: "btn sm", href: "{entry}?day={view.day}", "Review my entries ›" }
+                                }
+                            }
                         }
-                        form { id: "billing-proposals", aria_labelledby: "record-time-heading", "data-timekeeper":view.timekeeper.map(|id|id.to_string()), method: "post", action: PATH,
-                            input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
-                            fieldset { class: "billing-proposal-row",
-                                legend { "Time entry" }
-                                input { r#type: "hidden", name: "request_id", value: "{view.request_id}" }
-                                label { "Matter"
-                                    select { class: "nav-input", name: "project",
-                                        option { value: "", "Choose a matter" }
-                                        for matter in &view.projects {
-                                            option { value: "{matter.code}", "{matter.name}" }
+                    }
+                    div { class: "stats",
+                        div { class: "card stat", div { class: "k", "Today" } div { class: "v", "{hours(view.today_minutes)}" small { "h" } } div { class: "d", "{view.today_count} entries" } }
+                        div { class: "card stat", div { class: "k", "This week" } div { class: "v", "{hours(view.week_minutes)}" small { "/ 30.0 h" } } div { class: "meter", i { style: "width:{week_pct}%" } } }
+                        div { class: "card stat", div { class: "k", "Billable this period" } div { class: "v", "{dollars(view.period_billable_cents)}" } div { class: "d", "{hours(view.period_billable_minutes)} billable hours" } }
+                        div { class: "card stat", div { class: "k", "Firm unbilled (WIP)" } div { class: "v", "{dollars(view.work_in_progress)}" } div { class: "d", "Not yet invoiced · {dollars(view.outstanding)} outstanding" } }
+                    }
+                    div { class: "grid-2",
+                        div { class: "stack",
+                            div { class: "card",
+                                div { class: "card-head", h2 { "Quick entry" } span { class: "sub", "Logged to {name}" }
+                                    div { class: "right", button { class: "btn sm ghost", r#type: "button", "data-new-entry": "true", "More details" } }
+                                }
+                                div { class: "card-body",
+                                    if view.projects.is_empty() { div { class: "muted", "You have no matters available for billing." } }
+                                    else {
+                                        form { class: "quick", id: "quick", method: "post", action: PATH, autocomplete: "off",
+                                            input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
+                                            input { r#type: "hidden", name: "request_id", value: "{view.request_id}" }
+                                            select { class: "field", name: "project", "aria-label": "Matter",
+                                                option { value: "", "Choose a matter" }
+                                                for matter in &view.projects { option { value: "{matter.code}", "data-rate": matter.rate.map(|r| r.to_string()), "{matter.name}" } }
+                                            }
+                                            input { r#type: "hidden", name: "day", id: "quick-day", value: "{view.day}" }
+                                            input { r#type: "hidden", name: "activity", value: "" }
+                                            input { class: "field", name: "description", id: "quick-desc", placeholder: "Description of the work", maxlength: 500, required: true }
+                                            input { class: "field num", name: "hours", id: "quick-hours", placeholder: "0.0", inputmode: "decimal", style: "text-align:center;font-weight:600", required: true, maxlength: 32 }
+                                            button { class: "btn primary", style: "height:40px", "Add" }
+                                        }
+                                        div { class: "quick-meta",
+                                            div { class: "seg", id: "quick-date",
+                                                button { r#type: "button", class: "on", "data-d": "{view.day}", "Today" }
+                                                button { r#type: "button", "data-d": "{yesterday}", "Yesterday" }
+                                            }
+                                            div { class: "chips", for t in [1, 2, 3, 5, 10] { button { r#type: "button", class: "chip", "data-quick-hours": "{hours(t * 6)}", "{hours(t * 6)}" } } }
+                                            span { id: "quick-hint", "Hours in tenths: 1.2, 1:15 or 75m" }
                                         }
                                     }
                                 }
-                                label { "Work date" input { class: "nav-input", name: "day", r#type: "date", value: "{view.day}" } }
-                                label { "Activity" input { class: "nav-input", name: "activity", list: "billing-activities" } }
-                                label { "Work performed" input { class: "nav-input", name: "description", maxlength: 2000 } }
-                                label { "Duration" input { class: "nav-input", name: "hours", maxlength: 32, aria_describedby: "billing-duration-help" } }
                             }
-                            p { id: "billing-duration-help", "Enter hours (1.2), hours and minutes (1:15 or 1h 15m), or minutes (75m). Each entry rounds up to six minutes." }
-                            datalist { id: "billing-activities", option { value: "Analysis" } }
-                            button { class: "nav-btn nav-btn--secondary", r#type: "button", id: "billing-add-row", hidden: true, "Add row" }
-                            output { id: "billing-total", aria_label: "Total time", "0.0 hours" }
-                            button { class: "nav-btn nav-btn--primary", "Save for review" }
-                        }
-                    }
-                    h2 { id: "pending-time-heading", "Time awaiting review" }
-                    if view.pending.is_empty() { p { "No time awaits your review." } }
-                    else {
-                        form { aria_labelledby: "pending-time-heading", method:"post", action:PATH,
-                            input {r#type: "hidden",name:"_csrf",value:"{view.csrf}"}
-                            input {r#type: "hidden",name:"action",value:"approve"}
-                            for row in &view.pending {
-                                if row.source == "jujutsu" {
-                                    p { "{row.matter} · {row.day} · {row.minutes} minutes · Jujutsu "
-                                        a {href:"/app/projects/{row.code}/finances","Review change"}
-                                    }
-                                } else {
-                                    label {class: "workspace-approval",
-                                        input { class: "nav-checkbox", r#type: "checkbox",name:"selection",value:"{row.project}/{row.id}"}
-                                        "{row.matter} · {row.day} · {row.minutes} minutes · {row.narrative}"
+                            div { class: "card",
+                                div { class: "card-head", h2 { "This week" }
+                                    span { class: "sub", {format!("{} – {}", view.week.first().map_or(String::new(), |w| w.0.format("%b %-d").to_string()), view.week.last().map_or(String::new(), |w| w.0.format("%b %-d").to_string()))} }
+                                    div { class: "right legend", span { i { style: "background:var(--navy)" } "Billable" } span { i { style: "background:var(--sand)" } "Non-billable" } }
+                                }
+                                div { class: "card-body",
+                                    div { class: "week",
+                                        for (d, b, n) in view.week.iter().copied() {
+                                            div { class: if d == view.day { "col today" } else { "col" },
+                                                div { class: "val", if b + n > 0 { "{hours(b + n)}" } }
+                                                div { class: "bar", style: format!("height:{}%", (((b + n) * 100) / max_day).max(3)),
+                                                    i { class: "b", style: format!("height:{}%", if b + n > 0 { b * 100 / (b + n) } else { 0 }) }
+                                                    i { class: "n", style: format!("height:{}%", if b + n > 0 { n * 100 / (b + n) } else { 0 }) }
+                                                }
+                                                div { class: "lbl", {d.format("%a").to_string()} }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            if view.pending.iter().any(|r| r.source != "jujutsu") {
-                                label { "Disposition" select { class: "nav-select", name:"decision",option {value:"bill","Billable"} option {value:"no_charge","No charge"}} }
-                                button {class: "nav-btn nav-btn--primary","Approve selected"}
+                        }
+                        div { class: "stack",
+                            if !view.pending.is_empty() {
+                                div { class: "card", id: "billing-proposals-review",
+                                    div { class: "card-head", h2 { "Awaiting your review" } span { class: "sub", "Time Navigator found, or that needs a rate" } }
+                                    form { method: "post", action: PATH,
+                                        input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
+                                        input { r#type: "hidden", name: "action", value: "approve" }
+                                        div { class: "entries",
+                                            for row in &view.pending {
+                                                if row.source == "jujutsu" {
+                                                    a { class: "erow compact", href: "/app/projects/{row.code}/finances",
+                                                        span { class: "avatar sm", "{initials}" }
+                                                        div { class: "what", div { class: "m", "{row.matter}" } div { class: "d", "Jujutsu change · review on the matter" }
+                                                            div { class: "muted", style: "font-size:11.5px;margin-top:2px", span { "data-day": "{row.day}", "{day_label(view.day, row.day)}" } } }
+                                                        div { class: "h num", "{hours(i64::from(row.minutes))}" }
+                                                    }
+                                                } else {
+                                                    label { class: "erow compact",
+                                                        input { r#type: "checkbox", name: "selection", value: "{row.project}/{row.id}", "aria-label": "Select {row.matter}, {row.day}" }
+                                                        div { class: "what", div { class: "m", "{row.matter}" } div { class: "d", "{row.narrative}" }
+                                                            div { class: "muted", style: "font-size:11.5px;margin-top:2px", span { "data-day": "{row.day}", "{day_label(view.day, row.day)}" } } }
+                                                        div { class: "h num", "{hours(i64::from(row.minutes))}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if view.pending.iter().any(|r| r.source != "jujutsu") {
+                                            div { class: "card-body", style: "display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap",
+                                                select { class: "field", style: "width:auto", name: "decision", "aria-label": "Disposition",
+                                                    option { value: "bill", "Billable" } option { value: "no_charge", "No charge" }
+                                                }
+                                                button { class: "btn primary sm", "Approve selected" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "card", id: "billing-dashboard-recent",
+                                div { class: "card-head", h2 { "Your recent entries" } div { class: "right", a { class: "btn sm ghost", href: "{entry}?day={view.day}", "View all" } } }
+                                div { class: "entries",
+                                    if view.recent.is_empty() { div { class: "empty", b { "No entries yet" } "Add your first one above." } }
+                                    for item in &view.recent {
+                                        a { class: "erow compact", href: "/app/projects/{item.matter_code}/finances",
+                                            span { class: "avatar sm", "{initials}" }
+                                            div { class: "what", div { class: "m", "{item.matter_name}" } div { class: "d", "{item.description}" }
+                                                div { class: "muted", style: "font-size:11.5px;margin-top:2px", span { "data-day": "{item.day}", "{day_label(view.day, item.day)}" } if item.locked { " · locked" } }
+                                            }
+                                            div { class: "h num", "{hours(i64::from(item.minutes))}" }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "card",
+                                div { class: "card-head", h2 { "Your top matters" } span { class: "sub", "this period" } }
+                                div { class: "card-body",
+                                    if top.is_empty() { div { class: "muted", "No time this period yet." } }
+                                    for m in top {
+                                        a { href: "/app/projects/{m.code}/finances", style: "display:block;padding:8px 0",
+                                            div { style: "display:flex;justify-content:space-between;gap:10px",
+                                                span { style: "font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis", "{m.name}" }
+                                                b { class: "num", "{hours(m.minutes)} h" }
+                                            }
+                                            div { class: "hbar", i { style: "width:{m.minutes * 100 / top_max}%" } }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                    a { class: "nav-link", href: "{entry}?day={view.day}", "Review daily entries" }
-                    section { id: "billing-dashboard-recent",
-                        h2 { "Recent entries in this period" }
-                        if view.recent.is_empty() { p { "No time is recorded in this period." } }
-                        for item in &view.recent {
-                            p {
-                                a { class: "nav-link", href: "/app/projects/{item.matter_code}/finances", "{item.matter_name}" }
-                                " · {item.day} · {item.minutes} minutes · {item.description}"
-                            }
-                        }
-                    }
-                    h2 { "Matters" }
-                    if view.projects.is_empty() { p { "You have no matters available for billing." } }
-                    ul { class: "billing-dashboard-matters",
-                        for matter in &view.projects {
-                            li {
-                                a { class: "nav-link", href: "/app/projects/{matter.code}/finances", "{matter.name}" }
-                                span { "{matter.minutes / 60}h {matter.minutes % 60}m" }
-                            }
-                        }
-                    }
+                    if !view.projects.is_empty() { {crate::billing_entry::drawers(&view.entry_form())} }
                 }
-            }
+                }
+            } } }
         }
     }
 }
@@ -388,17 +636,27 @@ mod tests {
                 name: "Example matter".into(),
                 code: "example".into(),
                 minutes: 18,
+                rate: None,
             }],
+            person: None,
+            row_ids: vec![uuid::Uuid::nil(); 12],
+            week: Vec::new(),
+            today_count: 1,
+            period_billable_minutes: 18,
+            period_billable_cents: 7500,
+            unbilled_minutes: 18,
+            unbilled_cents: 7500,
+            own_cycles: 0,
         };
         let lawyer = dioxus_ssr::render_element(dashboard_body(&view));
         assert!(lawyer.contains("/app/projects/example/finances"));
-        assert!(lawyer.contains("0h 18m recorded"));
-        assert!(lawyer.contains("Save for review"));
+        assert!(lawyer.contains("0.3 h"), "{lawyer}");
+        assert!(lawyer.contains("Save entry") && lawyer.contains("Quick entry"));
         view.clerk = true;
         let clerk = dioxus_ssr::render_element(dashboard_body(&view));
         assert!(clerk.contains("assigned matters"));
         assert!(!clerk.contains("/app/projects/example/finances"));
-        assert!(!clerk.contains("Save for review"));
+        assert!(!clerk.contains("Save entry"));
     }
 
     fn render_body(view: &Dashboard) -> String {
@@ -426,6 +684,7 @@ mod tests {
                 day,
                 description: "Draft the motion".into(),
                 minutes: 61,
+                locked: false,
             }],
             work_in_progress: 2500,
             outstanding: 0,
@@ -437,17 +696,31 @@ mod tests {
                 name: "Example matter".into(),
                 code: "example".into(),
                 minutes: 125,
+                rate: None,
             }],
+            person: None,
+            row_ids: vec![uuid::Uuid::nil(); 12],
+            week: Vec::new(),
+            today_count: 1,
+            period_billable_minutes: 0,
+            period_billable_cents: 0,
+            unbilled_minutes: 0,
+            unbilled_cents: 0,
+            own_cycles: 0,
         };
         let html = render_body(&view);
-        assert!(html.contains("Open running timer"));
-        assert!(html.contains("/app/projects/example/finances"));
+        // The running timer shows in the billing bar and opens its matter.
+        assert!(
+            html.contains("class=\"timer running\"")
+                && html.contains("/app/projects/example/finances")
+        );
         assert!(html.contains("Entry added."));
         assert!(html.contains("Choose a date range of up to one year."));
         assert!(html.contains("Draft the motion"));
-        assert!(html.contains("1h 1m"));
-        assert!(html.contains("2h 5m recorded"));
-        assert!(html.contains("2h 0m"));
+        // Hours in tenths, as the billing prototype shows them: today 61 minutes, this week 120, the matter 125.
+        assert!(html.contains("1.0"));
+        assert!(html.contains("2.0"));
+        assert!(html.contains("2.1 h"));
         assert!(html.contains("synthetic-csrf"));
         assert!(html.contains("Example matter"));
 
@@ -463,10 +736,10 @@ mod tests {
             ..view
         };
         let html = render_body(&empty);
-        assert!(html.contains("No time is recorded in this period."));
+        assert!(html.contains("No entries yet"));
         assert!(html.contains("You have no matters available for billing."));
         assert!(!html.contains("Add entry"));
-        assert!(!html.contains("Open running timer"));
+        assert!(!html.contains("timer running") && html.contains("Start timer"));
     }
 
     #[test]

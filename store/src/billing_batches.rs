@@ -470,6 +470,7 @@ mod tests {
             stage: None,
             inserted_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            activity: None,
         }
     }
 

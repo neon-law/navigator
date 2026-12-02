@@ -95,6 +95,9 @@ pub struct TimeRow {
     pub entry_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_at: Option<DateTime<Utc>>,
+    /// The kind of work, when the lawyer named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
 }
 
 /// Which rows [`list`] returns.
@@ -121,6 +124,9 @@ pub struct NewProposal {
     pub performed_on: NaiveDate,
     pub minutes: i32,
     pub narrative: String,
+    /// The kind of work, carried to the Time Entry on approval.
+    #[serde(default)]
+    pub activity: Option<String>,
 }
 
 /// Changes to a pending proposal. An absent field keeps its value.
@@ -149,6 +155,10 @@ pub struct Approval {
     /// Reviewed minutes for staged Jujutsu time, at most the staged time.
     #[serde(default)]
     pub minutes: Option<i32>,
+    /// An hourly rate for this one entry, in cents, in place of the attorney's rate on the matter. Only a
+    /// billable decision uses it.
+    #[serde(default)]
+    pub rate_cents: Option<i32>,
 }
 
 const fn bill() -> Decision {
@@ -179,7 +189,7 @@ fn validate(
 /// The columns [`proposal_row`] reads, spliced into static SQL.
 macro_rules! proposal_columns {
     () => {
-        "id,performed_on,minutes,timekeeper_id,narrative,status,backfilled,source_kind,source_id,entry_id,inserted_at"
+        "id,performed_on,minutes,timekeeper_id,narrative,status,backfilled,source_kind,source_id,entry_id,inserted_at,activity"
     };
 }
 
@@ -198,6 +208,7 @@ fn proposal_row(row: &sqlx::postgres::PgRow) -> Result<TimeRow, ProposalError> {
         source_id: row.try_get("source_id")?,
         entry_id: row.try_get("entry_id")?,
         recorded_at: Some(row.try_get("inserted_at")?),
+        activity: row.try_get("activity")?,
     })
 }
 
@@ -305,8 +316,8 @@ async fn insert_proposal(
     require_timekeeper(&mut *conn, project, input.timekeeper_id).await?;
     let inserted = sqlx::query(concat!(
         "INSERT INTO time_entry_proposal (id,project_id,timekeeper_id,performed_on,minutes,narrative,
-         source_kind,request_id,status,created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,'lawyer',$7,'pending_review',$8)
+         source_kind,request_id,status,created_by,activity)
+         VALUES ($1,$2,$3,$4,$5,$6,'lawyer',$7,'pending_review',$8,$9)
          ON CONFLICT (project_id, request_id) DO NOTHING RETURNING ",
         proposal_columns!(),
         ""
@@ -319,6 +330,7 @@ async fn insert_proposal(
     .bind(input.narrative.trim())
     .bind(input.request_id)
     .bind(actor)
+    .bind(crate::time_entries::clean_activity(input.activity.as_deref()))
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(row) = inserted {
@@ -497,12 +509,7 @@ pub async fn approve(
         &narrative,
         Utc::now().date_naive(),
     )?;
-    let rate = if matches!(approval.decision, Decision::Bill) {
-        billing_annotations::billable_rate(pg, project, current.timekeeper_id, current.performed_on)
-            .await?
-    } else {
-        0
-    };
+    let rate = approval_rate(pg, project, &current, approval).await?;
     let mut tx = pg.0.begin().await?;
     let locked: Option<(String, i32, NaiveDate)> = sqlx::query_as(
         "SELECT status,minutes,performed_on FROM time_entry_proposal WHERE project_id=$1 AND id=$2 FOR UPDATE",
@@ -543,6 +550,7 @@ pub async fn approve(
         rate,
         approval.claim_id,
         TimeEntrySource::Manual,
+        current.activity.as_deref(),
     )
     .await?;
     let row = sqlx::query(concat!(
@@ -560,6 +568,34 @@ pub async fn approve(
     .await?;
     tx.commit().await?;
     proposal_row(&row)
+}
+
+/// The hourly rate an approved proposal is priced at: the entry's own rate when the lawyer typed one, else the
+/// attorney's rate on the matter that day; no charge and plan claims price at zero here.
+async fn approval_rate(
+    pg: &PostgresDb,
+    project: Uuid,
+    current: &TimeRow,
+    approval: &Approval,
+) -> Result<i32, ProposalError> {
+    Ok(match (approval.decision, approval.rate_cents) {
+        (Decision::Bill, Some(rate)) if (0..=10_000_000).contains(&rate) => rate,
+        (Decision::Bill, Some(_)) => {
+            return Err(ProposalError::Invalid(
+                "an entry's rate must be between $0 and $100,000 an hour",
+            ))
+        }
+        (Decision::Bill, None) => {
+            billing_annotations::billable_rate(
+                pg,
+                project,
+                current.timekeeper_id,
+                current.performed_on,
+            )
+            .await?
+        }
+        _ => 0,
+    })
 }
 
 /// Approve staged Jujutsu time, which needs the invoice wording.
@@ -618,6 +654,7 @@ async fn reviewed_annotation(
         source_id: None,
         entry_id: row.try_get("entry_id")?,
         recorded_at: Some(row.try_get("staged_at")?),
+        activity: None,
     })
 }
 
@@ -665,6 +702,7 @@ pub async fn list(
                 source_id: None,
                 entry_id: None,
                 recorded_at: None,
+                activity: None,
             });
         }
     }
@@ -702,7 +740,7 @@ pub async fn list(
                 source: source.map_or_else(|| row.try_get("source"), Ok)?,
                 source_id: row.try_get("source_id")?,
                 entry_id: None,
-                recorded_at: Some(row.try_get("inserted_at")?),
+                recorded_at: Some(row.try_get("inserted_at")?), activity: None,
             });
         }
     }

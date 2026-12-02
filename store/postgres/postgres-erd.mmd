@@ -1897,6 +1897,13 @@ erDiagram
         string source_key
         datetime verified_at
     }
+    project_billing_cycle {
+        string cadence
+        uuid project_id
+        datetime starts_on
+        datetime updated_at
+        uuid updated_by
+    }
     project_calendar_event_backup {
         datetime backed_up_at
         string calendar_id
@@ -2449,6 +2456,7 @@ erDiagram
         datetime updated_at
     }
     time_entry {
+        string activity
         uuid attorney_id
         boolean billable
         string billing_status
@@ -2475,6 +2483,7 @@ erDiagram
         uuid time_entry_id
     }
     time_entry_proposal {
+        string activity
         boolean backfilled
         uuid created_by
         uuid entry_id
@@ -2719,6 +2728,8 @@ erDiagram
     legal_plan }o--|| project : references
     person }o--|| project : references
     project_archive_generation }o--|| project_archive_item : references
+    person }o--|| project_billing_cycle : references
+    project }o--|| project_billing_cycle : references
     firm }o--|| project_calendar_event_backup : references
     project }o--|| project_calendar_event_backup : references
     firm }o--|| project_calendar_grant : references

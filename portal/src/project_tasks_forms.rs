@@ -228,6 +228,12 @@ pub(crate) async fn assign(
 pub(crate) struct TaskTransitionForm {
     #[serde(default)]
     pub(crate) next_state: String,
+    /// The page to return to: Home's agenda, when the task was checked off there. Nothing else is honored.
+    #[serde(default)]
+    pub(crate) return_to: Option<String>,
+    /// Home's check-off: finish the task from wherever it is, one recorded step at a time.
+    #[serde(default)]
+    pub(crate) finish: Option<String>,
 }
 
 /// `POST /app/projects/{code}/tasks/{task_id}/transition` — move the task to
@@ -262,9 +268,37 @@ pub(crate) async fn transition(
             );
         }
     };
-    match store::tasks::transition(&gate.pg, task_id, gate.person_id, next).await {
-        Ok(_) => back_to_tasks(&code, None),
-        Err(e) => back_to_tasks(&code, Some(&flash_for(&e))),
+    let home = input
+        .return_to
+        .as_deref()
+        .and_then(|page| page.strip_prefix(webapp::workspace_agenda::Surface::Home.path()))
+        .filter(|rest| rest.is_empty() || rest.starts_with('?'))
+        .map(|rest| format!("{}{rest}", webapp::workspace_agenda::Surface::Home.path()));
+    let mut result = store::tasks::transition(&gate.pg, task_id, gate.person_id, next).await;
+    // A check-off on a task not yet started takes both steps, to do → in progress → done; each is audited.
+    if input.finish.is_some()
+        && matches!(next, store::tasks::TaskState::Done)
+        && matches!(
+            result,
+            Err(store::tasks::ProjectTaskError::Transition { from: "todo", .. })
+        )
+    {
+        result = match store::tasks::transition(
+            &gate.pg,
+            task_id,
+            gate.person_id,
+            store::tasks::TaskState::InProgress,
+        )
+        .await
+        {
+            Ok(_) => store::tasks::transition(&gate.pg, task_id, gate.person_id, next).await,
+            Err(e) => Err(e),
+        };
+    }
+    match (result, home) {
+        (Ok(_), Some(home)) => Redirect::to(&home).into_response(),
+        (Ok(_), None) => back_to_tasks(&code, None),
+        (Err(e), _) => back_to_tasks(&code, Some(&flash_for(&e))),
     }
 }
 

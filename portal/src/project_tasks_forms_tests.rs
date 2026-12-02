@@ -36,3 +36,21 @@ fn invalid_task_fields_explain_how_to_correct_the_input() {
         assert!(!message.contains("unavailable"), "{message}");
     }
 }
+
+#[tokio::test]
+async fn homes_check_off_carries_finish_and_its_return_page() {
+    use axum::extract::FromRequest;
+    let request = axum::http::Request::builder()
+        .method(axum::http::Method::POST)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(
+            "_csrf=synthetic&next_state=done&finish=1&return_to=%2Fapp%2Fhome%3Fmode%3Ddetailed",
+        ))
+        .unwrap();
+    let Form(form) = Form::<TaskTransitionForm>::from_request(request, &())
+        .await
+        .unwrap();
+    assert_eq!(form.next_state, "done");
+    assert!(form.finish.is_some());
+    assert_eq!(form.return_to.as_deref(), Some("/app/home?mode=detailed"));
+}

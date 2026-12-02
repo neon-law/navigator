@@ -813,6 +813,7 @@ mod database {
                 billable: true,
                 rate_cents_per_hour: 25_000,
                 source: crate::time_entries::TimeEntrySource::Manual,
+                activity: None,
             },
         )
         .await

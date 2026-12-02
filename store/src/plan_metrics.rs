@@ -1037,6 +1037,7 @@ mod database {
                 billable: true,
                 rate_cents_per_hour,
                 source: TimeEntrySource::Manual,
+                activity: None,
             },
         )
         .await

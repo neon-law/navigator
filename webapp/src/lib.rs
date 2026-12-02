@@ -154,6 +154,7 @@ pub mod projected_cash;
 pub mod public_chrome;
 pub mod purchases;
 pub mod reask;
+pub mod redesign;
 pub mod retainer_start;
 pub mod review;
 pub mod schedules;
@@ -236,3 +237,5 @@ pub fn App() -> Element {
 pub mod communication_dashboard;
 
 pub mod billing_dashboard;
+pub mod billing_entry;
+pub mod billing_pages;

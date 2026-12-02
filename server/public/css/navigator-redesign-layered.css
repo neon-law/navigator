@@ -1,0 +1,4 @@
+/* Loads the redesign's stylesheet (navigator-redesign.css, the prototype's file, unchanged) in the lowest cascade
+   layer, so billing's styles can cancel it inside the billing area (see billing-redesign.css). */
+@layer redesign, billing-cancel;
+@import url("navigator-redesign.css") layer(redesign);

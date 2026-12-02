@@ -7235,3 +7235,20 @@ CREATE TABLE matter_workspace_usage (
     inserted_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX matter_workspace_usage_period ON matter_workspace_usage (project_id, period);
+
+-- Migration: 20261202010000_time_entry_activity.sql
+-- The kind of work (Research, Drafting, a lawyer's own word), kept apart from the description the client sees.
+-- Optional: entries recorded before this column, and time Navigator proposes, carry none.
+ALTER TABLE time_entry ADD COLUMN activity TEXT CHECK (activity IS NULL OR length(btrim(activity)) BETWEEN 1 AND 40);
+ALTER TABLE time_entry_proposal ADD COLUMN activity TEXT CHECK (activity IS NULL OR length(btrim(activity)) BETWEEN 1 AND 40);
+
+-- Migration: 20261202010100_project_billing_cycle.sql
+-- Each matter's billing cycle: monthly or every two weeks, counted from the day its engagement starts.
+-- A matter with no row bills monthly from the 1st.
+CREATE TABLE project_billing_cycle (
+    project_id UUID PRIMARY KEY REFERENCES project(id),
+    cadence TEXT NOT NULL CHECK (cadence IN ('monthly', 'biweekly')),
+    starts_on DATE NOT NULL,
+    updated_by UUID NOT NULL REFERENCES person(id),
+    updated_at TIMESTAMPTZ NOT NULL
+);
