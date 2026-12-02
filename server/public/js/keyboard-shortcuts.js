@@ -606,8 +606,8 @@
   });
 
   document.addEventListener("keydown", function (event) {
+    if (event.isComposing || event.defaultPrevented) return;
     if (paletteIsOpen()) {
-      if (event.isComposing || event.defaultPrevented) return;
       if (event.key === "Escape") {
         event.preventDefault();
         closePalette();
@@ -634,8 +634,8 @@
       return;
     }
     // A native page dialog owns its keyboard and restores focus on close.
-    if (document.querySelector("court-date-review dialog[open], nav-citation-highlight dialog[open]") || event.isComposing ||
-        event.defaultPrevented || MODIFIER_KEYS[event.key]) {
+    if (document.querySelector("court-date-review dialog[open], nav-citation-highlight dialog[open]") ||
+        MODIFIER_KEYS[event.key]) {
       return;
     }
     if (event.key === "Escape") {
