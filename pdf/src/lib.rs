@@ -86,8 +86,8 @@ pub use format::{
 pub use markdown::to_typst;
 pub use merge::append_document;
 pub use passage::{
-    locate, occurrence_count, page_count, page_render, NormalisedRect, PassageError,
-    PassageLocation, PassageRect,
+    locate, occurrence_count, page_count, page_render, tokens, NormalisedRect, PassageError,
+    PassageLocation, PassageRect, PointRect, TextToken,
 };
 pub use safety::{validate_pdf, validate_pdf_with_limit, PdfSafetyError, DEFAULT_MAX_PDF_BYTES};
 

@@ -2106,6 +2106,56 @@ pub(crate) struct ConnectHealth {
 }
 
 impl DocuSignSignatureProvider {
+    /// Open DocuSign's sender view on envelope `id`.
+    async fn sender_view(
+        &self,
+        id: &str,
+        body: &serde_json::Value,
+    ) -> Result<String, SignatureError> {
+        let url = self.request_url(&format!(
+            "v2.1/accounts/{}/envelopes/{id}/views/sender",
+            self.account_id
+        ))?;
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(self.bearer_token().await?)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| SignatureError::Provider(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(SignatureError::Provider(format!(
+                "docusign sender view responded {status}"
+            )));
+        }
+        let view: RecipientViewResponse = resp
+            .json()
+            .await
+            .map_err(|e| SignatureError::Provider(e.to_string()))?;
+        Ok(view.url)
+    }
+
+    /// Create a Signature Packet's unsent draft (`body` carries
+    /// `status: created`) and open the sender view on it, where the lawyer
+    /// reviews the fields and sends it from DocuSign. Returns the envelope
+    /// id and the sender-view URL.
+    pub(crate) async fn create_packet_draft(
+        &self,
+        body: &serde_json::Value,
+        return_url: &str,
+    ) -> Result<(String, String), SignatureError> {
+        let summary = self.post_envelope(Uuid::now_v7(), body).await?;
+        let view = serde_json::json!({
+            "returnUrl": return_url,
+            "viewAccess": "envelope",
+            "settings": { "startingScreen": "Tagger" }
+        });
+        let url = self.sender_view(&summary.envelope_id, &view).await?;
+        Ok((summary.envelope_id, url))
+    }
+
     pub(crate) fn account_id(&self) -> &str {
         &self.account_id
     }
@@ -2594,10 +2644,6 @@ impl SignatureProvider for DocuSignSignatureProvider {
         request_id: &SignatureRequestId,
         return_url: &str,
     ) -> Result<String, SignatureError> {
-        let url = self.request_url(&format!(
-            "v2.1/accounts/{}/envelopes/{}/views/sender",
-            self.account_id, request_id.0
-        ))?;
         // Keep dispatch in Navigator so the notation enters its signing
         // state before any signer can complete the envelope.
         let body = serde_json::json!({
@@ -2616,25 +2662,7 @@ impl SignatureProvider for DocuSignSignatureProvider {
                 }
             }
         });
-        let resp = self
-            .http
-            .post(url)
-            .bearer_auth(self.bearer_token().await?)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| SignatureError::Provider(e.to_string()))?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(SignatureError::Provider(format!(
-                "docusign sender view responded {status}"
-            )));
-        }
-        let view: RecipientViewResponse = resp
-            .json()
-            .await
-            .map_err(|e| SignatureError::Provider(e.to_string()))?;
-        Ok(view.url)
+        self.sender_view(&request_id.0, &body).await
     }
 
     async fn fetch_completed_documents(

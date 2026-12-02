@@ -306,3 +306,212 @@ async fn locate(
 fn refusal(status: StatusCode, error: &str, message: &str) -> Response {
     (status, Json(json!({"error": error, "message": message}))).into_response()
 }
+
+/// A Signature Packet draft's request body, the `navigator project envelope
+/// packet --draft` payload: one merged PDF, its signers, and every field at
+/// an absolute page and position (points from the page's top-left).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PacketDraft {
+    #[serde(default)]
+    firm: Option<Uuid>,
+    subject: String,
+    document_name: String,
+    document_base64: String,
+    signers: Vec<PacketSigner>,
+    tabs: Vec<PacketTab>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PacketSigner {
+    role: String,
+    name: String,
+    email: String,
+    routing_order: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PacketTab {
+    role: String,
+    field: String,
+    label: String,
+    page: usize,
+    x: u32,
+    y: u32,
+}
+
+/// DocuSign's limit on `emailSubject`.
+const SUBJECT_MAX: usize = 100;
+/// A packet PDF of up to 25 MB, DocuSign's document limit, base64-encoded.
+pub(super) const PACKET_REQUEST_BYTES: usize = 36 * 1024 * 1024;
+
+impl PacketDraft {
+    /// The DocuSign envelope body, held as an unsent draft, or the reason
+    /// the packet is refused.
+    fn envelope_body(&self) -> Result<serde_json::Value, String> {
+        use base64::Engine as _;
+        let subject = self.subject.trim();
+        if subject.is_empty() || subject.chars().count() > SUBJECT_MAX {
+            return Err(format!("Give a subject of 1 to {SUBJECT_MAX} characters"));
+        }
+        let pdf = base64::engine::general_purpose::STANDARD
+            .decode(&self.document_base64)
+            .map_err(|_| "document_base64 is not base64".to_owned())?;
+        pdf::validate_pdf(&pdf).map_err(|e| e.to_string())?;
+        let pages = pdf::page_count(&pdf).map_err(|e| e.to_string())?;
+        if self.signers.is_empty() {
+            return Err("Declare at least one signer".into());
+        }
+        let mut signers = Vec::new();
+        for (index, signer) in self.signers.iter().enumerate() {
+            if signer.name.trim().is_empty() || !signer.email.contains('@') {
+                return Err(format!(
+                    "Signer `{}` needs a name and an email",
+                    signer.role
+                ));
+            }
+            if self.signers[..index].iter().any(|s| s.role == signer.role) {
+                return Err(format!("Role `{}` is declared twice", signer.role));
+            }
+            let mut tabs = serde_json::Map::new();
+            for tab in self.tabs.iter().filter(|t| t.role == signer.role) {
+                let key = match tab.field.as_str() {
+                    "signature" => "signHereTabs",
+                    "initials" => "initialHereTabs",
+                    "date" => "dateSignedTabs",
+                    other => return Err(format!("{}: unknown field `{other}`", tab.label)),
+                };
+                if tab.page == 0 || tab.page > pages {
+                    return Err(format!(
+                        "{}: page {} is outside the {pages}-page packet",
+                        tab.label, tab.page
+                    ));
+                }
+                let placed = tabs
+                    .entry(key)
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                if let serde_json::Value::Array(list) = placed {
+                    list.push(json!({
+                        "documentId": "1",
+                        "pageNumber": tab.page.to_string(),
+                        "xPosition": tab.x.to_string(),
+                        "yPosition": tab.y.to_string(),
+                        "tabLabel": tab.label,
+                    }));
+                }
+            }
+            if !tabs.contains_key("signHereTabs") && !tabs.contains_key("initialHereTabs") {
+                return Err(format!(
+                    "Signer `{}` has no signature or initials field",
+                    signer.role
+                ));
+            }
+            let routing = signer.routing_order.unwrap_or(1).to_string();
+            signers.push(json!({
+                "email": signer.email,
+                "name": signer.name,
+                "recipientId": (index + 1).to_string(),
+                "routingOrder": routing,
+                "tabs": tabs,
+            }));
+        }
+        if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|t| !self.signers.iter().any(|s| s.role == t.role))
+        {
+            return Err(format!(
+                "{}: role `{}` is not a declared signer",
+                tab.label, tab.role
+            ));
+        }
+        Ok(json!({
+            "emailSubject": subject,
+            "status": "created",
+            "documents": [{
+                "documentBase64": self.document_base64,
+                "name": self.document_name,
+                "fileExtension": "pdf",
+                "documentId": "1",
+            }],
+            "recipients": { "signers": signers },
+        }))
+    }
+}
+
+/// Create a Signature Packet's unsent draft in the caller's Firm DocuSign
+/// account, with every field at the position the packet reported. Nothing
+/// is sent: the lawyer reviews and sends it from the returned sender view.
+pub(super) async fn create_packet_draft(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<PacketDraft>,
+) -> Result<Response, ApiError> {
+    let body = match input.envelope_body() {
+        Ok(body) => body,
+        Err(message) => {
+            return Ok(refusal(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_packet",
+                &message,
+            ))
+        }
+    };
+    let db = &state.application_store;
+    let firms = store::firm_capability::allowed_firm_ids(
+        db,
+        lawyer.0.role,
+        lawyer.0.person_id,
+        FirmCapability::FirmEnvelopes,
+    )
+    .await
+    .map_err(crate::signature_adoption::internal)?;
+    let mut providers = Vec::new();
+    for firm in firms
+        .into_iter()
+        .filter(|f| input.firm.is_none_or(|want| want == *f))
+    {
+        if let Ok(Some(provider)) = state.signature_provider.for_firm(db, firm).await {
+            providers.push(provider);
+        }
+    }
+    let provider = match providers.as_slice() {
+        [] => {
+            return Ok(refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "docusign_not_configured",
+                "No Firm you can reach has a DocuSign account configured",
+            ))
+        }
+        [provider] => provider,
+        _ => {
+            return Ok(refusal(
+                StatusCode::CONFLICT,
+                "choose_firm",
+                "You reach more than one Firm DocuSign account; name the Firm with `firm`",
+            ))
+        }
+    };
+    let base = crate::openapi::base_url_for(
+        headers
+            .get(axum::http::header::HOST)
+            .and_then(|value| value.to_str().ok()),
+    );
+    let return_url = format!("{}/app/lawyer", base.trim_end_matches('/'));
+    let (envelope_id, sender_view_url) = provider
+        .create_packet_draft(&body, &return_url)
+        .await
+        .map_err(ApiError::SignatureUnavailable)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "envelopeId": envelope_id,
+            "status": "created",
+            "senderViewUrl": sender_view_url,
+        })),
+    )
+        .into_response())
+}

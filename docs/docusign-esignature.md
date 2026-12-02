@@ -160,6 +160,45 @@ DocuSign. The workflow proceeds from lawyer review through PDF generation to the
 Approve the Notation, review its court-paper PDF, then prepare the envelope and review its fields in the sender view.
 Use the same Notation ID to send the approved envelope.
 
+## Assemble a Signature Packet
+
+A [Signature Packet](glossary/signature-packet.md) collects signatures across a mailing that is not one Notation: local
+Markdown documents whose signature placeholders become signing lines, interleaved with letters, emails, and scans passed
+through as PDFs. Write a spec beside the documents. Paths are relative to the spec.
+
+```yaml
+subject: Documents for signature
+signers:
+  - role: manager
+    name: Pat Sample
+    email: pat@example.com
+parts:
+  - file: cover-letter.md
+  - file: counsel-letter.pdf
+  - file: minutes.md
+  - file: operating-agreement.pdf
+    tab: Exhibit A
+```
+
+```bash
+navigator project envelope packet packet.yaml
+```
+
+Each `.md` part renders as `navigator notation pdf` renders it, so `{{manager.signature}}` draws a signing line with its
+invisible `nlsig-…` anchor. A `tab` prints a tab sheet before its part. The command writes `packet.pdf`,
+`packet.placements.json`, and a `packet.placements.md` table of role, field, page, and x/y in points from the page's
+top-left. It refuses an anchor that is missing, appears twice, lands outside its own document, or names a role the spec
+does not declare.
+
+Check the table against the PDF. Then create the unsent draft in the Firm's DocuSign account at those positions:
+
+```bash
+navigator project envelope packet packet.yaml --draft --host "$host"
+```
+
+The draft's tabs sit at absolute pages and positions, the anchored tab's offset included. The command prints the
+envelope ID and a sender-view URL. The lawyer reviews the fields there and sends the envelope from DocuSign.
+
 ## Adopt an envelope sent from DocuSign
 
 Copy the Envelope ID from the envelope details in the Firm's DocuSign account, or copy the "View Completed Document"

@@ -66,6 +66,7 @@ pub mod search;
 pub mod service;
 pub mod set;
 pub mod setup;
+pub mod signature_packet;
 pub mod skill;
 pub mod skill_feedback;
 pub mod source_import;

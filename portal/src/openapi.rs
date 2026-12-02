@@ -112,6 +112,7 @@ pub fn document_with_base(base: &str) -> Value {
     add_assign_matches_operation(&mut document);
     add_court_date_schemas(&mut document);
     add_counsel_operations(&mut document);
+    add_packet_draft_operation(&mut document);
     document["paths"]["/app/api/projects/{id}/section-counts"] = serde_json::json!({
       "get": {
         "operationId": "getProjectSectionCounts", "tags": ["Projects"],
@@ -128,6 +129,36 @@ pub fn document_with_base(base: &str) -> Value {
       }
     });
     document
+}
+
+fn add_packet_draft_operation(document: &mut Value) {
+    document["paths"]["/app/api/envelopes"] = json!({
+      "post": {
+        "summary": "Create a Signature Packet's unsent draft in the caller's Firm DocuSign account",
+        "description": "`navigator project envelope packet --draft` posts one merged PDF, its signers, and every field at an absolute page and position in points from the page's top-left. The envelope is created with status `created` and never sent; the lawyer reviews and sends it from the returned sender view. `firm` is required only when the caller reaches more than one Firm DocuSign account. Authorization: lawyer tier, plus firm_envelopes on the Firm.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["subject", "document_name", "document_base64", "signers", "tabs"],
+          "properties": {
+            "firm": { "type": "string", "format": "uuid" },
+            "subject": { "type": "string", "maxLength": 100 },
+            "document_name": { "type": "string" },
+            "document_base64": { "type": "string" },
+            "signers": { "type": "array", "items": { "type": "object", "required": ["role", "name", "email"],
+              "properties": { "role": { "type": "string" }, "name": { "type": "string" }, "email": { "type": "string" }, "routing_order": { "type": "integer" } } } },
+            "tabs": { "type": "array", "items": { "type": "object", "required": ["role", "field", "label", "page", "x", "y"],
+              "properties": { "role": { "type": "string" }, "field": { "type": "string", "enum": ["signature", "initials", "date"] }, "label": { "type": "string" }, "page": { "type": "integer", "minimum": 1 }, "x": { "type": "integer", "minimum": 0 }, "y": { "type": "integer", "minimum": 0 } } } }
+          }
+        } } } },
+        "responses": {
+          "201": { "description": "`envelopeId`, `status` (`created`), and `senderViewUrl`" },
+          "401": { "description": "No authenticated session" },
+          "403": { "description": "Lawyer tier required" },
+          "409": { "description": "choose_firm: more than one reachable Firm DocuSign account and no `firm`" },
+          "422": { "description": "invalid_packet: an unreadable PDF, a field off the packet's pages, an undeclared role, or a signer with no signature field" },
+          "503": { "description": "docusign_not_configured" }
+        }
+      }
+    });
 }
 
 fn add_counsel_operations(document: &mut Value) {
