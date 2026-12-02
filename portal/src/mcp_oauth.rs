@@ -1,7 +1,7 @@
 //! Authorization-code flow for ChatGPT using the deployment's ordinary browser login.
 use axum::{
     extract::{OriginalUri, Query, Request, State},
-    http::{header, StatusCode},
+    http::{header, uri::Authority, HeaderMap, StatusCode},
     middleware::Next,
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -22,6 +22,7 @@ const CLIENT: &str = "navigator-chatgpt";
 const REDIRECT: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
 const SCOPE: &str = "navigator.formation";
 const PREFIX: &str = "nav_mcp_";
+const OPENAI_APP_CHALLENGE_PATH: &str = "/.well-known/openai-apps-challenge";
 
 #[derive(Clone)]
 pub(crate) struct OAuth {
@@ -58,6 +59,10 @@ impl OAuth {
             .route("/auth/mcp/authorize", get(consent).post(authorize))
             .route("/auth/mcp/token", post(exchange))
             .with_state(self.clone())
+            .merge(openai_challenge_router(
+                self.app.canonical_host.host(),
+                std::env::var("NAVIGATOR_OPENAI_APP_CHALLENGE").ok(),
+            ))
     }
 
     async fn browser(&self, cookies: &Cookies) -> Option<SessionData> {
@@ -81,6 +86,31 @@ impl OAuth {
     }
 }
 
+fn openai_challenge_router(host: Option<&str>, token: Option<String>) -> Router {
+    let Some((host, token)) =
+        host.map(str::to_owned).zip(token.filter(|token| {
+            !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic())
+        }))
+    else {
+        return Router::new();
+    };
+
+    Router::new().route(
+        OPENAI_APP_CHALLENGE_PATH,
+        get(move |headers: HeaderMap| async move {
+            let authority = headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<Authority>().ok());
+            if authority.is_some_and(|authority| authority.host().eq_ignore_ascii_case(&host)) {
+                ([(header::CACHE_CONTROL, "no-store")], token).into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        }),
+    )
+}
+
 async fn metadata(State(o): State<OAuth>) -> Json<serde_json::Value> {
     Json(
         json!({"issuer":o.issuer,"authorization_endpoint":format!("{}/auth/mcp/authorize",o.issuer),
@@ -89,6 +119,62 @@ async fn metadata(State(o): State<OAuth>) -> Json<serde_json::Value> {
     "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],
     "authorization_response_iss_parameter_supported":true}),
     )
+}
+
+#[cfg(test)]
+mod openai_challenge_tests {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{header, Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    use super::{openai_challenge_router, OPENAI_APP_CHALLENGE_PATH};
+
+    #[tokio::test]
+    async fn challenge_serves_exact_plain_text_on_the_configured_host() {
+        let host = "www.example.test";
+        let token = "verification-test_token";
+        let router = openai_challenge_router(Some(host), Some(token.to_owned()));
+        let request = |host: &str| {
+            Request::get(OPENAI_APP_CHALLENGE_PATH)
+                .header(header::HOST, host)
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        let response = router
+            .clone()
+            .oneshot(request("WWW.EXAMPLE.TEST:443"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            to_bytes(response.into_body(), token.len()).await.unwrap(),
+            token.as_bytes()
+        );
+
+        let response = router.oneshot(request("other.example.test")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        for (canonical_host, token) in [
+            (Some(host), None),
+            (Some(host), Some(String::new())),
+            (Some(host), Some("multiline\ntoken".to_owned())),
+            (None, Some(token.to_owned())),
+        ] {
+            let response = openai_challenge_router(canonical_host, token)
+                .oneshot(request(host))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+    }
 }
 
 #[derive(Deserialize)]
