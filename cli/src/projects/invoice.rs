@@ -67,6 +67,20 @@ pub enum InvoiceCmd {
         #[arg(long, value_enum, default_value_t = Account::Trust)]
         account: Account,
     },
+    /// Attach a client-shared invoice PDF to an issued non-Stripe invoice.
+    AttachPdf {
+        invoice_id: Uuid,
+        document_id: Uuid,
+        /// The number printed on the invoice.
+        #[arg(long)]
+        invoice_number: String,
+        /// The total printed on the invoice.
+        #[arg(long)]
+        amount: String,
+        /// The currency printed on the invoice.
+        #[arg(long)]
+        currency: String,
+    },
     /// Record an invoice collected outside Stripe.
     Record {
         #[arg(long, value_enum)]
@@ -372,6 +386,20 @@ impl InvoiceCmd {
                 Some(
                     json!({"external_id": external_id, "operating": matches!(account, Account::Operating)}),
                 ),
+            ),
+            Self::AttachPdf {
+                invoice_id,
+                document_id,
+                invoice_number,
+                amount,
+                currency,
+            } => (
+                Http::POST,
+                format!("invoices/{invoice_id}/pdf"),
+                Some(json!({
+                    "document_id": document_id, "invoice_number": invoice_number,
+                    "amount_cents": cents(amount)?, "currency": currency.to_ascii_uppercase(),
+                })),
             ),
             Self::Record {
                 method,

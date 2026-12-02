@@ -30,6 +30,9 @@ the original before the responsible lawyer runs `navigator project invoice appro
 --original-inactive`. Approval records the actor, moves linked time and expenses to the draft, and closes the original
 to new payments. Then send the reviewed draft.
 
+The client Finances tab offers the finalized Stripe PDF or the shared invoice Document revision a lawyer links to an
+issued invoice recorded outside Stripe. See [Client invoice PDFs](../stripe-billing.md#client-invoice-pdfs).
+
 The table is `matter_invoice`.
 
 Use `navigator project invoice payments <invoice-uuid>` to find a recorded payment UUID.

@@ -119,3 +119,17 @@ before generating the batch. Review an unsent Stripe draft in the mapped account
 verify the client's cleared and undisputed funds for this matter, the earned fee or incurred expense, and any required
 notice. Allocate the verified transfer to the invoice and reconcile it in the Firm journal. Request only the remainder
 from the client.
+
+## Client invoice PDFs
+
+The matter's client Finances tab shows issued, client-visible Matter Invoices. Stripe invoices use the finalized PDF
+from the invoice's recorded Stripe account. Clients see an unavailable state when a PDF cannot be resolved.
+
+For an invoice recorded outside Stripe, file the PDF on the same Project as a client-visible Document of kind `invoice`.
+A lawyer on the matter reads the number, total, and currency from the PDF and confirms them against the ledger.
+
+```bash
+navigator project invoice attach-pdf <invoice-uuid> <document-uuid> --invoice-number INV-42 --amount 125.00 --currency USD
+```
+
+The link points to that exact Document revision. Project Cost receipts retain their own receipt links.

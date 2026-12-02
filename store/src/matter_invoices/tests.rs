@@ -36,6 +36,8 @@ fn only_an_open_invoice_has_a_balance_due() {
         memo: None,
         status_reason: None,
         client_visible: false,
+        invoice_document_id: None,
+        invoice_number: None,
         stripe_account_id: None,
         destination: None,
         inserted_at: Utc::now(),

@@ -34,7 +34,7 @@ pub struct LoadContext {
     /// Files this lens may see, newest first.
     pub documents: Vec<SectionRow>,
     /// Invoices this lens may see, newest first.
-    pub invoices: Vec<SectionRow>,
+    pub invoices: Vec<crate::portal_project_detail::InvoiceView>,
     /// Receipt-backed Project costs visible to this lens.
     pub project_costs: ProjectCostsView,
     /// When `project sync` stored the page.

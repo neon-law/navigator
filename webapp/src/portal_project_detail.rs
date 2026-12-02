@@ -35,7 +35,7 @@ pub struct PendingClientIntake(pub Option<String>);
 /// One of the matter's invoices the lawyer made client-visible, from the
 /// Matter Invoice ledger. Issuer ids are deliberately not carried — only
 /// client-facing fields.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct InvoiceView {
     /// The invoice-level reference (`Matter <project_id>`).
     pub reference: String,
@@ -43,10 +43,102 @@ pub struct InvoiceView {
     pub amount: String,
     /// `Due`, `Paid`, `Void`, or `Unpaid`.
     pub status: String,
-    /// `true` once its payments settle it.
-    pub paid: bool,
     /// The date the invoice was issued, `YYYY-MM-DD`.
     pub issued_on: String,
+    #[serde(default)]
+    pub pdf: InvoicePdfView,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub enum InvoicePdfView {
+    #[default]
+    Hidden,
+    Unavailable,
+    Ready {
+        number: String,
+        href: String,
+    },
+}
+
+#[cfg(feature = "server")]
+type ResolveInvoiceNumber = dyn Fn(store::matter_invoices::MatterInvoice) -> futures::future::BoxFuture<'static, Option<String>>
+    + Send
+    + Sync;
+
+/// The portal's PDF resolver is supplied only on mounted matter pages.
+#[cfg(feature = "server")]
+#[derive(Clone)]
+pub struct InvoicePdfLookup(pub std::sync::Arc<ResolveInvoiceNumber>);
+
+#[cfg(feature = "server")]
+pub(crate) async fn invoice_views(
+    application_store: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+    code: &str,
+    client_lens: bool,
+    show_pdfs: bool,
+) -> Result<Vec<InvoiceView>, store::matter_invoices::MatterInvoiceError> {
+    use futures::{stream, StreamExt};
+    use store::matter_invoices::Status;
+
+    let invoices = store::matter_invoices::for_projects(application_store, &[project_id]).await?;
+    let lookup = if show_pdfs {
+        dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<InvoicePdfLookup>, _>()
+            .await
+            .ok()
+            .map(|axum::Extension(lookup)| lookup)
+    } else {
+        None
+    };
+    let visible = invoices.into_iter().filter(|invoice| {
+        if client_lens {
+            invoice.visible_to_client()
+        } else {
+            invoice.status != Status::Pending
+        }
+    });
+    Ok(stream::iter(visible)
+        .map(|invoice| {
+            let lookup = lookup.as_ref();
+            async move {
+                let status = match invoice.status {
+                    Status::Sent => "Due",
+                    Status::Paid => "Paid",
+                    Status::Void => "Void",
+                    Status::Uncollectible => "Unpaid",
+                    Status::Pending | Status::Draft => "Draft",
+                };
+                let id = invoice.id;
+                let mut view = InvoiceView {
+                    reference: invoice.reference.clone(),
+                    amount: crate::firm_expenses::format_expense(
+                        i128::from(invoice.amount_cents),
+                        &invoice.currency,
+                    ),
+                    status: status.to_owned(),
+                    issued_on: invoice
+                        .issued_on
+                        .map_or_else(String::new, |date| date.to_string()),
+                    pdf: if show_pdfs {
+                        InvoicePdfView::Unavailable
+                    } else {
+                        InvoicePdfView::Hidden
+                    },
+                };
+                if let Some(lookup) = lookup {
+                    if let Some(number) = (lookup.0)(invoice).await {
+                        view.pdf = InvoicePdfView::Ready {
+                            number,
+                            href: format!("/app/projects/{code}/finances/invoices/{id}/pdf"),
+                        };
+                    }
+                }
+                view
+            }
+        })
+        .buffered(8)
+        .collect()
+        .await)
 }
 
 /// What the matter holds in the firm's client trust account, and how it got
@@ -231,6 +323,8 @@ pub struct ProjectDetailView {
     /// Every invoice mirrored for this matter, newest first — a matter may
     /// carry more than one over time (ENG-588). Empty until an invoice is recorded.
     pub invoices: Vec<InvoiceView>,
+    #[serde(default)]
+    pub project_costs: crate::sections::ProjectCostsView,
     /// This matter's client-trust position. Never another matter's, and
     /// never the pooled account's own balance.
     #[serde(default)]
@@ -566,34 +660,20 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         })
         .collect();
 
-    // Every issued invoice the lawyer made client-visible, newest first;
-    // only client-facing fields reach the client (never an issuer id).
-    let invoices = store::matter_invoices::for_projects(&application_store, &[id])
-        .await
-        .map_err(server_error)?
-        .into_iter()
-        .filter(|r| r.client_visible)
-        .filter_map(|r| {
-            use store::matter_invoices::Status;
-            let status = match r.status {
-                Status::Sent => "Due",
-                Status::Paid => "Paid",
-                Status::Void => "Void",
-                Status::Uncollectible => "Unpaid",
-                Status::Pending | Status::Draft => return None,
-            };
-            Some(InvoiceView {
-                reference: r.reference,
-                amount: format_usd(r.amount_cents),
-                paid: r.status == Status::Paid,
-                status: status.to_owned(),
-                issued_on: r
-                    .issued_on
-                    .map(|on| on.format("%Y-%m-%d").to_string())
-                    .unwrap_or_default(),
-            })
-        })
-        .collect();
+    let invoices = invoice_views(
+        &application_store,
+        id,
+        &code,
+        true,
+        selected_tab == MatterTab::Billing,
+    )
+    .await
+    .map_err(server_error)?;
+    let project_costs = if selected_tab == MatterTab::Billing {
+        crate::sections::page::load_project_costs(&application_store, id, &code, true).await
+    } else {
+        crate::sections::ProjectCostsView::default()
+    };
 
     // This matter's trust position, folded from its own ledger. A pooled
     // IOLTA account holds many clients' funds; nothing here reads beyond
@@ -648,6 +728,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         code: project.code,
         name: project.name,
         invoices,
+        project_costs,
         trust,
         notations: notation_rows,
         documents,
@@ -1068,7 +1149,10 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                 tabs: view.page_tabs.clone(),
                 current: view.selected_tab.href(&view.code),
             }
-            if view.selected_tab != MatterTab::Documents {
+            if view.selected_tab == MatterTab::Billing {
+                crate::sections::InvoiceSection { rows: view.invoices.clone() }
+                crate::sections::ProjectCostsSection { view: view.project_costs.clone() }
+            } else if view.selected_tab != MatterTab::Documents {
             // What the client is asked to do comes first: the intake to
             // finish, the agreements to sign, the drafts to review. What they
             // may only read follows.
@@ -1191,23 +1275,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
             }
 
             if !view.invoices.is_empty() {
-                section { class: "portal-detail__section",
-                    h2 { "Invoice" }
-                    for inv in view.invoices.iter() {
-                        div { class: "portal-card portal-card--split",
-                            div {
-                                div { class: "portal-card__title", "{inv.amount}" }
-                                div { class: "portal-card__meta", "Status: {inv.status}" }
-                                div { class: "portal-card__meta", "Issued: {inv.issued_on}" }
-                            }
-                            if inv.paid {
-                                span { class: "status-chip status-chip--paid", "Paid" }
-                            } else {
-                                span { class: "status-chip status-chip--due", "Due" }
-                            }
-                        }
-                    }
-                }
+                crate::sections::InvoiceSection { rows: view.invoices.clone() }
             }
 
             if view.trust.any {
@@ -1257,7 +1325,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                     intro: rsx! { p { "{TESTIMONIAL_CONSENT}" } },
                     fields: testimonial_fields.clone(),
                 }
-            } else {
+            } else if view.selected_tab != MatterTab::Billing {
                 if has_documents {
                     p { class: "portal-detail__actions",
                         a {
@@ -1316,6 +1384,38 @@ mod render_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn client_invoice_pdfs_link_only_when_available_and_precede_cost_receipts() {
+        let href = "/app/projects/synthetic/finances/invoices/issued/pdf";
+        let html = render_page(ProjectDetailView {
+            selected_tab: MatterTab::Billing,
+            invoices: vec![
+                InvoiceView {
+                    amount: "CAD 125.00".into(),
+                    status: "Paid".into(),
+                    pdf: InvoicePdfView::Ready {
+                        number: "INV-42".into(),
+                        href: href.into(),
+                    },
+                    ..Default::default()
+                },
+                InvoiceView {
+                    amount: "$100.00".into(),
+                    status: "Due".into(),
+                    pdf: InvoicePdfView::Unavailable,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert!(html.contains("Invoice INV-42"));
+        assert!(html.contains("CAD 125.00"));
+        assert!(html.contains(&format!("href=\"{href}\"")));
+        assert_eq!(html.matches(">Download invoice PDF</a>").count(), 1);
+        let unavailable = html.find("Invoice PDF unavailable").unwrap();
+        assert!(unavailable < html.find("Project costs").unwrap());
     }
 
     /// The client panel includes only deadline rows prepared through the

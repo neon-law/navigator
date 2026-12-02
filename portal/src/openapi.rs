@@ -3415,6 +3415,18 @@ fn canonical_document(base: &str) -> Value {
             "responses": { "201": { "description": "The verified Matter Invoice" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Matter not available to the caller" }, "409": { "description": "Invoice is already linked to another matter or account" }, "422": { "description": "Invoice has not been issued" }, "502": { "description": "Stripe refused the lookup" } }
           }
         },
+        "/app/api/projects/{id}/invoices/{invoice_id}/pdf": {
+          "post": {
+            "summary": "Attach a PDF to an issued non-Stripe invoice",
+            "description": "A firm-side participant confirms the invoice number, total, and currency printed on a client-shared invoice Document revision on this Project.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "invoice_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["document_id", "invoice_number", "amount_cents", "currency"], "properties": { "document_id": { "type": "string", "format": "uuid" }, "invoice_number": { "type": "string" }, "amount_cents": { "type": "integer" }, "currency": { "type": "string" } } } } } },
+            "responses": { "200": { "description": "The linked Matter Invoice" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Matter or invoice is unavailable to the caller" }, "409": { "description": "The Document is linked to another invoice" }, "422": { "description": "Invoice details or Document classification do not match" } }
+          }
+        },
         "/app/api/projects/{id}/invoices/records": {
           "post": {
             "summary": "Record an invoice collected outside Stripe",

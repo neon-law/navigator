@@ -872,6 +872,20 @@ pub(crate) async fn record(
     Ok(reply(result, true, "record_invoice", project))
 }
 
+/// Attach the exact client-shared PDF for an issued invoice recorded outside Stripe.
+pub(crate) async fn attach_pdf(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project, invoice)): Path<(Uuid, Uuid)>,
+    Json(input): Json<matter_invoices::AttachInvoicePdf>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &session, project, true).await?;
+    let result = matter_invoices::attach_invoice_pdf(project, invoice, &input)
+        .await
+        .map_err(InvoiceError::from);
+    Ok(reply(result, false, "attach_invoice_pdf", project))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StripeImport {
@@ -1184,6 +1198,8 @@ mod tests {
             memo: None,
             status_reason: None,
             client_visible: false,
+            invoice_document_id: None,
+            invoice_number: None,
             stripe_account_id: Some("acct_Nevada".into()),
             destination: Some(destination_name.to_string()),
             inserted_at: now,
@@ -1542,6 +1558,121 @@ mod tests {
 
     fn kms() -> Extension<Arc<dyn cloud::RuntimeKms>> {
         Extension(Arc::new(cloud::NoRuntimeKms))
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn invoice_pdf_attachment_requires_matching_issued_invoice_and_shared_document() {
+        store::test_support::with_postgres(async {
+            let (state, project, lawyer_id, _) = participants().await;
+            let db = &state.application_store;
+            let other = store::test_support::seed_project(db, "other-invoice").await;
+            let invoice = matter_invoices::record(
+                project,
+                Some(lawyer_id),
+                &serde_json::from_value(serde_json::json!({
+                    "source": "check", "external_id": "check-42", "amount_cents": 12500,
+                    "currency": "CAD", "status": "paid", "client_visible": true,
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+            let mut valid = None;
+            let mut valid_key = None;
+            for (project_id, kind, visibility) in [
+                (other.id, "invoice", "client"),
+                (project, "invoice", "internal"),
+                (project, "receipt", "client"),
+                (project, "invoice", "client"),
+            ] {
+                let pdf = store::documents::ingest_bytes(
+                    db,
+                    &state.storage,
+                    &store::documents::IngestArgs {
+                        project_id,
+                        kind,
+                        visibility,
+                        source: "upload",
+                        filename: "INV-42.pdf",
+                        content_type: "application/pdf",
+                        description: None,
+                        secondary_storage_key: None,
+                    },
+                    b"%PDF-1.7\nInvoice INV-42\nCAD 125.00",
+                )
+                .await
+                .unwrap();
+                let input = |amount_cents, currency: &str| matter_invoices::AttachInvoicePdf {
+                    document_id: pdf.asset_id,
+                    invoice_number: "INV-42".into(),
+                    amount_cents,
+                    currency: currency.into(),
+                };
+                let attach = |input| {
+                    attach_pdf(
+                        State(state.clone()),
+                        lawyer(Some(lawyer_id), false),
+                        Path((project, invoice.id)),
+                        Json(input),
+                    )
+                };
+                if project_id != project || kind != "invoice" || visibility != "client" {
+                    assert_eq!(
+                        attach(input(12500, "CAD")).await.unwrap().status(),
+                        StatusCode::UNPROCESSABLE_ENTITY
+                    );
+                } else {
+                    for (amount, currency) in [(12501, "CAD"), (12500, "USD")] {
+                        assert_eq!(
+                            attach(input(amount, currency)).await.unwrap().status(),
+                            StatusCode::UNPROCESSABLE_ENTITY
+                        );
+                    }
+                    assert_eq!(
+                        attach(input(12500, "CAD")).await.unwrap().status(),
+                        StatusCode::OK
+                    );
+                    assert_eq!(
+                        attach(input(12500, "CAD")).await.unwrap().status(),
+                        StatusCode::OK
+                    );
+                    valid = Some(pdf.asset_id);
+                    valid_key = Some(pdf.storage_key);
+                }
+            }
+            let stored = matter_invoices::find(project, invoice.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.invoice_number.as_deref(), Some("INV-42"));
+            assert_eq!(stored.invoice_document_id, valid);
+            assert_eq!(
+                matter_invoices::invoice_pdf_storage_key(&stored)
+                    .await
+                    .unwrap(),
+                valid_key,
+            );
+
+            matter_invoices::record(
+                project,
+                Some(lawyer_id),
+                &serde_json::from_value(serde_json::json!({
+                    "source": "check", "external_id": "check-43", "amount_cents": 9500,
+                    "status": "paid", "receipt_document_id": valid.unwrap(),
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                matter_invoices::invoice_pdf_storage_key(&stored)
+                    .await
+                    .unwrap(),
+                None
+            );
+        })
+        .await;
     }
 
     #[tokio::test]

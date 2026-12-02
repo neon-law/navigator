@@ -645,6 +645,8 @@ mod tests {
             total,
             amount_paid,
             hosted_invoice_url: None,
+            number: None,
+            invoice_pdf: None,
         }
     }
 

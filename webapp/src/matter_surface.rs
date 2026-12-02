@@ -179,8 +179,11 @@ pub fn serves(kind: MatterViewerKind, tab: MatterTab) -> bool {
         MatterViewerKind::Lawyer | MatterViewerKind::LawyerDri => {
             MatterTab::WORKBENCH.contains(&tab)
         }
-        MatterViewerKind::ClientDri => matches!(tab, MatterTab::Testimonial | MatterTab::Documents),
-        MatterViewerKind::Client => tab == MatterTab::Documents,
+        MatterViewerKind::ClientDri => matches!(
+            tab,
+            MatterTab::Testimonial | MatterTab::Documents | MatterTab::Billing
+        ),
+        MatterViewerKind::Client => matches!(tab, MatterTab::Documents | MatterTab::Billing),
         MatterViewerKind::AdminUnassigned => tab == MatterTab::Participants,
         MatterViewerKind::None | MatterViewerKind::Clerk => false,
     }
