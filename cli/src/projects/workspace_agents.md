@@ -36,6 +36,17 @@ Navigator defaults take precedence when a Firm skill uses the same name. Edits m
 - Do not name one matter inside another matter's repository, or in a commit, branch, or pull request.
 - Linear issues carry no personal information: no client, matter, Project code, email, phone, or address.
 
+## MCP connectors
+
+Agents work best here with these MCP connectors enabled:
+
+- Navigator
+- Google Workspace
+- DocuSign
+- CourtListener
+- Midpage
+- Descrybe
+
 ## Project calendar events
 
 Record a Deadline in Navigator for a filing or other obligation due on a fixed date, or for a scheduled appearance or
