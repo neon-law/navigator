@@ -808,6 +808,7 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     let lookup = |key: &str| std::env::var(key).ok();
     let dbos_schedules = dbos_schedules(&rt, lookup).await?;
     let sent_email_export = sent_email_export_source(lookup).await?;
+    let application_store = rt.state.application_store.clone();
     let router = crate::bootstrap(
         rt.state,
         &rt.public_dir,
@@ -846,7 +847,9 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     // serving together when the signal or either host fails.
     let stop = dbos::CancellationToken::new();
     let server_stop = stop.clone();
-    let serve = async move {
+    let serve = move |dbos| async move {
+        let snapshot = crate::readiness::monitor(application_store, dbos);
+        let router = router.layer(axum::Extension(snapshot));
         let mut servers = tokio::task::JoinSet::new();
         for listener in listeners {
             let router = router.clone();

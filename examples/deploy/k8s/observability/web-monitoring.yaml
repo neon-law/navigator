@@ -1,0 +1,18 @@
+apiVersion: monitoring.googleapis.com/v1
+kind: Rules
+metadata:
+  name: navigator-web-alerts
+  namespace: YOUR_NAMESPACE
+spec:
+  groups:
+    - name: navigator-web
+      interval: 30s
+      rules:
+        - alert: NavigatorWebNoReadyPods
+          # GKE's DEPLOYMENT metric counts ready replicas when minReadySeconds is zero.
+          expr: kube_deployment_status_replicas_available{deployment="navigator-web"} == 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "Navigator web has zero ready pods"
+            description: "Inspect navigator-web readiness events and web dependency health logs."

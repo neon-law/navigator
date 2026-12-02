@@ -340,9 +340,8 @@ before retrying the roll.
 It is read-only. It checks that every Navigator image in the row's Deployments and CronJobs is on `TAG` and in the row's
 registry, pod readiness, the public host, font delivery, and the current DBOS Heartbeat. The script reads Heartbeat from
 `dbos.workflow_status` in a read-only PostgreSQL session. `SUCCESS` passes, `PENDING` prints `WAIT` (re-run in a few
-minutes), and a missing or failed run fails the row. Pod readiness covers PostgreSQL: `web`'s `/app/readyz` names
-`postgres` when its configured database does not answer. Read every line, not only the exit status. Then confirm the
-release the public host reports:
+minutes), and a missing or failed run fails the row. Check the body of `/app/readyz` for sampled PostgreSQL or DBOS
+degradation, which can accompany HTTP 200. Confirm the release the public host reports:
 
 ```bash
 curl -fsS "https://$(sed -n 's/^NAVIGATOR_PUBLIC_HOST = "\(.*\)"$/\1/p' "$NAVIGATOR_DEPLOYMENTS_DIR/deployments/$ROW/config.toml")/version" \

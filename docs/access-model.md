@@ -244,11 +244,9 @@ The anonymous allowlist is explicit, small, and pinned by `portal/tests/router_c
 - `/assets/*`, which reads only the deployment's dedicated private marketing-assets bucket through the GKE workload
   identity; client documents, exports, and logs have no corresponding anonymous route;
 - the `/app/health` and `/app/readyz` probes and the `/version` deploy-identity probe. `/app/health` is liveness and
-  answers with no database round-trip; `/app/readyz` is readiness and keeps the SurrealDB ping and the Project
-  repository store check (`NAVIGATOR_GIT_REPO_ROOT`) — a dependency outage must fail readiness, not liveness, or the
-  load balancer never learns to stop sending traffic. Both are also exempt from canonical-host enforcement: Kubernetes
-  dials a pod IP, so a probe carries no public `Host:` header to redirect on, and redirecting one would mark every
-  backend unhealthy;
+  answers without a database round-trip. `/app/readyz` gates traffic on the local Project repository configuration and
+  reports sampled PostgreSQL and DBOS degradation with elapsed milliseconds. Both probes bypass canonical-host
+  enforcement because Kubernetes dials a pod IP. A redirect would mark every backend unhealthy.
 - webhook ingress whose sender authenticates by signature or path secret — SendGrid inbound mail and delivery events,
   and the e-signature completion callback. The GitHub webhook receiver is not on this list: it lives on
   `workflows-service`, a separate host, and `web` answers `404` for it

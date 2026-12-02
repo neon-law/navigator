@@ -102,6 +102,8 @@ const OTEL_COLLECTOR_YAML: &str =
     include_str!("../../../examples/deploy/k8s/observability/otel-collector.yaml");
 const COLLECTOR_MONITORING_YAML: &str =
     include_str!("../../../examples/deploy/k8s/observability/collector-monitoring.yaml");
+const WEB_MONITORING_YAML: &str =
+    include_str!("../../../examples/deploy/k8s/observability/web-monitoring.yaml");
 
 /// The placeholder every deploy-side manifest carries for the GCP project.
 const PROJECT_PLACEHOLDER: &str = "YOUR_PROJECT_ID";
@@ -486,6 +488,7 @@ fn apply_manifests(
     for (name, template) in [
         ("otel-collector.yaml", OTEL_COLLECTOR_YAML),
         ("collector-monitoring.yaml", COLLECTOR_MONITORING_YAML),
+        ("web-monitoring.yaml", WEB_MONITORING_YAML),
     ] {
         let rendered = render_manifest(
             template,
@@ -1670,6 +1673,7 @@ mod tests {
         for (name, manifest) in [
             ("otel-collector.yaml", OTEL_COLLECTOR_YAML),
             ("collector-monitoring.yaml", COLLECTOR_MONITORING_YAML),
+            ("web-monitoring.yaml", WEB_MONITORING_YAML),
         ] {
             assert!(
                 !manifest.contains("optional: false"),
