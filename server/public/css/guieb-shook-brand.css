@@ -1,0 +1,14 @@
+@font-face {
+  font-family: "Instrument Sans";
+  font-style: normal;
+  font-weight: 400 600;
+  font-stretch: 100%;
+  font-display: swap;
+  src: url("/assets/img/guieb-shook/fonts/instrument-sans-latin.woff2") format("woff2");
+}
+
+:root {
+  --guieb-shook-navy: #092039;
+  --guieb-shook-paper: #faf7f1;
+  --guieb-shook-font: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}

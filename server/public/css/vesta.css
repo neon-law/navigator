@@ -97,7 +97,8 @@
 .vesta-home .testimonial-section { border-top: 1px solid var(--vesta-rule); padding: 3rem 0; }
 
 /* A bronze planetarium, framed by the house typography and shared controls. */
-:root:has(.vesta-home) {
+:root:has(.vesta-home),
+.workshop-brand-slide[data-slide-brand="vesta"] {
   --nav-color-bg: #0b111c;
   --nav-color-surface: #101a28;
   --nav-color-surface-raised: #152130;
@@ -121,7 +122,8 @@
   color: #f3e9d8;
   background: transparent;
 }
-.nav-theme:has(.vesta-home) {
+.nav-theme:has(.vesta-home),
+.workshop-brand-slide[data-slide-brand="vesta"] {
   background:
     radial-gradient(ellipse at 85% 7%, #72573533, transparent 24%),
     radial-gradient(ellipse at 4% 21%, #244d6333, transparent 23%),
@@ -130,6 +132,10 @@
 .vesta-home section { position: relative; }
 .vesta-hero { min-height: min(850px, 90svh); grid-template-columns: 1fr 1fr; gap: 3rem; padding: 5rem 0 6rem; }
 .vesta-hero h1 { font-size: clamp(3.8rem, 6.8vw, 7rem); max-width: 10ch; font-weight: 400; }
+.workshop-brand-slide[data-slide-brand="vesta"] h3 {
+  color: var(--nav-color-text);
+  font-weight: 400;
+}
 .vesta-lead { font-size: 1.25rem; max-width: 31rem; }
 .vesta-actions { gap: 1.2rem 1.5rem; }
 .vesta-home .nav-btn--primary { background: #deb382; color: #101722; border-color: #deb382; padding: .9rem 1.5rem; }

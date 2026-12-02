@@ -30,6 +30,20 @@ impl Rule for M026NoTrailingPunctuation {
                 }
                 let text = trimmed[hashes + 1..].trim_end_matches('#').trim_end();
                 let last_char = text.chars().last()?;
+                // The period in a legal entity suffix such as P.C. belongs to its name.
+                if text
+                    .split_whitespace()
+                    .next_back()
+                    .and_then(|word| word.strip_suffix('.'))
+                    .is_some_and(|initialism| {
+                        initialism.contains('.')
+                            && initialism
+                                .split('.')
+                                .all(|initial| matches!(initial.as_bytes(), [b'A'..=b'Z']))
+                    })
+                {
+                    return None;
+                }
                 if TRAILING_PUNCT.contains(&last_char) {
                     Some(Violation {
                         code: Self::CODE,
@@ -70,5 +84,12 @@ mod tests {
             let v = M026NoTrailingPunctuation.lint(&f(&body));
             assert_eq!(v.len(), 1, "punct `{end}` should flag");
         }
+    }
+
+    #[test]
+    fn preserves_a_period_in_an_initialism() {
+        let lint = M026NoTrailingPunctuation;
+        assert!(lint.lint(&f("### Guieb & Shook P.C.\n")).is_empty());
+        assert_eq!(lint.lint(&f("### Guieb & Shook P.C..\n")).len(), 1);
     }
 }

@@ -1,11 +1,4 @@
-@font-face {
-  font-family: "Instrument Sans";
-  font-style: normal;
-  font-weight: 400 600;
-  font-stretch: 100%;
-  font-display: swap;
-  src: url("/assets/img/guieb-shook/fonts/instrument-sans-latin.woff2") format("woff2");
-}
+@import url("/public/css/guieb-shook-brand.css");
 
 @font-face {
   font-family: "Instrument Sans";
@@ -34,23 +27,23 @@
 }
 
 :root {
-  --navy: #092039;
+  --navy: var(--guieb-shook-navy);
   --navy-deep: #071a30;
   --navy-soft: #3e5878;
   --cream: #f4f0e7;
-  --paper: #faf7f1;
+  --paper: var(--guieb-shook-paper);
   --stone: #ebe4d6;
   --bronze: #85714f;
   --bronze-text: #75613f;
   --sand: #d9c6a2;
-  --ink: #092039;
+  --ink: var(--guieb-shook-navy);
   --ink-muted: rgba(9,32,57,0.8);
   --rule: rgba(9,32,57,0.16);
   --on-dark: #f4f0e7;
   --on-dark-muted: rgba(244,240,231,0.8);
-  --head: "Instrument Sans",-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;
+  --head: var(--guieb-shook-font);
   --serif: "Cormorant Garamond","Iowan Old Style",Georgia,serif;
-  --body: "Instrument Sans",-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;
+  --body: var(--guieb-shook-font);
   --wide: "Archivo",-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;
   --max: 1200px;
   --gutter: clamp(20px,5vw,64px);
