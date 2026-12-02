@@ -1386,6 +1386,25 @@ fn notations_index_content() -> webapp::catalog_index::CatalogIndexContent {
     content
 }
 
+fn vesta_private_plan_routes(
+    state: &AppState,
+    invitation: Option<&str>,
+    apple_invitation: Option<&str>,
+) -> Router {
+    portal::lead_capture::private_estate_plan_router(
+        state,
+        views::brand::VESTA_PLAN_PATH,
+        invitation,
+        locales::private_estate_plan,
+    )
+    .merge(portal::lead_capture::private_estate_plan_router(
+        state,
+        views::brand::VESTA_APPLE_PLAN_PATH,
+        apple_invitation,
+        locales::private_estate_plan,
+    ))
+}
+
 /// The firm host's public Dioxus SSR pages, as raw routers for
 /// [`portal::bootstrap`]'s `host_dioxus` argument. `bootstrap` wraps each in
 /// the anonymous-access session boundary and the shared layer stack, exactly as
@@ -1502,12 +1521,14 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         dioxus_app::world_router("/world", resolve_world_content(branding)),
         world_copy,
     ));
-    routers.push(portal::lead_capture::private_estate_plan_router(
+    routers.push(vesta_private_plan_routes(
         state,
         std::env::var("NAVIGATOR_VESTA_PLAN_INVITATION")
             .ok()
             .as_deref(),
-        locales::private_estate_plan,
+        std::env::var("NAVIGATOR_VESTA_APPLE_PLAN_INVITATION")
+            .ok()
+            .as_deref(),
     ));
     let deployment_host = state.canonical_host.host();
     let home = resolve_firm_home_content(branding, deployment_host);
@@ -2857,91 +2878,165 @@ mod private_plan_tests {
         http::{header, Method, Request, StatusCode},
     };
     use tower::ServiceExt;
-    use views::brand::VESTA_PLAN_PATH;
+    use views::brand::{BrandKey, VESTA_APPLE_PLAN_PATH, VESTA_PLAN_PATH};
+
+    fn mount_invitations(
+        state: &portal::AppState,
+        invitation: Option<&str>,
+        apple_invitation: Option<&str>,
+    ) -> axum::Router {
+        let router = super::vesta_private_plan_routes(state, invitation, apple_invitation);
+        portal::bootstrap(
+            state.clone(),
+            std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
+            crate::public_routes(),
+            crate::PUBLIC_PATHS,
+            vec![router],
+        )
+        .unwrap()
+        .layer(axum::Extension(portal::plausible::PlausibleSite::new(
+            "pa-test-private-invitation",
+        )))
+    }
+
+    fn invitation_request(
+        method: Method,
+        host: &'static str,
+        path: &str,
+        credential: Option<&str>,
+    ) -> Request<Body> {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, host);
+        if let Some(credential) = credential {
+            req = req.header(header::AUTHORIZATION, credential);
+        }
+        req.body(Body::empty()).unwrap()
+    }
+
+    async fn assert_invitation_page(
+        page: axum::response::Response,
+        path: &str,
+        audience: &str,
+        price: &str,
+    ) {
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(page.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(page.headers()["x-robots-tag"], "noindex, nofollow");
+        assert_eq!(page.headers()[header::REFERRER_POLICY], "no-referrer");
+        assert!(page.headers().contains_key(header::SET_COOKIE));
+        let html =
+            String::from_utf8(to_bytes(page.into_body(), 300_000).await.unwrap().to_vec()).unwrap();
+        assert_eq!(
+            html.contains("pa-test-private-invitation"),
+            path == VESTA_PLAN_PATH,
+        );
+        for expected in [
+            audience,
+            &format!("{price} plus any applicable filing fees"),
+            "Start your estate plan",
+            "name=\"_csrf\"",
+            &format!("action=\"{path}\""),
+        ] {
+            assert!(html.contains(expected), "missing {expected} at {path}");
+        }
+    }
 
     #[tokio::test]
-    async fn private_estate_intake_checks_brand_and_credentials_on_both_methods() {
+    async fn private_estate_intake_checks_each_invitation_on_both_methods() {
         let state = portal::test_support::app_state(
             store::application_store::ApplicationStore::uninitialized(),
         )
         .await;
         let offer = r#"{"audience":"Example alumni","fee_dollars":450,"password":"fixture"}"#;
-        let mount = |invitation| {
-            let router = portal::lead_capture::private_estate_plan_router(
-                &state,
-                invitation,
-                crate::locales::private_estate_plan,
-            );
-            portal::bootstrap(
-                state.clone(),
-                std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
-                crate::public_routes(),
-                crate::PUBLIC_PATHS,
-                vec![router],
-            )
-            .unwrap()
-        };
-        let app = mount(Some(offer));
+        let apple =
+            r#"{"audience":"Example employees","fee_dollars":500,"password":"apple-fixture"}"#;
+        let app = mount_invitations(&state, Some(offer), Some(apple));
         let host = "www.vestaestateplanning.com";
-        let request = |method, host: &'static str, credential: Option<&str>| {
-            let mut req = Request::builder()
-                .method(method)
-                .uri(VESTA_PLAN_PATH)
-                .header(header::HOST, host);
-            if let Some(credential) = credential {
-                req = req.header(header::AUTHORIZATION, credential);
-            }
-            req.body(Body::empty()).unwrap()
-        };
-        let valid = Some("Basic dmVzdGE6Zml4dHVyZQ==");
-        for method in [Method::GET, Method::POST] {
-            for auth in [None, Some("Basic invalid")] {
-                let denied = app
+        let standard_credential = Some("Basic dmVzdGE6Zml4dHVyZQ==");
+        let apple_credential = Some("Basic dmVzdGE6YXBwbGUtZml4dHVyZQ==");
+        let sitemap = crate::sitemap_for(&[], BrandKey::Vesta);
+        for (path, valid, other, audience, price) in [
+            (
+                VESTA_PLAN_PATH,
+                standard_credential,
+                apple_credential,
+                "Example alumni",
+                "$450",
+            ),
+            (
+                VESTA_APPLE_PLAN_PATH,
+                apple_credential,
+                standard_credential,
+                "Example employees",
+                "$500",
+            ),
+        ] {
+            assert!(!sitemap.contains(path));
+            for method in [Method::GET, Method::POST] {
+                for auth in [None, other] {
+                    let denied = app
+                        .clone()
+                        .oneshot(invitation_request(method.clone(), host, path, auth))
+                        .await
+                        .unwrap();
+                    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+                    assert!(denied.headers()[header::WWW_AUTHENTICATE]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("Basic "));
+                }
+                let off_brand = app
                     .clone()
-                    .oneshot(request(method.clone(), host, auth))
+                    .oneshot(invitation_request(
+                        method.clone(),
+                        "www.neonlaw.com",
+                        path,
+                        valid,
+                    ))
                     .await
                     .unwrap();
-                assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-                assert!(denied.headers().contains_key(header::WWW_AUTHENTICATE));
+                assert_eq!(off_brand.status(), StatusCode::NOT_FOUND);
             }
-            let off_brand = app
+            let mut expired = invitation_request(Method::POST, host, path, valid);
+            expired.headers_mut().insert(
+                header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded".parse().unwrap(),
+            );
+            *expired.body_mut() = Body::from("csrf_token=expired");
+            let rejected = app.clone().oneshot(expired).await.unwrap();
+            assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let page = app
                 .clone()
-                .oneshot(request(method.clone(), "www.neonlaw.com", valid))
+                .oneshot(invitation_request(Method::GET, host, path, valid))
                 .await
                 .unwrap();
-            assert_eq!(off_brand.status(), StatusCode::NOT_FOUND);
+            assert_invitation_page(page, path, audience, price).await;
         }
-        let mut expired = request(Method::POST, host, valid);
-        expired.headers_mut().insert(
-            header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded".parse().unwrap(),
-        );
-        *expired.body_mut() = Body::from("csrf_token=expired");
-        let rejected = app.clone().oneshot(expired).await.unwrap();
-        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let page = app
-            .oneshot(request(Method::GET, host, valid))
+        let apple_disabled = mount_invitations(&state, Some(offer), None);
+        for method in [Method::GET, Method::POST] {
+            let disabled = apple_disabled
+                .clone()
+                .oneshot(invitation_request(
+                    method,
+                    host,
+                    VESTA_APPLE_PLAN_PATH,
+                    apple_credential,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+        }
+        let standard_disabled = mount_invitations(&state, None, Some(apple))
+            .oneshot(invitation_request(
+                Method::GET,
+                host,
+                VESTA_PLAN_PATH,
+                standard_credential,
+            ))
             .await
             .unwrap();
-        assert_eq!(page.status(), StatusCode::OK);
-        assert_eq!(page.headers()[header::CACHE_CONTROL], "private, no-store");
-        assert!(page.headers().contains_key(header::SET_COOKIE));
-        assert!(page.headers().contains_key("x-robots-tag"));
-        let html =
-            String::from_utf8(to_bytes(page.into_body(), 300_000).await.unwrap().to_vec()).unwrap();
-        for expected in [
-            "Example alumni",
-            "$450 plus any applicable filing fees",
-            "Start your estate plan",
-            "name=\"_csrf\"",
-            "action=\"/private/estate-plan/start\"",
-        ] {
-            assert!(html.contains(expected), "missing {expected}");
-        }
-        let disabled = mount(None)
-            .oneshot(request(Method::GET, host, valid))
-            .await
-            .unwrap();
-        assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+        assert_eq!(standard_disabled.status(), StatusCode::NOT_FOUND);
     }
 }

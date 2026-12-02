@@ -35,6 +35,7 @@ common:
 # and stands alone from the Notion lane.
 independent:
   NAVIGATOR_VESTA_PLAN_INVITATION: optional private estate-plan invitation with its audience, fee and access credential
+  NAVIGATOR_VESTA_APPLE_PLAN_INVITATION: optional separate Vesta invitation with its own audience, fee and access credential
   NAVIGATOR_RUNTIME_KMS_KEY: the row's own dedicated runtime KMS key resource name
   NAVIGATOR_IDENTITY_PLATFORM_API_KEY: the row's own Identity Platform browser key; turns on email/password sign-in
   PLAUSIBLE_STATS_API_KEY: read-only Plausible Stats API key; turns on the social dashboard's leads by platform

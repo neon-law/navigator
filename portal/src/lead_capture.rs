@@ -15,7 +15,7 @@ use axum::{
 use chrono::Utc;
 use serde::Deserialize;
 use tower_cookies::Cookies;
-use views::brand::{BrandKey, SAME_DAY_LEGAL_APP_PATH};
+use views::brand::{is_vesta_plan_path, BrandKey, SAME_DAY_LEGAL_APP_PATH, VESTA_APPLE_PLAN_PATH};
 
 use crate::{password_reset, rate_limit::RateLimit, AppState, SessionStore};
 
@@ -134,8 +134,7 @@ pub async fn inject_page_context(
     req.extensions_mut()
         .insert(webapp::lead_capture::LeadCaptureContext {
             csrf_token,
-            submit_path: (source_path == views::brand::VESTA_PLAN_PATH)
-                .then(|| source_path.clone()),
+            submit_path: is_vesta_plan_path(&source_path).then(|| source_path.clone()),
             source_path,
             hcaptcha_sitekey: crate::hcaptcha::CONFIGURED
                 .as_ref()
@@ -167,7 +166,7 @@ async fn submit(
         &headers,
         &form,
         &source_path,
-        iep_intake || contact_intake || source_path == views::brand::VESTA_PLAN_PATH,
+        iep_intake || contact_intake || is_vesta_plan_path(&source_path),
     )
     .await
     {
@@ -264,6 +263,9 @@ async fn record_conversion(
         source_path,
         sms_consent: sms_opt_in,
     });
+    if source_path == VESTA_APPLE_PLAN_PATH {
+        return;
+    }
     state
         .plausible_conversions
         .record(
@@ -374,7 +376,7 @@ fn valid_phone(phone: &str) -> bool {
 }
 
 fn submission_source(brand: BrandKey, endpoint: &str, reported_path: &str) -> String {
-    if endpoint == views::brand::VESTA_PLAN_PATH {
+    if is_vesta_plan_path(endpoint) {
         return endpoint.to_owned();
     }
     let path = reported_path.trim();
@@ -512,10 +514,13 @@ mod tests {
             SAME_DAY_LEGAL_APP_PATH
         );
 
-        assert_eq!(
-            submission_source(BrandKey::Vesta, "/leads", views::brand::VESTA_PLAN_PATH),
-            "/leads"
-        );
+        for path in [
+            views::brand::VESTA_PLAN_PATH,
+            views::brand::VESTA_APPLE_PLAN_PATH,
+        ] {
+            assert_eq!(submission_source(BrandKey::Vesta, "/leads", path), "/leads");
+            assert_eq!(submission_source(BrandKey::Vesta, path, "/services"), path);
+        }
         for path in [
             SAME_DAY_LEGAL_APP_PATH,
             "/client-name",

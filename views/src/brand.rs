@@ -1072,6 +1072,15 @@ pub enum BrandKey {
 /// The private basic estate-plan intake on the Vesta host.
 pub const VESTA_PLAN_PATH: &str = "/private/estate-plan/start";
 
+/// The separate Apple invitation on the Vesta host.
+pub const VESTA_APPLE_PLAN_PATH: &str = "/apple";
+
+/// Whether this is a private Vesta estate-plan page and its intake endpoint.
+#[must_use]
+pub fn is_vesta_plan_path(path: &str) -> bool {
+    matches!(path, VESTA_PLAN_PATH | VESTA_APPLE_PLAN_PATH)
+}
+
 impl BrandKey {
     /// Every key the registry serves, in registry order.
     pub const ALL: &'static [Self] = &[
@@ -1253,7 +1262,7 @@ impl BrandKey {
         if path == SAME_DAY_LEGAL_APP_PATH {
             return self == Self::SameDayLegal;
         }
-        if path == "/probate" || path == VESTA_PLAN_PATH {
+        if path == "/probate" || is_vesta_plan_path(path) {
             return self == Self::Vesta;
         }
         // The free court-form catalog publishes on the two house hosts that

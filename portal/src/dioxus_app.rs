@@ -368,7 +368,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
         html
     };
 
-    let analytics = page_analytics(&html, injected_analytics.as_ref());
+    let analytics = page_analytics(&path, &html, injected_analytics.as_ref());
     let html = match analytics {
         Some(site) => close_with_script(&html, &site.script_tags()),
         None => html,
@@ -493,13 +493,15 @@ static PLAUSIBLE_ENABLED: std::sync::LazyLock<bool> =
 ///
 /// `injected` is a test-supplied site; otherwise the request's resolved brand
 /// picks its own compiled site when [`PLAUSIBLE_ENABLED`], so each brand face
-/// reports to its own dashboard. Authenticated shells are skipped either way:
-/// a client's matter page is never counted by a third party.
+/// reports to its own dashboard. Exclude authenticated shells and the Apple invitation.
 fn page_analytics(
+    path: &str,
     html: &str,
     injected: Option<&crate::plausible::PlausibleSite>,
 ) -> Option<crate::plausible::PlausibleSite> {
-    if !is_public_page(html) && !is_brand_landing_page(html) {
+    if path == views::brand::VESTA_APPLE_PLAN_PATH
+        || (!is_public_page(html) && !is_brand_landing_page(html))
+    {
         return None;
     }
     injected.copied().or_else(|| {
