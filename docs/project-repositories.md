@@ -852,8 +852,11 @@ unavailable service produces a nonzero exit. The operator's checkout and index r
 
 Land a signed `release/<tag>` review on a synthetic staging Project and let its `cd` run finish. Then run `navigator
 release review --tag <tag> --dir <workspace> --staging-project <checkout>`. The staging checkout must retain the signed
-topic. Navigator verifies the staging registry archive and checksum against the published release, reads the required
-checks for the signed staging review, and verifies successful `cd` for its exact merge commit.
+topic. Before contacting Navigator or the forge for review work, the command checks the stored sessions for the
+workspace's Project hosts and the selected staging Project. Use `release review --dry-run` with the same arguments to
+check those sessions without opening a browser or contacting a forge. Navigator verifies the staging registry archive
+and checksum against the published release, reads the required checks for the signed staging review, and verifies
+successful `cd` for its exact merge commit.
 
 Fleet reviews open as drafts on each Project's recorded origin. Navigator verifies the outgoing signatures and reports
 the review URL, default branch, head SHA and draft state. It adopts existing topics and reviews after an interruption.
@@ -1359,6 +1362,12 @@ defaults to it. Each clone includes the Project's committed Agent Skills under `
 reports checkout presence separately from whether a source repository is configured, and the workspace drift below. It
 does not contact a forge, create the root, or change files. A failed checkout leaves the opened Project available for a
 sync retry.
+
+Before changing files, sync checks the stored Navigator session for `--host` and each distinct `project.host` in the
+immediate Project checkouts. In a terminal, sync and fleet release review open browser sign-ins one at a time for
+missing or expired sessions and sessions expiring within five minutes. Work starts after the new sessions are verified.
+Dry runs and commands without a terminal list every required login command in one pass. If a sign-in fails or is
+canceled, the command reports any sessions that still need attention before it starts workspace work.
 
 Sync clones missing checkouts with `jj git clone --colocate` and colocates clean existing Git directories with jj. It
 checks the Project and host in the manifest and fetches bookmarks from the recorded origin. When the host verifies a

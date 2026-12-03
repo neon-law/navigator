@@ -112,6 +112,14 @@ pub async fn run_sync(host: &str, dir: Option<&Path>, dry_run: bool, verbose: bo
             return ExitCode::from(2);
         }
     };
+    if let Err(error) = super::workspace_sessions::check(&dir, Some(host), dry_run).await {
+        eprintln!("navigator sync: {error:#}");
+        return if dry_run {
+            ExitCode::from(2)
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if dry_run {
         return run_preview(host, &dir, verbose).await;
     }
