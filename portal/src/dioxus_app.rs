@@ -5147,6 +5147,7 @@ pub fn app_owner_router(
             get(render_handler)
                 .layer(from_fn(dioxus_document_head))
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark)),
         )
         .with_state(fullstack_state(cfg, webapp::owner_home::OwnerHome))

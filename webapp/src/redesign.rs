@@ -392,6 +392,66 @@ pub fn Shell(
     }
 }
 
+/// What [`AppShell`] loads for itself: the viewer's role, the sidebar person, Firms and counts, and the brand mark.
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AppShellData {
+    role: crate::people::ViewerRole,
+    shell: crate::inbox::InboxShell,
+    logo: Option<AppLogo>,
+}
+
+/// The shell's data for this request. Each part that fails to load is left empty rather than failing the page.
+#[server]
+async fn get_app_shell() -> Result<AppShellData, ServerFnError> {
+    let role = dioxus_fullstack_core::FullstackContext::extract::<
+        axum::Extension<crate::people::ViewerRole>,
+        _,
+    >()
+    .await
+    .map(|axum::Extension(role)| role)
+    .unwrap_or_default();
+    let shell = crate::server_store::with_request_store(async move {
+        Ok::<_, ServerFnError>(crate::inbox::inbox_shell(role).await)
+    })
+    .await
+    .unwrap_or_default();
+    Ok(AppShellData {
+        role,
+        shell,
+        logo: crate::app_chrome::app_logo_from_context().await,
+    })
+}
+
+/// [`Shell`] for a page whose loader does not carry the shell's data (Firm, Admin, Profile and the admin listings):
+/// it loads the person, Firms and sidebar counts itself, as the firm switcher does.
+#[component]
+pub fn AppShell(
+    active: String,
+    /// The current page's path, where the firm switcher's links point.
+    path: String,
+    #[props(default)] subnav: Vec<(String, String, bool)>,
+    children: Element,
+) -> Element {
+    let loaded = use_server_future(get_app_shell)?;
+    let data = loaded
+        .read()
+        .clone()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    rsx! {
+        Shell {
+            destinations: data.shell.counts.destinations(data.role, None, true),
+            active,
+            logo: data.logo,
+            person: data.shell.person.clone(),
+            firms: ShellFirms { firms: data.shell.firms.clone(), selected: None, path },
+            alerts: data.shell.counts.overdue(),
+            subnav,
+            {children}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
