@@ -127,6 +127,40 @@ async fn file_and_reupload_receipt(
     filed.asset_id
 }
 
+async fn assert_unmatched_cost(
+    pg: &PostgresDb,
+    project: Uuid,
+    actor: Uuid,
+    receipt_id: Uuid,
+    date: chrono::NaiveDate,
+    pending_metadata: &model::documents::ReceiptMetadata,
+) -> store::project_costs::ProjectCost {
+    use store::project_costs as costs;
+    let unmatched = || {
+        costs::post_receipt_cost(
+            pg,
+            project,
+            actor,
+            receipt_id,
+            date,
+            pending_metadata.clone(),
+            None,
+        )
+    };
+    let (pending, created) = unmatched().await.unwrap();
+    assert!(created);
+    assert_eq!(pending.amount_status, "estimated");
+    assert!(pending.source_reference.is_none());
+    assert_eq!(unmatched().await.unwrap(), (pending.clone(), false));
+    assert!(
+        costs::confirm_amount(pg, pending.id, actor, pending.amount_cents)
+            .await
+            .is_err()
+    );
+
+    pending
+}
+
 #[tokio::test]
 async fn filed_receipts_post_one_confirmed_unbilled_cost_per_transaction() {
     use store::{documents, project_costs as costs};
@@ -199,27 +233,8 @@ async fn filed_receipts_post_one_confirmed_unbilled_cost_per_transaction() {
         )
         .unwrap()
         .unwrap();
-        let unmatched = || {
-            costs::post_receipt_cost(
-                &pg,
-                project,
-                actor,
-                receipts[0],
-                date,
-                pending_metadata.clone(),
-                None,
-            )
-        };
-        let (pending, created) = unmatched().await.unwrap();
-        assert!(created);
-        assert_eq!(pending.amount_status, "estimated");
-        assert!(pending.source_reference.is_none());
-        assert_eq!(unmatched().await.unwrap(), (pending.clone(), false));
-        assert!(
-            costs::confirm_amount(&pg, pending.id, actor, pending.amount_cents)
-                .await
-                .is_err()
-        );
+        let pending =
+            assert_unmatched_cost(&pg, project, actor, receipts[0], date, &pending_metadata).await;
 
         let post = |receipt| costs::create_from_receipt(&db, &pg, project, actor, receipt, date);
         let (first, created_first) = post(receipts[0]).await.unwrap();
