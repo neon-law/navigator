@@ -52,6 +52,29 @@ pub(crate) struct TaskCreateForm {
     pub(crate) communication_id: Option<String>,
     pub(crate) deadline_id: Option<String>,
     pub(crate) issue: Option<String>,
+    /// The Tasks page's quick-add names its matter here; it wins over the path's, and the same access check runs on
+    /// it.
+    #[serde(default)]
+    pub(crate) matter: String,
+    /// Where to go back to instead of the matter's Tasks tab: a workspace page or a page of a matter, never another
+    /// origin (`webapp::workspace_agenda::return_path`).
+    #[serde(default)]
+    pub(crate) return_to: String,
+}
+
+/// Back to `return_to` when it is a page Navigator may return to, else to the matter's Tasks tab.
+fn back_from_create(code: &str, return_to: &str, flash: Option<&str>) -> Response {
+    let Some(page) = webapp::workspace_agenda::return_path(return_to).filter(|p| !p.is_empty())
+    else {
+        return back_to_tasks(code, flash);
+    };
+    let mut url = page.to_string();
+    if let Some(flash) = flash {
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str("error=");
+        url.push_str(&encode_query_value(flash));
+    }
+    Redirect::to(&url).into_response()
 }
 
 /// `POST /app/projects/{code}/tasks` — create a task from the tab's form.
@@ -63,6 +86,12 @@ pub(crate) async fn create(
     Path(code): Path<String>,
     Form(input): Form<TaskCreateForm>,
 ) -> Response {
+    let code = match input.matter.trim() {
+        "" => code,
+        chosen => chosen.to_owned(),
+    };
+    let return_to = input.return_to.clone();
+    let back_to_tasks = |code: &str, flash: Option<&str>| back_from_create(code, &return_to, flash);
     let Some(session) = session else {
         return not_found_response();
     };

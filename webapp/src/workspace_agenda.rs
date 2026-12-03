@@ -7,6 +7,7 @@ use uuid::Uuid;
 mod calendar;
 mod deadlines;
 mod home;
+mod tasks;
 pub use home::MatterRow;
 
 #[cfg(feature = "server")]
@@ -111,28 +112,6 @@ struct DeadlineDetails {
     client_lead_days: Option<i64>,
 }
 
-impl Entry {
-    fn appears_on_calendar(&self) -> bool {
-        self.kind != "Task" && self.date.is_some() && self.state != "cancelled"
-    }
-
-    fn link_title(&self) -> std::borrow::Cow<'_, str> {
-        match self
-            .category
-            .as_deref()
-            .filter(|category| !category.is_empty())
-        {
-            Some(category) => format!(
-                "{} · {}",
-                crate::project_deadlines::category_label(category),
-                self.title
-            )
-            .into(),
-            None => self.title.as_str().into(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Filters {
     calendar: Option<String>,
@@ -156,6 +135,8 @@ struct Filters {
     matter: Option<String>,
     /// Deadlines: one owner's name.
     owner: Option<String>,
+    /// Tasks: a refused quick-add's message, from the task form's redirect.
+    error: Option<String>,
 }
 
 fn optional_date<'de, D: serde::Deserializer<'de>>(
@@ -923,21 +904,10 @@ pub(crate) fn activity_receipts(receipts: &[(String, chrono::DateTime<chrono::Ut
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "The four agenda views share one Dioxus layout and filter form."
-)]
+/// The four workspace pages in the redesigned shell. Each page reads its own filters from the query; the shell's
+/// sidebar counts are the viewer's own unless the page asked for everyone's.
 fn agenda_body(view: &Agenda, surface: Surface) -> Element {
-    let day = view.filters.day.unwrap_or(view.today);
-    let mode = view
-        .filters
-        .mode
-        .as_deref()
-        .unwrap_or(if surface == Surface::Calendar {
-            "month"
-        } else {
-            "focused"
-        });
+    let mode = view.filters.mode.as_deref().unwrap_or("focused");
     let everyone = view.filters.assignee.as_deref().map_or(
         matches!(surface, Surface::Home | Surface::Deadlines),
         |selection| selection == "everyone",
@@ -947,83 +917,15 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
         .range
         .filter(|days| [7, 14, 30].contains(days))
         .unwrap_or(7);
-    let status = view.filters.status.as_deref().unwrap_or("open");
-    let term = view
-        .filters
-        .term
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
+    let kind = view.filters.kind.as_deref().unwrap_or("");
     let scoped = view
         .entries
         .iter()
         .filter(|e| surface == Surface::Calendar || everyone || e.mine);
     let overdue = scoped.clone().filter(|e| e.overdue).count();
     let open_tasks = scoped
-        .clone()
         .filter(|e| e.kind == "Task" && e.state != "done")
         .count();
-    let kind = view.filters.kind.as_deref().unwrap_or("");
-    let category = view.filters.category.as_deref().unwrap_or("");
-    let categories: std::collections::BTreeSet<_> = scoped
-        .clone()
-        .filter_map(|e| e.category.as_deref())
-        .collect();
-    let rows = scoped
-        .clone()
-        .filter(|e| {
-            term.is_empty()
-                || e.title.to_lowercase().contains(&term)
-                || e.project.to_lowercase().contains(&term)
-        })
-        .filter(|e| match surface {
-            Surface::Home => {
-                (mode != "detailed" || kind.is_empty() || e.kind == kind)
-                    && !matches!(e.state.as_str(), "done" | "complete" | "cancelled")
-                    && e.date
-                        .is_some_and(|d| d <= view.today + chrono::Days::new(range))
-            }
-            Surface::Calendar => e.appears_on_calendar(),
-            Surface::Deadlines => {
-                e.kind == "Deadline"
-                    && view
-                        .filters
-                        .due_by
-                        .is_none_or(|cutoff| e.date.is_some_and(|date| date <= cutoff))
-                    && (category.is_empty() || e.category.as_deref() == Some(category))
-                    && match status {
-                        "overdue" => e.overdue,
-                        "week" => {
-                            e.state == "open"
-                                && e.date.is_some_and(|d| {
-                                    d >= view.today && d < view.today + Days::new(7)
-                                })
-                        }
-                        "complete" => e.state == "complete",
-                        _ => e.state == "open",
-                    }
-            }
-            Surface::Tasks => e.kind == "Task",
-        })
-        .collect::<Vec<_>>();
-    let week = scoped
-        .clone()
-        .filter(|e| {
-            e.kind == "Deadline"
-                && e.state == "open"
-                && e.date
-                    .is_some_and(|d| d >= view.today && d < view.today + Days::new(7))
-        })
-        .count();
-    let court_dates: Vec<_> = scoped
-        .clone()
-        .filter(|e| {
-            e.kind == "Court date"
-                && e.date
-                    .is_some_and(|d| d >= view.today && d < view.today + Days::new(14))
-        })
-        .collect();
     let destinations = Counts {
         overdue,
         open_tasks,
@@ -1034,329 +936,29 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
         view.firm,
         surface == Surface::Calendar || everyone,
     );
-    let assignee_query = if everyone { "" } else { "&assignee=mine" };
-    let firm_query = view
-        .firm
-        .map_or_else(String::new, |id| format!("&firm={id}"));
-    let pages = rows.len().div_ceil(25).max(1);
-    let page = view.filters.page.unwrap_or(1).clamp(1, pages);
-    let next_deadlines = scoped
-        .clone()
-        .filter(|e| {
-            e.kind == "Deadline" && e.state == "open" && e.date.is_some_and(|d| d >= view.today)
-        })
-        .fold(std::collections::BTreeMap::new(), |mut by_matter, entry| {
-            by_matter.entry(&entry.href).or_insert(entry);
-            by_matter
-        });
-    if surface == Surface::Home {
-        let alerts = overdue + view.review.len();
-        return rsx! {
-            document::Title { "{surface.label()} · Navigator" }
-            if view.person.is_some() {
-                document::Script { src: "/public/js/workspace-home.js", defer: true }
+    let body = match surface {
+        Surface::Home => rsx! {
+            div { id: "workspace-filters", "data-home-person": view.person.map(|id| id.to_string()),
+                {home::home(view, mode, everyone, range, kind)}
             }
-            crate::redesign::Shell {
-                destinations,
-                active: "Home",
-                logo: view.logo.clone(),
-                person: view.shell_person.clone(),
-                firms: crate::redesign::ShellFirms { firms: view.firms.clone(), selected: view.firm, path: surface.path().into() },
-                alerts,
-                div { id: "workspace-filters", "data-home-person": view.person.map(|id| id.to_string()),
-                    {home::home(view, mode, everyone, range, kind)}
-                }
-            }
-        };
-    }
-    if surface == Surface::Deadlines {
-        return rsx! {
-            document::Title { "Deadlines · Navigator" }
-            crate::redesign::Shell {
-                destinations,
-                active: "Deadlines",
-                logo: view.logo.clone(),
-                person: view.shell_person.clone(),
-                firms: crate::redesign::ShellFirms { firms: view.firms.clone(), selected: view.firm, path: surface.path().into() },
-                alerts: overdue + view.review.len(),
-                {deadlines::deadlines(view)}
-            }
-        };
-    }
-    if surface == Surface::Calendar {
-        return rsx! {
-            document::Title { "Calendar · Navigator" }
-            crate::redesign::Shell {
-                destinations,
-                active: "Calendar",
-                logo: view.logo.clone(),
-                person: view.shell_person.clone(),
-                firms: crate::redesign::ShellFirms { firms: view.firms.clone(), selected: view.firm, path: surface.path().into() },
-                alerts: overdue + view.review.len(),
-                {calendar::calendar(view)}
-            }
-        };
-    }
+        },
+        Surface::Deadlines => deadlines::deadlines(view),
+        Surface::Calendar => calendar::calendar(view),
+        Surface::Tasks => tasks::tasks(view),
+    };
     rsx! {
         document::Title { "{surface.label()} · Navigator" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         if surface == Surface::Home && view.person.is_some() {
             document::Script { src: "/public/js/workspace-home.js", defer: true }
         }
-        crate::components::AppNavbar { main_id: "workspace-main", destinations, logo: view.logo.clone() }
-        main { id: "workspace-main", tabindex: "-1", class: "nav-theme workspace-agenda",
-            header { class: "workspace-heading",
-                h1 { "{surface.label()}" }
-                if surface==Surface::Home { time { datetime: "{view.today}", {view.today.format("%A, %B %-d, %Y").to_string()} } }
-            }
-            form { id: "workspace-filters", "data-home-person": if surface == Surface::Home { view.person.map(|id| id.to_string()) }, aria_label: "{surface.label()} filters", method: "get", action: surface.path(),
-                label { "Firm" select { class: "nav-input", name: "firm",
-                    option { value: "", "All my Firms" }
-                    for (id,name) in &view.firms { option { value: "{id}", selected: view.firm == Some(*id), "{name}" } }
-                } }
-                if matches!(surface,Surface::Home | Surface::Calendar) {
-                    label { "View" select {class: "nav-input",name:"mode",
-                        for option in if surface==Surface::Home {&["focused","detailed"][..]} else {&["month","week","agenda"][..]} {
-                            option {value:*option, selected: mode == *option, "{option}"}
-                        }
-                    }}
-                }
-                if matches!(surface, Surface::Home | Surface::Tasks | Surface::Deadlines) {
-                    label { "Show" select { class: "nav-select", name: "assignee",
-                        option { value: "mine", selected: !everyone, "Assigned to me" }
-                        option { value: "everyone", selected: everyone, "All items on my matters" }
-                    } }
-                }
-                if surface==Surface::Home && mode=="detailed" {
-                    label { "Item type" select { class: "nav-select", name: "kind",
-                        option { value:"", "All item types" }
-                        for label in ["Court date", "Deadline", "Task"] { option {value:label,selected:kind==label,"{label}"} }
-                    } }
-                    label { "Agenda range" select { class: "nav-select", name: "range",
-                        for days in [7, 14, 30] { option { value: "{days}", selected: range==days, "{days} days" } }
-                    } }
-                }
-                if surface==Surface::Calendar {
-                    label { "Project Calendar" select { class: "nav-select", name:"calendar",
-                        option { value:"", "All matter dates" }
-                        for (code,name) in &view.matters { option { value:"{code}", selected:view.filters.calendar.as_ref()==Some(code), "{name}" } }
-                    }}
-                }
-                if surface==Surface::Calendar { label { "Date" input {class: "nav-input", r#type: "date",name:"day",value:"{day}"} } }
-                if surface==Surface::Deadlines {
-                    label { "Due by" input { class: "nav-input", r#type: "date", name: "due_by", value: view.filters.due_by.map(|date| date.to_string()) } }
-                    label { "Category" select {class: "nav-select", name:"category", option {value:"", "All categories"}
-                        for value in categories { option {value, selected:category==value, {crate::project_deadlines::category_label(value)} } }
-                    } }
-                    label {"Status" select {class: "nav-input",name:"status",
-                        for (value,label) in [("overdue","Overdue"),("week","Next 7 days"),("open","All open"),("complete","Completed")] {
-                            option {value, selected:status==value,"{label}"}
-                        }
-                    }}
-                }
-                if surface!=Surface::Home { label {"Search" input {class: "nav-input",name:"term",value:"{term}"} } }
-                button { class: "nav-btn nav-btn--secondary", "Apply" }
-            }
-            if surface == Surface::Calendar {
-                section {id: "book-meeting", h2 {"Book a meeting"}
-                    if view.bookings.is_empty() { p {"No booking link is configured for these matters."} }
-                    else { ul {for (name, url) in &view.bookings {li {a {href:"{url}", "Book a meeting for {name}"}}}} }
-                }
-            }
-            if surface == Surface::Calendar && view.calendar_unavailable {
-                p { role: "status", "The Project Calendar could not be read. Recorded matter dates are shown." }
-            }
-            if surface == Surface::Deadlines || (surface == Surface::Home && !view.review.is_empty()) {
-                section { id: "deadline-proposals", h2 { "Deadline Proposals awaiting review" }
-                    if view.review.is_empty() { p { "No proposals awaiting review." } }
-                    ul { for (code, matter, title, id) in &view.review {
-                        li { a { href: "/app/projects/{code}/deadlines?review=court-dates&proposal={id}", "{title} · {matter}" } }
-                    } }
-                }
-            }
-            if surface == Surface::Home {
-                dl { class: "billing-dashboard-metrics",
-                    div { dt { a { href: "/app/deadlines?status=overdue{assignee_query}{firm_query}", "Overdue deadlines" } } dd { "{overdue}" } }
-                    div { dt { a { href: "/app/deadlines?status=week{assignee_query}{firm_query}", "Due this week" } } dd { "{week}" } }
-                    div { dt { "Court dates in 14 days" } dd { "{court_dates.len()}" } }
-                    if mode=="detailed" {
-                        div { dt { "Open tasks" } dd { "{open_tasks}" } }
-                        div { dt { "My matters" } dd { "{view.matters.len()}" } }
-                    }
-                }
-                div { class: "workspace-hub",
-                    section { class: "workspace-card", h2 { "Agenda" } {agenda_list(&rows, None)} }
-                    section { class: "workspace-card",
-                        h2 { "My matters" }
-                        ul { class: "workspace-matters", for (code, name) in &view.matters {
-                            li { a { href: "/app/projects/{code}", "{name}" }
-                                if let Some(next) = next_deadlines.get(&format!("/app/projects/{code}/deadlines")) {
-                                    p { "Next deadline · {next.date.unwrap_or(view.today)} · {next.title}" }
-                                }
-                            }
-                        }}
-                    }
-                }
-                if mode=="detailed" {
-                    {activity_receipts(&view.receipts)}
-                    {calendar_grid(day, false, scoped.filter(|entry| entry.appears_on_calendar()).collect())}
-                    section { class: "workspace-card", h2 { "Court dates in the next 14 days" } {agenda_list(&court_dates, None)} }
-                }
-            } else if surface==Surface::Calendar && mode!="agenda" {
-                {calendar_grid(day,mode=="week",rows)}
-            } else if matches!(surface, Surface::Tasks | Surface::Deadlines) {
-                if surface == Surface::Tasks {
-                    {task_entry_form(view)}
-                    {task_groups(&rows[(page-1)*25..(page*25).min(rows.len())], view.today)}
-                } else { {agenda_list(&rows[(page-1)*25..(page*25).min(rows.len())], Some(&view.csrf))} }
-                if pages > 1 {
-                    nav { aria_label: "Results pages",
-                        if page > 1 { button { class: "nav-btn nav-btn--secondary", form: "workspace-filters", name: "page", value: "{page-1}", "Previous page" } }
-                        span { "Page {page} of {pages}" }
-                        if page < pages { button { class: "nav-btn nav-btn--secondary", form: "workspace-filters", name: "page", value: "{page+1}", "Next page" } }
-                    }
-                }
-            } else {
-                {agenda_list(&rows, None)}
-            }
-        }
-    }
-}
-
-/// Pick the matter before exposing its native, participation-checked task form.
-fn task_entry_form(view: &Agenda) -> Element {
-    let selected = view
-        .matters
-        .iter()
-        .find(|(code, _)| Some(code) == view.filters.task_project.as_ref());
-    rsx! {
-        if !view.matters.is_empty() {
-            section { id: "new-task", h2 { "Add a task" }
-                form { method: "get", action: "/app/tasks#new-task", aria_label: "Choose a matter for a task",
-                    if let Some(firm) = view.firm { input { r#type: "hidden",name: "firm",value: "{firm}" } }
-                    label { "Matter" select { name: "task_project", class: "nav-select", required: true,
-                        option { value: "", "Choose a matter" }
-                        for (code, name) in &view.matters { option { value: "{code}",selected: Some(code)==view.filters.task_project.as_ref(),"{name}" } }
-                    } }
-                    button { class: "nav-btn nav-btn--secondary", "Choose matter" }
-                }
-                if let Some((code, name)) = selected {
-                    form { method: "post", action: "/app/projects/{code}/tasks", aria_label: "Add a task to {name}",
-                        input { r#type: "hidden",name: "_csrf",value: "{view.csrf}" }
-                        if let Some(actor) = view.person { input { r#type: "hidden",name: "assignee_id",value: "{actor}" } }
-                        label { "Title" input { class: "nav-input",name: "title",required: true } }
-                        label { "Due date" input { class: "nav-input",r#type: "date",name: "due_on" } }
-                        button { class: "nav-btn nav-btn--primary", "Add task to {name}" }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn task_groups(rows: &[&Entry], today: NaiveDate) -> Element {
-    if rows.is_empty() {
-        return agenda_list(rows, None);
-    }
-    let mut groups: [Vec<&Entry>; 6] = Default::default();
-    for &row in rows {
-        let index = match (row.state.as_str(), row.date) {
-            ("done", _) => 5,
-            (_, None) => 4,
-            (_, Some(date)) if date < today => 0,
-            (_, Some(date)) if date == today => 1,
-            (_, Some(date)) if date.signed_duration_since(today).num_days() < 7 => 2,
-            _ => 3,
-        };
-        groups[index].push(row);
-    }
-    let headings = [
-        "Overdue",
-        "Today",
-        "Next 7 days",
-        "Later",
-        "No due date",
-        "Completed",
-    ];
-    rsx! { for (heading, group) in headings.into_iter().zip(groups) {
-        if !group.is_empty() { section { h2 { "{heading}" } {agenda_list(&group, None)} } }
-    } }
-}
-
-fn agenda_list(rows: &[&Entry], deadline_csrf: Option<&str>) -> Element {
-    rsx! {
-        if rows.is_empty() { p { "No matching items." } }
-        ul { class: "workspace-agenda__list",
-            for row in rows { li {
-                span { "{row.kind} · {row.project}" }
-                a { href: "{row.href}", {row.link_title().as_ref()} }
-                span { "{row.date.map_or_else(|| String::from(\"No due date\"), |d| d.to_string())} · {row.state}" }
-                if let Some(deadline) = &row.deadline {
-                    details { summary { "Deadline details for {row.title}" }
-                        p { "Owner · {deadline.owner}" }
-                        p { "Estimated work · {deadline.effort_minutes} min" }
-                        p { "{deadline.authority_kind} · {deadline.cutoff}" }
-                        if deadline.awaiting_review { p { "Awaiting lawyer review" } }
-                        if !deadline.authority.is_empty() { p { "{deadline.authority}" } }
-                        if let Some(href) = &deadline.source_href { a { href, "Open source document" } }
-                    }
-                    if row.state == "open" {
-                        if let (Some(action), Some(csrf)) = (&deadline.complete_href, deadline_csrf) {
-                            form { method: "post", action,
-                                input { r#type: "hidden", name: "_csrf", value: csrf }
-                                button {
-                                    r#type: "submit", class: "nav-btn nav-btn--secondary",
-                                    aria_label: "Mark complete: {row.title} · {row.project}",
-                                    "Mark complete"
-                                }
-                            }
-                        }
-                    }
-                }
-            } }
-        }
-    }
-}
-
-fn calendar_grid(day: NaiveDate, week: bool, rows: Vec<&Entry>) -> Element {
-    let first = if week {
-        day
-    } else {
-        day.with_day(1).unwrap_or(day)
-    };
-    let Some(start) =
-        first.checked_sub_days(Days::new(u64::from(first.weekday().num_days_from_monday())))
-    else {
-        return rsx! {};
-    };
-    let span = if week { 7 } else { 42 };
-    let mut by_day = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for entry in rows {
-        if let Some(date) = entry.date {
-            by_day.entry(date).or_default().push(entry);
-        }
-    }
-    rsx! {
-        h2 { {day.format("%B %Y").to_string()} }
-        ul { class: "workspace-calendar", aria_label: "Calendar days",
-            for offset in 0..span {
-                if let Some(date) = start.checked_add_days(Days::new(offset)) {
-                    li { class: "workspace-calendar__day",
-                        time { datetime: "{date}",
-                            span { aria_hidden: "true", {date.format("%a %d").to_string()} }
-                            span { class: "nav-visually-hidden", {date.format("%A, %B %-d, %Y").to_string()} }
-                        }
-                        if let Some(events) = by_day.get(&date) {
-                            for event in events {
-                                a {href:"{event.href}",{event.link_title().as_ref()}}
-                                if event.kind == "Project Calendar" && event.state != "scheduled" {
-                                    span { "{event.state}" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        crate::redesign::Shell {
+            destinations,
+            active: surface.label(),
+            logo: view.logo.clone(),
+            person: view.shell_person.clone(),
+            firms: crate::redesign::ShellFirms { firms: view.firms.clone(), selected: view.firm, path: surface.path().into() },
+            alerts: overdue + view.review.len(),
+            {body}
         }
     }
 }
@@ -1544,15 +1146,6 @@ pub(super) mod tests {
         event["extendedProperties"] =
             serde_json::json!({"private":{"navigator_mirror":"deadline"}});
         assert!(read(&event).is_none());
-    }
-
-    #[test]
-    fn the_week_calendar_names_each_day_across_month_boundaries() {
-        let day = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
-        let html = dioxus_ssr::render_element(calendar_grid(day, true, Vec::new()));
-        assert_eq!(html.matches("<li ").count(), 7);
-        assert!(html.contains("Monday, November 30, 2026"));
-        assert!(html.contains("Sunday, December 6, 2026"));
     }
 
     pub(super) fn sample_agenda() -> Agenda {
@@ -1780,17 +1373,21 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn task_entry_uses_only_a_selected_participating_matters_existing_form() {
+    fn tasks_quick_add_posts_to_the_chosen_matters_own_form_and_returns_here() {
         let mut view = sample_agenda();
+        view.matters.clear();
+        let none = dioxus_ssr::render_element(agenda_body(&view, Surface::Tasks));
+        assert!(!none.contains("aria-label=\"Add a task\""));
         view.matters
             .push(("sample-litigation".into(), "Sample litigation".into()));
-        view.filters.task_project = Some("outside".into());
-        let unavailable = dioxus_ssr::render_element(task_entry_form(&view));
-        assert!(!unavailable.contains("method=\"post\""));
-        view.filters.task_project = Some("sample-litigation".into());
-        let available = dioxus_ssr::render_element(task_entry_form(&view));
-        assert!(available.contains("action=\"/app/projects/sample-litigation/tasks\""));
-        assert!(available.contains("name=\"_csrf\""));
+        view.matters
+            .push(("sample-estate".into(), "Sample estate".into()));
+        view.filters.task_project = Some("sample-estate".into());
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Tasks));
+        assert!(html.contains("action=\"/app/projects/sample-estate/tasks\""));
+        assert!(html.contains("name=\"matter\""));
+        assert!(html.contains("name=\"_csrf\""));
+        assert!(html.contains("name=\"return_to\" value=\"/app/tasks?assignee=mine\""));
     }
 
     #[test]

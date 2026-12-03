@@ -54,3 +54,37 @@ async fn homes_check_off_carries_finish_and_its_return_page() {
     assert!(form.finish.is_some());
     assert_eq!(form.return_to.as_deref(), Some("/app/home?mode=detailed"));
 }
+
+#[test]
+fn the_tasks_page_quick_add_returns_there_with_any_refusal() {
+    let location = |response: Response| {
+        response
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        location(back_from_create("m", "/app/tasks?assignee=mine", None)),
+        "/app/tasks?assignee=mine"
+    );
+    assert_eq!(
+        location(back_from_create(
+            "m",
+            "/app/tasks",
+            Some("Give the task a title.")
+        )),
+        "/app/tasks?error=Give%20the%20task%20a%20title."
+    );
+    // Another origin, or no return page, goes back to the matter's Tasks tab.
+    assert_eq!(
+        location(back_from_create("m", "https://evil.test/app/tasks", None)),
+        location(back_to_tasks("m", None))
+    );
+    assert_eq!(
+        location(back_from_create("m", "", None)),
+        location(back_to_tasks("m", None))
+    );
+}
