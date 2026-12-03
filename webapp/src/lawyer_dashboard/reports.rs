@@ -43,12 +43,52 @@ struct ProfitSummary {
 }
 
 /// One name found by the conflicts check: who, their role on the matter, which side, and the matter.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ConflictHit {
-    name: String,
-    role: String,
-    side: String,
-    code: String,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictHit {
+    pub(crate) name: String,
+    pub(crate) role: String,
+    pub(crate) side: String,
+    pub(crate) code: String,
+}
+
+/// The conflicts check (Reports, and the Client step of New matter): every client and contact on `projects` whose
+/// name contains `query`, ignoring case. A query of fewer than two characters finds nothing.
+#[cfg(feature = "server")]
+pub(crate) async fn conflict_search(
+    db: &store::application_store::ApplicationStore,
+    projects: &[store::projects::Project],
+    query: &str,
+) -> Result<Vec<ConflictHit>, ServerFnError> {
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let needle = query.to_lowercase();
+    let mut hits = Vec::new();
+    for project in projects {
+        for card in crate::workspace_contacts::matter_contacts(db, project.id, &project.code).await? {
+            if card.name.to_lowercase().contains(&needle) {
+                hits.push(ConflictHit {
+                    name: card.name,
+                    role: card.role,
+                    side: card.side,
+                    code: project.code.clone(),
+                });
+            }
+        }
+    }
+    Ok(hits)
+}
+
+/// One conflicts-check hit: the person's role, tinted by side, their name and the matter.
+pub(crate) fn conflict_hit(hit: &ConflictHit) -> Element {
+    rsx! {
+        div { class: "conf-hit",
+            span { class: match hit.side.as_str() { "client" => "tag green", "other-side" => "tag red", _ => "tag grey" }, "{hit.role}" }
+            b { "{hit.name}" }
+            a { class: "code", href: "/app/projects/{hit.code}/contacts", "{hit.code}" }
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -105,24 +145,7 @@ async fn load_scoped_report() -> Result<Report, ServerFnError> {
         super::conflict_findings_for_projects(&db, &scope.projects),
     );
     let conflict_query = query.conflict.unwrap_or_default().trim().to_string();
-    let mut conflict_hits = Vec::new();
-    if conflict_query.chars().count() > 1 {
-        let needle = conflict_query.to_lowercase();
-        for project in &scope.projects {
-            for card in
-                crate::workspace_contacts::matter_contacts(&db, project.id, &project.code).await?
-            {
-                if card.name.to_lowercase().contains(&needle) {
-                    conflict_hits.push(ConflictHit {
-                        name: card.name,
-                        role: card.role,
-                        side: card.side,
-                        code: project.code.clone(),
-                    });
-                }
-            }
-        }
-    }
+    let conflict_hits = conflict_search(&db, &scope.projects, &conflict_query).await?;
     Ok(Report {
         shell: crate::inbox::inbox_shell(scope.role).await,
         role: scope.role,
@@ -445,13 +468,7 @@ fn conflicts(view: &Report) -> Element {
                         if view.conflict_hits.is_empty() {
                             div { class: "callout accent", style: "margin-top:10px", "No one by that name on your matters." }
                         }
-                        for hit in &view.conflict_hits {
-                            div { class: "conf-hit",
-                                span { class: match hit.side.as_str() { "client" => "tag green", "other-side" => "tag red", _ => "tag grey" }, "{hit.role}" }
-                                b { "{hit.name}" }
-                                a { class: "code", href: "/app/projects/{hit.code}/contacts", "{hit.code}" }
-                            }
-                        }
+                        for hit in &view.conflict_hits { {conflict_hit(hit)} }
                     } else {
                         div { class: "small muted", style: "margin-top:8px", "Searches the names on your matters. The conflict graph’s own findings are below." }
                     }

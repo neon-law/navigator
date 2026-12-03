@@ -388,3 +388,4 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 #shell .nav-table tbody tr:hover td { background: var(--surface-2); }
 #shell .nav-card { box-shadow: var(--shadow-1); margin-bottom: 16px; }
 #shell .nav-card :is(h2, h3) { margin: 0 0 8px; }
+#shell .nav-theme { background: transparent; }

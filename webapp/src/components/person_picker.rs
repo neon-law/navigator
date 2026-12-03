@@ -130,6 +130,8 @@ pub fn PersonPicker(
             button {
                 class: "nav-btn nav-btn--secondary",
                 r#type: "submit",
+                // An empty `formaction` is the page itself: the filter reloads this page with the typed values echoed.
+                formaction: "",
                 formmethod: "get",
                 formnovalidate: true,
                 disabled,
@@ -221,6 +223,9 @@ mod tests {
         );
         assert!(html.contains("Filter people"), "{html}");
         assert!(html.contains("formnovalidate"), "{html}");
+        // The filter comes back to this page, not to the form's own action: a create form posts elsewhere (New
+        // matter posts to `/app/projects`), and a GET there would leave the page.
+        assert!(html.contains(r#"formaction="""#), "{html}");
         assert!(
             html.contains("Ada Client &#60;ada@example.com&#62; — client"),
             "{html}"
