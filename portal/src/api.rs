@@ -3157,12 +3157,6 @@ impl DeadlineProjectQuery {
                 _ => {}
             }
         }
-        if query.participating && !query.include_deadlines {
-            return Err(bad_request(
-                "invalid_scope",
-                "participating scope requires include_deadlines=true",
-            ));
-        }
         Ok(query)
     }
 }
@@ -3286,6 +3280,11 @@ async fn lawyer_deadline_projects(
             };
         }
         return Ok(Json(response).into_response());
+    }
+    if query.participating {
+        return Ok(
+            Json(serde_json::json!({"projects": rows, "scope": "participating"})).into_response(),
+        );
     }
     if query.include_pitch {
         return Ok(Json(serde_json::json!({"projects": rows})).into_response());

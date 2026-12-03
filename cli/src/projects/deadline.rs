@@ -310,7 +310,7 @@ async fn read_host_batch(
 }
 
 /// The stored hosts the lawyer is signed in to.
-fn stored_hosts() -> Result<Vec<String>> {
+pub(super) fn stored_hosts() -> Result<Vec<String>> {
     let credentials = crate::credentials::load(&crate::credentials::default_credentials_path())?;
     anyhow::ensure!(
         !credentials.hosts.is_empty(),

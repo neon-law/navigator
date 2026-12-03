@@ -1070,7 +1070,7 @@ pub enum ProjectsCmd {
     },
     /// List, create, update, or delete Project Tasks. Prints JSON.
     Task {
-        /// Project code or UUID. Defaults to the checkout.
+        /// Project code or UUID. Writes and individual Task reads default to the checkout.
         #[arg(long, global = true)]
         project: Option<String>,
         /// Navigator site. Defaults to the active session or checkout.

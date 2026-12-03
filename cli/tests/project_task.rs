@@ -2,7 +2,7 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use serde_json::{json, Value};
 use uuid::Uuid;
-use wiremock::matchers::{body_json, header, method, path};
+use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[test]
@@ -161,4 +161,117 @@ async fn task_commands_use_the_authenticated_project_task_api() {
         assert_eq!(serde_json::from_slice::<Value>(&stdout).unwrap(), expected);
     }
     server.verify().await;
+}
+
+async fn mount_task_list(server: &MockServer, project: Uuid, today: chrono::NaiveDate) {
+    let yesterday = today.pred_opt().unwrap();
+    let rows = [
+        ("todo", Some(yesterday)),
+        ("in_progress", Some(today)),
+        ("todo", None),
+        ("done", Some(yesterday)),
+    ];
+    Mock::given(method("GET"))
+        .and(path(format!("/app/api/projects/{project}/tasks")))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "tasks": rows.map(|(state, due_on)| json!({
+                "id": Uuid::now_v7(), "project_id": project, "state": state, "due_on": due_on,
+                "title": "Synthetic task"
+            }))
+        })))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn task_list_filters_across_participating_projects_and_reports_a_failed_read() {
+    let server = MockServer::start().await;
+    let host = server.uri();
+    let root = tempfile::tempdir().unwrap();
+    let credentials = root.path().join("credentials.json");
+    std::fs::write(
+        &credentials,
+        json!({"hosts": {(&host): {"token": "test-token", "role": "lawyer", "expires_at": i64::MAX}}})
+            .to_string(),
+    )
+    .unwrap();
+    let first = Uuid::now_v7();
+    let second = Uuid::now_v7();
+    let today = chrono::Utc::now().date_naive();
+    Mock::given(method("GET"))
+        .and(path("/app/api/lawyer/deadline-projects"))
+        .and(query_param("scope", "participating"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"scope": "participating", "projects": [
+                {"id": first, "code": "first", "name": "First", "status": "open"},
+                {"id": second, "code": "second", "name": "Second", "status": "open"}
+            ]}),
+        ))
+        .mount(&server)
+        .await;
+    mount_task_list(&server, first, today).await;
+    mount_task_list(&server, second, today).await;
+    let read = |args: &[&str], code| {
+        let output = Command::cargo_bin("navigator")
+            .unwrap()
+            .current_dir(root.path())
+            .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+            .args([
+                "project",
+                "task",
+                "list",
+                "--host",
+                &host,
+                "--timezone",
+                "UTC",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let due = today.to_string();
+    let report = read(&["--open", "--due-by", &due], 0);
+    assert_eq!(report["coverage"]["expected"], 2);
+    assert_eq!(report["coverage"]["read"], 2);
+    assert_eq!(report["tasks"].as_array().unwrap().len(), 4);
+    for project in ["first", "second"] {
+        assert_eq!(
+            report["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["project_code"] == project)
+                .count(),
+            2
+        );
+    }
+    for (args, state) in [
+        (["--overdue"].as_slice(), "todo"),
+        (&["--state", "done"], "done"),
+        (&["--no-due-date"], "todo"),
+    ] {
+        let report = read(args, 0);
+        let rows = report["tasks"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row["state"] == state));
+    }
+    Mock::given(method("GET"))
+        .and(path(format!("/app/api/projects/{second}/tasks")))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let partial = read(&["--open", "--due-by", &due], 1);
+    assert_eq!(partial["coverage"]["expected"], 2);
+    assert_eq!(partial["coverage"]["read"], 1);
+    assert_eq!(partial["coverage"]["failed"], 1);
+    assert_eq!(partial["tasks"].as_array().unwrap().len(), 2);
+    assert!(partial["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["project_code"] == "first"));
 }
