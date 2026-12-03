@@ -1222,18 +1222,14 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
         if !view.tokens_href.is_empty() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::components::AppNavbar {
-            main_id: "matter-page",
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "matter-page", tabindex: "-1",
+        crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
+        crate::redesign::AppShell { active: "Projects", path: "{current}",
+        div { id: "matter-page",
             "data-matter-page-root": "true",
             "data-hydrated": "{hydrated}",
             onmounted: move |_| hydrated.set(true),
             class: "nav-theme portal-detail",
             "data-lens": view.lens.as_str(),
-            crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
             header { class: "page-header",
                 MatterHeading { name: view.matter_name.clone(), code: heading_code, tabs: view.tabs.clone(), current }
             }
@@ -1241,6 +1237,7 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
             for section in view.sections.iter() {
                 SectionBody { view: section.clone() }
             }
+        }
         }
     }
 }
