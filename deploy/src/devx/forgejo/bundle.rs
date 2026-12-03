@@ -767,6 +767,7 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| cloud::StorageError::NotFound(key.into()))?;
             Ok(cloud::StoredObject {
+                modified: None,
                 key: key.into(),
                 bytes,
                 content_type: BUNDLE_CONTENT_TYPE.into(),
@@ -1195,6 +1196,7 @@ mod tests {
             key: &str,
         ) -> std::result::Result<cloud::StoredObject, cloud::StorageError> {
             Ok(cloud::StoredObject {
+                modified: None,
                 key: key.into(),
                 bytes: self.bytes.clone(),
                 content_type: BUNDLE_CONTENT_TYPE.into(),

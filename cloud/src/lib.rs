@@ -140,6 +140,9 @@ pub struct StoredObject {
     pub key: String,
     pub bytes: Vec<u8>,
     pub content_type: String,
+    /// When the backend last wrote the object, where it records one. The
+    /// public-assets route sends it as `Last-Modified`.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 /// One object returned by [`StorageService::list`] — its key and byte size,

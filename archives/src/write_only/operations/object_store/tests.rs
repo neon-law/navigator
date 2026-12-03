@@ -67,6 +67,7 @@ impl Store for Memory {
         );
         Ok(Some(VersionedObject {
             object: cloud::StoredObject {
+                modified: None,
                 key: key.to_owned(),
                 bytes: bytes.clone(),
                 content_type: "application/octet-stream".into(),
@@ -475,6 +476,7 @@ impl Store for ScriptedStore {
         );
         Ok(Some(VersionedObject {
             object: cloud::StoredObject {
+                modified: None,
                 key: key.to_owned(),
                 bytes: bytes.clone(),
                 content_type: "application/octet-stream".into(),

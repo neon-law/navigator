@@ -78,6 +78,7 @@ impl StorageService for CollisionStorage {
             .get(key)
             .cloned()
             .map(|bytes| StoredObject {
+                modified: None,
                 key: key.to_string(),
                 bytes,
                 content_type: "application/octet-stream".into(),

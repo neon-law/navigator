@@ -835,6 +835,7 @@ impl cloud::StorageService for MemoryStorage {
             .unwrap()
             .get(key)
             .map(|(bytes, _)| cloud::StoredObject {
+                modified: None,
                 key: key.into(),
                 bytes: bytes.clone(),
                 content_type: "application/octet-stream".into(),

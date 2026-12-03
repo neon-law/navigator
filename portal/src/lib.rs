@@ -889,7 +889,15 @@ async fn public_asset(
         Ok(object) => {
             let content_type = HeaderValue::from_str(&object.content_type)
                 .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-            let mut response = if object.content_type == "video/mp4" {
+            // Cloud CDN caches a large file, such as a video served by byte
+            // range, only with a validator, and revalidates with it.
+            let etag = public_asset_etag(&object.bytes);
+            let not_modified = headers
+                .get(header::IF_NONE_MATCH)
+                .is_some_and(|value| value.as_bytes() == etag.as_bytes());
+            let mut response = if not_modified {
+                StatusCode::NOT_MODIFIED.into_response()
+            } else if object.content_type == "video/mp4" {
                 let range = (method == Method::GET && !headers.contains_key(header::IF_RANGE))
                     .then(|| headers.get(header::RANGE)?.to_str().ok())
                     .flatten();
@@ -903,6 +911,15 @@ async fn public_asset(
             response
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, STATIC_CACHE_CONTROL);
+            response.headers_mut().insert(header::ETAG, etag);
+            if let Some(modified) = object.modified {
+                let date = chrono::DateTime::<chrono::Utc>::from(modified)
+                    .format("%a, %d %b %Y %H:%M:%S GMT")
+                    .to_string();
+                if let Ok(value) = HeaderValue::from_str(&date) {
+                    response.headers_mut().insert(header::LAST_MODIFIED, value);
+                }
+            }
             response
                 .headers_mut()
                 .insert(header::X_CONTENT_TYPE_OPTIONS, NOSNIFF);
@@ -921,6 +938,14 @@ async fn public_asset(
             StatusCode::BAD_GATEWAY.into_response()
         }
     }
+}
+
+/// A strong `ETag` over the object's bytes, the same on every replica.
+fn public_asset_etag(bytes: &[u8]) -> HeaderValue {
+    use sha2::Digest as _;
+    let digest = hex::encode(sha2::Sha256::digest(bytes));
+    HeaderValue::from_str(&format!("\"{}\"", &digest[..32]))
+        .expect("a hex digest is a valid header value")
 }
 
 // Browsers can send a single byte range even to start a fast-start MP4.
@@ -976,6 +1001,59 @@ fn video_range(spec: &str, len: usize) -> Option<Result<(usize, usize), ()>> {
 #[cfg(test)]
 mod public_video_range_tests {
     use super::*;
+
+    /// Cloud CDN stores a byte-range video only with a validator, and
+    /// revalidates a stored file with it.
+    #[tokio::test]
+    async fn public_assets_carry_validators_and_revalidate_to_304() {
+        use cloud::StorageService as _;
+        use tower::ServiceExt as _;
+
+        let mut state = crate::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        let root =
+            std::env::temp_dir().join(format!("navigator-public-asset-{}", uuid::Uuid::new_v4()));
+        let storage = cloud::FsStorage::new(root).await.unwrap();
+        storage
+            .put("img/clip.mp4", b"12345", "video/mp4")
+            .await
+            .unwrap();
+        state.assets_storage = std::sync::Arc::new(storage);
+        let app = Router::new()
+            .route("/assets/{*key}", get(public_asset))
+            .with_state(state);
+        let send = |headers: &[(header::HeaderName, &str)]| {
+            let mut request = axum::http::Request::get("/assets/img/clip.mp4");
+            for (name, value) in headers {
+                request = request.header(name, *value);
+            }
+            app.clone()
+                .oneshot(request.body(axum::body::Body::empty()).unwrap())
+        };
+
+        let full = send(&[]).await.unwrap();
+        assert_eq!(full.status(), StatusCode::OK);
+        let etag = full.headers()[header::ETAG].to_str().unwrap().to_owned();
+        assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+        assert!(full.headers()[header::LAST_MODIFIED]
+            .to_str()
+            .unwrap()
+            .ends_with(" GMT"));
+
+        let ranged = send(&[(header::RANGE, "bytes=0-1")]).await.unwrap();
+        assert_eq!(ranged.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(ranged.headers()[header::ETAG], etag.as_str());
+
+        let revalidated = send(&[(header::IF_NONE_MATCH, &etag)]).await.unwrap();
+        assert_eq!(revalidated.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(revalidated.headers()[header::ETAG], etag.as_str());
+        assert!(axum::body::to_bytes(revalidated.into_body(), 8)
+            .await
+            .unwrap()
+            .is_empty());
+    }
 
     #[tokio::test]
     async fn mp4_assets_answer_single_ranges_and_keep_a_full_response_for_other_clients() {
@@ -2629,8 +2707,8 @@ pub fn bootstrap_with_forgejo_oidc(
     // has already run.
     // Session renewal sits *inside* the cookie manager so the cookie it
     // re-issues is serialized into the response's `Set-Cookie` header.
-    // `never_store_cookies` sits just outside the cookie manager so a response
-    // that sets any cookie is never stored by the production CDN.
+    // `never_store_cookies` sits just outside the cookie manager so no `public`
+    // response, which the production CDN may store, carries a cookie.
     // The Guieb & Shook static site sits innermost: the brand is resolved and the
     // cookies are parsed by the time it decides whether a path is the site's.
     Ok(router
@@ -2643,7 +2721,9 @@ pub fn bootstrap_with_forgejo_oidc(
             session_renew::renew_session,
         ))
         .layer(tower_cookies::CookieManagerLayer::new())
-        .layer(axum::middleware::from_fn(session_renew::never_store_cookies))
+        .layer(axum::middleware::from_fn(
+            session_renew::never_store_cookies,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             firm_context_store,
             inject_resolved_firm_context,

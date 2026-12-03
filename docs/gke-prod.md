@@ -124,10 +124,10 @@ Analytics do not store raw IP addresses and do not trust the left-most `X-Forwar
 
 On a production row the same `BackendConfig` turns on Cloud CDN in `USE_ORIGIN_HEADERS` mode; staging renders none. The
 edge stores only responses `web` marks `public`: the `/assets/*` proxy of `NAVIGATOR_ASSETS_BUCKET`, `/public/*` files,
-and the public agent card. Pages, documents, and signed-in responses are `private, no-store`, and `web` makes any
-response that sets a cookie `private, no-store` too. The cache key includes the host, because every brand shares the
-backend. `ops ship` clears the CDN after every roll that changes the image, so a stored stylesheet never outlives its
-release.
+and the public agent card. Pages, documents, and signed-in responses are `private, no-store`, and `web` never sends a
+cookie on a `public` response. `/assets/*` sends a strong `ETag` and `Last-Modified`, which Cloud CDN needs to store
+videos served by byte range. The cache key includes the host, because every brand shares the backend. `ops ship` clears
+the CDN after every roll that changes the image, so a stored stylesheet never outlives its release.
 
 ## Deploy flow
 

@@ -529,6 +529,7 @@ mod tests {
             self.bytes
                 .clone()
                 .map(|bytes| StoredObject {
+                    modified: None,
                     key: key.to_string(),
                     bytes,
                     content_type: "message/rfc822".to_string(),

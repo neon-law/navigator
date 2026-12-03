@@ -4,8 +4,8 @@
 //! the edge stores only what `web` itself marks `public`: the `/assets/*`
 //! proxy of the public-assets bucket, `/public/*` files, and the public agent
 //! card. Pages, documents, and every signed-in response are `private,
-//! no-store`, and `web` makes any response that sets a cookie the same, so
-//! the edge never stores either. A staging row renders no CDN.
+//! no-store`, and `web` never sends a cookie on a `public` response, so the
+//! edge never stores either. A staging row renders no CDN.
 //!
 //! Brands share one backend, so the cache key keeps the host. Stored files
 //! keep for up to an hour, so every roll that changes the image clears the
@@ -118,16 +118,18 @@ mod tests {
 
     #[test]
     fn the_rendered_backend_config_parses_with_the_cdn() {
-        let template = include_str!(
-            "../../../../examples/deploy/k8s/gke/ingress/web-backendconfig.yaml"
-        );
+        let template =
+            include_str!("../../../../examples/deploy/k8s/gke/ingress/web-backendconfig.yaml");
         assert!(template.contains(TOKEN));
         let rendered = template.replace(TOKEN, &substitution("www.example.test").value);
         let config: serde_yaml::Value = serde_yaml::from_str(&rendered).unwrap();
         let cdn = &config["spec"]["cdn"];
         assert_eq!(cdn["enabled"], serde_yaml::Value::Bool(true));
         assert_eq!(cdn["cacheMode"].as_str(), Some("USE_ORIGIN_HEADERS"));
-        assert_eq!(cdn["cachePolicy"]["includeHost"], serde_yaml::Value::Bool(true));
+        assert_eq!(
+            cdn["cachePolicy"]["includeHost"],
+            serde_yaml::Value::Bool(true)
+        );
         assert!(config["spec"]["customRequestHeaders"].is_mapping());
     }
 }

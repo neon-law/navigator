@@ -18,7 +18,7 @@
 //! response's `Set-Cookie` header.
 
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use tower_cookies::Cookies;
@@ -108,27 +108,28 @@ pub async fn renew_session(
     next.run(req).await
 }
 
-/// Never let a shared cache store a response that sets a cookie.
+/// Never send a cookie on a response a shared cache may store.
 ///
 /// Renewal runs on every route, so a signed-in visitor's request for a
-/// `public, max-age` file can carry their re-issued session cookie. Cloud CDN
-/// stores what the origin marks `public`; a stored copy would hand that
-/// cookie to the next visitor. Layered *outside*
-/// `tower_cookies::CookieManagerLayer`, which serializes `Set-Cookie`, so it
-/// sees every cookie the application sets. A response already `private` or
-/// `no-store` keeps its own directive.
+/// `public` file (a stylesheet, font, or video) can carry their re-issued
+/// session cookie. That response is the same file for everyone, so the cookie
+/// is dropped: the session renews on the visitor's next private page, and the
+/// file stays storable by Cloud CDN without relying on the CDN to refuse it.
+/// Layered *outside* `tower_cookies::CookieManagerLayer`, which serializes
+/// `Set-Cookie`, so it sees every cookie the application sets.
 pub async fn never_store_cookies(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;
-    let headers = response.headers();
-    let shareable = headers
+    let shared = response
+        .headers()
         .get(header::CACHE_CONTROL)
         .and_then(|value| value.to_str().ok())
-        .is_none_or(|value| !value.contains("private") && !value.contains("no-store"));
-    if shareable && headers.contains_key(header::SET_COOKIE) {
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|directive| directive.trim().eq_ignore_ascii_case("public"))
+        });
+    if shared {
+        response.headers_mut().remove(header::SET_COOKIE);
     }
     response
 }
@@ -182,28 +183,26 @@ mod tests {
         assert!(!should_renew(&s, now));
     }
 
-    /// A public file answered to a signed-in visitor whose session renews is
-    /// never storable at the CDN; one answered without a cookie stays public.
+    /// A public file answered to a signed-in visitor whose session renews
+    /// carries no cookie and stays public; a private response keeps its cookie.
     #[tokio::test]
-    async fn a_response_that_sets_a_cookie_is_never_stored() {
+    async fn a_public_response_never_carries_a_cookie() {
         use axum::body::Body;
         use axum::http::{header, Request};
         use tower::ServiceExt;
         use tower_cookies::{Cookie, Cookies};
 
-        async fn public_file(cookies: Cookies, req: Request<Body>) -> impl IntoResponse {
-            if req.uri().query() == Some("renew") {
-                cookies.add(Cookie::new(SESSION_COOKIE_NAME, "renewed"));
-            }
+        async fn respond(cookies: Cookies, req: Request<Body>) -> impl IntoResponse {
+            cookies.add(Cookie::new(SESSION_COOKIE_NAME, "renewed"));
             let cache = if req.uri().path() == "/private" {
-                "private, max-age=60"
+                "private, no-store"
             } else {
                 "public, max-age=3600"
             };
             ([(header::CACHE_CONTROL, cache)], "body")
         }
         let app = axum::Router::new()
-            .fallback(public_file)
+            .fallback(respond)
             .layer(tower_cookies::CookieManagerLayer::new())
             .layer(axum::middleware::from_fn(super::never_store_cookies));
         let send = |uri: &'static str| {
@@ -211,15 +210,14 @@ mod tests {
                 .oneshot(Request::get(uri).body(Body::empty()).unwrap())
         };
 
-        let renewed = send("/public/site.css?renew").await.unwrap();
-        assert!(renewed.headers().contains_key(header::SET_COOKIE));
-        assert_eq!(renewed.headers()[header::CACHE_CONTROL], "private, no-store");
+        let public = send("/public/site.css").await.unwrap();
+        assert!(!public.headers().contains_key(header::SET_COOKIE));
+        assert_eq!(
+            public.headers()[header::CACHE_CONTROL],
+            "public, max-age=3600"
+        );
 
-        let anonymous = send("/public/site.css").await.unwrap();
-        assert!(!anonymous.headers().contains_key(header::SET_COOKIE));
-        assert_eq!(anonymous.headers()[header::CACHE_CONTROL], "public, max-age=3600");
-
-        let private = send("/private?renew").await.unwrap();
-        assert_eq!(private.headers()[header::CACHE_CONTROL], "private, max-age=60");
+        let private = send("/private").await.unwrap();
+        assert!(private.headers().contains_key(header::SET_COOKIE));
     }
 }

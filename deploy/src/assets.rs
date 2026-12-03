@@ -1950,6 +1950,7 @@ mod tests {
 
         async fn get(&self, key: &str) -> Result<StoredObject, StorageError> {
             Ok(StoredObject {
+                modified: None,
                 key: key.to_string(),
                 bytes: b"bytes".to_vec(),
                 content_type: "image/avif".to_string(),

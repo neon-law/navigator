@@ -296,6 +296,7 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| cloud::StorageError::NotFound(key.into()))?;
             Ok(cloud::StoredObject {
+                modified: None,
                 key: key.into(),
                 bytes,
                 content_type: "application/json".into(),
