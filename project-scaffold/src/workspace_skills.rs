@@ -26,6 +26,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/california-oah-special-ed-filing/SKILL.md"),
     ),
     (
+        "california-second-district-appeal",
+        include_str!("../../.agents/skills/california-second-district-appeal/SKILL.md"),
+    ),
+    (
         "certified-mail",
         include_str!("../../.agents/skills/certified-mail/SKILL.md"),
     ),
@@ -66,6 +70,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/human-readable/SKILL.md"),
     ),
     (
+        "kern-county-family-efiling",
+        include_str!("../../.agents/skills/kern-county-family-efiling/SKILL.md"),
+    ),
+    (
         "legal-authority",
         include_str!("../../.agents/skills/legal-authority/SKILL.md"),
     ),
@@ -94,6 +102,14 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/navigator-version-bump/SKILL.md"),
     ),
     (
+        "northern-district-california-ecf",
+        include_str!("../../.agents/skills/northern-district-california-ecf/SKILL.md"),
+    ),
+    (
+        "nyc-special-education-hearings",
+        include_str!("../../.agents/skills/nyc-special-education-hearings/SKILL.md"),
+    ),
+    (
         "outlook-triage",
         include_str!("../../.agents/skills/outlook-triage/SKILL.md"),
     ),
@@ -101,6 +117,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
     (
         "records-subpoena",
         include_str!("../../.agents/skills/records-subpoena/SKILL.md"),
+    ),
+    (
+        "san-luis-obispo-civil-efiling",
+        include_str!("../../.agents/skills/san-luis-obispo-civil-efiling/SKILL.md"),
     ),
     (
         "signer-identity",
