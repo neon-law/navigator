@@ -79,9 +79,112 @@
     const select = event.target.closest("select[data-matter-switch]");
     if (select && select.form) select.form.submit();
   });
+  // Checking off a deadline or task happens in place, as in the prototype: the row turns done where it sits, the counts
+  // drop, and a toast offers Undo for a deadline. Every page reads the same records, so Home, Calendar, Deadlines,
+  // Tasks and the matter all show it done from then on, and the Deadline mirror updates the matter's Google Calendar.
+  // Without JavaScript the same form posts and returns to this page.
+  function toastRegion() {
+    let region = document.getElementById("toast");
+    if (!region) {
+      region = document.createElement("div");
+      region.id = "toast";
+      region.setAttribute("role", "status");
+      region.setAttribute("aria-live", "polite");
+      document.body.appendChild(region);
+    }
+    return region;
+  }
+  function toast(message, undo) {
+    const el = document.createElement("div");
+    el.className = "toast";
+    const text = document.createElement("span");
+    text.textContent = message;
+    el.appendChild(text);
+    if (undo) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Undo";
+      button.addEventListener("click", () => { el.remove(); undo(); });
+      el.appendChild(button);
+    }
+    toastRegion().appendChild(el);
+    setTimeout(() => el.remove(), undo ? 8000 : 4200);
+  }
+  function bump(selector, by) {
+    document.querySelectorAll(selector).forEach((badge) => {
+      const n = parseInt(badge.textContent, 10);
+      if (Number.isNaN(n)) return;
+      const next = Math.max(0, n + by);
+      badge.textContent = String(next);
+      if (badge.classList.contains("alert")) badge.hidden = next === 0;
+    });
+  }
+  async function post(action, form) {
+    const body = new URLSearchParams(new FormData(form));
+    const response = await fetch(action, { method: "POST", body, credentials: "same-origin" });
+    return response.ok && !new URL(response.url).searchParams.has("error");
+  }
+  document.addEventListener("submit", async (event) => {
+    const form = event.target;
+    const button = form.querySelector(":scope > button.check");
+    if (!button || event.defaultPrevented) return;
+    event.preventDefault();
+    button.disabled = true;
+    const row = form.closest(".item, .tl-row, tr, li") || form.parentElement;
+    const isTask = !!form.querySelector("[name=next_state]");
+    const name = (button.getAttribute("aria-label") || "").replace(/^Mark (done|complete): /, "");
+    let ok = false;
+    try { ok = await post(form.action, form); } catch (_) { ok = false; }
+    if (!ok) {
+      button.disabled = false;
+      toast("That couldn’t be checked off. Try again.");
+      return;
+    }
+    const overdue = !!row?.querySelector(".due.overdue, .tl-due.overdue");
+    const dues = [...(row?.querySelectorAll(".due") || [])].map((due) => [due, due.className, due.textContent]);
+    row?.classList.add("done");
+    const mark = document.createElement("span");
+    mark.className = "check on";
+    mark.setAttribute("aria-hidden", "true");
+    form.replaceWith(mark);
+    dues.forEach(([due]) => { due.className = "due later"; due.textContent = "Done"; });
+    const counts = isTask
+      ? ['.nav a[href^="/app/tasks"] .count', 'nav.tabs a[href$="/tasks"] .n']
+      : [...(overdue ? ['.nav a[href^="/app/deadlines"] .count'] : []), 'nav.tabs a[href$="/deadlines"] .n'];
+    counts.forEach((selector) => bump(selector, -1));
+    // Undo, within the few minutes Navigator allows: put the row back exactly as it was, still on this page.
+    const undoAction = isTask
+      ? form.action.replace(/\/transition$/, "/undo")
+      : form.action.replace(/\/complete$/, "/undo");
+    const undo = async () => {
+      let undone = false;
+      try { undone = await post(undoAction, form); } catch (_) { undone = false; }
+      if (!undone) { toast("That can’t be undone any more."); return; }
+      mark.replaceWith(form);
+      button.disabled = false;
+      row?.classList.remove("done");
+      dues.forEach(([due, className, text]) => { due.className = className; due.textContent = text; });
+      counts.forEach((selector) => bump(selector, 1));
+      toast(name ? "Reopened · " + name : "Reopened");
+    };
+    if (isTask) toast(name ? "Task done · " + name : "Task done", undo);
+    else toast(name ? "Completed · " + name : "Completed", undo);
+  });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeAll(); });
   addEventListener("resize", () => { if (pop) closeAll(); });
 
+  // The week grid's red line marks the viewer's own time of day, as the prototype's does.
+  document.querySelectorAll(".week .col[data-today]").forEach((col) => {
+    const first = Number(col.dataset.firstHour);
+    const px = Number(col.dataset.hourPx);
+    const now = new Date();
+    const at = now.getHours() - first + now.getMinutes() / 60;
+    if (at < 0 || at * px >= col.offsetHeight) return;
+    const line = document.createElement("div");
+    line.className = "now-line";
+    line.style.top = at * px + "px";
+    col.prepend(line);
+  });
   // The greeting follows the viewer's own time of day, as the prototype's does.
   const h1 = document.querySelector("h1[data-greet-name]");
   if (h1) {

@@ -357,17 +357,12 @@ pub(crate) async fn complete_deadline(
             .get(header::REFERER)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<Uri>().ok());
-        // Back to the Deadlines list, Home's agenda or the matter page, whichever the deadline was checked off on.
-        let home = webapp::workspace_agenda::Surface::Home.path();
+        // Back to whichever page the deadline was checked off on: Home, Calendar, Deadlines, Tasks or the matter.
         let destination = referer
             .as_ref()
             .and_then(Uri::path_and_query)
-            .filter(|value| {
-                value.path() == path
-                    || value.path() == home
-                    || value.path().starts_with("/app/projects/")
-            })
-            .map_or(path, axum::http::uri::PathAndQuery::as_str);
+            .and_then(|value| webapp::workspace_agenda::return_path(value.as_str()))
+            .unwrap_or(path);
         return Ok(Redirect::to(destination).into_response());
     }
     Ok(Json(result).into_response())
@@ -382,6 +377,25 @@ pub(crate) async fn cancel_deadline(
     require_participant(&state, session.person_id, session.role, id).await?;
     let policy = policy(&state, id).await?;
     let row = store::project_deadlines::cancel(&state.application_store, id, deadline_id)
+        .await
+        .map_err(map_deadline)?;
+    let result = saved_deadline(&state, &row, policy, session.person_id).await;
+    Ok(Json(result).into_response())
+}
+
+/// `POST /app/api/projects/{id}/deadlines/{deadline_id}/undo` — the check-off
+/// toast's Undo: reopen a deadline completed in the last few minutes.
+pub(crate) async fn undo_complete_deadline(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((id, deadline_id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    if session.viewing_as_dri.is_some() {
+        return Err(ApiError::Forbidden);
+    }
+    require_participant(&state, session.person_id, session.role, id).await?;
+    let policy = policy(&state, id).await?;
+    let row = store::project_deadlines::undo_complete(&state.application_store, id, deadline_id)
         .await
         .map_err(map_deadline)?;
     let result = saved_deadline(&state, &row, policy, session.person_id).await;

@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod calendar;
 mod home;
 pub use home::MatterRow;
 
@@ -46,6 +47,25 @@ impl Surface {
     }
 }
 
+/// Where a check-off may send the browser back to: a workspace page (Home, Calendar, Deadlines, Tasks) with its
+/// filters, or a page of a matter. Anything else, including another origin, is refused, so a deadline or task checked
+/// off anywhere returns to the page it was checked off on.
+#[must_use]
+pub fn return_path(candidate: &str) -> Option<&str> {
+    let (path, query) = candidate.split_once('?').unwrap_or((candidate, ""));
+    let surface = [
+        Surface::Home,
+        Surface::Calendar,
+        Surface::Deadlines,
+        Surface::Tasks,
+    ]
+    .iter()
+    .any(|s| s.path() == path);
+    let matter = path.starts_with("/app/projects/") && !path.contains("//");
+    let clean = !candidate.contains(['\\', '#']) && !query.contains("//");
+    ((surface || matter) && clean).then_some(candidate)
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Entry {
     mine: bool,
@@ -63,6 +83,12 @@ struct Entry {
     /// Where a task is marked done (its matter's transition form), for Home's check-off.
     #[serde(default)]
     done_href: Option<String>,
+    /// The time of day, `HH:MM`, for an item that has one; all-day items have none.
+    #[serde(default)]
+    time: Option<String>,
+    /// Who the item belongs to: a deadline's owner or a task's assignee.
+    #[serde(default)]
+    owner: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -115,6 +141,10 @@ struct Filters {
     due_by: Option<NaiveDate>,
     status: Option<String>,
     term: Option<String>,
+    /// Calendar: item types switched off, comma-separated (`deadline,hearing,meeting,task`).
+    hide: Option<String>,
+    /// Calendar: people switched off, comma-separated names.
+    skip: Option<String>,
 }
 
 fn optional_date<'de, D: serde::Deserializer<'de>>(
@@ -551,6 +581,19 @@ async fn recorded_agenda_entries(
         .await
         .map_err(server_error)?;
     let owners = deadline_owner_names(db, &deadlines).await?;
+    let assignee_ids: Vec<Uuid> = tasks
+        .iter()
+        .filter_map(|t| t.assignee_id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let assignees: std::collections::HashMap<Uuid, String> =
+        store::persons::find_by_ids(db, &assignee_ids)
+            .await
+            .map_err(server_error)?
+            .into_iter()
+            .map(|person| (person.id, person.name))
+            .collect();
     let mut entries = Vec::new();
     for d in deadlines {
         let Some(p) = by_id.get(&d.project_id) else {
@@ -558,6 +601,19 @@ async fn recorded_agenda_entries(
         };
         let (date, past_cutoff) =
             deadline_timing(&d.due_at, d.due_on.as_ref().map(|day| day.date), now)?;
+        let time = match &d.due_on {
+            Some(day) => day.cutoff.map(|t| t.format("%H:%M").to_string()),
+            None => chrono::DateTime::parse_from_rfc3339(&d.due_at)
+                .ok()
+                .map(|at| at.format("%H:%M").to_string()),
+        };
+        let owner = d.owner_person_id.and_then(|id| owners.get(&id).cloned());
+        let title = deadline_title(
+            d.title.as_deref(),
+            d.description.as_deref(),
+            &d.authority,
+            d.category.as_deref(),
+        );
         entries.push(Entry {
             overdue: d.status == store::project_deadlines::STATUS_OPEN && past_cutoff,
             mine: actor.is_some() && actor == d.owner_person_id,
@@ -591,13 +647,35 @@ async fn recorded_agenda_entries(
                 )),
             }),
             category: d.category,
-            title: deadline_title(d.title.as_deref(), d.description.as_deref()),
+            title,
             project: p.name.clone(),
             href: format!("/app/projects/{}/deadlines", p.code),
             state: d.status,
             done_href: None,
+            time,
+            owner,
         });
     }
+    entries.extend(task_and_court_entries(
+        tasks,
+        appearances,
+        by_id,
+        actor,
+        &assignees,
+    ));
+    Ok(entries)
+}
+
+/// The agenda's tasks and court dates, each on a matter in `by_id`.
+#[cfg(feature = "server")]
+fn task_and_court_entries(
+    tasks: Vec<store::tasks::ProjectTask>,
+    appearances: Vec<store::cases::Appearance>,
+    by_id: &std::collections::HashMap<Uuid, &store::projects::Project>,
+    actor: Option<Uuid>,
+    assignees: &std::collections::HashMap<Uuid, String>,
+) -> Vec<Entry> {
+    let mut entries = Vec::new();
     for t in tasks {
         let Some(p) = by_id.get(&t.project_id) else {
             continue;
@@ -609,6 +687,7 @@ async fn recorded_agenda_entries(
             kind: "Task".into(),
             deadline: None,
             category: None,
+            owner: t.assignee_id.and_then(|id| assignees.get(&id).cloned()),
             title: t.title,
             project: p.name.clone(),
             href: format!("/app/projects/{}/tasks", p.code),
@@ -617,6 +696,7 @@ async fn recorded_agenda_entries(
                 "/app/projects/{}/tasks/{}/transition",
                 p.code, t.id
             )),
+            time: None,
         });
     }
     for a in appearances {
@@ -635,9 +715,11 @@ async fn recorded_agenda_entries(
             href: format!("/app/projects/{}", p.code),
             state: "scheduled".into(),
             done_href: None,
+            time: None,
+            owner: None,
         });
     }
-    Ok(entries)
+    entries
 }
 
 #[cfg(feature = "server")]
@@ -768,6 +850,12 @@ fn calendar_entry(
                 .ok()
                 .map(|d| d.date_naive())
         })?;
+    let time = event
+        .start
+        .date_time
+        .as_deref()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.format("%H:%M").to_string());
     let title = if matches!(
         event.visibility.as_deref(),
         Some("private" | "confidential")
@@ -788,6 +876,8 @@ fn calendar_entry(
         href: format!("/app/projects/{code}"),
         state: "scheduled".into(),
         done_href: None,
+        time,
+        owner: None,
     })
 }
 
@@ -958,6 +1048,20 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 div { id: "workspace-filters", "data-home-person": view.person.map(|id| id.to_string()),
                     {home::home(view, mode, everyone, range, kind)}
                 }
+            }
+        };
+    }
+    if surface == Surface::Calendar {
+        return rsx! {
+            document::Title { "Calendar · Navigator" }
+            crate::redesign::Shell {
+                destinations,
+                active: "Calendar",
+                logo: view.logo.clone(),
+                person: view.shell_person.clone(),
+                firms: crate::redesign::ShellFirms { firms: view.firms.clone(), selected: view.firm, path: surface.path().into() },
+                alerts: overdue + view.review.len(),
+                {calendar::calendar(view)}
             }
         };
     }
@@ -1245,7 +1349,14 @@ pub fn WorkspaceTasks() -> Element {
 /// What an agenda row calls a deadline: its title, else the first line of its description (rows saved before titles
 /// existed), else the bare word.
 #[cfg(feature = "server")]
-fn deadline_title(title: Option<&str>, description: Option<&str>) -> String {
+/// The name a deadline shows: its title, else the first line of its description, else of its authority (which reads
+/// as a name, "Defendant's pre-hearing memorandum due"), else one drawn from its category. Cut to 80 characters.
+fn deadline_title(
+    title: Option<&str>,
+    description: Option<&str>,
+    authority: &str,
+    category: Option<&str>,
+) -> String {
     let named = |text: &str| {
         text.lines()
             .map(str::trim)
@@ -1255,8 +1366,13 @@ fn deadline_title(title: Option<&str>, description: Option<&str>) -> String {
     title
         .and_then(named)
         .or_else(|| description.and_then(named))
+        .or_else(|| named(authority))
         .map_or_else(
-            || "Deadline".into(),
+            || match crate::project_deadlines::category_label(category.unwrap_or_default().trim()) {
+                "" | "Uncategorized" => "Deadline".into(),
+                "Hearing" => "Court date".into(),
+                label => format!("{label} deadline"),
+            },
             |line| match line.char_indices().nth(80) {
                 Some((at, _)) => format!("{}…", line[..at].trim_end()),
                 None => line,
@@ -1271,15 +1387,37 @@ pub(super) mod tests {
     #[test]
     fn an_untitled_deadline_is_named_by_its_description() {
         assert_eq!(
-            deadline_title(Some("Answer due"), Some("ignored")),
+            deadline_title(Some("Answer due"), Some("ignored"), "rule", None),
             "Answer due"
         );
         assert_eq!(
-            deadline_title(None, Some("\n  Serve initial disclosures\nunder NRCP 16.1")),
+            deadline_title(
+                None,
+                Some("\n  Serve initial disclosures\nunder NRCP 16.1"),
+                "",
+                None
+            ),
             "Serve initial disclosures"
         );
-        assert_eq!(deadline_title(Some(" "), None), "Deadline");
-        assert!(deadline_title(None, Some(&"x".repeat(120))).ends_with('…'));
+        assert_eq!(
+            deadline_title(
+                Some(""),
+                None,
+                "Defendant's pre-hearing memorandum due",
+                Some("court")
+            ),
+            "Defendant's pre-hearing memorandum due"
+        );
+        assert_eq!(
+            deadline_title(None, None, " ", Some("discovery")),
+            "Discovery deadline"
+        );
+        assert_eq!(
+            deadline_title(None, None, "", Some("hearing")),
+            "Court date"
+        );
+        assert_eq!(deadline_title(Some(" "), None, "", None), "Deadline");
+        assert!(deadline_title(None, Some(&"x".repeat(120)), "", None).ends_with('…'));
     }
     #[cfg(feature = "server")]
     #[test]
@@ -1396,6 +1534,8 @@ pub(super) mod tests {
             href: "/app/projects/sample-litigation/deadlines".into(),
             state: "open".into(),
             done_href: None,
+            time: None,
+            owner: None,
         };
         let finished = Entry {
             overdue: false,
@@ -1494,17 +1634,16 @@ pub(super) mod tests {
         view.filters.status = Some("complete".into());
         let row = &mut view.entries[1];
         row.category = Some("discovery".into());
-        for surface in [Surface::Deadlines, Surface::Calendar] {
-            let html = dioxus_ssr::render_element(agenda_body(&view, surface));
-            assert!(
-                html.contains("Discovery · Completed fixture filing"),
-                "{surface:?}"
-            );
-        }
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        assert!(html.contains("Discovery · Completed fixture filing"));
+        // The calendar chip names the deadline alone; its colour carries the type, as in the prototype.
+        view.filters.mode = Some("month".into());
+        let calendar = dioxus_ssr::render_element(agenda_body(&view, Surface::Calendar));
+        assert!(calendar.contains("Completed fixture filing"));
     }
 
     #[test]
-    fn a_dated_task_appears_in_tasks_and_stays_off_calendar() {
+    fn a_dated_task_appears_in_tasks_and_on_calendar_until_hidden() {
         let mut view = sample_agenda();
         view.entries.push(Entry {
             kind: "Task".into(),
@@ -1515,11 +1654,19 @@ pub(super) mod tests {
         });
         let tasks = dioxus_ssr::render_element(agenda_body(&view, Surface::Tasks));
         assert!(tasks.contains("Review the synthetic exhibit index"));
+        // The prototype's calendar carries dated tasks, under the Show → Tasks toggle.
         for mode in ["week", "month", "agenda"] {
             view.filters.mode = Some(mode.into());
+            view.filters.hide = None;
             let calendar = dioxus_ssr::render_element(agenda_body(&view, Surface::Calendar));
             assert!(
-                !calendar.contains("Review the synthetic exhibit index"),
+                calendar.contains("Review the synthetic exhibit index"),
+                "{mode}"
+            );
+            view.filters.hide = Some("task".into());
+            let hidden = dioxus_ssr::render_element(agenda_body(&view, Surface::Calendar));
+            assert!(
+                !hidden.contains("Review the synthetic exhibit index"),
                 "{mode}"
             );
         }

@@ -268,12 +268,12 @@ pub(crate) async fn transition(
             );
         }
     };
+    // Back to whichever page the task was checked off on: Home, Calendar, Deadlines, Tasks or a matter page.
     let home = input
         .return_to
         .as_deref()
-        .and_then(|page| page.strip_prefix(webapp::workspace_agenda::Surface::Home.path()))
-        .filter(|rest| rest.is_empty() || rest.starts_with('?'))
-        .map(|rest| format!("{}{rest}", webapp::workspace_agenda::Surface::Home.path()));
+        .and_then(webapp::workspace_agenda::return_path)
+        .map(str::to_owned);
     let mut result = store::tasks::transition(&gate.pg, task_id, gate.person_id, next).await;
     // A check-off on a task not yet started takes both steps, to do → in progress → done; each is audited.
     if input.finish.is_some()
@@ -299,6 +299,39 @@ pub(crate) async fn transition(
         (Ok(_), Some(home)) => Redirect::to(&home).into_response(),
         (Ok(_), None) => back_to_tasks(&code, None),
         (Err(e), _) => back_to_tasks(&code, Some(&flash_for(&e))),
+    }
+}
+
+/// `POST /app/projects/{code}/tasks/{task_id}/undo` — the check-off toast's Undo: put the task back where it stood,
+/// if the same person checked it off in the last few minutes. Answers 204 on success and 409 when the window has
+/// passed, for the page's script; there is no page to return to.
+pub(crate) async fn undo(
+    State(application_store): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path((code, task_id)): Path<(String, Uuid)>,
+) -> Response {
+    let gate = match row_action_gate(
+        &application_store,
+        session.as_ref(),
+        &code,
+        "transition",
+        task_id,
+    )
+    .await
+    {
+        Ok(gate) => gate,
+        Err(response) => return response,
+    };
+    match store::tasks::undo_done(&gate.pg, task_id, gate.person_id).await {
+        Ok(_) => axum::http::StatusCode::NO_CONTENT.into_response(),
+        Err(store::tasks::ProjectTaskError::Invalid(message)) => {
+            (axum::http::StatusCode::CONFLICT, message).into_response()
+        }
+        Err(error) => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            flash_for(&error),
+        )
+            .into_response(),
     }
 }
 

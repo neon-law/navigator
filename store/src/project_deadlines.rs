@@ -1307,6 +1307,7 @@ async fn transition(
     project_id: Uuid,
     id: Uuid,
     next: &str,
+    undo: bool,
 ) -> Result<Deadline, DeadlineError> {
     let existing = find(application_store, project_id, id)
         .await?
@@ -1334,7 +1335,8 @@ async fn transition(
     }
     let allowed = existing.status == next
         || (existing.status == STATUS_OPEN && next != STATUS_OPEN)
-        || (existing.status == STATUS_CANCELLED && next == STATUS_OPEN);
+        || (existing.status == STATUS_CANCELLED && next == STATUS_OPEN)
+        || (undo && existing.status == STATUS_COMPLETE && next == STATUS_OPEN);
     if !allowed {
         return Err(DeadlineError::Invalid(format!(
             "cannot move a {} deadline to {next}",
@@ -1383,7 +1385,7 @@ pub async fn complete(
     project_id: Uuid,
     id: Uuid,
 ) -> Result<Deadline, DeadlineError> {
-    transition(application_store, project_id, id, STATUS_COMPLETE).await
+    transition(application_store, project_id, id, STATUS_COMPLETE, false).await
 }
 
 pub async fn cancel(
@@ -1391,7 +1393,7 @@ pub async fn cancel(
     project_id: Uuid,
     id: Uuid,
 ) -> Result<Deadline, DeadlineError> {
-    transition(application_store, project_id, id, STATUS_CANCELLED).await
+    transition(application_store, project_id, id, STATUS_CANCELLED, false).await
 }
 
 /// Restore the same cancelled row to open. Open rows are unchanged; complete
@@ -1401,7 +1403,38 @@ pub async fn reopen(
     project_id: Uuid,
     id: Uuid,
 ) -> Result<Deadline, DeadlineError> {
-    transition(application_store, project_id, id, STATUS_OPEN).await
+    transition(application_store, project_id, id, STATUS_OPEN, false).await
+}
+
+/// Undo a check-off: reopen a Deadline completed within the last
+/// [`crate::tasks::UNDO_MINUTES`]. After that window a completed Deadline is
+/// final, as [`reopen`] holds; an open row is returned unchanged.
+pub async fn undo_complete(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+) -> Result<Deadline, DeadlineError> {
+    let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
+    let recent: Option<Option<bool>> = sqlx::query_scalar(
+        "SELECT completed_at > statement_timestamp() - make_interval(mins => $3::int) \
+         FROM project_deadlines WHERE id=$1 AND project_id=$2 AND status='complete'",
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(i32::try_from(crate::tasks::UNDO_MINUTES).unwrap_or(5))
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(crate::postgres::matter::MatterAuthorityError::Query)?;
+    // A completion with no recorded instant predates the window and is final too.
+    match recent {
+        Some(Some(true)) => transition(application_store, project_id, id, STATUS_OPEN, true).await,
+        Some(_) => Err(DeadlineError::Invalid(
+            "a check-off can be undone only in the first five minutes".into(),
+        )),
+        None => find(application_store, project_id, id)
+            .await?
+            .ok_or(DeadlineError::NotFound),
+    }
 }
 
 #[cfg(test)]
@@ -1518,6 +1551,30 @@ mod tests {
         .await;
     }
 
+    /// Undo reopens a fresh completion of `id`, and only a fresh one; `id` ends complete.
+    async fn assert_undo_window(
+        application_store: &ApplicationStore,
+        pg: &crate::postgres::PostgresDb,
+        project_id: Uuid,
+        id: Uuid,
+    ) {
+        let undone = undo_complete(application_store, project_id, id)
+            .await
+            .unwrap();
+        assert_eq!(undone.status, STATUS_OPEN);
+        complete(application_store, project_id, id).await.unwrap();
+        sqlx::query(
+        "UPDATE project_deadlines SET completed_at=completed_at - interval '10 minutes' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+        assert!(undo_complete(application_store, project_id, id)
+            .await
+            .is_err());
+    }
+
     #[tokio::test]
     async fn create_list_update_and_complete_round_trip() {
         test_support::with_required_postgres(async {
@@ -1594,6 +1651,7 @@ mod tests {
             assert!(reopen(&application_store, project_id, created.id)
                 .await
                 .is_err());
+            assert_undo_window(&application_store, &pg, project_id, created.id).await;
             sqlx::query("UPDATE project_deadlines SET completed_at=NULL WHERE id=$1")
                 .bind(created.id)
                 .execute(pg.pool())

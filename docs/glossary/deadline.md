@@ -98,8 +98,10 @@ Calendar use the Project code and supplied title. An untitled Deadline uses its 
 
 **Status.** `status` is `open`, `complete`, or `cancelled`. Complete and cancel are transitions. Neither deletes the
 row. Reopen restores a cancelled row to open and preserves its id, replay key, and stored fields. Reopening an open row
-is a no-op; a complete row cannot be reopened. Replaying a cancelled row refuses without changing it and directs the
-caller to reopen first. Replaying a complete row updates its fields while preserving complete status.
+is a no-op; a complete row cannot be reopened. The one exception is the check-off Undo: for five minutes after a
+Deadline is completed, `POST /app/api/projects/{id}/deadlines/{deadline_id}/undo` returns it to open; after that the
+completion is final. Replaying a cancelled row refuses without changing it and directs the caller to reopen first.
+Replaying a complete row updates its fields while preserving complete status.
 
 `navigator project deadline create` uses the supplied replay key or generates one for the request. If the response is
 lost, Navigator reads the original Project and checks the key and requested fields. It returns the saved row when

@@ -996,6 +996,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             &format!("{prefix}/{{project_code}}/tasks/{{task_id}}/transition"),
             post(crate::project_tasks_forms::transition),
         )
+        .route(
+            &format!("{prefix}/{{project_code}}/tasks/{{task_id}}/undo"),
+            post(crate::project_tasks_forms::undo),
+        )
         // The matter dashboard's set-stage control — the browser door to the
         // same command the JSON API in `project_stages_api` serves.
         .route(
@@ -5523,7 +5527,6 @@ async fn projects_csv(
         rows,
     }
 }
-
 
 #[derive(serde::Deserialize, Default)]
 pub(crate) struct MatterSwitchQuery {

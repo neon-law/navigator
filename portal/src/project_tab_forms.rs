@@ -133,8 +133,14 @@ mod tests {
             location(&back("acme", "/app/projects/acme/deadlines", None)),
             "/app/projects/acme/deadlines"
         );
-        assert_eq!(location(&back("acme", "https://evil.test/", None)), "/app/projects/acme");
-        assert_eq!(location(&back("acme", "/app/projects/other", None)), "/app/projects/acme");
+        assert_eq!(
+            location(&back("acme", "https://evil.test/", None)),
+            "/app/projects/acme"
+        );
+        assert_eq!(
+            location(&back("acme", "/app/projects/other", None)),
+            "/app/projects/acme"
+        );
         assert_eq!(
             location(&back("acme", "/app/projects/acme//evil.test", None)),
             "/app/projects/acme"

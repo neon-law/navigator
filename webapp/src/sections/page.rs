@@ -410,7 +410,9 @@ pub async fn stored_page_tabs(
 #[cfg(feature = "server")]
 pub async fn stored_pins(project_id: uuid::Uuid) -> Vec<String> {
     match store::postgres::PostgresDb::application().await {
-        Ok(pg) => store::pinned_tabs::list(&pg, project_id).await.unwrap_or_default(),
+        Ok(pg) => store::pinned_tabs::list(&pg, project_id)
+            .await
+            .unwrap_or_default(),
         Err(_) => Vec::new(),
     }
 }

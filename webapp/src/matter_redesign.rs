@@ -77,6 +77,7 @@ pub(crate) fn deadline_name(d: &crate::project_deadlines::DeadlineRow) -> String
     }
     d.description
         .lines()
+        .chain(d.authority.lines())
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map_or_else(
@@ -113,7 +114,10 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
         _ => 0,
     };
     let lead = view.lawyer_dris.join(", ");
-    let timer_here = view.running_timer.as_ref().is_some_and(|t| t.on_this_matter);
+    let timer_here = view
+        .running_timer
+        .as_ref()
+        .is_some_and(|t| t.on_this_matter);
     let (strip, extras) = matter_strip(&code, &view.page_tabs, &view.pinned_tabs);
     rsx! {
         div { class: "matter-head",
@@ -199,7 +203,12 @@ pub(crate) fn tab_key(code: &str, href: &str) -> String {
     let base = format!("/app/projects/{code}");
     href.strip_prefix(&base)
         .map(|rest| rest.trim_start_matches('/'))
-        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default().to_string())
+        .map(|rest| {
+            rest.split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -222,7 +231,10 @@ pub(crate) fn matter_strip(
     let mut strip: Vec<PageTab> = FIXED_TABS
         .iter()
         .map(|key| match *key {
-            "contacts" => PageTab { label: "Contacts".into(), href: format!("/app/contacts?project={code}") },
+            "contacts" => PageTab {
+                label: "Contacts".into(),
+                href: format!("/app/contacts?project={code}"),
+            },
             key => available
                 .iter()
                 .find(|tab| tab_key(code, &tab.href) == key)
@@ -240,11 +252,19 @@ pub(crate) fn matter_strip(
         .iter()
         .filter_map(|tab| {
             let key = tab_key(code, &tab.href);
-            (!key.is_empty() && !FIXED_TABS.contains(&key.as_str()))
-                .then(|| ExtraTab { tab: tab.clone(), pinned: pinned.contains(&key), key })
+            (!key.is_empty() && !FIXED_TABS.contains(&key.as_str())).then(|| ExtraTab {
+                tab: tab.clone(),
+                pinned: pinned.contains(&key),
+                key,
+            })
         })
         .collect();
-    strip.extend(pinned.iter().filter_map(|key| extras.iter().find(|extra| &extra.key == key)).map(|e| e.tab.clone()));
+    strip.extend(
+        pinned
+            .iter()
+            .filter_map(|key| extras.iter().find(|extra| &extra.key == key))
+            .map(|e| e.tab.clone()),
+    );
     (strip, extras)
 }
 
@@ -387,17 +407,22 @@ fn upcoming(view: &LawyerDetailView) -> Vec<Upcoming<'_>> {
                 owner: None,
             })
         })
-        .chain(view.tasks.iter().filter(|t| t.state != "done").filter_map(|t| {
-            Some(Upcoming {
-                date: parse_day(t.due_on.as_deref()?)?,
-                time: "",
-                title: t.title.clone(),
-                href: tasks.clone(),
-                tag: ("task", "Task".into()),
-                hard: None,
-                owner: t.assignee.as_deref(),
-            })
-        }))
+        .chain(
+            view.tasks
+                .iter()
+                .filter(|t| t.state != "done")
+                .filter_map(|t| {
+                    Some(Upcoming {
+                        date: parse_day(t.due_on.as_deref()?)?,
+                        time: "",
+                        title: t.title.clone(),
+                        href: tasks.clone(),
+                        tag: ("task", "Task".into()),
+                        hard: None,
+                        owner: t.assignee.as_deref(),
+                    })
+                }),
+        )
         .collect();
     rows.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.time.cmp(b.time)));
     rows
@@ -544,7 +569,11 @@ fn team_card(view: &LawyerDetailView) -> Element {
 fn participation_label(participation: &str) -> String {
     let mut chars = participation.chars();
     chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect::<String>().replace('_', " ")
+        first
+            .to_uppercase()
+            .chain(chars)
+            .collect::<String>()
+            .replace('_', " ")
     })
 }
 
@@ -616,7 +645,11 @@ fn matter_switch(view: &LawyerDetailView, tab: MatterTab) -> Element {
 }
 
 /// One deadline row (`deadlineRow`): the check that completes it, the day, what it is, and how far off it is.
-fn deadline_row(view: &LawyerDetailView, d: &crate::project_deadlines::DeadlineRow, today: NaiveDate) -> Element {
+fn deadline_row(
+    view: &LawyerDetailView,
+    d: &crate::project_deadlines::DeadlineRow,
+    today: NaiveDate,
+) -> Element {
     let done = d.status == "complete";
     let date = parse_day(&d.date);
     let (kind, label) = deadline_tag(&d.category);
@@ -728,7 +761,10 @@ pub fn deadlines(view: &LawyerDetailView) -> Element {
         }
     }
     let this_month = today.format("%Y-%m").to_string();
-    let review = format!("{}?review=court-dates", MatterTab::Deadlines.href(&view.code));
+    let review = format!(
+        "{}?review=court-dates",
+        MatterTab::Deadlines.href(&view.code)
+    );
     rsx! {
         div { class: "tl-top",
             {next_up(next, today)}
@@ -841,15 +877,35 @@ fn timeline_items(view: &LawyerDetailView) -> (Vec<Item<'_>>, usize) {
             "Filed" | "Superseded" | "Source pending" => Kind::Docket,
             _ => Kind::Activity,
         };
-        items.push(Item { date, title: event.event.clone(), sub: event.status.clone(), kind, deadline: None });
+        items.push(Item {
+            date,
+            title: event.event.clone(),
+            sub: event.status.clone(),
+            kind,
+            deadline: None,
+        });
     }
-    for d in view.deadlines.iter().chain(view.past_deadlines.iter().filter(|d| d.status == "complete")) {
+    for d in view.deadlines.iter().chain(
+        view.past_deadlines
+            .iter()
+            .filter(|d| d.status == "complete"),
+    ) {
         let Some(date) = parse_day(&d.date) else {
             undated += 1;
             continue;
         };
-        let kind = if d.category == "Hearing" { Kind::Hearing } else { Kind::Deadline };
-        items.push(Item { date, title: deadline_name(d), sub: String::new(), kind, deadline: Some(d) });
+        let kind = if d.category == "Hearing" {
+            Kind::Hearing
+        } else {
+            Kind::Deadline
+        };
+        items.push(Item {
+            date,
+            title: deadline_name(d),
+            sub: String::new(),
+            kind,
+            deadline: Some(d),
+        });
     }
     items.sort_by_key(|item| item.date);
     (items, undated)
@@ -861,10 +917,18 @@ const LANES: [&str; 4] = ["high", "low", "high2", "low2"];
 /// The visual line: every item placed by date from a few days before the first to the last date ahead (at least five
 /// weeks past today), with month marks and today. Labels alternate above and below across four lanes.
 fn timeline_track(items: &[Item], today: NaiveDate) -> Element {
-    let first = items.first().map_or(today - chrono::Days::new(30), |i| i.date);
-    let last = items.last().map_or(today + chrono::Days::new(45), |i| i.date);
+    let first = items
+        .first()
+        .map_or(today - chrono::Days::new(30), |i| i.date);
+    let last = items
+        .last()
+        .map_or(today + chrono::Days::new(45), |i| i.date);
     let start = first - chrono::Days::new(5);
-    let end = if (last - today).num_days() > 30 { last + chrono::Days::new(7) } else { today + chrono::Days::new(37) };
+    let end = if (last - today).num_days() > 30 {
+        last + chrono::Days::new(7)
+    } else {
+        today + chrono::Days::new(37)
+    };
     let days = |n: i64| f64::from(i32::try_from(n).unwrap_or(i32::MAX));
     let span = days((end - start).num_days().max(1));
     let x = |d: NaiveDate| (days((d - start).num_days()) / span * 100.0).clamp(0.0, 100.0);
@@ -872,7 +936,9 @@ fn timeline_track(items: &[Item], today: NaiveDate) -> Element {
     let mut month = NaiveDate::from_ymd_opt(start.year(), start.month(), 1).unwrap_or(start);
     let step = if (end - start).num_days() > 730 { 3 } else { 1 };
     loop {
-        month = month.checked_add_months(chrono::Months::new(step)).unwrap_or(end);
+        month = month
+            .checked_add_months(chrono::Months::new(step))
+            .unwrap_or(end);
         if month >= end {
             break;
         }
@@ -884,13 +950,16 @@ fn timeline_track(items: &[Item], today: NaiveDate) -> Element {
         .enumerate()
         .map(|(n, item)| {
             let px = x(item.date);
-            let lane = lane_end.iter().position(|v| px - v >= 13.0).unwrap_or_else(|| {
-                lane_end
-                    .iter()
-                    .enumerate()
-                    .min_by(|a, b| a.1.total_cmp(b.1))
-                    .map_or(0, |(i, _)| i)
-            });
+            let lane = lane_end
+                .iter()
+                .position(|v| px - v >= 13.0)
+                .unwrap_or_else(|| {
+                    lane_end
+                        .iter()
+                        .enumerate()
+                        .min_by(|a, b| a.1.total_cmp(b.1))
+                        .map_or(0, |(i, _)| i)
+                });
             lane_end[lane] = px;
             (px, LANES[lane], n, item)
         })
@@ -926,7 +995,10 @@ pub fn timeline(view: &LawyerDetailView) -> Element {
     let today = parse_day(&view.today).unwrap_or_else(|| chrono::Utc::now().date_naive());
     let (items, undated) = timeline_items(view);
     let count = |kind: Kind| items.iter().filter(|i| i.kind == kind).count();
-    let today_at = items.iter().position(|i| i.date >= today).unwrap_or(items.len());
+    let today_at = items
+        .iter()
+        .position(|i| i.date >= today)
+        .unwrap_or(items.len());
     rsx! {
         div { class: "tl-view",
             div { class: "filters tl-bar",
@@ -1040,7 +1112,9 @@ mod tests {
     }
 
     fn labels(tabs: &[crate::sections::page::PageTab]) -> Vec<String> {
-        tabs.iter().map(|t| tab_label(&t.label).to_string()).collect()
+        tabs.iter()
+            .map(|t| tab_label(&t.label).to_string())
+            .collect()
     }
 
     #[test]
@@ -1050,19 +1124,44 @@ mod tests {
             .chain(MatterTab::WORKBENCH)
             .map(|t| t.page_tab("m"))
             .collect();
-        available.push(PageTab { label: "Discovery".into(), href: "/app/projects/m/discovery".into() });
-        available.push(PageTab { label: "Trial prep".into(), href: "/app/projects/m/trial-prep".into() });
+        available.push(PageTab {
+            label: "Discovery".into(),
+            href: "/app/projects/m/discovery".into(),
+        });
+        available.push(PageTab {
+            label: "Trial prep".into(),
+            href: "/app/projects/m/trial-prep".into(),
+        });
 
         let (strip, extras) = matter_strip("m", &available, &[]);
         assert_eq!(
             labels(&strip),
-            ["Overview", "Timeline", "Deadlines", "Tasks", "Billing", "Communications", "Documents", "Contacts", "Participants"]
+            [
+                "Overview",
+                "Timeline",
+                "Deadlines",
+                "Tasks",
+                "Billing",
+                "Communications",
+                "Documents",
+                "Contacts",
+                "Participants"
+            ]
         );
         let offered: Vec<&str> = extras.iter().map(|e| e.key.as_str()).collect();
-        assert!(offered.contains(&"onboarding") && offered.contains(&"court-docket") && offered.contains(&"discovery"), "{offered:?}");
+        assert!(
+            offered.contains(&"onboarding")
+                && offered.contains(&"court-docket")
+                && offered.contains(&"discovery"),
+            "{offered:?}"
+        );
         assert!(!offered.contains(&"deadlines"), "{offered:?}");
 
-        let pins = vec!["trial-prep".to_string(), "court-docket".to_string(), "gone".to_string()];
+        let pins = vec![
+            "trial-prep".to_string(),
+            "court-docket".to_string(),
+            "gone".to_string(),
+        ];
         let (strip, extras) = matter_strip("m", &available, &pins);
         assert_eq!(labels(&strip)[9..], ["Trial prep", "Docket"]);
         assert!(extras.iter().any(|e| e.key == "trial-prep" && e.pinned));
@@ -1070,12 +1169,32 @@ mod tests {
 
     #[test]
     fn a_ledger_page_marks_billing_and_notes_mark_communications() {
-        let tabs: Vec<_> = [MatterTab::Overview, MatterTab::Billing, MatterTab::Communications]
-            .map(|t| t.page_tab("m"))
-            .to_vec();
-        let html = dioxus_ssr::render_element(tab_strip("m", &tabs, "/app/projects/m/time-expenses", |_| 0));
-        assert!(html.contains(r#"class="on" href="/app/projects/m/finances""#), "{html}");
-        let html = dioxus_ssr::render_element(tab_strip("m", &tabs, "/app/projects/m/matter-notes", |_| 0));
-        assert!(html.contains(r#"class="on" href="/app/projects/m/communications""#), "{html}");
+        let tabs: Vec<_> = [
+            MatterTab::Overview,
+            MatterTab::Billing,
+            MatterTab::Communications,
+        ]
+        .map(|t| t.page_tab("m"))
+        .to_vec();
+        let html = dioxus_ssr::render_element(tab_strip(
+            "m",
+            &tabs,
+            "/app/projects/m/time-expenses",
+            |_| 0,
+        ));
+        assert!(
+            html.contains(r#"class="on" href="/app/projects/m/finances""#),
+            "{html}"
+        );
+        let html = dioxus_ssr::render_element(tab_strip(
+            "m",
+            &tabs,
+            "/app/projects/m/matter-notes",
+            |_| 0,
+        ));
+        assert!(
+            html.contains(r#"class="on" href="/app/projects/m/communications""#),
+            "{html}"
+        );
     }
 }

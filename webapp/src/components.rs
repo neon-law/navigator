@@ -517,12 +517,13 @@ mod control_contract {
         // for byte, styles it exactly (docs/design-mockups.md, "The one exception"). Its controls carry the
         // prototype's classes (`field`, `btn`, `seg`, `chip`, `check`) rather than `nav-*`.
         ("workspace_agenda/home.rs", 7),
+        ("workspace_agenda/calendar.rs", 3),
         ("redesign.rs", 6),
         ("billing_dashboard.rs", 14),
         ("billing_entry.rs", 36),
         ("billing_pages.rs", 13),
         ("lawyer_dashboard/billing.rs", 10),
-        ("matter_redesign.rs", 10),
+        ("matter_redesign.rs", 9),
     ];
 
     /// Read a page module as code: line comments are removed while line

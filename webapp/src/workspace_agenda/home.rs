@@ -73,7 +73,7 @@ fn seg(
 }
 
 /// The prototype's item type for an entry, and its tag label.
-fn item_type(entry: &Entry) -> (&'static str, String) {
+pub(super) fn item_type(entry: &Entry) -> (&'static str, String) {
     match entry.kind.as_str() {
         "Deadline" if entry.category.as_deref() == Some("hearing") => {
             ("hearing", "Court date".into())
@@ -95,7 +95,7 @@ fn item_type(entry: &Entry) -> (&'static str, String) {
     }
 }
 
-fn type_color(kind: &str) -> &'static str {
+pub(super) fn type_color(kind: &str) -> &'static str {
     match kind {
         "hearing" => "var(--t-hearing)",
         "task" => "var(--t-task)",
@@ -105,7 +105,7 @@ fn type_color(kind: &str) -> &'static str {
 }
 
 /// The matter code an entry's link points into (`/app/projects/<code>/…`).
-fn code_of(entry: &Entry) -> Option<&str> {
+pub(super) fn code_of(entry: &Entry) -> Option<&str> {
     entry
         .href
         .strip_prefix("/app/projects/")?
@@ -123,12 +123,12 @@ fn is_hard(entry: &Entry) -> bool {
     })
 }
 
-fn done(entry: &Entry) -> bool {
+pub(super) fn done(entry: &Entry) -> bool {
     matches!(entry.state.as_str(), "done" | "complete")
 }
 
 /// The prototype's due tag (`dueTag`).
-fn due_tag(today: NaiveDate, date: NaiveDate, is_done: bool) -> Element {
+pub(super) fn due_tag(today: NaiveDate, date: NaiveDate, is_done: bool) -> Element {
     if is_done {
         return rsx! { span { class: "due later", "Done" } };
     }
@@ -143,7 +143,7 @@ fn due_tag(today: NaiveDate, date: NaiveDate, is_done: bool) -> Element {
     rsx! { span { class: "due {class}", "{text}" } }
 }
 
-fn owner_name(entry: &Entry) -> Option<&str> {
+pub(super) fn owner_name(entry: &Entry) -> Option<&str> {
     entry
         .deadline
         .as_ref()
@@ -168,12 +168,13 @@ fn completion(entry: &Entry) -> Option<(&str, Option<&'static str>)> {
 
 /// One agenda row (`itemRow`). The check circle completes the deadline or task in place, as the prototype's does,
 /// and the page returns to Home; the rest of the row opens the item on its matter.
-fn item_row(
+pub(super) fn item_row(
     entry: &Entry,
     today: NaiveDate,
     show_date: bool,
     show_owner: bool,
     csrf: &str,
+    here: &str,
 ) -> Element {
     let (kind, label) = item_type(entry);
     let is_done = done(entry);
@@ -181,7 +182,10 @@ fn item_row(
     let when = match (show_date, entry.date) {
         (true, Some(date)) => date.format("%b %-d").to_string(),
         _ if entry.kind == "Task" => "Task".into(),
-        _ => "All day".into(),
+        _ => entry
+            .time
+            .as_deref()
+            .map_or_else(|| "All day".into(), crate::matter_redesign::time_label),
     };
     rsx! {
         div { class: if is_done { "item done" } else { "item" }, "data-href": "{entry.href}",
@@ -191,7 +195,7 @@ fn item_row(
                     if let Some(next) = next {
                         input { r#type: "hidden", name: "next_state", value: next }
                         input { r#type: "hidden", name: "finish", value: "1" }
-                        input { r#type: "hidden", name: "return_to", value: "/app/home", "data-return-here": "true" }
+                        input { r#type: "hidden", name: "return_to", value: "{here}", "data-return-here": "true" }
                     }
                     button { class: "check", r#type: "submit", "aria-label": "Mark done: {entry.title}", title: "Mark done" }
                 }
@@ -296,7 +300,7 @@ fn agenda_card(
             if !overdue.is_empty() {
                 div { class: "agenda-day",
                     div { class: "day-label overdue", b { "Overdue" } span { "{overdue.len()}" } }
-                    for entry in &overdue { {item_row(entry, today, true, everyone, &view.csrf)} }
+                    for entry in &overdue { {item_row(entry, today, true, everyone, &view.csrf, "/app/home")} }
                 }
             }
             if days.is_empty() {
@@ -308,7 +312,7 @@ fn agenda_card(
                         b { if *date == today { "Today" } else if *date == today + Days::new(1) { "Tomorrow" } else { {date.format("%A").to_string()} } }
                         span { {date.format("%B %-d").to_string()} }
                     }
-                    for entry in list { {item_row(entry, today, false, everyone, &view.csrf)} }
+                    for entry in list { {item_row(entry, today, false, everyone, &view.csrf, "/app/home")} }
                 }
             }
         }
@@ -656,6 +660,8 @@ mod tests {
             href: href.into(),
             state: "open".into(),
             done_href: None,
+            time: None,
+            owner: None,
         }
     }
 
