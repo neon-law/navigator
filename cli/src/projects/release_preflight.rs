@@ -26,7 +26,7 @@ fn scoped_command(program: impl AsRef<std::ffi::OsStr>, dir: &Path) -> std::proc
     command
 }
 
-fn check_snapshot_links(root: &Path) -> Result<()> {
+pub(super) fn check_snapshot_links(root: &Path) -> Result<()> {
     // Only the private checkout is writable. A tracked symlink can otherwise
     // direct a layout repair into another checkout, even through a directory.
     let canonical = root.canonicalize()?;
@@ -144,7 +144,7 @@ pub(crate) async fn inspect(sha: &str, repair: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn report(repo: &Path, revision: &str) -> Result<Value> {
+pub(super) fn report(repo: &Path, revision: &str) -> Result<Value> {
     let selected = scoped_command("git", repo)
         .args([
             "rev-parse",

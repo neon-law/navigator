@@ -2179,7 +2179,7 @@ pub const LICENCE_FILE_CODE: &str = "Y028";
 
 const LICENCE_PREFIXES: &[&str] = &["LICENSE", "COPYING", "UNLICENSE"];
 
-fn root_licence_file(relative: &str) -> bool {
+pub(super) fn root_licence_file(relative: &str) -> bool {
     if relative.contains('/') {
         return false;
     }

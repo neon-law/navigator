@@ -137,6 +137,18 @@ pub fn materialize(
     preserve: &BTreeSet<String>,
     dry_run: bool,
 ) -> Result<Report> {
+    materialize_selected(root, generic, project_firms, preserve, dry_run, None)
+}
+
+#[allow(clippy::too_many_lines)]
+fn materialize_selected(
+    root: &Path,
+    generic: &[(&str, &str)],
+    project_firms: &BTreeMap<String, String>,
+    preserve: &BTreeSet<String>,
+    dry_run: bool,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<Report> {
     let mut report = Report::default();
     let mut io = Writer {
         dry_run,
@@ -161,7 +173,9 @@ pub fn materialize(
     let mut active_firms: BTreeSet<&str> = project_firms.values().map(String::as_str).collect();
     let preserved_links: Vec<_> = checkouts
         .iter()
-        .filter(|c| preserve.contains(&c.code))
+        .filter(|c| {
+            preserve.contains(&c.code) || selected.is_some_and(|codes| !codes.contains(&c.code))
+        })
         .flat_map(|c| existing_firm_links(&c.dir.join(CLAUDE_SKILLS)).into_values())
         .collect();
     active_firms.extend(preserved_links.iter().filter_map(|link| {
@@ -239,6 +253,9 @@ pub fn materialize(
     )?;
 
     for checkout in checkouts {
+        if selected.is_some_and(|codes| !codes.contains(&checkout.code)) {
+            continue;
+        }
         link_checkout(
             &mut io,
             root,
@@ -688,10 +705,22 @@ struct FirmRulesSource {
 /// abort the pass; only a local write failure is an error.
 #[allow(clippy::too_many_lines)]
 pub async fn sync(root: &Path, default_host: &str, dry_run: bool) -> Result<Report> {
+    sync_selected(root, default_host, dry_run, None).await
+}
+
+pub(super) async fn sync_selected(
+    root: &Path,
+    default_host: &str,
+    dry_run: bool,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<Report> {
     let mut report = Report::default();
     let all = checkouts(root);
     let mut hosts: BTreeMap<String, Vec<&Checkout>> = BTreeMap::new();
     for checkout in &all {
+        if selected.is_some_and(|codes| !codes.contains(&checkout.code)) {
+            continue;
+        }
         let host = checkout
             .host
             .clone()
@@ -786,17 +815,18 @@ pub async fn sync(root: &Path, default_host: &str, dry_run: bool) -> Result<Repo
                 .as_deref()
                 .is_some_and(|s| uuid::Uuid::try_parse(s).is_ok())
     });
-    if every_host_read && !unresolved_id {
+    if selected.is_none() && every_host_read && !unresolved_id {
         remove_unused_libraries(&firm_root, &libraries, &named_firms, dry_run, &mut report).await;
     }
 
     project_firms.retain(|_, slug| available.contains(slug));
-    let mut materialized = materialize(
+    let mut materialized = materialize_selected(
         root,
         project_scaffold::WORKSPACE_SKILLS,
         &project_firms,
         &unresolved,
         dry_run,
+        selected,
     )?;
     report.changes.append(&mut materialized.changes);
     report.notes.append(&mut materialized.notes);

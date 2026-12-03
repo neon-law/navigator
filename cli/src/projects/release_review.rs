@@ -1,4 +1,5 @@
 //! Publish prepared signed release topics from immediate Project checkouts.
+pub(crate) mod bump;
 mod ledger;
 
 use super::{
@@ -61,8 +62,14 @@ impl Source {
 #[async_trait]
 pub(super) trait ReleaseForge: Forge {
     async fn source(&self) -> Result<Source>;
-    async fn draft(&self, request: ReviewRequest) -> Result<(ReviewRef, bool)>;
+    async fn open_release_review(
+        &self,
+        request: ReviewRequest,
+        draft: bool,
+    ) -> Result<(ReviewRef, bool)>;
     async fn is_draft(&self, review: &ReviewRef) -> Result<bool>;
+    async fn mark_ready(&self, review: &ReviewRef) -> Result<()>;
+
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool>;
     async fn deployment_run(
         &self,
@@ -80,6 +87,25 @@ struct Targets {
     primary: String,
     reference: String,
     destinations: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Prepared { land: bool },
+    Bump { draft: bool },
+}
+
+impl Mode {
+    fn land(self) -> bool {
+        match self {
+            Self::Prepared { land } => land,
+            Self::Bump { draft } => !draft,
+        }
+    }
+
+    fn prepares(self) -> bool {
+        matches!(self, Self::Bump { .. })
+    }
 }
 
 pub(crate) async fn run(
@@ -130,7 +156,15 @@ pub(crate) async fn run(
             rows.insert(name, json!({"status":"skipped","reason":reason}));
             continue;
         }
-        let outcome = match review_checkout(&checkout, tag, forgejo_first, land, &ledger).await {
+        let outcome = match review_checkout(
+            &checkout,
+            tag,
+            forgejo_first,
+            Mode::Prepared { land },
+            &ledger,
+        )
+        .await
+        {
             Ok(row) => {
                 complete &= row.get("error").is_none();
                 row
@@ -188,6 +222,7 @@ async fn staging(dir: &Path, tag: &str, fleet: &Path) -> Result<(String, Value)>
         dir,
         &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
     )
+    .or_else(|_| git_text(dir, &["rev-parse", "--verify", &bump::prepared_ref(tag)]))
     .context("the staging Project must retain its signed release topic")?;
     git_text(dir, &["verify-commit", &head]).context("verify the staging release signature")?;
     ensure!(
@@ -285,7 +320,7 @@ async fn review_checkout(
     dir: &Path,
     tag: &str,
     forgejo_first: bool,
-    land: bool,
+    mode: Mode,
     ledger: &Ledger,
 ) -> Result<Value> {
     ensure!(
@@ -300,7 +335,9 @@ async fn review_checkout(
         .origin
         .context("Project has no recorded primary")?;
     let github = github_origin(dir, &primary).await.is_some();
-    let dual = forgejo_first || !github || inventory.forgejo.as_deref() == Some(&origin);
+    let bump_mirror = mode.prepares() && github && inventory.forgejo_status != "not_configured";
+    let dual =
+        forgejo_first || bump_mirror || !github || inventory.forgejo.as_deref() == Some(&origin);
     let reference = if dual && github {
         if inventory.forgejo_status != "verified" {
             let detail = super::mirror_repair::issue_detail(&inventory.forgejo_issue)
@@ -321,7 +358,7 @@ async fn review_checkout(
     if reference != primary {
         destinations.push(primary.clone());
     }
-    if dual {
+    if dual || mode.prepares() {
         for url in git_text(dir, &["remote", "get-url", "--push", "--all", "origin"])?.lines() {
             if !destinations.iter().any(|other| other == url) {
                 destinations.push(url.into());
@@ -372,7 +409,7 @@ async fn review_checkout(
         &targets,
         forge.as_ref(),
         &source,
-        land,
+        mode,
         &mut progress,
     )
     .await
@@ -380,6 +417,19 @@ async fn review_checkout(
     row["cutover_gap"] = json!(targets.primary != targets.reference);
     row["review_forge"] = json!(if github { "github" } else { "forgejo" });
     row["reference_forge"] = json!(if dual { "forgejo" } else { "github" });
+    if mode.prepares() && row.get("delivery").is_some() {
+        let local = crate::projects::watch::refresh_release_checkout(
+            dir,
+            &targets.primary,
+            &source.default_branch,
+        )
+        .await;
+        if let Err(err) = local {
+            row["error"] = json!(format!(
+                "release delivered; local checkout needs attention: {err:#}"
+            ));
+        }
+    }
     Ok(row)
 }
 
@@ -669,9 +719,10 @@ async fn review(
     targets: &Targets,
     forge: &dyn ReleaseForge,
     source: &Source,
-    land: bool,
+    mode: Mode,
     progress: &mut Progress,
 ) -> Result<Value> {
+    let land = mode.land();
     let base = format!("refs/heads/{}", source.default_branch);
     let Some(base_sha) = remote_ref(dir, &targets.reference, &base).await? else {
         for url in &targets.destinations {
@@ -699,6 +750,30 @@ async fn review(
             "release topic differs from the saved signed head"
         );
         observed.or_else(|| progress.receipt.head.clone())
+    };
+    let prepare = head.is_none() && mode.prepares();
+    let head = if prepare {
+        verify_bases(dir, targets, &base, &base_sha).await?;
+        let github = github_origin(dir, &targets.primary).await.is_some();
+        let forgejo_gate = format!("{base_sha}:{}", super::repository::FORGEJO_GATE_WORKFLOW);
+        if pin_at(dir, &base_sha)? == tag
+            && (github
+                || git(dir, &["cat-file", "-e", &forgejo_gate])?
+                    .status
+                    .success())
+        {
+            let deployment = read_with_backoff(|| forge.deployment(&base_sha)).await?;
+            ensure!(
+                deployment
+                    .is_some_and(|run| run.commit == base_sha
+                        && run.conclusion.as_deref() == Some("success")),
+                "the already-pinned source needs a verified deployment for {base_sha}"
+            );
+            return Ok(json!({"status":"already_current","base_sha":base_sha}));
+        }
+        Some(bump::prepare(dir, targets, &base_sha, tag).await?)
+    } else {
+        head
     };
     let Some(head) = head else {
         verify_bases(dir, targets, &base, &base_sha).await?;
@@ -748,14 +823,19 @@ async fn review(
             git_text(dir, &["verify-commit", commit])
                 .context("verify the outgoing release signature")?;
         }
+        if mode.prepares() && !prepare {
+            bump::verify_prepared(dir, &head).await?;
+        }
         publish(dir, targets, &topic, &head, &base, &base_sha).await?;
+        let request = ReviewRequest {
+            head_branch: branch.clone(),
+            base_branch: source.default_branch.clone(),
+            title: format!("Update Navigator to {tag}"),
+            body: String::new(),
+        };
+        // Reuse an existing draft even when resuming in landing mode.
         forge
-            .draft(ReviewRequest {
-                head_branch: branch.clone(),
-                base_branch: source.default_branch.clone(),
-                title: format!("Update Navigator to {tag}"),
-                body: String::new(),
-            })
+            .open_release_review(request, !land || !mode.prepares())
             .await?
     };
     ensure!(
@@ -765,6 +845,21 @@ async fn review(
     progress.receipt.review = Some(review.clone());
     progress.save()?;
     let mut row = json!({"status":"review","url":review.url,"base":source.default_branch,"base_sha":base_sha,"branch":branch,"head":head,"draft":draft});
+    if matches!(mode, Mode::Bump { draft: true }) {
+        if !draft {
+            row["error"] = json!("the existing review is already ready");
+        } else {
+            row["status"] = json!("draft");
+        }
+        return Ok(row);
+    }
+    let draft = if land && draft && mode.prepares() {
+        forge.mark_ready(&review).await?;
+        row["draft"] = json!(false);
+        false
+    } else {
+        draft
+    };
     match checks(forge, &review, &source.default_branch, tag).await {
         Err(err) => {
             row["error"] = json!(format!("required checks for {head}: {err:#}"));
@@ -1352,7 +1447,7 @@ mod tests {
                 &targets,
                 forge.as_ref(),
                 &source,
-                false,
+                Mode::Prepared { land: false },
                 &mut progress
             )
             .await
@@ -1363,7 +1458,7 @@ mod tests {
                 &targets,
                 forge.as_ref(),
                 &source,
-                false,
+                Mode::Prepared { land: false },
                 &mut progress,
             )
             .await?;
@@ -1373,7 +1468,7 @@ mod tests {
                 &targets,
                 forge.as_ref(),
                 &source,
-                false,
+                Mode::Prepared { land: false },
                 &mut progress,
             )
             .await?;
@@ -1427,8 +1522,16 @@ mod tests {
             {
                 let ledger = Ledger::open(fleet.path(), tag)?;
                 let mut progress = ledger.repository(&primary)?;
-                let row =
-                    review(&dir, tag, &targets, &forge, &source, false, &mut progress).await?;
+                let row = review(
+                    &dir,
+                    tag,
+                    &targets,
+                    &forge,
+                    &source,
+                    Mode::Prepared { land: false },
+                    &mut progress,
+                )
+                .await?;
                 assert_eq!(row["checks"], "passed");
                 assert_eq!(row["draft"], true);
             }
@@ -1469,7 +1572,15 @@ mod tests {
                 let ledger = Ledger::open(fleet.path(), tag)?;
                 let mut progress = ledger.repository(&primary)?;
                 assert_eq!(progress.receipt.review.as_ref().unwrap().number, 1);
-                let watch = review(&dir, tag, &targets, &forge, &source, true, &mut progress);
+                let watch = review(
+                    &dir,
+                    tag,
+                    &targets,
+                    &forge,
+                    &source,
+                    Mode::Prepared { land: true },
+                    &mut progress,
+                );
                 let observed = async {
                     while ledger.repository(&primary)?.receipt.deployments.is_empty() {
                         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1510,7 +1621,16 @@ mod tests {
             assert_eq!(progress.receipt.merge.as_deref(), Some(merge.as_str()));
             assert_eq!(progress.receipt.deployments[0].conclusion, None);
             assert_eq!(progress.receipt.head.as_deref(), Some(signed_head.as_str()));
-            let row = review(&dir, tag, &targets, &forge, &source, true, &mut progress).await?;
+            let row = review(
+                &dir,
+                tag,
+                &targets,
+                &forge,
+                &source,
+                Mode::Prepared { land: true },
+                &mut progress,
+            )
+            .await?;
             assert_eq!(
                 row["delivery"]["deployment"]["url"],
                 "https://forge.example.test/runs/7"
@@ -1519,7 +1639,16 @@ mod tests {
             assert_eq!(row["delivery"]["mirror"][&secondary]["after"], merge);
             assert_eq!(progress.receipt.deployments.len(), 1);
             let mut saved = ledger.repository(&primary)?;
-            let repeated = review(&dir, tag, &targets, &forge, &source, true, &mut saved).await?;
+            let repeated = review(
+                &dir,
+                tag,
+                &targets,
+                &forge,
+                &source,
+                Mode::Prepared { land: true },
+                &mut saved,
+            )
+            .await?;
             assert_eq!(repeated["status"], "already_current");
             assert_eq!(
                 repeated["delivery"]["mirror"][&secondary]["action"],
@@ -1638,7 +1767,7 @@ mod tests {
             },
             &forge,
             &source("example/sample", false, true, true),
-            false,
+            Mode::Prepared { land: false },
             &mut Progress::default(),
         )
         .await?;
@@ -1656,7 +1785,7 @@ mod tests {
             },
             &forge,
             &source("example/sample", false, true, true),
-            false,
+            Mode::Prepared { land: false },
             &mut Progress::default(),
         )
         .await

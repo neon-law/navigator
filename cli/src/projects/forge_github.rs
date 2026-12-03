@@ -531,7 +531,12 @@ fn verdict(mergeable_state: &str, runs: &[CheckRun]) -> CheckVerdict {
 }
 
 impl GitHubForge {
-    async fn open(&self, request: ReviewRequest, draft: bool) -> Result<(ReviewRef, bool)> {
+    async fn open(
+        &self,
+        request: ReviewRequest,
+        draft: bool,
+        release: bool,
+    ) -> Result<(ReviewRef, bool)> {
         let existing: Vec<Pull> = self
             .get_json(&self.repo_path(&format!(
                 "pulls?head={}:{}&state=open",
@@ -543,10 +548,10 @@ impl GitHubForge {
             .find(|pull| pull.base.git_ref == request.base_branch)
         {
             anyhow::ensure!(
-                draft || !pull.draft,
+                release || !pull.draft,
                 "the existing review request is a draft; mark it ready before continuing"
             );
-            if draft {
+            if release {
                 self.verify_release_source(pull, &request)?;
             }
             return Ok((
@@ -591,9 +596,12 @@ impl GitHubForge {
             })
             .and_then(|body| serde_json::from_str(&body).context("decode the review request"))
             .context("open the review request")?;
-        if draft {
+        if release {
             self.verify_release_source(&created, &request)?;
-            anyhow::ensure!(created.draft, "forge did not create a draft");
+            anyhow::ensure!(
+                created.draft == draft,
+                "forge created the wrong review state"
+            );
         }
         Ok((
             ReviewRef {
@@ -653,8 +661,38 @@ impl super::release_review::ReleaseForge for GitHubForge {
         self.required_checks(review, base).await
     }
 
-    async fn draft(&self, request: ReviewRequest) -> Result<(ReviewRef, bool)> {
-        self.open(request, true).await
+    async fn mark_ready(&self, review: &ReviewRef) -> Result<()> {
+        let pull: Pull = self
+            .get_json(&self.repo_path(&format!("pulls/{}", review.number)))
+            .await?;
+        anyhow::ensure!(pull.head.sha == review.head_sha, "review revision changed");
+        if !pull.draft {
+            return Ok(());
+        }
+        anyhow::ensure!(!pull.node_id.is_empty(), "review omitted its node ID");
+        let (status, body) = self.write_json(reqwest::Method::POST, "/graphql", &json!({
+            "query": "mutation($pr: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $pr}) { pullRequest { number } } }",
+            "variables": {"pr": pull.node_id},
+        })).await?;
+        anyhow::ensure!(
+            (200..300).contains(&status),
+            "GitHub readiness returned {status}"
+        );
+        let response: Graphql = serde_json::from_str(&body)?;
+        anyhow::ensure!(
+            response.errors.is_empty(),
+            "GitHub refused review readiness"
+        );
+        anyhow::ensure!(!self.is_draft(review).await?, "review is still a draft");
+        Ok(())
+    }
+
+    async fn open_release_review(
+        &self,
+        request: ReviewRequest,
+        draft: bool,
+    ) -> Result<(ReviewRef, bool)> {
+        self.open(request, draft, true).await
     }
 }
 
@@ -673,7 +711,9 @@ impl Forge for GitHubForge {
     }
 
     async fn open_review(&self, request: ReviewRequest) -> Result<ReviewRef> {
-        self.open(request, false).await.map(|(review, _)| review)
+        self.open(request, false, false)
+            .await
+            .map(|(review, _)| review)
     }
 
     async fn find_merged_review(

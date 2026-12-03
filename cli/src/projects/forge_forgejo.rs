@@ -369,7 +369,12 @@ impl Pull {
 }
 
 impl ForgejoForge {
-    async fn open(&self, request: ReviewRequest, draft: bool) -> Result<(ReviewRef, bool)> {
+    async fn open(
+        &self,
+        request: ReviewRequest,
+        draft: bool,
+        release: bool,
+    ) -> Result<(ReviewRef, bool)> {
         let mut page = 1;
         loop {
             let pulls: Vec<Pull> = self
@@ -388,7 +393,7 @@ impl ForgejoForge {
                         pull.base.name == request.base_branch,
                         "existing review request targets another base"
                     );
-                    return pull.review(draft);
+                    return pull.review(release);
                 }
             }
             if count < 50 {
@@ -520,8 +525,31 @@ impl super::release_review::ReleaseForge for ForgejoForge {
         }))
     }
 
-    async fn draft(&self, request: ReviewRequest) -> Result<(ReviewRef, bool)> {
-        self.open(request, true).await
+    async fn mark_ready(&self, review: &ReviewRef) -> Result<()> {
+        let pull = self.pull(review).await?;
+        if !pull.draft {
+            return Ok(());
+        }
+        let ready: Pull = self
+            .request(
+                Method::PATCH,
+                &format!("repos/{}/pulls/{}", self.repository, review.number),
+                Some(&json!({"title": "Update Navigator release"})),
+            )
+            .await?;
+        ensure!(
+            ready.head.sha == review.head_sha && !ready.draft,
+            "review readiness is unconfirmed"
+        );
+        Ok(())
+    }
+
+    async fn open_release_review(
+        &self,
+        request: ReviewRequest,
+        draft: bool,
+    ) -> Result<(ReviewRef, bool)> {
+        self.open(request, draft, true).await
     }
 }
 
@@ -551,7 +579,9 @@ impl Forge for ForgejoForge {
     }
 
     async fn open_review(&self, request: ReviewRequest) -> Result<ReviewRef> {
-        self.open(request, false).await.map(|(review, _)| review)
+        self.open(request, false, false)
+            .await
+            .map(|(review, _)| review)
     }
 
     async fn find_merged_review(
