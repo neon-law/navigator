@@ -233,7 +233,7 @@ async fn submit(
             ));
             let lead_id = lead.id.to_string();
             audit(brand, &source_path, &lead_id, "accepted");
-            if !iep_intake {
+            if !iep_intake && !contact_intake {
                 crate::lead_confirm::spawn_send(state.clone(), lead.id, lead.email.clone());
             }
             record_conversion(&state, brand, &source_path, &headers, &lead_id, sms_opt_in).await;
@@ -568,6 +568,64 @@ mod tests {
             let leads = store::leads::list(&db).await.unwrap();
             assert_eq!(leads.len(), 1);
             assert!(leads[0].person_id.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn guieb_shook_saves_contact_without_sending_a_sign_in_link() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_firm_with_new_brand(&db, "guieb-shook").await;
+            let email = std::sync::Arc::new(crate::email::CapturingEmail::new());
+            let mut state = crate::test_support::app_state(db.clone()).await;
+            state.email = email.clone();
+            let (app, sessions) = test_app_with_state(state, RateLimit::disabled());
+            let token = "synthetic-contact-token";
+            let address = "visitor@example.test";
+            let submitted_name = "contact-fixture-01";
+            let fields = [
+                ("email", address),
+                ("source_path", "/contact"),
+                ("consent_version", CONSENT),
+                ("csrf_token", token),
+                ("name", submitted_name),
+                ("concern", "Review a business agreement"),
+            ];
+            let mut req = request(encoded(&fields), Some(csrf_cookie(&sessions, token)));
+            req.extensions_mut().insert(BrandKey::GuiebShook);
+            let response = app.oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(response.headers()["location"], "/contact/sent");
+            let leads = store::leads::list(&db).await.unwrap();
+            assert_eq!(leads.len(), 1);
+            assert!(leads[0].person_id.is_none());
+            assert!(store::persons::find_by_email_ci(&db, address)
+                .await
+                .unwrap()
+                .is_none());
+            tokio::task::yield_now().await;
+            assert!(email.captured().is_empty());
+
+            let reviewer = uuid::Uuid::now_v7();
+            let role = store::persons::Role::Owner;
+            let intake = store::leads::intake_history(leads[0].id, reviewer, role)
+                .await
+                .unwrap();
+            assert_eq!(intake.len(), 1);
+            assert!(intake[0]
+                .summary
+                .contains("Inquiry: Review a business agreement"));
+            let converted = store::leads::convert_for_reviewer(&db, leads[0].id, reviewer, role)
+                .await
+                .unwrap();
+            let person = store::persons::find_by_email_ci(&db, address)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(converted.person_id, Some(person.id));
+            assert_eq!(person.name, submitted_name);
+            assert!(!person.email_confirmed);
         })
         .await;
     }

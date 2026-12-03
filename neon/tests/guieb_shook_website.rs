@@ -64,7 +64,16 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
         if path == "/" {
             assert!(html.contains(r#"class="nav-slide-dot is-active""#));
         }
+        if path == "/contact/sent" {
+            let booking = html
+                .split_once(r#"href="/consultation""#)
+                .and_then(|(_, rest)| rest.split_once("</a>"))
+                .map(|(link, _)| link)
+                .expect("thank-you page links to booking");
+            assert!(booking.contains("Book a consultation"), "{booking}");
+        }
         if path == "/contact" {
+            assert!(!html.contains(r#"href="/consultation""#));
             assert!(html.contains(r#"action="/leads""#));
             assert!(html.contains(r#"name="concern""#));
             assert!(html.contains(r#"name="csrf_token""#));
@@ -73,6 +82,12 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
             assert!(html.contains(r#"autocomplete="email""#));
         }
     }
+    let booking = get(host, "/consultation").await.unwrap();
+    assert_eq!(booking.status(), 307);
+    assert_eq!(
+        booking.headers()["location"],
+        views::brand::GUIEB_SHOOK_BRANDING.consultation_url
+    );
     for (old, new) in [
         ("/our-story.html", "/our-story"),
         (
@@ -84,11 +99,8 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
         assert_eq!(response.status(), 308, "{old}");
         assert_eq!(response.headers()["location"], new, "{old}");
     }
-    assert_eq!(
-        get("www.neonlaw.com", "/practice/business-litigation")
-            .await
-            .unwrap()
-            .status(),
-        404
-    );
+    let neon = get("www.neonlaw.com", "/practice/business-litigation")
+        .await
+        .unwrap();
+    assert_eq!(neon.status(), 404);
 }

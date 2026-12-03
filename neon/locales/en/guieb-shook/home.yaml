@@ -45,6 +45,7 @@ practices:
     href: /services
 
 website:
+  contact_booking_label: Book a consultation
   practice:
   - path: /practice/dispute-resolution
     title: Dispute Resolution

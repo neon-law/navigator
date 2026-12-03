@@ -243,7 +243,7 @@ async fn lead_intake_history(
     lead: &store::leads::Lead,
     role: ViewerRole,
 ) -> Result<Vec<String>, ServerFnError> {
-    if lead.brand_key != "iep-defenders" {
+    if !matches!(lead.brand_key.as_str(), "iep-defenders" | "guieb-shook") {
         return Ok(Vec::new());
     }
     let Some(viewer) = crate::admin_listing::injected_person_id().await else {
@@ -254,9 +254,13 @@ async fn lead_intake_history(
     } else {
         store::persons::Role::Admin
     };
-    store::leads::intake_history(lead.id, viewer, tier)
+    let submissions = store::leads::intake_history(lead.id, viewer, tier)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(submissions
+        .into_iter()
+        .map(|submission| submission.summary)
+        .collect())
 }
 
 /// Load one lead: Owner/Admin only, with the recorded phone.
@@ -554,7 +558,7 @@ pub fn lead_show_body(view: &LeadShowView) -> Element {
                     }
                 }
             }
-            {intake_section(&view.intake)}
+            {intake_section(&view.intake, &lead.brand_key)}
             FormCard {
                 title: "Change status".to_string(),
                 action: status_action,
@@ -568,13 +572,18 @@ pub fn lead_show_body(view: &LeadShowView) -> Element {
     }
 }
 
-fn intake_section(intake: &[String]) -> Element {
+fn intake_section(intake: &[String], brand_key: &str) -> Element {
     if intake.is_empty() {
         return rsx! {};
     }
+    let heading = if brand_key == "iep-defenders" {
+        "IEP intake"
+    } else {
+        "Contact intake"
+    };
     rsx! {
         section {
-            h2 { "IEP intake" }
+            h2 { "{heading}" }
             for answers in intake {
                 article {
                     for line in answers.lines() { p { "{line}" } }
@@ -722,6 +731,15 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(r#"name="_csrf" value="TOK""#), "{html}");
+    }
+
+    #[test]
+    fn contact_intake_shows_the_name_and_inquiry_as_text() {
+        let intake = vec!["2026-01-01\nName: Example Visitor\nInquiry: Review <terms>".to_string()];
+        let html = dioxus_ssr::render_element(super::intake_section(&intake, "guieb-shook"));
+        assert!(html.contains("<h2>Contact intake</h2>"), "{html}");
+        assert!(html.contains("Name: Example Visitor"), "{html}");
+        assert!(html.contains("Inquiry: Review &#60;terms&#62;"), "{html}");
     }
 
     #[test]
