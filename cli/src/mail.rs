@@ -305,7 +305,7 @@ pub enum MailAction {
         /// Directory to save into. Defaults to mail/.
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Output filename. Defaults to the convention: YYYY.MM.DD_<subject>.eml.
+        /// Output filename. The default adds the Gmail message ID on a filename collision.
         #[arg(long)]
         name: Option<String>,
     },
@@ -1533,6 +1533,10 @@ enum SavedMail {
     AlreadySaved,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{} already exists with different contents; remove it or pass --name", .0.display())]
+struct SavedMailCollision(PathBuf);
+
 /// Write the .eml copy without clobbering: an identical file is already
 /// saved (a re-run is idempotent); a different one is refused.
 ///
@@ -1541,21 +1545,30 @@ enum SavedMail {
 /// [`anyhow::Error`] when an existing file's contents differ or the write
 /// fails.
 fn write_saved_mail(path: &Path, bytes: &[u8]) -> Result<SavedMail> {
-    if path.exists() {
-        let existing = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        if existing == bytes {
-            return Ok(SavedMail::AlreadySaved);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    // Publish complete bytes without replacing an existing file, even when
+    // two saves choose the same name concurrently.
+    let mut copy = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("create a temporary file in {}", parent.display()))?;
+    std::io::Write::write_all(&mut copy, bytes)
+        .with_context(|| format!("write {}", path.display()))?;
+    match copy.persist_noclobber(path) {
+        Ok(_) => Ok(SavedMail::Written),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing =
+                std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            if existing == bytes {
+                Ok(SavedMail::AlreadySaved)
+            } else {
+                Err(SavedMailCollision(path.to_owned()).into())
+            }
         }
-        return Err(anyhow!(
-            "{} already exists with different contents; remove it or pass --name",
-            path.display()
-        ));
+        Err(error) => Err(error.error).with_context(|| format!("save {}", path.display())),
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    std::fs::write(path, bytes).with_context(|| format!("write {}", path.display()))?;
-    Ok(SavedMail::Written)
 }
 
 /// What a Project-scoped `mail search` admits: the client contact's mail and
@@ -1850,14 +1863,27 @@ type Connect<'a> = &'a (dyn Fn() -> BoxFuture<'static, Result<GmailClient>> + Sy
 
 async fn client() -> Result<GmailClient> {
     let (account, client_id) = configured_setup()?;
-    let refresh_token = keychain_refresh_token(&account).with_context(|| {
+    let (refresh_token, client_secret) = gmail_keychain_material(&account, &client_id)?;
+    let form = refresh_form(&client_id, client_secret.as_deref(), &refresh_token);
+    GmailClient::new(access_token(GOOGLE_TOKEN_API, &account, &form).await?)
+}
+
+/// Read stored credentials without waiting on a Keychain dialog when
+/// the command runs with piped or closed input.
+fn gmail_keychain_material(account: &str, client_id: &str) -> Result<(String, Option<String>)> {
+    #[cfg(target_os = "macos")]
+    let _interaction_disabled = (!std::io::IsTerminal::is_terminal(&std::io::stdin()))
+        .then(security_framework::os::macos::keychain::SecKeychain::disable_user_interaction)
+        .transpose()
+        .context("Gmail Keychain access unavailable; run navigator mail login interactively")?;
+    let refresh_token = keychain_refresh_token(account).with_context(|| {
         format!(
             "Gmail refresh token unavailable; run navigator mail login (see {PROVISIONING_DOC})"
         )
     })?;
-    let client_secret = keychain_read(CLIENT_SECRET_SERVICE, &client_id)?;
-    let form = refresh_form(&client_id, client_secret.as_deref(), &refresh_token);
-    GmailClient::new(access_token(GOOGLE_TOKEN_API, &account, &form).await?)
+    let client_secret = keychain_read(CLIENT_SECRET_SERVICE, client_id)
+        .context("Gmail client secret unavailable; run navigator mail login interactively")?;
+    Ok((refresh_token, client_secret))
 }
 
 /// Redeems the refresh token at `token_api` for an access token carrying
@@ -3657,6 +3683,7 @@ async fn save_message_command(
     let message = mail_parser::MessageParser::default()
         .parse(&raw)
         .ok_or_else(|| anyhow!("the saved message is not a MIME email"))?;
+    let explicit_name = name.is_some();
     let name = if let Some(name) = name {
         name.to_string()
     } else {
@@ -3667,7 +3694,16 @@ async fn save_message_command(
         conventional_mail_name(&sent_on, message.subject().unwrap_or(""))
     };
     let path = dir.unwrap_or_else(|| Path::new(MAIL_DIRECTORY)).join(&name);
-    let saved = write_saved_mail(&path, &raw)?;
+    let (path, saved) = match write_saved_mail(&path, &raw) {
+        Err(error) if !explicit_name && error.is::<SavedMailCollision>() => {
+            anyhow::ensure!(is_gmail_id(&message_id), "Gmail returned an invalid message id");
+            let stem = name.trim_end_matches(".eml");
+            let distinct = path.with_file_name(format!("{stem}_{message_id}.eml"));
+            let saved = write_saved_mail(&distinct, &raw)?;
+            (distinct, saved)
+        }
+        result => (path, result?),
+    };
     if let Some(id) = raw_field.thread_id {
         write_saved_mail(
             &source::thread_receipt(&path, &model::documents::sha256_hex(&raw)),
@@ -7786,6 +7822,58 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         }
 
         #[tokio::test]
+        async fn save_keeps_distinct_same_day_replies_and_their_receipts() {
+            let desk = Desk::open().await;
+            let reply = String::from_utf8(FOLLOW_UP.to_vec())
+                .unwrap()
+                .replace("Hello", "Another reply");
+            let reply = format!("Message-ID: <second@example.test>\r\n{reply}");
+            desk.message(
+                "message-01",
+                "raw",
+                json!({ "raw": encoded(FOLLOW_UP), "threadId": "thread-01" }),
+            )
+            .await;
+            desk.message(
+                "message-02",
+                "raw",
+                json!({ "raw": encoded(reply.as_bytes()), "threadId": "thread-01" }),
+            )
+            .await;
+            let dir = desk.dir.path().join("mail");
+            let root = dir.to_str().unwrap();
+
+            for id in ["message-01", "message-02", "message-02"] {
+                desk.run(&["save", id, "--dir", root]).await.unwrap();
+            }
+
+            let original = dir.join("2026.10.30_Follow-up.eml");
+            let second = dir.join("2026.10.30_Follow-up_message-02.eml");
+            assert_eq!(std::fs::read(&original).unwrap(), FOLLOW_UP);
+            assert_eq!(std::fs::read(&second).unwrap(), reply.as_bytes());
+            for path in [&original, &second] {
+                let hash = model::documents::sha256_hex(&std::fs::read(path).unwrap());
+                assert_eq!(
+                    std::fs::read_to_string(source::thread_receipt(path, &hash)).unwrap(),
+                    "thread-01"
+                );
+            }
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+            let error = desk
+                .run(&[
+                    "save",
+                    "message-02",
+                    "--dir",
+                    root,
+                    "--name",
+                    "2026.10.30_Follow-up.eml",
+                ])
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("different contents"), "{error}");
+        }
+
+        #[tokio::test]
         async fn attachments_writes_only_the_selected_files() {
             const NOTEBOOK: &str = "sample notebook.docx";
 
@@ -7957,6 +8045,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             let denied = access_token(&api("/denied"), LAWYER, &form).await;
             let denied = format!("{:#}", denied.unwrap_err());
             assert!(denied.contains("invalid_grant"), "{denied}");
+            assert!(denied.contains("navigator mail login"), "{denied}");
 
             // A broader grant deletes the stored refresh token, which on
             // macOS is the real Keychain; elsewhere the stub refuses.

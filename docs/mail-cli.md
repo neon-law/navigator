@@ -291,10 +291,11 @@ navigator mail save "https://mail.google.com/mail/u/0/#inbox/18fa3bc2d4e5f6a7"
 
 - **Default path.** `mail/` in the current directory; `--dir` moves it.
 - **Filename convention.** The default name is `YYYY.MM.DD_<subject>.eml`, the send date first, the subject as a
-  path-safe slug. `--name` must follow the same convention — a filename that drops the send-date prefix or loses the
-  `.eml` extension is refused.
-- **Never clobbers.** A re-run of the same message is idempotent (already saved); an existing file with different
-  contents is refused rather than overwritten.
+  path-safe slug. When that name holds another message, the CLI appends the Gmail message ID before `.eml`.
+- **Never clobbers.** Saving the same message again reuses its existing copy. An explicit `--name` must carry the
+  send-date prefix and `.eml` extension, and a collision with different contents is refused.
+- **Authorization.** With piped or closed input, the CLI returns an error when the Keychain needs interaction.
+  Run `navigator mail login` interactively when the stored grant is missing or revoked.
 
 `mail/` is git-ignored — saved mail is a matter fact, never Git — and the Project gate refuses it. Saving is a read of
 Gmail and a write to disk; it never sends, and it does not archive or label the message in Gmail.
