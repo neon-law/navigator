@@ -1564,6 +1564,7 @@ mod tests {
             ("20261202030500_attach_matter_invoice_document.sql", include_str!("../postgres/migrations/20261202030500_attach_matter_invoice_document.sql")),
             ("20261202033000_firm_slack_notifications.sql", include_str!("../postgres/migrations/20261202033000_firm_slack_notifications.sql")),
             ("20261202033100_person_birth_details.sql", include_str!("../postgres/migrations/20261202033100_person_birth_details.sql")),
+            ("20261203080000_expand_plan_matter_types.sql", include_str!("../postgres/migrations/20261203080000_expand_plan_matter_types.sql")),
             ("20261203142900_communication_gmail_reference.sql", include_str!("../postgres/migrations/20261203142900_communication_gmail_reference.sql")),
             ("20261203143000_communication_retirement.sql", include_str!("../postgres/migrations/20261203143000_communication_retirement.sql")),
         ])

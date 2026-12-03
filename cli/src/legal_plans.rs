@@ -138,7 +138,8 @@ pub struct PlanFields {
     #[arg(long, requires = "cap_shape")]
     pub member_rate_cents_per_hour: Option<i32>,
     /// `document_review`, `letter`, `uncontested_divorce`, `court_appearance`,
-    /// `contested_divorce`, `custody`, or `probate`.
+    /// `contested_divorce`, `custody`, `probate`, `post_divorce`, `adoption`,
+    /// `conservatorship`, or `school_proceedings`.
     #[arg(long)]
     pub matter_type: Option<String>,
     /// Lowercase jurisdiction code, for example `nv`.

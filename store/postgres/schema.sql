@@ -7272,6 +7272,12 @@ CREATE TABLE person_birth_details (
     country TEXT NOT NULL CHECK (char_length(country) BETWEEN 1 AND 128)
 );
 
+-- Migration: 20261203080000_expand_plan_matter_types.sql
+ALTER TABLE plan_fee_schedule DROP CONSTRAINT plan_fee_schedule_matter_type_check;
+ALTER TABLE plan_fee_schedule ADD CONSTRAINT plan_fee_schedule_matter_type_check CHECK (matter_type IN ('document_review', 'letter', 'uncontested_divorce', 'court_appearance', 'contested_divorce', 'custody', 'probate', 'post_divorce', 'adoption', 'conservatorship', 'school_proceedings'));
+ALTER TABLE project DROP CONSTRAINT project_plan_matter_type_check;
+ALTER TABLE project ADD CONSTRAINT project_plan_matter_type_check CHECK (plan_matter_type IN ('document_review', 'letter', 'uncontested_divorce', 'court_appearance', 'contested_divorce', 'custody', 'probate', 'post_divorce', 'adoption', 'conservatorship', 'school_proceedings'));
+
 -- Migration: 20261203142900_communication_gmail_reference.sql
 ALTER TABLE communication ADD COLUMN gmail_source_ref TEXT;
 CREATE UNIQUE INDEX communication_project_gmail_source_ref

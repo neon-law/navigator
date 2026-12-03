@@ -60,6 +60,10 @@ pub enum PlanMatterType {
     ContestedDivorce,
     Custody,
     Probate,
+    PostDivorce,
+    Adoption,
+    Conservatorship,
+    SchoolProceedings,
 }
 
 impl PlanMatterType {
@@ -73,6 +77,10 @@ impl PlanMatterType {
             Self::ContestedDivorce => "contested_divorce",
             Self::Custody => "custody",
             Self::Probate => "probate",
+            Self::PostDivorce => "post_divorce",
+            Self::Adoption => "adoption",
+            Self::Conservatorship => "conservatorship",
+            Self::SchoolProceedings => "school_proceedings",
         }
     }
 
@@ -89,6 +97,10 @@ impl PlanMatterType {
             "contested_divorce" => Ok(Self::ContestedDivorce),
             "custody" => Ok(Self::Custody),
             "probate" => Ok(Self::Probate),
+            "post_divorce" => Ok(Self::PostDivorce),
+            "adoption" => Ok(Self::Adoption),
+            "conservatorship" => Ok(Self::Conservatorship),
+            "school_proceedings" => Ok(Self::SchoolProceedings),
             _ => Err(LegalPlanError::Invalid("matter_type")),
         }
     }
@@ -870,6 +882,10 @@ mod tests {
             PlanMatterType::ContestedDivorce,
             PlanMatterType::Custody,
             PlanMatterType::Probate,
+            PlanMatterType::PostDivorce,
+            PlanMatterType::Adoption,
+            PlanMatterType::Conservatorship,
+            PlanMatterType::SchoolProceedings,
         ] {
             assert_eq!(
                 PlanMatterType::parse(matter_type.as_str()).unwrap(),
