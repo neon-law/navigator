@@ -58,7 +58,7 @@
     if (pop && !event.target.closest(".popover")) closeAll();
     if (event.target === overlay()) closeAll();
     // An agenda row opens its item, except where the click lands on its check circle or a link.
-    const item = event.target.closest(".item[data-href]");
+    const item = event.target.closest(".item[data-href], tr[data-href]");
     if (item && !event.target.closest("a, button, form")) window.location.href = item.dataset.href;
   });
   // A checked-off task returns to this same Home view, filters included.
@@ -80,7 +80,7 @@
     if (select && select.form) select.form.submit();
   });
   // Checking off a deadline or task happens in place, as in the prototype: the row turns done where it sits, the counts
-  // drop, and a toast offers Undo for a deadline. Every page reads the same records, so Home, Calendar, Deadlines,
+  // drop, and a toast offers Undo for a few minutes. Every page reads the same records, so Home, Calendar, Deadlines,
   // Tasks and the matter all show it done from then on, and the Deadline mirror updates the matter's Google Calendar.
   // Without JavaScript the same form posts and returns to this page.
   function toastRegion() {
@@ -142,7 +142,8 @@
     }
     const overdue = !!row?.querySelector(".due.overdue, .tl-due.overdue");
     const dues = [...(row?.querySelectorAll(".due") || [])].map((due) => [due, due.className, due.textContent]);
-    row?.classList.add("done");
+    const doneClass = row?.tagName === "TR" ? "is-done" : "done";
+    row?.classList.add(doneClass);
     const mark = document.createElement("span");
     mark.className = "check on";
     mark.setAttribute("aria-hidden", "true");
@@ -151,7 +152,10 @@
     const counts = isTask
       ? ['.nav a[href^="/app/tasks"] .count', 'nav.tabs a[href$="/tasks"] .n']
       : [...(overdue ? ['.nav a[href^="/app/deadlines"] .count'] : []), 'nav.tabs a[href$="/deadlines"] .n'];
+    // The Deadlines page's tabs: the row leaves each open tab it counted toward and joins Completed.
+    (row?.dataset.tabs || "").split(" ").filter(Boolean).forEach((tab) => counts.push('[data-dl-count="' + tab + '"]'));
     counts.forEach((selector) => bump(selector, -1));
+    if (row?.dataset.tabs !== undefined) bump('[data-dl-count="complete"]', 1);
     // Undo, within the few minutes Navigator allows: put the row back exactly as it was, still on this page.
     const undoAction = isTask
       ? form.action.replace(/\/transition$/, "/undo")
@@ -162,9 +166,10 @@
       if (!undone) { toast("That can’t be undone any more."); return; }
       mark.replaceWith(form);
       button.disabled = false;
-      row?.classList.remove("done");
+      row?.classList.remove(doneClass);
       dues.forEach(([due, className, text]) => { due.className = className; due.textContent = text; });
       counts.forEach((selector) => bump(selector, 1));
+      if (row?.dataset.tabs !== undefined) bump('[data-dl-count="complete"]', -1);
       toast(name ? "Reopened · " + name : "Reopened");
     };
     if (isTask) toast(name ? "Task done · " + name : "Task done", undo);

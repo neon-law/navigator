@@ -114,7 +114,7 @@ pub(super) fn code_of(entry: &Entry) -> Option<&str> {
         .filter(|c| !c.is_empty())
 }
 
-fn is_hard(entry: &Entry) -> bool {
+pub(super) fn is_hard(entry: &Entry) -> bool {
     entry.deadline.as_ref().is_some_and(|d| {
         matches!(
             d.authority_kind.as_str(),
@@ -372,7 +372,7 @@ fn my_matters_card(view: &Agenda, scoped: &[&Entry]) -> Element {
     }
 }
 
-fn proposals_card(view: &Agenda) -> Element {
+pub(super) fn proposals_card(view: &Agenda) -> Element {
     let n = view.review.len();
     rsx! {
         if n > 0 {

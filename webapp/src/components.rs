@@ -518,6 +518,7 @@ mod control_contract {
         // prototype's classes (`field`, `btn`, `seg`, `chip`, `check`) rather than `nav-*`.
         ("workspace_agenda/home.rs", 7),
         ("workspace_agenda/calendar.rs", 3),
+        ("workspace_agenda/deadlines.rs", 6),
         ("redesign.rs", 6),
         ("billing_dashboard.rs", 14),
         ("billing_entry.rs", 36),

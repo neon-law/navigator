@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 mod calendar;
+mod deadlines;
 mod home;
 pub use home::MatterRow;
 
@@ -102,6 +103,12 @@ struct DeadlineDetails {
     awaiting_review: bool,
     #[serde(default)]
     complete_href: Option<String>,
+    /// Days before the date that the firm's Slack reminder fires.
+    #[serde(default)]
+    internal_lead_days: Option<i64>,
+    /// Days before the date that the client is told; none when the client is not.
+    #[serde(default)]
+    client_lead_days: Option<i64>,
 }
 
 impl Entry {
@@ -145,6 +152,10 @@ struct Filters {
     hide: Option<String>,
     /// Calendar: people switched off, comma-separated names.
     skip: Option<String>,
+    /// Deadlines: one matter's code.
+    matter: Option<String>,
+    /// Deadlines: one owner's name.
+    owner: Option<String>,
 }
 
 fn optional_date<'de, D: serde::Deserializer<'de>>(
@@ -645,6 +656,8 @@ async fn recorded_agenda_entries(
                     "/app/api/projects/{}/deadlines/{}/complete",
                     p.id, d.id
                 )),
+                internal_lead_days: d.internal_lead_days,
+                client_lead_days: d.client_lead_days,
             }),
             category: d.category,
             title,
@@ -1048,6 +1061,20 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
                 div { id: "workspace-filters", "data-home-person": view.person.map(|id| id.to_string()),
                     {home::home(view, mode, everyone, range, kind)}
                 }
+            }
+        };
+    }
+    if surface == Surface::Deadlines {
+        return rsx! {
+            document::Title { "Deadlines · Navigator" }
+            crate::redesign::Shell {
+                destinations,
+                active: "Deadlines",
+                logo: view.logo.clone(),
+                person: view.shell_person.clone(),
+                firms: crate::redesign::ShellFirms { firms: view.firms.clone(), selected: view.firm, path: surface.path().into() },
+                alerts: overdue + view.review.len(),
+                {deadlines::deadlines(view)}
             }
         };
     }
@@ -1581,11 +1608,13 @@ pub(super) mod tests {
             complete_href: Some(
                 "/app/api/projects/project-id/deadlines/deadline-id/complete".into(),
             ),
+            internal_lead_days: None,
+            client_lead_days: None,
         });
         let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
         for expected in [
             "Example Lawyer",
-            "180 min",
+            "3 h est.",
             "Signed scheduling order, page 2",
             "2026-11-28T16:30:00-08:00",
             "Awaiting lawyer review",
@@ -1609,6 +1638,8 @@ pub(super) mod tests {
             complete_href: Some(
                 "/app/api/projects/project-id/deadlines/deadline-id/complete".into(),
             ),
+            internal_lead_days: None,
+            client_lead_days: None,
         });
         view.entries[1].deadline = view.entries[0].deadline.clone();
         view.csrf = "synthetic-csrf".into();
@@ -1635,7 +1666,7 @@ pub(super) mod tests {
         let row = &mut view.entries[1];
         row.category = Some("discovery".into());
         let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
-        assert!(html.contains("Discovery · Completed fixture filing"));
+        assert!(html.contains("Completed fixture filing") && html.contains(">Discovery<"));
         // The calendar chip names the deadline alone; its colour carries the type, as in the prototype.
         view.filters.mode = Some("month".into());
         let calendar = dioxus_ssr::render_element(agenda_body(&view, Surface::Calendar));

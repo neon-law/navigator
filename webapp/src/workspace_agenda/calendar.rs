@@ -39,7 +39,7 @@ struct Query {
 }
 
 /// Percent-encode a query value (letters, digits and `-_.~` stay as they are).
-fn enc(value: &str) -> String {
+pub(super) fn enc(value: &str) -> String {
     value
         .bytes()
         .map(|b| match b {
