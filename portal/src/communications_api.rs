@@ -644,6 +644,28 @@ fn ensure_note_is_unlinked(input: &CreateCommunicationRequest) -> Result<(), Api
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RetireCommunication {
+    reason: String,
+}
+
+/// `POST /app/api/projects/{id}/communications/{communication_id}/retire`
+pub(crate) async fn retire_communication(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project, communication)): Path<(Uuid, Uuid)>,
+    Json(input): Json<RetireCommunication>,
+) -> Result<Json<store::communications::Retirement>, ApiError> {
+    require_participant(&state, session.person_id, session.role, project).await?;
+    let actor = session.person_id.ok_or(ApiError::NotFound)?;
+    store::communications::retire(project, communication, actor, &input.reason)
+        .await
+        .map_err(map_communication)?
+        .map(Json)
+        .ok_or(ApiError::NotFound)
+}
+
 /// `POST /app/api/projects/{id}/communications`
 pub(crate) async fn create_communication(
     State(state): State<ApiState>,
@@ -737,7 +759,28 @@ pub(crate) async fn create_communication(
             )))
         }
     };
-    Ok((StatusCode::CREATED, Json(row)).into_response())
+    created_communication_response(&row, channel).await
+}
+
+async fn created_communication_response(
+    row: &store::communications::Communication,
+    channel: &str,
+) -> Result<Response, ApiError> {
+    let mut response =
+        serde_json::to_value(row).map_err(|error| ApiError::Db(error.to_string()))?;
+    if matches!(
+        channel,
+        store::communications::channel::EMAIL_INBOUND
+            | store::communications::channel::EMAIL_OUTBOUND
+    ) {
+        let duplicates = store::communications::possible_email_duplicates(row)
+            .await
+            .map_err(map_communication)?;
+        if !duplicates.is_empty() {
+            response["possible_duplicate_ids"] = serde_json::json!(duplicates);
+        }
+    }
+    Ok((StatusCode::CREATED, Json(response)).into_response())
 }
 
 #[cfg(test)]

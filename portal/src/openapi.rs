@@ -4390,6 +4390,30 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/communications/{communication_id}/retire": {
+          "post": {
+            "summary": "Retire a mistaken Communication",
+            "description": "Hide the record from current Project conversation views while preserving its content and the actor, time, and reason. Requires a firm-side Lawyer who can access the Project.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "communication_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": { "type": "object", "required": ["reason"], "properties": { "reason": { "type": "string" } } }
+                }
+              }
+            },
+            "responses": {
+              "200": { "description": "The retained retirement receipt" },
+              "400": { "description": "The retirement reason is invalid" },
+              "401": { "description": "No authenticated session" },
+              "404": { "description": "The Project or Communication is outside the caller's scope" }
+            }
+          }
+        },
         "/app/api/projects/{id}/communications/import-meetings": {
           "post": {
             "summary": "Import private Notion meetings for this Project",

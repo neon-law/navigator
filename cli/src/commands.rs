@@ -2113,6 +2113,16 @@ pub enum DocketCmd {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 pub enum CommunicationCmd {
+    /// Retire a mistaken Communication while retaining its record.
+    Retire {
+        id: uuid::Uuid,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Import the Project's private Notion meeting records.
     ImportMeetings {
         #[arg(long)]
@@ -3151,6 +3161,20 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             .await
         }
         ProjectsCmd::Communication { action } => match action {
+            CommunicationCmd::Retire {
+                id,
+                reason,
+                project,
+                host,
+            } => {
+                projects::communication::retire(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    id,
+                    &reason,
+                )
+                .await
+            }
             CommunicationCmd::ImportMeetings { project, host } => {
                 projects::communication::meeting_command(
                     host.host.as_deref(),

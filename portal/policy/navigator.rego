@@ -953,6 +953,23 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+route_allow if {
+    count(input.path) == 7
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "communications"
+    input.path[6] == "retire"
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    count(input.path) == 7
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "communications"
+    input.path[6] == "retire"
+}
+
 # Record an E-Filing Transaction status (LAW-128): POST
 # /app/api/projects/{id}/efilings. Lawyer tier, the same gate the
 # `LawyerSession` extractor applies; the handler repeats the matter-scope check

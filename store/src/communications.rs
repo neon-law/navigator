@@ -185,6 +185,8 @@ pub struct Communication {
     pub agreements: Vec<Agreement>,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_at: Option<DateTime<Utc>>,
 }
 
 impl Communication {
@@ -357,6 +359,85 @@ pub async fn find(
 ) -> Result<Option<Communication>, CommunicationError> {
     let pg = authority::authority().await?;
     Ok(find_pg(&pg, project_id, id).await?)
+}
+
+/// Audit receipt for a retired Communication.
+#[derive(Debug, serde::Deserialize, Serialize)]
+pub struct Retirement {
+    pub id: Uuid,
+    pub retired_at: DateTime<Utc>,
+    pub retired_by: Uuid,
+    pub retirement_reason: String,
+}
+
+/// Retire a mistaken record without deleting its body, documents, or links.
+/// Retries preserve the original decision and its actor.
+///
+/// # Errors
+///
+/// Rejects a blank or oversized reason and propagates storage errors.
+pub async fn retire(
+    project: Uuid,
+    id: Uuid,
+    actor: Uuid,
+    reason: &str,
+) -> Result<Option<Retirement>, CommunicationError> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.len() > 2000 {
+        return Err(CommunicationError::Invalid(
+            "retirement reason must contain 1 to 2000 bytes".into(),
+        ));
+    }
+    let pg = authority::authority().await?;
+    let query = sqlx::query(
+        "WITH retired AS (
+            UPDATE communication
+            SET retired_at=COALESCE(retired_at, now()),
+                retired_by=COALESCE(retired_by, $3),
+                retirement_reason=COALESCE(retirement_reason, $4),
+                updated_at=CASE WHEN retired_at IS NULL THEN now() ELSE updated_at END
+            WHERE id=$1 AND project_id=$2
+            RETURNING id, retired_at, retired_by, retirement_reason
+         )
+         SELECT to_jsonb(retired) AS row FROM retired",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(actor)
+    .bind(reason.to_owned());
+    Ok(authority::maybe(&pg, query).await?)
+}
+
+/// Find other active emails that could be copies of a hand-logged message.
+/// A time and counterparty match is evidence for review rather than a merge.
+///
+/// # Errors
+///
+/// Propagates storage errors.
+pub async fn possible_email_duplicates(
+    row: &Communication,
+) -> Result<Vec<Uuid>, CommunicationError> {
+    let pg = authority::authority().await?;
+    let duplicates: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM communication
+         WHERE project_id=$1 AND id<>$2 AND retired_at IS NULL
+           AND channel IN ('email_inbound', 'email_outbound')
+           AND ((source_ref=$3 OR gmail_source_ref=$3)
+             OR (direction=$4 AND occurred_at=$5::timestamptz
+               AND lower(COALESCE(substring(counterparty FROM '<([^>]+)>'), btrim(counterparty)))
+                 = lower(COALESCE(substring($6::text FROM '<([^>]+)>'), btrim($6)))))
+         ORDER BY id LIMIT 20",
+    )
+    .bind(row.project_id)
+    .bind(row.id)
+    .bind(row.source_ref.as_deref())
+    .bind(row.direction.as_str())
+    .bind(row.occurred_at.as_str())
+    .bind(row.counterparty.as_deref())
+    .fetch_all(pg.pool())
+    .await
+    .map_err(CommunicationsAuthorityError::from)?;
+    Ok(duplicates)
 }
 
 /// Mark every unconfirmed agreement on the call `call_id` as confirmed by
@@ -680,7 +761,10 @@ pub async fn ingest_filed_eml(
             channel::EMAIL_OUTBOUND
         };
         if let Some(previous) = find_by_source(db, opposite, source_ref).await? {
-            if previous.project_id != args.project_id || previous.asset_id != Some(asset_id) {
+            if previous.project_id != args.project_id
+                || previous.asset_id != Some(asset_id)
+                || previous.retired_at.is_some()
+            {
                 return Err(CommunicationError::Invalid(
                     "source reference already belongs to a different filing".into(),
                 ));
@@ -696,7 +780,7 @@ pub async fn ingest_filed_eml(
                     "UPDATE communication SET channel = $1, direction = $2, \
                      counterparty = $3, updated_at = now() \
                      WHERE id = $4 AND project_id = $5 AND channel = $6 AND asset_id = $7 \
-                     AND direction = $8 AND counterparty = $9",
+                     AND direction = $8 AND counterparty = $9 AND retired_at IS NULL",
                 )
                 .bind(channel::EMAIL_OUTBOUND)
                 .bind(direction::OUTBOUND)
@@ -760,6 +844,11 @@ async fn replayed(
     if row.project_id != args.project_id {
         return Err(CommunicationError::Invalid(
             "source reference already belongs to another Project".into(),
+        ));
+    }
+    if row.retired_at.is_some() {
+        return Err(CommunicationError::Invalid(
+            "source reference belongs to a retired Communication".into(),
         ));
     }
     validate_replayed_details(&row, details)?;
@@ -860,7 +949,7 @@ fn find_pg(
 ) -> authority::Op<'_, Option<Communication>> {
     let query = sqlx::query(concat!(
         pg_communication!(),
-        " WHERE c.id = $1 AND c.project_id = $2"
+        " WHERE c.id = $1 AND c.project_id = $2 AND c.retired_at IS NULL"
     ))
     .bind(id)
     .bind(project_id);
@@ -927,7 +1016,7 @@ pub async fn shared_meeting_summaries(project: Uuid) -> Result<Vec<String>, Comm
     let pg = authority::authority().await?;
     let summaries = sqlx::query_scalar(
         "SELECT body FROM communication WHERE project_id=$1 AND channel=$2 AND direction='outbound'
-         ORDER BY occurred_at DESC, id DESC",
+         AND retired_at IS NULL ORDER BY occurred_at DESC, id DESC",
     )
     .bind(project)
     .bind(channel::MEETING_SUMMARY)
@@ -989,7 +1078,7 @@ pub async fn for_project(
     db: &ApplicationStore,
     project_id: Uuid,
 ) -> Result<Vec<Communication>, CommunicationError> {
-    read_thread(db, project_id, None).await
+    read_thread(db, project_id, None, false).await
 }
 
 /// Whether the matter's thread holds any message at all — including a
@@ -1025,7 +1114,11 @@ pub async fn for_project_client_visible(
     db: &ApplicationStore,
     project_id: Uuid,
 ) -> Result<Vec<Communication>, CommunicationError> {
-    read_thread(db, project_id, Some(direction::INTERNAL)).await
+    let mut messages = read_thread(db, project_id, Some(direction::INTERNAL), false).await?;
+    for message in &mut messages {
+        message.gmail_source_ref = None;
+    }
+    Ok(messages)
 }
 
 /// The body both thread reads share, so the ordering — and the
@@ -1038,16 +1131,19 @@ async fn read_thread(
     _db: &ApplicationStore,
     project_id: Uuid,
     exclude_direction: Option<&str>,
+    include_retired: bool,
 ) -> Result<Vec<Communication>, CommunicationError> {
     let pg = authority::authority().await?;
     let query = sqlx::query(concat!(
         pg_communication!(),
         " WHERE c.project_id = $1 AND c.direction IS DISTINCT FROM $2 \
+         AND ($3 OR c.retired_at IS NULL) \
          AND ($2::text IS NULL OR c.call IS NULL OR COALESCE((c.call->>'client_visible')::boolean, TRUE)) \
          ORDER BY c.occurred_at, c.id"
     ))
     .bind(project_id)
-    .bind(exclude_direction.map(str::to_owned));
+    .bind(exclude_direction.map(str::to_owned))
+    .bind(include_retired);
     Ok(with_receipts(authority::rows(&pg, query).await?))
 }
 
@@ -1126,7 +1222,7 @@ pub async fn purge_for_project(
     storage: &Arc<dyn StorageService>,
     project_id: Uuid,
 ) -> Result<PurgeReport, PurgeError> {
-    let comms = for_project(application_store, project_id).await?;
+    let comms = read_thread(application_store, project_id, None, true).await?;
     if comms.is_empty() {
         return Ok(PurgeReport::default());
     }

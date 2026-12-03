@@ -42,9 +42,11 @@ async fn a_filed_eml_corrects_direction_without_creating_another_row() {
             counterparty: Some("client@example.test"),
             ..inbound
         };
-        assert!(ingest_filed_eml(&db, &outbound, Some("other@example.test"), None)
-            .await
-            .is_err());
+        assert!(
+            ingest_filed_eml(&db, &outbound, Some("other@example.test"), None)
+                .await
+                .is_err()
+        );
         let gmail_source = "gmail:lawyer@example.test:message-09";
         let (corrected, stored_direction) =
             ingest_filed_eml(&db, &outbound, Some(sender), Some(gmail_source))
@@ -53,7 +55,8 @@ async fn a_filed_eml_corrects_direction_without_creating_another_row() {
         assert_eq!(corrected.communication_id, original.communication_id);
         assert_eq!(stored_direction, direction::OUTBOUND);
 
-        let (replayed, stored_direction) = ingest_filed_eml(&db, &inbound, None, None).await.unwrap();
+        let (replayed, stored_direction) =
+            ingest_filed_eml(&db, &inbound, None, None).await.unwrap();
         assert_eq!(replayed.communication_id, original.communication_id);
         assert_eq!(stored_direction, direction::OUTBOUND);
         let rows = for_project(&db, project_id).await.unwrap();
@@ -63,6 +66,9 @@ async fn a_filed_eml_corrects_direction_without_creating_another_row() {
         assert_eq!(rows[0].counterparty.as_deref(), Some("client@example.test"));
         assert_eq!(rows[0].asset_id, Some(asset_id));
         assert_eq!(rows[0].gmail_source_ref.as_deref(), Some(gmail_source));
+        let client = for_project_client_visible(&db, project_id).await.unwrap();
+        assert_eq!(client[0].id, rows[0].id);
+        assert!(client[0].gmail_source_ref.is_none());
     })
     .await;
 }
@@ -179,6 +185,89 @@ async fn a_logged_text_keeps_its_role_and_stays_off_the_client_lens() {
                 .await
                 .is_err()
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn duplicate_email_can_be_retired_without_erasing_its_record() {
+    crate::test_support::with_postgres(async {
+        let pg = crate::postgres::PostgresDb::application().await.unwrap();
+        let (actor, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
+        let project: Uuid = sqlx::query_scalar("SELECT project_id FROM notation WHERE id=$1")
+            .bind(notation)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        let filed = IngestArgs {
+            project_id: project,
+            channel: channel::EMAIL_OUTBOUND,
+            direction: direction::OUTBOUND,
+            author_person_id: Some(actor),
+            counterparty: Some("Client Example <client@example.test>"),
+            subject: Some("Filing receipt"),
+            body: "The receipt is attached.",
+            source_ref: Some("eml:test@example.test"),
+            asset_id: None,
+            occurred_at: "2026-12-03T11:22:33-08:00",
+        };
+        let original = ingest_email(&db, &filed, EmailDetails::default())
+            .await
+            .unwrap();
+        let manual = IngestArgs {
+            counterparty: Some("client@example.test"),
+            source_ref: Some("gmail:lawyer@example.test:message-11"),
+            occurred_at: "2026-12-03T19:22:33Z",
+            ..filed
+        };
+        let duplicate = ingest_email(&db, &manual, EmailDetails::default())
+            .await
+            .unwrap();
+        let row = find(&db, project, duplicate.communication_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            possible_email_duplicates(&row).await.unwrap(),
+            [original.communication_id]
+        );
+        assert!(retire(Uuid::now_v7(), row.id, actor, "Wrong Project")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(retire(project, row.id, actor, " ").await.is_err());
+
+        let first = retire(project, row.id, actor, "Duplicate entry")
+            .await
+            .unwrap()
+            .unwrap();
+        let replay = retire(project, row.id, actor, "Changed reason")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay.retired_at, first.retired_at);
+        assert_eq!(replay.retired_by, actor);
+        assert_eq!(replay.retirement_reason, "Duplicate entry");
+        assert!(find(&db, project, row.id).await.unwrap().is_none());
+        for rows in [
+            for_project(&db, project).await.unwrap(),
+            for_project_client_visible(&db, project).await.unwrap(),
+        ] {
+            assert_eq!(
+                rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+                [original.communication_id]
+            );
+        }
+        let body: String = sqlx::query_scalar("SELECT body FROM communication WHERE id=$1")
+            .bind(row.id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(body, manual.body);
+        assert!(ingest_email(&db, &manual, EmailDetails::default())
+            .await
+            .is_err());
     })
     .await;
 }

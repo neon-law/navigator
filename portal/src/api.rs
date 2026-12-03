@@ -1097,6 +1097,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::communications_api::create_communication),
         ),
         (
+            "POST",
+            "/app/api/projects/{id}/communications/{communication_id}/retire",
+            post(crate::communications_api::retire_communication),
+        ),
+        (
             "POST", "/app/api/projects/{id}/communications/import-meetings",
             post(crate::communications_api::import_meetings),
         ),
