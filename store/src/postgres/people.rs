@@ -102,7 +102,7 @@ pub(crate) async fn by_subject(
     admitted_only: bool,
 ) -> Result<Option<Person>, PersonError> {
     let sql =
-        format!("SELECT {COLUMNS} FROM person WHERE {column} = $1 AND (NOT $2 OR is_admitted)");
+        format!("SELECT {COLUMNS} FROM person WHERE {column} = $1 AND (NOT $2 OR (is_admitted AND deactivated_at IS NULL))");
     sqlx::query(AssertSqlSafe(sql))
         .bind(subject)
         .bind(admitted_only)
@@ -216,6 +216,12 @@ pub(crate) async fn directory_page(
             clauses.push(format!("{column} ILIKE ${}", texts.len()));
         }
     }
+    // Former staff (deactivated people) are listed only when asked for, under `status=former`.
+    clauses.push(if params.filter("status") == "former" {
+        "id IN (SELECT id FROM person WHERE deactivated_at IS NOT NULL)".to_owned()
+    } else {
+        "id IN (SELECT id FROM person WHERE deactivated_at IS NULL)".to_owned()
+    });
     let firms_bind = texts.len() + 1;
     if visible_to_firms.is_some() {
         clauses.push(format!(
@@ -351,10 +357,14 @@ async fn directory_offset_page(
     })
 }
 
-pub(crate) async fn directory(pg: &PostgresDb) -> Result<Vec<Person>, PersonError> {
+pub(crate) async fn directory(
+    pg: &PostgresDb,
+    include_former: bool,
+) -> Result<Vec<Person>, PersonError> {
     let rows = sqlx::query(AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM person ORDER BY name ASC, id ASC"
+        "SELECT {COLUMNS} FROM person WHERE deactivated_at IS NULL OR $1 ORDER BY name ASC, id ASC"
     )))
+    .bind(include_former)
     .fetch_all(&pg.0)
     .await
     .map_err(database)?;
@@ -406,14 +416,14 @@ pub(crate) async fn mailbox_holder(
 }
 
 pub(crate) async fn is_admitted(pg: &PostgresDb, id: Uuid) -> Result<bool, PersonError> {
-    Ok(
-        sqlx::query_scalar("SELECT is_admitted FROM person WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&pg.0)
-            .await
-            .map_err(database)?
-            .unwrap_or(false),
+    Ok(sqlx::query_scalar(
+        "SELECT is_admitted AND deactivated_at IS NULL FROM person WHERE id = $1",
     )
+    .bind(id)
+    .fetch_optional(&pg.0)
+    .await
+    .map_err(database)?
+    .unwrap_or(false))
 }
 
 async fn person_transaction(
@@ -1094,7 +1104,7 @@ pub(crate) async fn create_with_origin(
             "UPDATE person SET originating_firm_id=$2 WHERE id=$1 AND role='client'
                AND EXISTS (SELECT 1 FROM person_firm_role m JOIN person a ON a.id=m.person_id
                  WHERE m.firm_id=$2 AND m.person_id=$3 AND m.membership IN ('admin','lawyer')
-                   AND a.is_admitted AND a.role IN ('owner','admin','lawyer') FOR SHARE OF m,a)",
+                   AND a.is_admitted AND a.deactivated_at IS NULL AND a.role IN ('owner','admin','lawyer') FOR SHARE OF m,a)",
         )
         .bind(id)
         .bind(firm)

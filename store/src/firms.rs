@@ -970,7 +970,7 @@ pub struct DirectoryEntry {
 /// What the people directory accepts: `filter[name]`, `filter[email]`, and
 /// `sort` on `name` / `email`, name order by default.
 pub const PEOPLE_DIRECTORY: crate::listing::ListSpec = crate::listing::ListSpec {
-    filters: &["name", "email"],
+    filters: &["name", "email", "status"],
     sorts: &["name", "email"],
     default_sort: &[("name", false)],
 };

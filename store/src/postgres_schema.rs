@@ -1566,6 +1566,7 @@ mod tests {
             ("20261202033100_person_birth_details.sql", include_str!("../postgres/migrations/20261202033100_person_birth_details.sql")),
             ("20261203010000_time_entry_edited.sql", include_str!("../postgres/migrations/20261203010000_time_entry_edited.sql")),
             ("20261203020000_participant_removal_keeps_history.sql", include_str!("../postgres/migrations/20261203020000_participant_removal_keeps_history.sql")),
+            ("20261203030000_person_deactivation.sql", include_str!("../postgres/migrations/20261203030000_person_deactivation.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

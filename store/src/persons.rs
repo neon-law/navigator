@@ -529,9 +529,120 @@ pub async fn default_firm_dri(_db: &ApplicationStore) -> Result<Option<Uuid>, Pe
 /// # Errors
 ///
 /// [`PersonError::Db`] if the lookup fails.
+///
+/// Leaves out deactivated people (former staff): this list feeds the person pickers.
 pub async fn list_directory(_db: &ApplicationStore) -> Result<Vec<Person>, PersonError> {
     let pg = postgres_authority().await?;
-    Box::pin(crate::postgres::people::directory(&pg)).await
+    Box::pin(crate::postgres::people::directory(&pg, false)).await
+}
+
+/// Every person, deactivated ones included, for exports and seeding.
+///
+/// # Errors
+///
+/// [`PersonError::Db`] if the lookup fails.
+pub async fn list_directory_including_former(
+    _db: &ApplicationStore,
+) -> Result<Vec<Person>, PersonError> {
+    let pg = postgres_authority().await?;
+    Box::pin(crate::postgres::people::directory(&pg, true)).await
+}
+
+/// When and by whom a person was deactivated, if they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deactivation {
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub by_name: Option<String>,
+}
+
+/// The person's deactivation, or `None` while they are active.
+///
+/// # Errors
+/// Returns an error when PostgreSQL cannot be read.
+pub async fn deactivation(
+    _db: &ApplicationStore,
+    id: Uuid,
+) -> Result<Option<Deactivation>, PersonError> {
+    let pg = postgres_authority().await?;
+    let row: Option<(Option<chrono::DateTime<chrono::Utc>>, Option<String>)> = sqlx::query_as(
+        "SELECT p.deactivated_at, a.name FROM person p LEFT JOIN person a ON a.id = p.deactivated_by WHERE p.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(|_| PersonError::Postgres("database operation failed".into()))?;
+    Ok(row.and_then(|(at, by_name)| at.map(|at| Deactivation { at, by_name })))
+}
+
+/// Of `ids`, the people who are deactivated, so a list of staff can leave them out.
+///
+/// # Errors
+/// Returns an error when PostgreSQL cannot be read.
+pub async fn deactivated_among(
+    _db: &ApplicationStore,
+    ids: &[Uuid],
+) -> Result<std::collections::HashSet<Uuid>, PersonError> {
+    let pg = postgres_authority().await?;
+    let rows: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM person WHERE id = ANY($1) AND deactivated_at IS NOT NULL",
+    )
+    .bind(ids)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(|_| PersonError::Postgres("database operation failed".into()))?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Deactivate (`active = false`) or reactivate (`active = true`) a person, journaling the change with `actor`.
+/// Deactivating ends every session the person holds (the `revoke_changed_person_sessions` trigger) and stops sign-in;
+/// their record and history stay. Returns `false` when nothing changed (already in that state) or no such person.
+/// Authorization is the caller's: see `people_commands::set_person_active`.
+///
+/// # Errors
+/// Returns an error when PostgreSQL cannot be written.
+pub async fn set_active(
+    _db: &ApplicationStore,
+    id: Uuid,
+    active: bool,
+    actor: Uuid,
+) -> Result<bool, PersonError> {
+    let pg = postgres_authority().await?;
+    let failed = |_| PersonError::Postgres("database operation failed".into());
+    let mut tx = pg.pool().begin().await.map_err(failed)?;
+    let changed = if active {
+        sqlx::query(
+            "UPDATE person SET deactivated_at = NULL, deactivated_by = NULL, updated_at = now() \
+             WHERE id = $1 AND deactivated_at IS NOT NULL",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+    } else {
+        sqlx::query(
+            "UPDATE person SET deactivated_at = now(), deactivated_by = $2, updated_at = now() \
+             WHERE id = $1 AND deactivated_at IS NULL",
+        )
+        .bind(id)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+    }
+    .map_err(failed)?
+    .rows_affected()
+        == 1;
+    if changed {
+        sqlx::query(
+            "INSERT INTO person_deactivation_events (person_id, actor_person_id, event_kind) VALUES ($1, $2, $3)",
+        )
+        .bind(id)
+        .bind(actor)
+        .bind(if active { "reactivated" } else { "deactivated" })
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+    }
+    tx.commit().await.map_err(failed)?;
+    Ok(changed)
 }
 
 /// Fuzzy-find people by an optional name and/or email substring. Both
@@ -737,9 +848,9 @@ pub async fn session_is_current(
         .map_err(|_| PersonError::Postgres("session authority unavailable".into()))?;
     let issued = chrono::DateTime::from_timestamp_micros(authenticated_at_micros)
         .ok_or_else(|| PersonError::Postgres("invalid session time".into()))?;
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM person WHERE id=$1 AND role=$2 AND is_admitted
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM person WHERE id=$1 AND role=$2 AND is_admitted AND deactivated_at IS NULL
         AND (sessions_revoked_at IS NULL OR sessions_revoked_at < $3))
-        AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM person WHERE id=$4 AND role <> 'client' AND is_admitted
+        AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM person WHERE id=$4 AND role <> 'client' AND is_admitted AND deactivated_at IS NULL
         AND (sessions_revoked_at IS NULL OR sessions_revoked_at < $3)))")
         .bind(person).bind(role.as_str()).bind(issued).bind(actor)
         .fetch_one(pg.pool()).await.map_err(|_| PersonError::Postgres("session authority unavailable".into()))

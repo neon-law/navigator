@@ -127,6 +127,9 @@ pub struct PeopleView {
     pub sort: String,
     pub filter_name: String,
     pub filter_email: String,
+    /// Listing former staff (deactivated people) instead of current ones: `filter[status]=former`.
+    #[serde(default)]
+    pub former: bool,
     pub role: ViewerRole,
     /// The `?error=` flash surfaced above the table — set when the delete route
     /// redirects back after the command blocked a delete (the bootstrap Owner,
@@ -226,6 +229,7 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
                 sort,
                 filter_name,
                 filter_email,
+                former: params.filter("status") == "former",
                 role,
                 error,
                 csrf_token,
@@ -265,6 +269,7 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
         sort,
         filter_name,
         filter_email,
+        former: params.filter("status") == "former",
         role,
         error,
         csrf_token,
@@ -413,9 +418,15 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
                 document::Stylesheet { href: "{view.tokens_href}" }
                 crate::components::AppNavbar { main_id: "admin-people", destinations: crate::app_chrome::app_destinations(view.role) }
                 main { id: "admin-people", tabindex: "-1",
-                    h1 { "People" }
+                    h1 { if view.former { "Former staff" } else { "People" } }
                     p {
                         a { class: "nav-btn nav-btn--primary people-new", href: "{NEW_HREF}", "Add person" }
+                        " "
+                        if view.former {
+                            a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}", "Back to current people" }
+                        } else {
+                            a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}?filter%5Bstatus%5D=former", "Former staff" }
+                        }
                     }
                     if let Some(error) = error.as_ref() {
                         p { class: "nav-form-error", role: "alert", "{error}" }

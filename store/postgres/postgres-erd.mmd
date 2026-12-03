@@ -1640,6 +1640,8 @@ erDiagram
     person {
         string accounting_contact_id
         string apple_subject
+        datetime deactivated_at
+        uuid deactivated_by
         string email
         boolean email_confirmed
         string family_name
@@ -1673,6 +1675,13 @@ erDiagram
         uuid id
         datetime inserted_at
         string kind
+        uuid person_id
+    }
+    person_deactivation_events {
+        uuid actor_person_id
+        string event_kind
+        uuid id
+        datetime occurred_at
         uuid person_id
     }
     person_delegate {
@@ -2721,8 +2730,10 @@ erDiagram
     person }o--|| outcome_estimate : references
     project }o--|| outcome_estimate : references
     firm }o--|| person : references
+    person }o--|| person : references
     person }o--|| person_birth_details : references
     person }o--|| person_calendar : references
+    person }o--|| person_deactivation_events : references
     person }o--|| person_delegate : references
     person }o--|| person_external_identity : references
     firm }o--|| person_firm_role : references

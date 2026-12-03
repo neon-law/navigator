@@ -162,7 +162,7 @@ async fn postgres_people_helpers_read_filter_write_and_guard_columns() {
 
         // The whole directory reads in name order; filtered pages are
         // `directory_page`'s, covered below.
-        let directory = super::directory(&pg).await.unwrap();
+        let directory = super::directory(&pg, false).await.unwrap();
         assert_eq!(directory.len(), 3);
         assert!(directory
             .windows(2)
@@ -179,6 +179,47 @@ async fn postgres_people_helpers_read_filter_write_and_guard_columns() {
             Some(owner.id)
         );
         assert!(!super::is_admitted(&pg, Uuid::new_v4()).await.unwrap());
+
+        // A deactivated person (former staff) cannot sign in, every session they hold ends, and the person pickers
+        // leave them out; reactivating restores all of it.
+        assert!(super::is_admitted(&pg, lawyer.id).await.unwrap());
+        sqlx::query("UPDATE person SET deactivated_at=now(), deactivated_by=$2 WHERE id=$1")
+            .bind(lawyer.id)
+            .bind(owner.id)
+            .execute(&pg.0)
+            .await
+            .unwrap();
+        assert!(
+            !super::is_admitted(&pg, lawyer.id).await.unwrap(),
+            "no sign-in"
+        );
+        let revoked: Option<chrono::DateTime<chrono::Utc>> =
+            sqlx::query_scalar("SELECT sessions_revoked_at FROM person WHERE id=$1")
+                .bind(lawyer.id)
+                .fetch_one(&pg.0)
+                .await
+                .unwrap();
+        assert!(revoked.is_some(), "their sessions end");
+        assert_eq!(
+            super::directory(&pg, false).await.unwrap().len(),
+            2,
+            "pickers leave them out"
+        );
+        assert_eq!(
+            super::directory(&pg, true).await.unwrap().len(),
+            3,
+            "exports keep them"
+        );
+        sqlx::query("UPDATE person SET deactivated_at=NULL, deactivated_by=NULL WHERE id=$1")
+            .bind(lawyer.id)
+            .execute(&pg.0)
+            .await
+            .unwrap();
+        assert!(
+            super::is_admitted(&pg, lawyer.id).await.unwrap(),
+            "reactivated"
+        );
+        assert_eq!(super::directory(&pg, false).await.unwrap().len(), 3);
 
         // Guard rails: unsupported columns and subjects are refused, not written.
         assert!(

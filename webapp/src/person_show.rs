@@ -129,6 +129,12 @@ pub struct PersonShowView {
     /// white-label deploy's tab reads its own name.
     #[serde(default)]
     pub firm_name: String,
+    /// "Deactivated by …" when the person has left the firm; `None` while active.
+    #[serde(default)]
+    pub deactivated: Option<String>,
+    /// Matters a deactivated person is still on (they are its only lead attorney, until another is named).
+    #[serde(default)]
+    pub still_on: Vec<(String, String)>,
 }
 
 /// The show view's query flags: the welcome-send `?notice=` and the update
@@ -140,6 +146,9 @@ struct PersonShowQuery {
     notice: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    /// How many matters a deactivation took the person off (`notice=deactivated`).
+    #[serde(default)]
+    removed: Option<usize>,
 }
 
 /// The list path Cancel and "back to people" target.
@@ -165,6 +174,21 @@ fn flash_notice(query: &PersonShowQuery, email: &str) -> Option<PersonNotice> {
         (_, Some("welcome_sent")) => Some(PersonNotice {
             success: true,
             message: format!("Welcome email sent to {email}."),
+        }),
+        (_, Some("deactivated")) => Some(PersonNotice {
+            success: true,
+            message: match query.removed.unwrap_or(0) {
+                0 => "Deactivated. They can no longer sign in, and staff lists leave them out."
+                    .to_string(),
+                1 => "Deactivated and taken off 1 matter. They can no longer sign in.".to_string(),
+                n => format!("Deactivated and taken off {n} matters. They can no longer sign in."),
+            },
+        }),
+        (_, Some("reactivated")) => Some(PersonNotice {
+            success: true,
+            message:
+                "Reactivated. They can sign in again; add them back to their matters as needed."
+                    .to_string(),
         }),
         (_, Some("welcome_failed")) => Some(PersonNotice {
             success: false,
@@ -201,6 +225,41 @@ pub(crate) fn phone_views(
         }
     }
     views
+}
+
+/// The deactivation line ("Deactivated by …") and, for a deactivated person, the matters they are still on.
+#[cfg(feature = "server")]
+async fn deactivation_view(
+    application_store: &store::application_store::ApplicationStore,
+    id: uuid::Uuid,
+) -> Result<(Option<String>, Vec<(String, String)>), ServerFnError> {
+    let Some(deactivation) = store::persons::deactivation(application_store, id)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?
+    else {
+        return Ok((None, Vec::new()));
+    };
+    let mut still_on = Vec::new();
+    for row in store::projects::participations_for_person(application_store, id)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?
+    {
+        if let Some(project) = store::projects::find_by_id(application_store, row.project_id)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?
+        {
+            still_on.push((
+                project.name,
+                format!("/app/projects/{}/participants", project.code),
+            ));
+        }
+    }
+    // Navigator has no firm time zone, so the page names who did it and leaves the exact time (UTC) to the history.
+    let line = match deactivation.by_name {
+        Some(by) => format!("Deactivated by {by}."),
+        None => "Deactivated.".to_string(),
+    };
+    Ok((Some(line), still_on))
 }
 
 #[cfg(feature = "server")]
@@ -271,6 +330,7 @@ async fn load_person_show(role: ViewerRole) -> Result<PersonShowView, ServerFnEr
         .is_some_and(|configured| configured.eq_ignore_ascii_case(&p.email));
 
     let notice = flash_notice(&query, &p.email);
+    let (deactivated, still_on) = deactivation_view(&application_store, id).await?;
 
     // The structured phone list, primary first (LAW-206); the legacy
     // free-text column shows as-is when no structured rows exist.
@@ -320,6 +380,8 @@ async fn load_person_show(role: ViewerRole) -> Result<PersonShowView, ServerFnEr
         notice,
         csrf_token,
         role,
+        deactivated,
+        still_on,
     })
 }
 
@@ -473,6 +535,44 @@ fn person_actions(view: &PersonShowView, welcome_recipient: &str) -> Element {
                     class: "nav-btn nav-btn--secondary",
                     href: "/app/people/{view.id}/graph",
                     "Relationship graph"
+                }
+            }
+            {deactivation_panel(view)}
+        }
+    }
+}
+
+/// Deactivate a person who has left the firm, or reactivate them. Deactivating is confirmed through a disclosure,
+/// like the welcome email, so one stray click does not lock someone out.
+fn deactivation_panel(view: &PersonShowView) -> Element {
+    let csrf_token = view.csrf_token.clone();
+    let deactivate_action = format!("{DETAIL_PATH}/{}/deactivate", view.id);
+    let reactivate_action = format!("{DETAIL_PATH}/{}/reactivate", view.id);
+    rsx! {
+        div { id: "person-deactivation", class: "action-row",
+            if let Some(status) = view.deactivated.clone() {
+                p { class: "nav-flash nav-flash--danger", "{status} They cannot sign in, and staff lists and pickers leave them out. Their record and history are kept." }
+                if !view.still_on.is_empty() {
+                    p { "Still on these matters, as the only lead attorney. Make another lawyer the lead there, then remove them:" }
+                    ul {
+                        for (name, href) in view.still_on.iter().cloned() {
+                            li { a { href: "{href}", "{name}" } }
+                        }
+                    }
+                }
+                form { method: "post", action: reactivate_action,
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
+                    button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Reactivate" }
+                }
+            } else {
+                details { class: "welcome-confirm",
+                    summary { class: "nav-btn nav-btn--danger", "Deactivate (left the firm)" }
+                    form { method: "post", action: deactivate_action,
+                        "aria-label": "Confirm deactivating this person",
+                        input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
+                        p { "They will no longer be able to sign in, and they come off the staff lists, the person pickers and their matters. Their time, documents and history stay. You can reactivate them later." }
+                        button { class: "nav-btn nav-btn--danger", r#type: "submit", "Confirm deactivation" }
+                    }
                 }
             }
         }

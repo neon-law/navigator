@@ -653,6 +653,97 @@ pub async fn delete_person(
     Ok(target)
 }
 
+/// What deactivating a person did to their matters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeactivationOutcome {
+    /// Matters the person was taken off.
+    pub removed_from: usize,
+    /// Matters they stay on because they are its only lead attorney (lawyer DRI); name another lead there first.
+    pub still_lead_on: Vec<String>,
+}
+
+/// Deactivate (`active = false`) or reactivate (`active = true`) a person who has left the firm, such as a former
+/// employee. Their record and history stay; they cannot sign in, their sessions end, and staff lists and pickers leave
+/// them out. Deactivating also takes them off each matter they are on, keeping their time and done tasks there and
+/// handing back their open tasks; a matter where they are the only lead attorney keeps them until another is named.
+///
+/// Who may: the Owner, for anyone; a firm admin, for a person who belongs to a firm they administer. Nobody may
+/// deactivate themselves, someone ranked above them, or the bootstrap Owner.
+pub async fn set_person_active(
+    db: &ApplicationStore,
+    id: Uuid,
+    active: bool,
+    actor_id: Uuid,
+    actor_role: Role,
+    bootstrap_owner_email: Option<&str>,
+) -> Result<DeactivationOutcome, PeopleCommandError> {
+    let target = persons::find_by_id(db, id)
+        .await
+        .map_err(PeopleCommandError::Db)?
+        .ok_or(PeopleCommandError::NotFound)?;
+    if id == actor_id {
+        return Err(PeopleCommandError::Blocked(
+            "You cannot deactivate yourself.",
+        ));
+    }
+    if is_bootstrap_owner_email(bootstrap_owner_email, &target.email) {
+        return Err(PeopleCommandError::Blocked(
+            "The bootstrap Owner cannot be deactivated.",
+        ));
+    }
+    if target.role.authority_rank() > actor_role.authority_rank() {
+        return Err(PeopleCommandError::Blocked(
+            "You cannot deactivate a person with a higher system role.",
+        ));
+    }
+    if !actor_role.is_owner() {
+        let administered = crate::firms::admin_firm_ids(db, actor_id)
+            .await
+            .map_err(|error| PeopleCommandError::Dependency(error.to_string()))?;
+        let belongs = crate::firms::memberships_for_person(db, id)
+            .await
+            .map_err(|error| PeopleCommandError::Dependency(error.to_string()))?
+            .iter()
+            .any(|row| administered.contains(&row.firm_id));
+        if !belongs {
+            return Err(PeopleCommandError::Blocked(
+                "Only an admin of this person’s firm can deactivate them.",
+            ));
+        }
+    }
+    persons::set_active(db, id, active, actor_id)
+        .await
+        .map_err(PeopleCommandError::Db)?;
+    let mut outcome = DeactivationOutcome::default();
+    if active {
+        return Ok(outcome);
+    }
+    let participations = crate::projects::participations_for_person(db, id)
+        .await
+        .map_err(|error| PeopleCommandError::Dependency(error.to_string()))?;
+    for row in participations {
+        if crate::participation::remove_participant(
+            db,
+            row.project_id,
+            row.id,
+            crate::participation::DriActor::Person(actor_id),
+        )
+        .await
+        .is_ok()
+        {
+            outcome.removed_from += 1;
+        } else {
+            let name = crate::projects::find_by_id(db, row.project_id)
+                .await
+                .ok()
+                .flatten()
+                .map_or_else(|| "a matter".to_owned(), |project| project.name);
+            outcome.still_lead_on.push(name);
+        }
+    }
+    Ok(outcome)
+}
+
 /// Fuzzy-find people by an optional name and/or email substring. Both
 /// needles are matched case-insensitively as substrings and ANDed when
 /// both are supplied; the caller is responsible for rejecting the

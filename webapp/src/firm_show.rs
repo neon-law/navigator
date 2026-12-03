@@ -388,9 +388,17 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
     // person belongs to"; this page asks the inverse — "which people belong
     // to this Firm" — so it reads `person_firm_role` directly rather than
     // bending an existing helper to a question it does not ask.
-    for row in store::firms::memberships_for_firm(&application_store, firm.id)
+    let rows = store::firms::memberships_for_firm(&application_store, firm.id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    // Former staff (deactivated people) leave the member list; their record stays under Admin → People → Former staff.
+    let ids: Vec<_> = rows.iter().map(|row| row.person_id).collect();
+    let former = store::persons::deactivated_among(&application_store, &ids)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    for row in rows
+        .into_iter()
+        .filter(|row| !former.contains(&row.person_id))
     {
         let Some(person) = store::persons::find_by_id(&application_store, row.person_id)
             .await

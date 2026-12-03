@@ -260,6 +260,14 @@ pub fn routes(
         )
         .route("/app/admin/people/{id}/welcome", post(admin_person_welcome))
         .route("/app/admin/people/{id}/delete", post(admin_person_delete))
+        .route(
+            "/app/admin/people/{id}/deactivate",
+            post(admin_person_deactivate),
+        )
+        .route(
+            "/app/admin/people/{id}/reactivate",
+            post(admin_person_reactivate),
+        )
         .route("/app/admin/leads/{id}/status", post(admin_lead_status))
         .route("/app/admin/leads/{id}/convert", post(admin_lead_convert))
         .route("/app/admin/leads/{id}/link", post(admin_lead_link));
@@ -1509,6 +1517,65 @@ async fn admin_person_delete(
         Ok(_) => Redirect::to("/app/admin/people").into_response(),
         Err(e) => Redirect::to(&format!(
             "/app/admin/people?error={}",
+            encode_query_value(&e.user_message())
+        ))
+        .into_response(),
+    }
+}
+
+/// `POST /app/admin/people/{id}/deactivate` — a person has left the firm: they can no longer sign in, staff lists and
+/// pickers leave them out, and they come off their matters (`store::people_commands::set_person_active`).
+async fn admin_person_deactivate(
+    State(s): State<AdminState>,
+    session: Option<Extension<SessionData>>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    person_set_active(&s, session.as_deref(), id, false).await
+}
+
+/// `POST /app/admin/people/{id}/reactivate` — undo a deactivation.
+async fn admin_person_reactivate(
+    State(s): State<AdminState>,
+    session: Option<Extension<SessionData>>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    person_set_active(&s, session.as_deref(), id, true).await
+}
+
+async fn person_set_active(
+    s: &AdminState,
+    session: Option<&SessionData>,
+    id: Uuid,
+    active: bool,
+) -> Response {
+    if let Some(forbidden) = admin_gate(session) {
+        return forbidden;
+    }
+    let Some((actor, role)) = session.and_then(|s| s.person_id.map(|actor| (actor, s.role))) else {
+        return not_found_response();
+    };
+    if session.is_some_and(|s| s.viewing_as_dri.is_some()) {
+        return not_found_response();
+    }
+    let page = format!("/app/admin/people/{id}");
+    match store::people_commands::set_person_active(
+        &s.application_store,
+        id,
+        active,
+        actor,
+        role,
+        s.bootstrap_owner_email.as_deref(),
+    )
+    .await
+    {
+        Ok(_) if active => Redirect::to(&format!("{page}?notice=reactivated")).into_response(),
+        Ok(outcome) => Redirect::to(&format!(
+            "{page}?notice=deactivated&removed={}",
+            outcome.removed_from
+        ))
+        .into_response(),
+        Err(e) => Redirect::to(&format!(
+            "{page}?error={}",
             encode_query_value(&e.user_message())
         ))
         .into_response(),
@@ -5344,7 +5411,7 @@ async fn people_csv(
 ) -> crate::admin_csv::CsvBody {
     // Ordered by name, not id: the CSV is a human artifact and an id
     // ordering carries no meaning to its reader.
-    let rows_raw = store::persons::list_directory(&application_store)
+    let rows_raw = store::persons::list_directory_including_former(&application_store)
         .await
         .unwrap_or_default();
     let rows: Vec<Vec<String>> = rows_raw

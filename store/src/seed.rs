@@ -3679,7 +3679,7 @@ async fn seed_member_roles(
     application_store: &ApplicationStore,
     firm_id: Uuid,
 ) -> anyhow::Result<()> {
-    for person in crate::persons::list_directory(application_store).await? {
+    for person in crate::persons::list_directory_including_former(application_store).await? {
         let Some(membership) = crate::firms::FirmMembership::for_role(person.role) else {
             continue;
         };
