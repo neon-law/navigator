@@ -114,8 +114,7 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
     };
     let lead = view.lawyer_dris.join(", ");
     let timer_here = view.running_timer.as_ref().is_some_and(|t| t.on_this_matter);
-    let current_position = view.stage.current.as_ref().map(|s| s.position);
-    let may_stage = view.role.is_lawyer_tier() && view.status != "closed";
+    let (strip, extras) = matter_strip(&code, &view.page_tabs, &view.pinned_tabs);
     rsx! {
         div { class: "matter-head",
             div { class: "crumb", a { href: "/app/projects", "Matters" } " / {code}" }
@@ -166,46 +165,117 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
                         if view.role.is_lawyer_tier() { a { class: "mi", href: "/app/projects/{code}/graph", "Relationship graph" } }
                         a { class: "mi", href: "/app/projects/{code}/inbox", "Conversation" }
                         {crate::project_resources::resource_actions(&view.resources, view.repository_url.as_deref())}
+                        {pin_menu(&code, &csrf, current_page, &extras)}
                     }
                 }
             }
-            if !view.stage.definitions.is_empty() && view.status != "pitch" {
-                div { class: "stages", role: "group", "aria-label": "Case stage",
-                    for stage in &view.stage.definitions {
-                        {
-                            let class = match current_position {
-                                Some(cur) if stage.position < cur => "past",
-                                Some(cur) if stage.position == cur => "cur",
-                                _ => "",
-                            };
-                            let is_current = class == "cur";
-                            rsx! {
-                                if may_stage && !is_current {
-                                    form { method: "post", action: "/app/projects/{code}/stages/set", style: "display:contents",
-                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                        input { r#type: "hidden", name: "stage_id", value: "{stage.id}" }
-                                        button { class, r#type: "submit", title: "Move this matter to {stage.label}", "{stage.label}" }
-                                    }
-                                } else {
-                                    button { class, r#type: "button", disabled: !is_current, "aria-current": is_current.then_some("step"), "{stage.label}" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            {tab_strip(&view.page_tabs, current_page, count)}
+            // The stage strip is held back until each matter type has its own stage list (Waleed, 2026-12-02): one
+            // firm-wide list fits litigation and misreads a transactional matter.
+            {tab_strip(&code, &strip, current_page, count)}
         }
     }
 }
 
+/// The nine tabs every matter shows, in order, by key (the path segment after the matter's code; empty for
+/// Overview). Waleed fixed this set on 2026-12-02; everything else waits in the More menu until pinned.
+pub(crate) const FIXED_TABS: [&str; 9] = [
+    "",
+    "matter-timeline",
+    "deadlines",
+    "tasks",
+    "finances",
+    "communications",
+    "documents",
+    "contacts",
+    "participants",
+];
+
+/// A tab's key: the path segment after `/app/projects/{code}/`, empty for Overview, `contacts` for the matter's
+/// contact list.
+pub(crate) fn tab_key(code: &str, href: &str) -> String {
+    if href.starts_with("/app/contacts") {
+        return "contacts".into();
+    }
+    let base = format!("/app/projects/{code}");
+    href.strip_prefix(&base)
+        .map(|rest| rest.trim_start_matches('/'))
+        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default().to_string())
+        .unwrap_or_default()
+}
+
+/// A tab beyond the fixed nine, offered in the More menu.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ExtraTab {
+    pub tab: crate::sections::page::PageTab,
+    pub key: String,
+    pub pinned: bool,
+}
+
+/// The strip — the fixed nine, then the matter's pins in the order they were pinned — and every other tab the
+/// viewer has, for the More menu. A pin naming a tab the viewer lacks is skipped.
+pub(crate) fn matter_strip(
+    code: &str,
+    available: &[crate::sections::page::PageTab],
+    pinned: &[String],
+) -> (Vec<crate::sections::page::PageTab>, Vec<ExtraTab>) {
+    use crate::sections::page::PageTab;
+    let mut strip: Vec<PageTab> = FIXED_TABS
+        .iter()
+        .map(|key| match *key {
+            "contacts" => PageTab { label: "Contacts".into(), href: format!("/app/contacts?project={code}") },
+            key => available
+                .iter()
+                .find(|tab| tab_key(code, &tab.href) == key)
+                .cloned()
+                .unwrap_or_else(|| {
+                    MatterTab::ROUTED
+                        .into_iter()
+                        .find(|tab| tab.segment() == key)
+                        .unwrap_or_default()
+                        .page_tab(code)
+                }),
+        })
+        .collect();
+    let extras: Vec<ExtraTab> = available
+        .iter()
+        .filter_map(|tab| {
+            let key = tab_key(code, &tab.href);
+            (!key.is_empty() && !FIXED_TABS.contains(&key.as_str()))
+                .then(|| ExtraTab { tab: tab.clone(), pinned: pinned.contains(&key), key })
+        })
+        .collect();
+    strip.extend(pinned.iter().filter_map(|key| extras.iter().find(|extra| &extra.key == key)).map(|e| e.tab.clone()));
+    (strip, extras)
+}
+
+/// The fixed tab that covers a page not on the strip: the time and invoice ledgers sit under Billing, notes
+/// under Communications.
+fn covering_key(key: &str) -> &str {
+    match key {
+        "time-expenses" | "invoice-transactions" | "billing" => "finances",
+        "matter-notes" | "inbox" => "communications",
+        other => other,
+    }
+}
+
 /// The matter's tab strip, the current page marked and open deadlines and tasks counted.
-fn tab_strip(tabs: &[crate::sections::page::PageTab], current_page: &str, count: impl Fn(&str) -> usize) -> Element {
+fn tab_strip(
+    code: &str,
+    tabs: &[crate::sections::page::PageTab],
+    current_page: &str,
+    count: impl Fn(&str) -> usize,
+) -> Element {
+    let current = tab_key(code, current_page);
+    let current = if tabs.iter().any(|tab| tab_key(code, &tab.href) == current) {
+        current
+    } else {
+        covering_key(&current).to_string()
+    };
     rsx! {
         nav { class: "tabs", "aria-label": "Matter pages",
             for tab in tabs {
                 {
-                    let on = tab.href == current_page;
+                    let on = tab_key(code, &tab.href) == current;
                     let n = count(&tab.href);
                     rsx! {
                         a { class: if on { "on" } else { "" }, href: "{tab.href}", "aria-current": on.then_some("page"),
@@ -215,6 +285,40 @@ fn tab_strip(tabs: &[crate::sections::page::PageTab], current_page: &str, count:
                     }
                 }
             }
+        }
+    }
+}
+
+/// The More menu's tab list: each tab beyond the fixed nine, with a control to pin it to the strip or unpin it.
+fn pin_menu(code: &str, csrf: &str, current_page: &str, extras: &[ExtraTab]) -> Element {
+    let full = extras.iter().filter(|e| e.pinned).count() >= 3;
+    rsx! {
+        if !extras.is_empty() {
+            hr {}
+            div { class: "pop-h", "More tabs" }
+            for extra in extras {
+                {
+                    let (action, verb) = if extra.pinned { ("unpin", "Unpin") } else { ("pin", "Pin") };
+                    let label = tab_label(&extra.tab.label).to_string();
+                    rsx! {
+                        div { class: "pin-row",
+                            a { class: "mi", href: "{extra.tab.href}", "{label}" }
+                            if extra.pinned || !full {
+                                form { method: "post", action: "/app/projects/{code}/tabs/{action}",
+                                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                    input { r#type: "hidden", name: "tab", value: "{extra.key}" }
+                                    input { r#type: "hidden", name: "return_to", value: "{current_page}" }
+                                    button { class: if extra.pinned { "pin on" } else { "pin" }, r#type: "submit",
+                                        title: "{verb} {label} on the tab strip", "aria-label": "{verb} {label}",
+                                        {ic("pin")}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if full { div { class: "pop-note", "Three tabs are pinned; unpin one to pin another." } }
         }
     }
 }
@@ -241,7 +345,7 @@ pub fn MatterPageInShell(view: crate::sections::page::MatterPageView) -> Element
                 div { class: "matter-title",
                     div { h1 { "{view.matter_name}" } div { class: "meta", span { class: "code", "{view.code}" } } }
                 }
-                {tab_strip(&view.tabs, &current, |_| 0)}
+                {tab_strip(&view.code, &matter_strip(&view.code, &view.tabs, &view.pinned_tabs).0, &current, |_| 0)}
             }
             div { id: "matter-page", class: "nav-theme portal-detail matter-body", "data-lens": view.lens.as_str(),
                 "data-matter-page-root": "true", "data-hydrated": "{hydrated}", onmounted: move |_| hydrated.set(true),
@@ -933,5 +1037,45 @@ mod tests {
         let body = dioxus_ssr::render_element(overview(&view, rsx! {}));
         assert!(body.contains("Answer due"), "{body}");
         assert!(body.contains("8 days"), "{body}");
+    }
+
+    fn labels(tabs: &[crate::sections::page::PageTab]) -> Vec<String> {
+        tabs.iter().map(|t| tab_label(&t.label).to_string()).collect()
+    }
+
+    #[test]
+    fn the_strip_is_the_fixed_nine_then_the_pins() {
+        use crate::sections::page::PageTab;
+        let mut available: Vec<PageTab> = std::iter::once(MatterTab::Overview)
+            .chain(MatterTab::WORKBENCH)
+            .map(|t| t.page_tab("m"))
+            .collect();
+        available.push(PageTab { label: "Discovery".into(), href: "/app/projects/m/discovery".into() });
+        available.push(PageTab { label: "Trial prep".into(), href: "/app/projects/m/trial-prep".into() });
+
+        let (strip, extras) = matter_strip("m", &available, &[]);
+        assert_eq!(
+            labels(&strip),
+            ["Overview", "Timeline", "Deadlines", "Tasks", "Billing", "Communications", "Documents", "Contacts", "Participants"]
+        );
+        let offered: Vec<&str> = extras.iter().map(|e| e.key.as_str()).collect();
+        assert!(offered.contains(&"onboarding") && offered.contains(&"court-docket") && offered.contains(&"discovery"), "{offered:?}");
+        assert!(!offered.contains(&"deadlines"), "{offered:?}");
+
+        let pins = vec!["trial-prep".to_string(), "court-docket".to_string(), "gone".to_string()];
+        let (strip, extras) = matter_strip("m", &available, &pins);
+        assert_eq!(labels(&strip)[9..], ["Trial prep", "Docket"]);
+        assert!(extras.iter().any(|e| e.key == "trial-prep" && e.pinned));
+    }
+
+    #[test]
+    fn a_ledger_page_marks_billing_and_notes_mark_communications() {
+        let tabs: Vec<_> = [MatterTab::Overview, MatterTab::Billing, MatterTab::Communications]
+            .map(|t| t.page_tab("m"))
+            .to_vec();
+        let html = dioxus_ssr::render_element(tab_strip("m", &tabs, "/app/projects/m/time-expenses", |_| 0));
+        assert!(html.contains(r#"class="on" href="/app/projects/m/finances""#), "{html}");
+        let html = dioxus_ssr::render_element(tab_strip("m", &tabs, "/app/projects/m/matter-notes", |_| 0));
+        assert!(html.contains(r#"class="on" href="/app/projects/m/communications""#), "{html}");
     }
 }

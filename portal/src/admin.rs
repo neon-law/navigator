@@ -1002,6 +1002,15 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             &format!("{prefix}/{{project_code}}/stages/set"),
             post(crate::project_stage_forms::set),
         )
+        // Pin or unpin an extra tab on the matter's tab strip.
+        .route(
+            &format!("{prefix}/{{project_code}}/tabs/pin"),
+            post(crate::project_tab_forms::pin),
+        )
+        .route(
+            &format!("{prefix}/{{project_code}}/tabs/unpin"),
+            post(crate::project_tab_forms::unpin),
+        )
         // The matter dashboard's Billing tab — native-form doors for the
         // same commands the time-tracking and invoice-generation JSON APIs
         // serve. The handlers redirect (303) back to the Billing tab's path

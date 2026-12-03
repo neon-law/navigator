@@ -2066,6 +2066,13 @@ erDiagram
         uuid project_id
         datetime updated_at
     }
+    project_pinned_tabs {
+        uuid id
+        datetime pinned_at
+        uuid pinned_by
+        uuid project_id
+        string tab
+    }
     project_pull_request_notice {
         string channel_id
         datetime inserted_at
@@ -2778,6 +2785,8 @@ erDiagram
     project_label }o--|| project_label_assignment : references
     person }o--|| project_module : references
     project }o--|| project_module : references
+    person }o--|| project_pinned_tabs : references
+    project }o--|| project_pinned_tabs : references
     entity }o--|| project_reference : references
     person }o--|| project_reference : references
     project }o--|| project_reference : references

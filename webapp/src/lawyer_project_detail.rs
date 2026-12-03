@@ -418,6 +418,9 @@ pub struct LawyerDetailView {
     /// The signed-in person, for the sidebar's foot.
     #[serde(default)]
     pub shell_person: Option<crate::redesign::ShellPerson>,
+    /// The extra tabs this matter pins after the fixed nine, oldest first.
+    #[serde(default)]
+    pub pinned_tabs: Vec<String>,
     /// The Firm this matter belongs to, for the sidebar's firm switcher.
     #[serde(default)]
     pub firm_id: Option<uuid::Uuid>,
@@ -1164,6 +1167,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         logo,
         tokens_href,
         shell_person,
+        pinned_tabs: crate::sections::page::stored_pins(id).await,
         firm_id,
         switch_matters,
     })

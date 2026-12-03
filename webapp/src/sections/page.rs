@@ -49,6 +49,9 @@ pub struct MatterPageView {
     /// The signed-in person, for the redesign's sidebar on the firm's view.
     #[serde(default)]
     pub shell_person: Option<crate::redesign::ShellPerson>,
+    /// The extra tabs this matter pins after the fixed nine, oldest first.
+    #[serde(default)]
+    pub pinned_tabs: Vec<String>,
 }
 
 impl std::fmt::Debug for MatterPageView {
@@ -79,6 +82,7 @@ impl MatterPageView {
             tokens_href: String::new(),
             viewing_as_dri: None,
             shell_person: None,
+            pinned_tabs: Vec::new(),
         }
     }
 }
@@ -402,6 +406,25 @@ pub async fn stored_page_tabs(
     tabs
 }
 
+/// The matter's pinned tabs, oldest first. A read failure shows the fixed strip alone.
+#[cfg(feature = "server")]
+pub async fn stored_pins(project_id: uuid::Uuid) -> Vec<String> {
+    match store::postgres::PostgresDb::application().await {
+        Ok(pg) => store::pinned_tabs::list(&pg, project_id).await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The pins a lens sees: the firm's, or none for a client or clerk.
+#[cfg(feature = "server")]
+async fn lawyer_pins(lens: PageLens, project_id: uuid::Uuid) -> Vec<String> {
+    if lens == PageLens::Lawyer {
+        stored_pins(project_id).await
+    } else {
+        Vec::new()
+    }
+}
+
 /// The sections `slug` shows on `lens`, in declared order, or `None` when the
 /// slug names no stored page or the page declares no face for this lens.
 #[cfg(feature = "server")]
@@ -538,6 +561,7 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         role,
         logo: crate::app_chrome::app_logo_from_context().await,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
+        pinned_tabs: lawyer_pins(lens, project.id).await,
         shell_person: if lens == PageLens::Lawyer {
             crate::workspace_agenda::shell_person(&application_store, person_id, role).await?
         } else {
@@ -1263,6 +1287,7 @@ mod tests {
             tokens_href: String::new(),
             viewing_as_dri: None,
             shell_person: None,
+            pinned_tabs: Vec::new(),
         }
     }
 
