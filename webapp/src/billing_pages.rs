@@ -211,11 +211,6 @@ fn frame(common: &Common, crumb: &str, sub: &str, path: &str, body: Element) -> 
         return_to: crate::lawyer_dashboard::billing::PATH.into(),
     };
     let can_add = !common.matters.is_empty();
-    let timer_href = format!(
-        "{}?day={}",
-        crate::lawyer_dashboard::billing::PATH,
-        common.today
-    );
     rsx! {
         document::Title { "{crumb} · Billing · Navigator" }
         document::Stylesheet { href: "/public/css/billing-redesign.css" }
@@ -228,7 +223,7 @@ fn frame(common: &Common, crumb: &str, sub: &str, path: &str, body: Element) -> 
             alerts: 0,
             subnav: crate::billing_entry::subnav(sub),
             div { class: "billing-embed", div { class: "billing-app", "data-today": "{common.today}", div { class: "main",
-                {crate::billing_entry::billing_bar(crumb, common.timer.as_deref(), &timer_href, can_add)}
+                {crate::billing_entry::billing_bar(crumb, can_add)}
                 div { class: "content",
                     {body}
                     if can_add { {crate::billing_entry::drawers(&form)} }
@@ -950,16 +945,47 @@ fn settings_body(view: &SettingsView) -> Element {
         div { class: "page-head", div { h1 { "Settings" } p { "Firm-wide billing settings. Both partners see the same values." } } }
         if let Some(error) = &view.error { div { class: "card", role: "alert", style: "margin-bottom:14px", div { class: "card-body", style: "color:var(--red)", "{error}" } } }
         if let Some(flash) = &view.flash { div { class: "card", role: "status", style: "margin-bottom:14px", div { class: "card-body", "{flash}" } } }
+        div { class: "card", id: "billing-cycles", style: "margin-bottom:18px",
+            div { class: "card-head", h2 { "Billing cycles" } span { class: "sub", "when each matter’s invoice is due" } }
+            table { class: "mtable",
+                thead { tr { th { "Matter" } th { "Cycle" } th { class: "hide-sm", "Current period" } th { class: "r", "Change" } } }
+                tbody {
+                    for m in &view.common.matters {
+                        if let Some(c) = view.common.cycle(&m.code) {
+                            tr { style: "cursor:default",
+                                td { class: "mname", a { href: "/app/projects/{m.code}/finances", b { "{m.name}" } span { "{m.code}" } } }
+                                td { "{c.describe}" if !c.own { span { class: "muted", " (default)" } } }
+                                td { class: "hide-sm", {format!("{} – {} · invoice {}", c.start.format("%b %-d"), c.end.format("%b %-d"), c.invoice_on.format("%b %-d"))} }
+                                td { class: "r",
+                                    form { method: "post", action: SETTINGS_PATH, style: "display:inline-flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap",
+                                        input { r#type: "hidden", name: "_csrf", value: "{view.common.csrf}" }
+                                        input { r#type: "hidden", name: "scope", value: "cycle" }
+                                        input { r#type: "hidden", name: "project", value: "{m.code}" }
+                                        select { class: "field", style: "width:auto;height:32px", name: "cadence", "aria-label": "Cycle for {m.name}",
+                                            option { value: "monthly", selected: c.cadence == "monthly", "Monthly" }
+                                            option { value: "biweekly", selected: c.cadence == "biweekly", "Every two weeks" }
+                                        }
+                                        span { class: "muted", "from" }
+                                        input { class: "field", style: "width:auto;height:32px", r#type: "date", name: "starts_on", value: (if c.own { c.starts_on } else { c.start }).to_string(), required: true, "aria-label": "Cycle starts on" }
+                                        button { class: "btn sm", "Set" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         div { class: "split",
-            div { class: "card", div { class: "card-head", h2 { "Billing cycle" } }
+            div { class: "card", div { class: "card-head", h2 { "Default billing cycle" } }
                 div { class: "card-body",
                     dl { class: "kv",
                         dt { "Default" } dd { "Monthly from the 1st" }
                         dt { "Current period" } dd { {format!("{} – {}", start.format("%b %-d"), end.format("%b %-d"))} }
                         dt { "Invoice date" } dd { {invoice_day.format("%A, %B %-d").to_string()} }
                     }
-                    p { class: "help", style: "margin-top:10px", "Each matter can bill on its own cycle, monthly or every two weeks, counted from the day its engagement starts: a matter that starts on the 3rd bills the 3rd to the 2nd. Set it under Billing cycles below." }
-                    p { class: "help", style: "margin-top:14px", "Each attorney can edit their own entries until the invoice date. When the invoice goes out to the client or the legal plan network, its entries are locked. Time increments are tenths of an hour (6 minutes), rounded up." }
+                    p { class: "help", style: "margin-top:10px", "A matter without a cycle of its own bills on this default. Set a matter’s own cycle, monthly or every two weeks from the day its engagement starts, under Billing cycles above: a matter that starts on the 3rd bills the 3rd to the 2nd." }
+                    p { class: "help", style: "margin-top:14px", "Each attorney can edit their own entries on Time entries (an Owner can edit anyone’s) until they go on an invoice; then they are locked, and every edit stays in the entry’s history. Time increments are tenths of an hour (6 minutes), rounded up." }
                 }
             }
             div { class: "card", div { class: "card-head", h2 { "Hourly rates" } span { class: "sub", "firm-wide defaults" } }
@@ -1023,37 +1049,6 @@ fn settings_body(view: &SettingsView) -> Element {
                                     input { class: "field num", style: "width:90px;height:32px;text-align:right", name: "hourly_rate", inputmode: "decimal", required: true, "aria-label": "New hourly rate for {m.name}" }
                                     input { class: "field", style: "width:auto;height:32px", r#type: "date", name: "effective_on", value: "{view.common.today}", required: true, "aria-label": "Takes effect on" }
                                     button { class: "btn sm", "Set" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        div { class: "card", style: "margin-top:18px",
-            div { class: "card-head", h2 { "Billing cycles" } span { class: "sub", "when each matter’s invoice is due" } }
-            table { class: "mtable",
-                thead { tr { th { "Matter" } th { "Cycle" } th { class: "hide-sm", "Current period" } th { class: "r", "Change" } } }
-                tbody {
-                    for m in &view.common.matters {
-                        if let Some(c) = view.common.cycle(&m.code) {
-                            tr { style: "cursor:default",
-                                td { class: "mname", a { href: "/app/projects/{m.code}/finances", b { "{m.name}" } span { "{m.code}" } } }
-                                td { "{c.describe}" if !c.own { span { class: "muted", " (default)" } } }
-                                td { class: "hide-sm", {format!("{} – {} · invoice {}", c.start.format("%b %-d"), c.end.format("%b %-d"), c.invoice_on.format("%b %-d"))} }
-                                td { class: "r",
-                                    form { method: "post", action: SETTINGS_PATH, style: "display:inline-flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap",
-                                        input { r#type: "hidden", name: "_csrf", value: "{view.common.csrf}" }
-                                        input { r#type: "hidden", name: "scope", value: "cycle" }
-                                        input { r#type: "hidden", name: "project", value: "{m.code}" }
-                                        select { class: "field", style: "width:auto;height:32px", name: "cadence", "aria-label": "Cycle for {m.name}",
-                                            option { value: "monthly", selected: c.cadence == "monthly", "Monthly" }
-                                            option { value: "biweekly", selected: c.cadence == "biweekly", "Every two weeks" }
-                                        }
-                                        span { class: "muted", "from" }
-                                        input { class: "field", style: "width:auto;height:32px", r#type: "date", name: "starts_on", value: (if c.own { c.starts_on } else { c.start }).to_string(), required: true, "aria-label": "Cycle starts on" }
-                                        button { class: "btn sm", "Set" }
-                                    }
                                 }
                             }
                         }

@@ -445,27 +445,136 @@ pub(crate) fn RunningTimer() -> Element {
     }
 }
 
-/// The redesign's top-bar timer chip (Waleed's prototype, `navigator/v1`): the
-/// running timer with its matter code, or a "Start timer" chip that opens
-/// Billing when none is running. Same server read as [`RunningTimer`].
+/// What the redesign's timer menus need: the running timer, the matters a timer can start on, and the form token.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct TimerMenu {
+    running: Option<WorkspaceTimer>,
+    matters: Vec<(String, String)>,
+    csrf: String,
+}
+
+#[server]
+async fn get_timer_menu() -> Result<TimerMenu, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(timer_menu_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn timer_menu_data() -> Result<TimerMenu, ServerFnError> {
+    use dioxus_fullstack_core::FullstackContext;
+    let role = crate::admin_listing::require_lawyer().await?;
+    let actor = crate::admin_listing::injected_person_id().await;
+    let db = consume_context::<store::application_store::ApplicationStore>();
+    let mut projects = store::access::visible_projects_as_lawyer(
+        &db,
+        actor,
+        crate::lawyer_dashboard::store_role(role),
+    )
+    .await
+    .map_err(crate::lawyer_project_detail::server_error)?;
+    projects.sort_by_key(|a| a.name.to_lowercase());
+    let axum::Extension(csrf) =
+        FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>().await?;
+    Ok(TimerMenu {
+        running: workspace_timer_data().await?,
+        matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
+        csrf: csrf.0,
+    })
+}
+
+/// Where a timer control sits: the top bar's chip, or the billing pages' bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimerPlace {
+    TopBar,
+    BillingBar,
+}
+
+/// The redesign's timer (Waleed's prototypes, `navigator/v1` and `billing/v1`). With no timer running, Start timer
+/// opens a menu to pick the matter; with one running, it shows the elapsed time and the matter, and Stop opens a menu
+/// that saves the time as an entry. Both return to the page they were used on. A viewer who keeps no time (a clerk)
+/// sees nothing.
 #[component]
-pub(crate) fn RedesignTimer() -> Element {
-    let resource = use_server_future(get_workspace_timer)?;
+pub(crate) fn TimerControl(place: TimerPlace) -> Element {
+    let resource = use_server_future(get_timer_menu)?;
     let value = resource.read();
-    let Some(Ok(Some(timer))) = value.as_ref() else {
-        return rsx! {
-            a { class: "timer-chip", href: crate::billing_dashboard::PATH,
+    let Some(Ok(menu)) = value.as_ref() else {
+        return rsx! {};
+    };
+    let (start_id, stop_id) = match place {
+        TimerPlace::TopBar => ("timer-start-top", "timer-stop-top"),
+        TimerPlace::BillingBar => ("timer-start-bar", "timer-stop-bar"),
+    };
+    let csrf = menu.csrf.clone();
+    let start_menu = rsx! {
+        template { id: "{start_id}",
+            form { class: "timer-menu", method: "post", action: "", "data-timer-start": "true",
+                div { class: "eyebrow", "Start a timer on" }
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                input { r#type: "hidden", name: "return_to", value: "", "data-return-here": "true" }
+                select { class: "nav-timer-matter field", "data-timer-matter": "true", required: true, "aria-label": "Matter",
+                    option { value: "", "Select a matter" }
+                    for (code, name) in &menu.matters {
+                        option { value: "{code}", "{name}" }
+                    }
+                }
+                input { class: "nav-timer-note field", name: "note", placeholder: "Note (optional)", "aria-label": "Note" }
+                button { class: "nav-timer-go btn primary", r#type: "submit",
+                    span { style: "display:inline-flex;width:12px;height:12px", {crate::redesign::ic("play")} }
+                    "Start"
+                }
+            }
+        }
+    };
+    match (&menu.running, place) {
+        (None, TimerPlace::TopBar) => rsx! {
+            button { class: "nav-timer timer-chip", r#type: "button", "data-pop": "{start_id}", "aria-haspopup": "menu",
                 {crate::redesign::ic("clock")}
                 span { class: "tlabel", "Start timer" }
             }
-        };
-    };
-    rsx! {
-        document::Script { src: "/public/js/timer-widget.js", defer: true }
-        a { class: "timer-chip on", href: "/app/projects/{timer.code}/finances",
-            span { class: "pulse" }
-            span { id: "timer-t", role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
-            span { class: "tlabel", "{timer.code}" }
+            {start_menu}
+        },
+        (None, TimerPlace::BillingBar) => rsx! {
+            button { class: "nav-timer timer", r#type: "button", "data-pop": "{start_id}", "aria-haspopup": "menu",
+                span { style: "display:inline-flex;width:12px;height:12px", {crate::redesign::ic("play")} }
+                span { class: "t-full", "Start timer" }
+                span { class: "t-short", "Timer" }
+            }
+            {start_menu}
+        },
+        (Some(timer), place) => {
+            let stop_menu = rsx! {
+                template { id: "{stop_id}",
+                    form { class: "timer-menu", method: "post", action: "/app/projects/{timer.code}/timer/stop",
+                        div { class: "eyebrow", "Stop the timer on {timer.code}" }
+                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                        input { r#type: "hidden", name: "return_to", value: "", "data-return-here": "true" }
+                        input { class: "nav-timer-note field", name: "description", required: true, placeholder: "What you worked on", "aria-label": "Description" }
+                        label { class: "nav-timer-billable", input { class: "nav-checkbox", r#type: "checkbox", name: "billable", checked: true } " Billable" }
+                        button { class: "nav-timer-go btn primary", r#type: "submit", "Stop and save" }
+                        a { class: "mi", href: "/app/projects/{timer.code}/finances", "Open the matter’s Billing tab" }
+                    }
+                }
+            };
+            match place {
+                TimerPlace::TopBar => rsx! {
+                    document::Script { src: "/public/js/timer-widget.js", defer: true }
+                    button { class: "nav-timer timer-chip on", r#type: "button", "data-pop": "{stop_id}", "aria-haspopup": "menu",
+                        span { class: "pulse" }
+                        span { role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
+                        span { class: "tlabel", "{timer.code}" }
+                    }
+                    {stop_menu}
+                },
+                TimerPlace::BillingBar => rsx! {
+                    document::Script { src: "/public/js/timer-widget.js", defer: true }
+                    div { class: "timer running",
+                        span { class: "dot" }
+                        span { class: "clock num", role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
+                        span { class: "mt", "{timer.code}" }
+                        button { class: "nav-timer-stop", r#type: "button", "data-pop": "{stop_id}", "aria-haspopup": "menu", "Stop" }
+                    }
+                    {stop_menu}
+                },
+            }
         }
     }
 }

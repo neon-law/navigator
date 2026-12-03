@@ -46,6 +46,23 @@
     write(MODE_KEY, mode);
     setTimeout(() => $("select, input:not([type=hidden])", d)?.focus(), 30);
   }
+  function openEdit(d) {
+    const drawer = document.getElementById("entry-edit");
+    const form = document.getElementById("edit-form");
+    if (!drawer || !form) return;
+    closeDrawers();
+    form.action = "/app/portal/time-entries/" + encodeURIComponent(d.editId);
+    $("#e-day", form).value = d.editDay || "";
+    $("#e-hours", form).value = d.editHours || "";
+    $("#e-desc", form).value = d.editDesc || "";
+    $("#e-act", form).value = d.editAct || "";
+    $("#e-bill", form).checked = d.editBillable === "true";
+    $("#e-matter", drawer).textContent = d.editMatter || "";
+    drawer.hidden = false;
+    const o = overlay();
+    if (o) o.hidden = false;
+    setTimeout(() => $("#e-hours", form)?.focus(), 30);
+  }
   const preferred = () => (read(MODE_KEY) === "multi" ? "multi" : "single");
 
   // Work dates follow the lawyer's own calendar day, not the server's UTC date: an evening in Chicago is still
@@ -209,6 +226,9 @@
     // A table row opens its matter, as the prototype's rows do; links and buttons inside it keep their own target.
     const row = ev.target.closest("tr[data-href]");
     if (row && !ev.target.closest("a, button")) { window.location.href = row.dataset.href; return; }
+    // An unbilled entry of one's own (or any, for an Owner) opens the Edit drawer instead of its matter.
+    const entry = ev.target.closest("a.erow[data-edit-id]");
+    if (entry && entry.dataset.editId) { ev.preventDefault(); openEdit(entry.dataset); return; }
     const t = ev.target.closest("button, [data-new-entry]");
     if (!t) return;
     if (t.dataset.newEntry) { ev.preventDefault(); openDrawer(preferred()); }

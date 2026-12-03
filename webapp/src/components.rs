@@ -519,7 +519,7 @@ mod control_contract {
         ("workspace_agenda/home.rs", 7),
         ("redesign.rs", 6),
         ("billing_dashboard.rs", 14),
-        ("billing_entry.rs", 28),
+        ("billing_entry.rs", 36),
         ("billing_pages.rs", 13),
         ("lawyer_dashboard/billing.rs", 10),
     ];

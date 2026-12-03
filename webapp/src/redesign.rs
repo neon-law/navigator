@@ -163,6 +163,79 @@ pub struct ShellFirms {
     pub path: String,
 }
 
+/// Every Firm the viewer's matters belong to, for a page that does not load its own firm list (Billing).
+#[server]
+async fn get_shell_firms() -> Result<Vec<(uuid::Uuid, String)>, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(shell_firms_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn shell_firms_data() -> Result<Vec<(uuid::Uuid, String)>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let role = crate::admin_listing::require_firm_person().await?;
+    let person = crate::admin_listing::injected_person_id().await;
+    let db = consume_context::<store::application_store::ApplicationStore>();
+    let projects = store::access::visible_projects_as_lawyer(
+        &db,
+        person,
+        crate::lawyer_dashboard::store_role(role),
+    )
+    .await
+    .map_err(server_error)?;
+    let ids: std::collections::BTreeSet<uuid::Uuid> =
+        projects.iter().filter_map(|p| p.firm_id).collect();
+    let mut firms = Vec::new();
+    for id in ids {
+        if let Some(firm) = store::firms::find_by_id(&db, id)
+            .await
+            .map_err(server_error)?
+        {
+            firms.push((id, firm.name));
+        }
+    }
+    firms.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(firms)
+}
+
+/// The sidebar's firm switcher. A page that passes no firms has them loaded here, so the switcher names the
+/// viewer's Firm on every page rather than falling back to "All my Firms".
+#[component]
+fn FirmSwitcher(firms: ShellFirms, brand: Option<String>, badge: Option<String>) -> Element {
+    let needs_load = firms.firms.is_empty();
+    let loaded = use_server_future(move || async move {
+        if needs_load {
+            get_shell_firms().await.unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    })?;
+    let list = if needs_load {
+        loaded.read().clone().unwrap_or_default()
+    } else {
+        firms.firms.clone()
+    };
+    let firm_name = firms
+        .selected
+        .and_then(|id| list.iter().find(|(f, _)| *f == id))
+        .map(|(_, name)| name.clone())
+        .or_else(|| (list.len() == 1).then(|| list[0].1.clone()))
+        .or(brand)
+        .unwrap_or_else(|| "All my Firms".into());
+    rsx! {
+        button { class: "workspace", r#type: "button", "data-pop": "ws-menu", "aria-haspopup": "menu",
+            if let Some(src) = badge { img { class: "ws-badge", src: "{src}", alt: "" } }
+            span { "{switcher_name(&firm_name)}" }
+            span { class: "chev", "⌄" }
+        }
+        template { id: "ws-menu",
+            a { class: "mi", href: "{firms.path}", "All my Firms" }
+            for (id, name) in &list {
+                a { class: "mi", href: "{firms.path}?firm={id}", "{switcher_name(name)}" }
+            }
+        }
+    }
+}
+
 /// The redesigned shell: sidebar, top bar, content area and the phone tab bar.
 #[component]
 pub fn Shell(
@@ -194,13 +267,7 @@ pub fn Shell(
         .and_then(|l| l.count)
         .unwrap_or(0);
     let separator = if deadlines.contains('?') { '&' } else { '?' };
-    let firm_name = firms
-        .selected
-        .and_then(|id| firms.firms.iter().find(|(f, _)| *f == id))
-        .map(|(_, name)| name.clone())
-        .or_else(|| (firms.firms.len() == 1).then(|| firms.firms[0].1.clone()))
-        .or_else(|| logo.as_ref().map(|l| l.brand_name.clone()))
-        .unwrap_or_else(|| "All my Firms".into());
+    let brand = logo.as_ref().map(|l| l.brand_name.clone());
     let badge = logo
         .as_ref()
         .map(|l| l.src.clone())
@@ -221,17 +288,7 @@ pub fn Shell(
         div { class: "shell", id: "shell",
             aside { class: "sidebar", "aria-label": "Application",
                 div { class: "logo", span { dangerous_inner_html: LOGO } b { "Navigator" } }
-                button { class: "workspace", r#type: "button", "data-pop": "ws-menu", "aria-haspopup": "menu",
-                    if let Some(src) = badge { img { class: "ws-badge", src: "{src}", alt: "" } }
-                    span { "{switcher_name(&firm_name)}" }
-                    span { class: "chev", "⌄" }
-                }
-                template { id: "ws-menu",
-                    a { class: "mi", href: "{firms.path}", "All my Firms" }
-                    for (id, name) in &firms.firms {
-                        a { class: "mi", href: "{firms.path}?firm={id}", "{switcher_name(name)}" }
-                    }
-                }
+                FirmSwitcher { firms, brand, badge }
                 nav { class: "nav", "aria-label": "Workspace",
                     for link in &workspace {
                         if let Some(group) = group_before(&link.label) {
@@ -284,7 +341,7 @@ pub fn Shell(
                         kbd { "⌘K" }
                     }
                     div { class: "spacer" }
-                    crate::project_billing::RedesignTimer {}
+                    crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::TopBar }
                     button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu",
                         {ic("plus")} span { class: "new-label", "New" }
                     }

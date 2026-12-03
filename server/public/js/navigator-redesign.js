@@ -66,6 +66,14 @@
     const back = event.target.querySelector("[data-return-here]");
     if (back) back.value = location.pathname + location.search;
   });
+  // Start timer: the menu's form posts to the chosen matter's own timer address.
+  document.addEventListener("submit", (event) => {
+    const form = event.target.closest("form[data-timer-start]");
+    if (!form) return;
+    const code = form.querySelector("[data-timer-matter]")?.value;
+    if (!code) { event.preventDefault(); return; }
+    form.action = "/app/projects/" + encodeURIComponent(code) + "/timer/start";
+  });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeAll(); });
   addEventListener("resize", () => { if (pop) closeAll(); });
 

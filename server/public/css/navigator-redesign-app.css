@@ -35,3 +35,12 @@ form.seg, form.right, form.filters { margin: 0; }
 .billing-app .rate-form .field { height: 32px; flex: none; }
 .billing-app .rate-form .field.num { width: 88px; text-align: right; }
 .billing-app .rate-form .field[type=date] { width: 140px; }
+
+/* The timer menus (Start timer and Stop): the prototype's "Start a timer on" popover, as a real form. */
+.popover .timer-menu { display: grid; gap: 8px; width: 300px; padding: 4px; }
+.popover .timer-menu .field { width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 8px;
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
+.popover .timer-menu .btn { width: 100%; justify-content: center; }
+.popover .timer-menu .nav-timer-billable { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.popover .timer-menu a.mi { font-size: 12.5px; }
+.billing-app .timer.running button { font: inherit; }

@@ -591,7 +591,7 @@ async fn recorded_agenda_entries(
                 )),
             }),
             category: d.category,
-            title: d.title.unwrap_or_else(|| "Deadline".into()),
+            title: deadline_title(d.title.as_deref(), d.description.as_deref()),
             project: p.name.clone(),
             href: format!("/app/projects/{}/deadlines", p.code),
             state: d.status,
@@ -1242,9 +1242,45 @@ pub fn WorkspaceTasks() -> Element {
     rsx! { AgendaPage { surface: Surface::Tasks } }
 }
 
+/// What an agenda row calls a deadline: its title, else the first line of its description (rows saved before titles
+/// existed), else the bare word.
+#[cfg(feature = "server")]
+fn deadline_title(title: Option<&str>, description: Option<&str>) -> String {
+    let named = |text: &str| {
+        text.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_owned)
+    };
+    title
+        .and_then(named)
+        .or_else(|| description.and_then(named))
+        .map_or_else(
+            || "Deadline".into(),
+            |line| match line.char_indices().nth(80) {
+                Some((at, _)) => format!("{}…", line[..at].trim_end()),
+                None => line,
+            },
+        )
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    #[cfg(feature = "server")]
+    #[test]
+    fn an_untitled_deadline_is_named_by_its_description() {
+        assert_eq!(
+            deadline_title(Some("Answer due"), Some("ignored")),
+            "Answer due"
+        );
+        assert_eq!(
+            deadline_title(None, Some("\n  Serve initial disclosures\nunder NRCP 16.1")),
+            "Serve initial disclosures"
+        );
+        assert_eq!(deadline_title(Some(" "), None), "Deadline");
+        assert!(deadline_title(None, Some(&"x".repeat(120))).ends_with('…'));
+    }
     #[cfg(feature = "server")]
     #[test]
     fn a_repeated_calendar_occurrence_keeps_an_overlapping_meeting_and_the_next_hearing() {
