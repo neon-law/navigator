@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 360" role="img" aria-labelledby="title description">
+  <title id="title">Relationship graph for a conflicts check</title>
+  <desc id="description">
+    A highlighted path through a wider network connects a prospective client to an organization and then to an existing
+    client. The path shows a relationship for the lawyer to review.
+  </desc>
+
+  <g fill="none" stroke="#aebed1" stroke-width="3">
+    <path d="M150 177 93 78 320 60 500 177 683 61 909 96 850 177"/>
+    <path d="M150 177 245 305 500 177 757 303 850 177"/>
+    <path d="M93 78 245 305 M320 60 683 61 M683 61 757 303 M757 303 909 96" stroke-dasharray="6 8"/>
+  </g>
+  <g fill="#edf2f8" stroke="#aebed1" stroke-width="3">
+    <circle cx="93" cy="78" r="14"/>
+    <circle cx="320" cy="60" r="14"/>
+    <circle cx="683" cy="61" r="14"/>
+    <circle cx="909" cy="96" r="14"/>
+    <circle cx="245" cy="305" r="14"/>
+    <circle cx="757" cy="303" r="14"/>
+  </g>
+
+  <path d="M150 177H850" stroke="#2455a0" stroke-width="8"/>
+  <g stroke-width="5">
+    <circle cx="150" cy="177" r="44" fill="#eaf1ff" stroke="#2455a0"/>
+    <circle cx="500" cy="177" r="44" fill="#e3f3ef" stroke="#286c61"/>
+    <circle cx="850" cy="177" r="44" fill="#eaf1ff" stroke="#2455a0"/>
+  </g>
+  <g fill="none" stroke="#2455a0" stroke-width="4" stroke-linecap="round">
+    <circle cx="150" cy="165" r="8"/>
+    <path d="M133 194a17 13 0 0 1 34 0"/>
+    <circle cx="850" cy="165" r="8"/>
+    <path d="M833 194a17 13 0 0 1 34 0"/>
+  </g>
+  <g fill="none" stroke="#286c61" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M481 196h38m-34 0v-34l15-8 15 8v34m-20 0v-9h10v9m-12-28h4m6 0h4m-14 9h4m6 0h4"/>
+  </g>
+
+  <g fill="#172a44" font-family="system-ui, sans-serif" font-size="24" font-weight="650" text-anchor="middle">
+    <text x="150" y="256">Prospective client</text>
+    <text x="500" y="256">Organization</text>
+    <text x="850" y="256">Existing client</text>
+  </g>
+</svg>
