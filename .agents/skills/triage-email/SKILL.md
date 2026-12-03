@@ -17,10 +17,12 @@ provider message ID so pagination and retries keep the place.
 1. **Ask for the Project.** Show the account, sender, date and subject of one message and ask which Project should
    receive it. Wait for the lawyer's choice, even when the thread already has filed messages. Offer to skip or stop. A
    skip leaves the message in its inbox and moves to the next one.
-2. **Save the original.** In the selected Project's private checkout, confirm the code and host in `navigator.yaml`.
-   For Gmail, use `navigator mail save <message-id>` for the Navigator record. For Microsoft 365, export the individual
-   message as an original `.eml` with attachments. Outlook on the web offers **Download as EML** on the expanded
-   message's menu. Save it under the checkout's ignored `mail/` directory. Verify the headers against the selected
+2. **Save the original.** In the selected Project's private checkout, confirm the code and host in `navigator.yaml`. For
+   Gmail, read the selected message in the connector's raw format and decode the base64url bytes directly to an original
+   `.eml` under the checkout's ignored `mail/` directory. Keep the raw response out of the session transcript. If direct
+   transfer to a private file is unavailable, record the obstacle and leave the message in the inbox. For Microsoft 365,
+   use the designated Outlook mailbox. Export the individual message as an original `.eml` with attachments. Outlook on
+   the web offers **Download as EML** on the expanded message's menu. Verify the saved headers against the selected
    message, including its Internet Message-ID when available.
 3. **Verify the filing.** Run `navigator mail parse mail/<file>.eml --project <code> --host <host>`. Check the
    Communication result and the internal document pointer under `blobs/mail/`. Follow the Project's review procedure to
@@ -38,5 +40,33 @@ provider message ID so pagination and retries keep the place.
    lawyer to send personally. If an action affects a whole conversation, confirm that scope first. Verify the result
    before presenting the next message.
 
-On resuming, check the existing filing, release review and action outcome before repeating a write. Summarize filed,
-skipped and unfinished messages in the private session, including any inaccessible account.
+On resuming, check the existing filing, release review and action outcome before repeating a write.
+
+## Save the disposition report
+
+Before ending or pausing a run, write one CSV in the Firm's private administrative Project checkout at
+`notes/inbox-triage-YYYY-MM-DD.csv`. Use the run's local date and choose the next numeric suffix when a separate report
+already exists for that date. Confirm the checkout is the Firm's administrative Project and use `git check-ignore` to
+verify the path is ignored before writing. Keep the report in that checkout. If the private destination is unavailable,
+record that limitation in the private session and preserve the run's disposition there.
+
+Use the same per-message records for both the report and the private summary. Key rows by provider, mailbox and message
+ID so a retry replaces its unfinished outcome. Include every message encountered, including refusals, deliberate skips,
+and messages awaiting routing. Write UTF-8 with CSV quoting for commas, quotes, and line breaks.
+
+Keep the columns in this order.
+
+1. `date`, `from`, `subject`, `project`, `filing`, `note`, `archived`.
+2. `gmail_thread_id`, `gmail_message_id`, `provider`, `mailbox`, `provider_thread_id`, `provider_message_id`.
+3. `destination_approval`, `filing_proof`, `next_action`.
+
+- Take the date, sender, and subject from the saved original or the mailbox connector. Preserve the date's zone.
+- Use `filed`, `already on file`, `refused`, or `not filed` for filing status. Set `filed` or `already on file`
+  after checking the Communication and dated pointer. Put their references in filing proof. Record the refusal or
+  decision in the note.
+- Use `yes` for archived only after the mailbox confirms the archive. Use `no` when the message is left in the inbox
+  or the archive is unconfirmed. Record the lawyer's destination approval and the next action for unfinished rows.
+- Populate the Gmail columns for Gmail messages. Use the provider columns for both Gmail and Microsoft 365.
+
+Reread the CSV and reconcile its rows with the messages encountered. Report its private path and the disposition counts
+in the session, including any inaccessible mailbox.
