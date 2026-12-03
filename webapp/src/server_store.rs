@@ -58,6 +58,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(damaged_schema.rows_affected(), 1, "the owned native schema attestation must actually be damaged");
+            store::test_support::expire_application_admission(&pg).await;
             let called = Arc::new(AtomicBool::new(false));
             let marker = called.clone();
             let result = context

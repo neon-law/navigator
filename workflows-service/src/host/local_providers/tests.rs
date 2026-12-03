@@ -244,6 +244,7 @@ async fn injected_store_refuses_damaged_history_and_closed_pool_without_fallback
             .await
             .unwrap();
         assert_eq!(damaged_schema.rows_affected(), 1, "the owned native schema attestation must actually be damaged");
+        store::test_support::expire_application_admission(&pg).await;
         assert!(context.counts.read().await.is_err());
         pg.pool().close().await;
         assert!(context.counts.read().await.is_err());

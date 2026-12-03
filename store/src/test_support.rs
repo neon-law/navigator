@@ -1147,6 +1147,11 @@ async fn prepare_postgres_fixture(
     Ok(pg)
 }
 
+/// Move an admitted fixture pool to its cache deadline without sleeping.
+pub async fn expire_application_admission(pg: &crate::postgres::PostgresDb) {
+    pg.expire_application_admission().await;
+}
+
 /// The port of the disposable PostgreSQL test server.
 ///
 /// Every PostgreSQL-backed test requires it; none skips without it.
