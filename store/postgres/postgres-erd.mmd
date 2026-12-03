@@ -2781,6 +2781,7 @@ erDiagram
     durable_object_handover }o--|| project_slack_handover : references
     project }o--|| project_slack_handover : references
     project }o--|| project_status_transition : references
+    person }o--|| project_task : references
     person_project_role }o--|| project_task : references
     project }o--|| project_task : references
     person }o--|| project_task_events : references
@@ -2819,6 +2820,7 @@ erDiagram
     person }o--|| testimonial : references
     project }o--|| testimonial : references
     matter_invoice }o--|| time_entry : references
+    person }o--|| time_entry : references
     person_project_role }o--|| time_entry : references
     project }o--|| time_entry : references
     stage_definition }o--|| time_entry : references

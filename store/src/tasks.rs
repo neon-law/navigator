@@ -261,6 +261,31 @@ pub async fn assign(
     Ok(updated)
 }
 
+/// A person leaving a matter hands back their open Tasks on it: each `todo` or `in_progress` Task assigned to them
+/// becomes unassigned, journaled as an `assignee_changed` event naming `actor_id`. Done Tasks keep their assignee as
+/// history. Returns how many were unassigned.
+pub async fn unassign_open_for_departure(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    person_id: Uuid,
+    actor_id: Uuid,
+) -> Result<u64, ProjectTaskError> {
+    let mut tx = pg.0.begin().await?;
+    set_audit_context(&mut tx, actor_id, "assignee_changed").await?;
+    let done = sqlx::query(
+        "UPDATE project_task SET assignee_id=NULL,updated_at=$3 \
+         WHERE project_id=$1 AND assignee_id=$2 AND state <> 'done'",
+    )
+    .bind(project_id)
+    .bind(person_id)
+    .bind(Utc::now())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(done)
+}
+
 /// Move a Task one step forward along todo → in_progress → done. The row is
 /// retained in every state.
 pub async fn transition(

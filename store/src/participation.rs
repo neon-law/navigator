@@ -580,6 +580,15 @@ pub async fn remove_participant(
         .await
         .map_err(RemoveParticipantError::Dri)?;
     }
+    // Their history on the matter stays (time, proposals, annotations, done Tasks); their open Tasks are handed back.
+    if let DriActor::Person(actor_id) = actor {
+        let pg = crate::postgres::PostgresDb::application()
+            .await
+            .map_err(|error| RemoveParticipantError::Db(error.to_string()))?;
+        crate::tasks::unassign_open_for_departure(&pg, project_id, existing.person_id, actor_id)
+            .await
+            .map_err(|error| RemoveParticipantError::Db(error.to_string()))?;
+    }
     projects::remove_participation(application_store, role_id)
         .await
         .map_err(|error| RemoveParticipantError::Db(error.to_string()))

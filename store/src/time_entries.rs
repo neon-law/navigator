@@ -1311,6 +1311,39 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn an_attorney_who_logged_time_leaves_the_matter_and_their_entries_stay() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let actor = person(&pg, "Actor").await;
+            let logged = create(&pg, seed.project_id, actor, &entry(seed.attorney, 30, true))
+                .await
+                .unwrap();
+            let removed =
+                sqlx::query("DELETE FROM person_project_role WHERE project_id=$1 AND person_id=$2")
+                    .bind(seed.project_id)
+                    .bind(seed.attorney)
+                    .execute(pg.pool())
+                    .await
+                    .expect("a timekeeper can leave the matter")
+                    .rows_affected();
+            assert_eq!(removed, 1);
+            let kept = super::super::find_by_id(&pg, logged.id).await.unwrap();
+            assert_eq!(
+                kept.attorney_id, seed.attorney,
+                "the entry still names who did the work"
+            );
+            assert!(
+                create(&pg, seed.project_id, actor, &entry(seed.attorney, 30, true))
+                    .await
+                    .is_err(),
+                "someone no longer on the matter cannot log new time on it"
+            );
+        }
+
+        #[tokio::test]
         async fn an_unbilled_entry_is_edited_with_its_history_and_a_resolved_one_is_not() {
             let Some((options, database)) = fresh_schema().await else {
                 return;
