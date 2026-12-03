@@ -66,6 +66,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/human-readable/SKILL.md"),
     ),
     (
+        "kern-county-family-efiling",
+        include_str!("../../.agents/skills/kern-county-family-efiling/SKILL.md"),
+    ),
+    (
         "legal-authority",
         include_str!("../../.agents/skills/legal-authority/SKILL.md"),
     ),
