@@ -3,7 +3,7 @@
 //!
 //! Every value comes from the same [`LawyerDetailView`] the workbench has always loaded; only the markup changed.
 //! The write controls stay plain forms, so the page works without JavaScript.
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use dioxus::prelude::*;
 
 use crate::lawyer_project_detail::{LawyerDetailView, MatterTab};
@@ -903,86 +903,9 @@ fn timeline_items(view: &LawyerDetailView) -> (Vec<Item<'_>>, usize) {
     (items, undated)
 }
 
-/// The label lanes on the visual line, nearest the axis first.
-const LANES: [&str; 4] = ["high", "low", "high2", "low2"];
-
-/// The visual line: every item placed by date from a few days before the first to the last date ahead (at least five
-/// weeks past today), with month marks and today. Labels alternate above and below across four lanes.
-fn timeline_track(items: &[Item], today: NaiveDate) -> Element {
-    let first = items
-        .first()
-        .map_or(today - chrono::Days::new(30), |i| i.date);
-    let last = items
-        .last()
-        .map_or(today + chrono::Days::new(45), |i| i.date);
-    let start = first - chrono::Days::new(5);
-    let end = if (last - today).num_days() > 30 {
-        last + chrono::Days::new(7)
-    } else {
-        today + chrono::Days::new(37)
-    };
-    let days = |n: i64| f64::from(i32::try_from(n).unwrap_or(i32::MAX));
-    let span = days((end - start).num_days().max(1));
-    let x = |d: NaiveDate| (days((d - start).num_days()) / span * 100.0).clamp(0.0, 100.0);
-    let mut months = Vec::new();
-    let mut month = NaiveDate::from_ymd_opt(start.year(), start.month(), 1).unwrap_or(start);
-    let step = if (end - start).num_days() > 730 { 3 } else { 1 };
-    loop {
-        month = month
-            .checked_add_months(chrono::Months::new(step))
-            .unwrap_or(end);
-        if month >= end {
-            break;
-        }
-        months.push(month);
-    }
-    let mut lane_end = [-99.0_f64; 4];
-    let marks: Vec<(f64, &str, usize, &Item)> = items
-        .iter()
-        .enumerate()
-        .map(|(n, item)| {
-            let px = x(item.date);
-            let lane = lane_end
-                .iter()
-                .position(|v| px - v >= 13.0)
-                .unwrap_or_else(|| {
-                    lane_end
-                        .iter()
-                        .enumerate()
-                        .min_by(|a, b| a.1.total_cmp(b.1))
-                        .map_or(0, |(i, _)| i)
-                });
-            lane_end[lane] = px;
-            (px, LANES[lane], n, item)
-        })
-        .collect();
-    rsx! {
-        div { class: "tl-scroll", div { class: "tl-track",
-            for m in months {
-                div { class: "tl-month", style: "left:{x(m):.2}%", span { {m.format("%b").to_string()} } }
-            }
-            div { class: "tl-axis" }
-            div { class: "tl-past", style: "width:{x(today):.2}%" }
-            div { class: "tl-today", style: "left:{x(today):.2}%", span { "Today" } }
-            for (px, lane, n, item) in marks {
-                {
-                    let done = item.deadline.is_some_and(|d| d.status == "complete");
-                    let late = item.deadline.is_some_and(|d| d.overdue);
-                    rsx! {
-                        a { class: "tl-mark {item.kind.key()} {lane} k-{item.kind.key()}", class: if done { "done" }, class: if late { "late" },
-                            style: "left:{px:.2}%", href: "#tl-{n}", title: "{item.title}",
-                            span { class: "tl-dot" }
-                            span { class: "tl-lbl", b { "{item.title}" } {item.date.format("%b %-d").to_string()} }
-                        }
-                    }
-                }
-            }
-        } }
-    }
-}
-
-/// The Timeline tab (`matterTimeline`): the case from start to finish, on a line and then in date order. The
-/// filter chips are checkboxes the stylesheet reads, so they work without JavaScript.
+/// The Timeline tab (`matterTimeline`): the case from start to finish as one list in date order, with a Today
+/// divider the page opens at (`data-open-at`). The filter chips are checkboxes the stylesheet reads, so they work
+/// without JavaScript. Waleed dropped the drawn line on 2026-12-03: with a real docket it was unreadable.
 pub fn timeline(view: &LawyerDetailView) -> Element {
     let today = parse_day(&view.today).unwrap_or_else(|| chrono::Utc::now().date_naive());
     let (items, undated) = timeline_items(view);
@@ -1005,30 +928,17 @@ pub fn timeline(view: &LawyerDetailView) -> Element {
                 span { class: "grow" }
                 {matter_switch(view, MatterTab::Timeline)}
             }
-            div { class: "card tl-card",
+            div { class: "card", "data-open-at": "today",
                 div { class: "card-head",
                     h2 { "Case timeline" }
-                    span { class: "sub", "Docket entries, deadlines and court dates, from the start of the case to the last date ahead" }
-                    div { class: "right tl-legend",
-                        span { i { style: "background:var(--t-docket)" } "Docket" }
-                        span { i { style: "background:var(--t-deadline)" } "Deadline" }
-                        span { i { style: "background:var(--t-hearing)" } "Court date" }
-                        span { i { style: "background:#cbd5e1" } "Done" }
-                    }
-                }
-                {timeline_track(&items, today)}
-            }
-            div { class: "card",
-                div { class: "card-head",
-                    h2 { "In date order" }
                     span { class: "sub",
-                        "{items.len()} entries · from Navigator’s docket, deadlines and matter activity"
+                        "{items.len()} entries · docket, deadlines, court dates and matter activity, oldest first"
                         if undated > 0 { " · {undated} undated not shown" }
                     }
                 }
                 if items.is_empty() { div { class: "empty", "Nothing recorded on this matter yet." } }
                 for (n, item) in items.iter().enumerate() {
-                    if n == today_at { div { class: "tl-now", span { "Today · " {today.format("%b %-d").to_string()} } } }
+                    if n == today_at { div { class: "tl-now", id: "today", span { "Today · " {today.format("%b %-d").to_string()} } } }
                     if n == 0 || items[n - 1].date.format("%Y-%m").to_string() != item.date.format("%Y-%m").to_string() {
                         div { class: "day-label tl-month-h", b { {item.date.format("%B %Y").to_string()} } }
                     }
@@ -1045,7 +955,7 @@ pub fn timeline(view: &LawyerDetailView) -> Element {
                         }
                     }
                 }
-                if today_at == items.len() && !items.is_empty() { div { class: "tl-now", span { "Today · " {today.format("%b %-d").to_string()} } } }
+                if today_at == items.len() && !items.is_empty() { div { class: "tl-now", id: "today", span { "Today · " {today.format("%b %-d").to_string()} } } }
             }
         }
     }
@@ -1071,6 +981,34 @@ mod tests {
         assert!(!is_hard("Internal target"));
         assert_eq!(time_label("09:30"), "9:30 AM");
         assert_eq!(time_label(""), "");
+    }
+
+    /// Waleed (2026-12-03): the drawn line was unreadable with a real docket, so the timeline is the list alone,
+    /// titled Case timeline, with a Today divider the page opens at and the filter chips over it.
+    #[test]
+    fn the_timeline_is_a_list_that_opens_at_today() {
+        let row = |title: &str, date: &str| crate::project_deadlines::DeadlineRow {
+            title: title.into(),
+            date: date.into(),
+            ..Default::default()
+        };
+        let view = LawyerDetailView {
+            code: "m".into(),
+            name: "Tansy v. Tansy".into(),
+            deadlines: vec![row("Answer filed", "2026-11-20"), row("Pretrial memo due", "2026-12-08")],
+            today: "2026-12-03".into(),
+            ..Default::default()
+        };
+        let html = dioxus_ssr::render_element(timeline(&view));
+        assert!(!html.contains("tl-track"), "no drawn line: {html}");
+        assert!(!html.contains("In date order"), "{html}");
+        assert!(html.contains("<h2>Case timeline</h2>"), "{html}");
+        assert!(html.contains(r#"id="tl-f-docket""#), "the chips still filter: {html}");
+        let today = html.find(r#"id="today""#).expect("a Today divider to open at");
+        let before = html.find("Answer filed").unwrap();
+        let after = html.find("Pretrial memo due").unwrap();
+        assert!(before < today && today < after, "Today sits between past and ahead: {html}");
+        assert!(html.contains(r#"data-open-at="today""#), "{html}");
     }
 
     #[test]

@@ -235,6 +235,8 @@
     line.style.top = at * px + "px";
     col.prepend(line);
   });
+  // The case timeline opens at its Today divider, unless the address already points somewhere on the page.
+  if (!location.hash) document.querySelector("[data-open-at='today'] #today")?.scrollIntoView({ block: "start" });
   // The greeting follows the viewer's own time of day, as the prototype's does.
   const h1 = document.querySelector("h1[data-greet-name]");
   if (h1) {
