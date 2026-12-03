@@ -86,7 +86,7 @@ pub(super) struct DeadlineBatch {
 }
 
 impl DeadlineBatch {
-    fn confirms_participation_scope(&self) -> bool {
+    pub(super) fn confirms_participation_scope(&self) -> bool {
         self.scope.as_deref() == Some(PARTICIPATING_SCOPE)
     }
 }

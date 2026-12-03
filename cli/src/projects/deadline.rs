@@ -13,6 +13,8 @@ use comfy_table::{presets::UTF8_FULL, Cell, ContentArrangement, Table};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+pub(crate) mod triage;
+
 use super::deadline_brief::{self, Deadline, DeadlineBatch, Project, INVENTORY_PATH};
 use crate::{
     projects::{ics, manifest, surfaces},
@@ -247,9 +249,10 @@ fn render_list_table(rows: &[ListRow]) -> String {
     table
         .load_style(UTF8_FULL)
         .set_content_arrangement(ContentArrangement::Dynamic);
-    table.set_header(["Project", "Due (local)", "Category", "Title"]);
+    table.set_header(["ID", "Project", "Due (local)", "Category", "Title"]);
     for row in rows {
         table.add_row([
+            Cell::new(triage::short_id(row.id)),
             Cell::new(&row.project_code),
             Cell::new(&row.due_local),
             Cell::new(&row.category),
@@ -261,6 +264,8 @@ fn render_list_table(rows: &[ListRow]) -> String {
 
 fn list_row_value(row: &ListRow) -> Value {
     json!({
+        "id": row.id,
+        "short_id": triage::short_id(row.id),
         "project_code": row.project_code,
         "due_at": row.due_at,
         "due_local": row.due_local,
@@ -1960,13 +1965,18 @@ mod tests {
         for expected in [
             "Coverage: 1 Projects read across 1/2 hosts; 0 with no matching deadlines.",
             "  FAILED https://two.example: HTTP 503 Service Unavailable",
-            "│ Project", // the comfy-table header made it through
         ] {
             assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
         }
-        assert!(text.contains("Due (local)"));
-        assert!(text.contains("Category"));
-        assert!(text.contains("Title"));
+        assert!(
+            text.lines().any(|line| {
+                line.split(['│', '┆'])
+                    .map(str::trim)
+                    .filter(|cell| !cell.is_empty())
+                    .eq(["ID", "Project", "Due (local)", "Category", "Title"])
+            }),
+            "missing deadline columns in:\n{text}"
+        );
     }
 
     #[tokio::test]

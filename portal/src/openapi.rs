@@ -4166,6 +4166,27 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/deadlines/{deadline_id}/triage": {
+          "post": {
+            "summary": "Complete or cancel an overdue Deadline",
+            "description": "Changes one overdue row's status. A court-order or contract Deadline requires confirmation. Repeating a transition to the same status returns the saved row.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "deadline_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["action"], "additionalProperties": false,
+              "properties": { "action": { "type": "string", "enum": ["complete", "cancel"] }, "confirmed": { "type": "boolean", "default": false } }
+            } } } },
+            "responses": {
+              "200": { "description": "The stored Deadline", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "The Deadline is ineligible for the requested transition", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such Deadline, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "409": { "description": "The Deadline changed during the attempted transition", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
         "/app/api/projects/{id}/docket": {
           "get": {
             "summary": "Read a Project's docket",

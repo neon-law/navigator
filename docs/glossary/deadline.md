@@ -32,6 +32,11 @@ internal lead. Updates preserve visibility unless a new choice is supplied. No s
 [Deadline Proposal](deadline-proposal.md) queue with their filed evidence. The separate `source` field records the
 producing workflow or the lawyer who entered the date.
 
+Use `navigator project deadline list --overdue` to find overdue rows by short ID. Pass one or more IDs to `navigator
+project deadline complete` or `navigator project deadline cancel` with `--dry-run` to preview status changes across
+participating Projects on the selected host. Use `--confirm` for court-order and contract Deadlines. The shorter IDs can
+collide. Use the full `id` from `deadline list --json` to resolve a collision.
+
 **Stored, never derived.** The due date is written down, not recomputed at read time. A rule can change — a statute is
 amended, a court rule is revised — and recomputing would silently move a date the firm already docketed and relied on.
 The stored date is the one malpractice exposure attaches to; `authority` records the rule that produced it, so the

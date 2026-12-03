@@ -203,6 +203,101 @@ async fn calendar_sync_names_the_owning_firm_only_for_an_authorized_project() {
 }
 
 #[tokio::test]
+async fn overdue_triage_guards_authority_and_reuses_the_original_row_on_retry() {
+    with_postgres(async {
+        let fixture = fixture().await;
+        let creation = format!("/app/api/projects/{}/deadlines", fixture.project_id);
+        let mut input: Value = serde_json::from_slice(&body("Synthetic agreement § 1")).unwrap();
+        input["replay_key"] = json!("synthetic-triage");
+        let (status, created) = send(
+            &fixture.app,
+            "POST",
+            &creation,
+            &fixture.participant,
+            input.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(status, 201, "{created}");
+        let id = created["id"].as_str().unwrap();
+        let route = format!("{creation}/{id}/triage");
+        let confirmation = json!({"action": "complete", "confirmed": true});
+        let (status, _) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &fixture.outsider,
+            confirmation.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &fixture.participant,
+            br#"{"action":"complete"}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, 400);
+        let (status, saved) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &fixture.participant,
+            confirmation.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(status, 200, "{saved}");
+        assert_eq!(saved["status"], "complete");
+        assert_eq!(saved["due_at"], created["due_at"]);
+        assert_eq!(saved["replay_key"], "synthetic-triage");
+        let (status, replay) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &fixture.participant,
+            confirmation.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(status, 200, "{replay}");
+        assert_eq!(replay["id"], id);
+        assert_eq!(replay["updated_at"], saved["updated_at"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn overdue_triage_refuses_to_cancel_a_future_deadline() {
+    with_postgres(async {
+        let fixture = fixture().await;
+        let creation = format!("/app/api/projects/{}/deadlines", fixture.project_id);
+        let mut input: Value = serde_json::from_slice(&body("Synthetic agreement § 1")).unwrap();
+        input["due_at"] = json!("2099-01-01T00:00:00Z");
+        let (status, created) = send(
+            &fixture.app,
+            "POST",
+            &creation,
+            &fixture.participant,
+            input.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(status, 201, "{created}");
+        let id = created["id"].as_str().unwrap();
+        let (status, refused) = send(
+            &fixture.app,
+            "POST",
+            &format!("{creation}/{id}/triage"),
+            &fixture.participant,
+            br#"{"action":"cancel","confirmed":true}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, 400, "{refused}");
+        assert!(refused["message"].as_str().unwrap().contains("not overdue"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_participant_creates_lists_updates_and_completes() {
     with_postgres(async {
         let fixture = fixture().await;
