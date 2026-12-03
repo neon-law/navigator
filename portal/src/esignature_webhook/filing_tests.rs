@@ -162,3 +162,47 @@ async fn a_completed_envelope_files_one_canonical_copy_and_a_missing_copy_is_fla
     })
     .await;
 }
+
+#[tokio::test]
+async fn external_completion_files_two_classifiable_document_pointers_on_replay() {
+    store::test_support::with_required_postgres(async {
+        let (db, storage, _, project, _root) = onboarding_matter().await;
+        let id = Uuid::now_v7();
+        let envelope = serde_json::from_value(serde_json::json!({
+            "envelopeId": id,
+            "status": "completed",
+            "completedDateTime": "2026-11-02T18:00:00Z",
+            "envelopeDocuments": [{"name": "Synthetic Form.pdf"}]
+        }))
+        .unwrap();
+        for _ in 0..2 {
+            super::file_external_completion(
+                &db,
+                &storage,
+                project,
+                &envelope,
+                CompletedDocuments {
+                    signed_pdf: pdf::render("Synthetic signed document").unwrap(),
+                    certificate_pdf: pdf::render("Synthetic certificate").unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let filed = store::assets::for_project(&db, project).await.unwrap();
+        assert_eq!(filed.len(), 2);
+        for suffix in ["certificate", "signed"] {
+            let slug = format!("2026.11.02_synthetic-form-{id}_{suffix}.pdf");
+            let asset = filed
+                .iter()
+                .find(|row| row.slug.as_deref() == Some(&slug))
+                .unwrap();
+            assert_eq!(asset.kind.as_deref(), Some("unclassified"));
+            assert_eq!(
+                store::document_pointers::envelope_id_from_asset_metadata(asset.metadata.as_ref()),
+                Some(id)
+            );
+        }
+    })
+    .await;
+}

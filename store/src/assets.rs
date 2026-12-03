@@ -341,6 +341,22 @@ pub async fn for_project(
     .await
 }
 
+/// Read live provider-filed documents for an envelope within one Project.
+pub async fn for_docusign_envelope(
+    _db: &ApplicationStore,
+    project: Uuid,
+    envelope: Uuid,
+) -> Result<Vec<Asset>, AssetError> {
+    let pg = matter::authority_for(TABLE).await?;
+    native::rows(
+        &pg,
+        "AND r.project_id=($1->>'project')::uuid AND r.deleted_at IS NULL AND r.source='docusign'
+         AND r.metadata->>'docusign_envelope_id'=$1->>'envelope' ORDER BY r.id DESC",
+        json!({"project": project, "envelope": envelope}),
+    )
+    .await
+}
+
 /// The metadata used to display or download a Project Inbox attachment.
 #[derive(Debug)]
 pub struct AttachmentMetadata {

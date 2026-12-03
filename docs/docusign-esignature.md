@@ -492,8 +492,11 @@ assignments appear under **DocuSign completion review** on the Firm's admin page
 
 The worker files the signed PDF and the Certificate of Completion with the verified envelope ID. For an onboarding or
 engagement document, Navigator links the completion to the onboarding Notation and marks the engagement official after
-filing. Other matched agreements are filed privately without making the engagement official. A notice goes to the
-Project's private Slack channel after filing. A scheduled account poll recovers missed callbacks using a durable cursor.
+filing. Other matched documents are filed privately with dated document identities and flagged for classification. Use
+`navigator project envelope status --envelope-id <id>` to read the filed asset IDs and slugs. The document gate can
+create the corresponding pointers. Uploading the same bytes with the same envelope ID reports the existing copy. A
+notice goes to the Project's private Slack channel after filing. A scheduled account poll recovers missed callbacks
+using a durable cursor.
 
 ### Connect health and recovery
 

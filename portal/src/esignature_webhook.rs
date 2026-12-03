@@ -947,6 +947,7 @@ pub(crate) async fn file_completed_documents(
         &template_kind,
         envelope_id,
         &format!("{filename_stem}_signed.pdf"),
+        None,
         store::documents::visibility::CLIENT,
         &signed_key,
         docs.signed_pdf,
@@ -963,6 +964,7 @@ pub(crate) async fn file_completed_documents(
         &template_kind,
         envelope_id,
         &format!("{filename_stem}_certificate.pdf"),
+        None,
         store::documents::visibility::INTERNAL,
         &certificate_key,
         docs.certificate_pdf,
@@ -1019,6 +1021,25 @@ pub(crate) async fn file_external_completion(
     }
     let envelope_id = envelope.envelope_id.to_string();
     let root = format!("projects/{project}/docusign/{envelope_id}");
+    let stem = envelope
+        .envelope_documents
+        .first()
+        .and_then(|document| std::path::Path::new(&document.name).file_stem())
+        .and_then(|name| name.to_str())
+        .map(|name| {
+            name.split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    let stem = stem
+        .get(..stem.len().min(72))
+        .unwrap_or(&stem)
+        .trim_end_matches('-');
+    let stem = if stem.is_empty() { "docusign" } else { stem };
+    let day = completed.format("%Y.%m.%d");
     for (suffix, bytes, signing) in [
         (
             "signed",
@@ -1030,13 +1051,48 @@ pub(crate) async fn file_external_completion(
         ),
         ("certificate", docs.certificate_pdf, None),
     ] {
+        let slug = format!("{day}_{stem}-{envelope_id}_{suffix}.pdf");
+        let prior_name = format!("docusign_{envelope_id}_{suffix}.pdf");
+        let existing = store::assets::find_filed_copy(
+            db,
+            project,
+            &prior_name,
+            &store::assets::sha256_hex(&bytes),
+        )
+        .await
+        .map_err(|error| SignatureError::Provider(error.to_string()))?
+        .filter(|asset| {
+            asset.source.as_deref() == Some("docusign")
+                && store::document_pointers::envelope_id_from_asset_metadata(
+                    asset.metadata.as_ref(),
+                ) == Some(envelope.envelope_id)
+        });
+        if let Some(existing) = existing {
+            if existing.slug.is_none() {
+                store::assets::assign_slug(
+                    db,
+                    project,
+                    existing.id,
+                    store::assets::AssignSlug {
+                        slug: &slug,
+                        kind: (existing.kind.as_deref() == Some("agreement"))
+                            .then_some("unclassified"),
+                        dry_run: false,
+                    },
+                )
+                .await
+                .map_err(|error| SignatureError::Provider(error.to_string()))?;
+            }
+            continue;
+        }
         file_signed_copy_back(
             db,
             storage,
             project,
-            "agreement",
+            "unclassified",
             &envelope_id,
-            &format!("docusign_{envelope_id}_{suffix}.pdf"),
+            &slug,
+            Some(&slug),
             store::documents::visibility::INTERNAL,
             &format!("{root}/{suffix}.pdf"),
             bytes,
@@ -1060,12 +1116,14 @@ async fn file_signed_copy_back(
     template_kind: &str,
     envelope_id: &str,
     filename: &str,
+    slug: Option<&str>,
     visibility: &str,
     secondary_key: &str,
     bytes: Vec<u8>,
     signing: Option<store::documents::Signing>,
 ) -> Result<(), crate::signature::SignatureError> {
     let identity = store::documents::DocumentIdentity {
+        slug,
         signing,
         metadata: Some(serde_json::json!({
             store::document_pointers::DOCUSIGN_ENVELOPE_METADATA_KEY: envelope_id,

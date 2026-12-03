@@ -6147,7 +6147,7 @@ async fn lookup_project_envelope(
         return Err(ApiError::NotFound);
     }
     let (envelope, notation) = read_project_envelope(&state, id, envelope_id).await?;
-    let envelope = crate::signature_status::project_envelope_json(
+    let mut envelope = crate::signature_status::project_envelope_json(
         &state.application_store,
         &state.storage,
         notation.as_ref(),
@@ -6155,6 +6155,22 @@ async fn lookup_project_envelope(
     )
     .await
     .map_err(crate::signature_adoption::internal)?;
+    let filed = store::assets::for_docusign_envelope(&state.application_store, id, envelope_id)
+        .await
+        .map_err(ApiError::Asset)?;
+    envelope["filedDocuments"] = serde_json::Value::Array(
+        filed
+            .into_iter()
+            .map(|asset| {
+                serde_json::json!({
+                    "assetId": asset.id,
+                    "slug": asset.slug,
+                    "kind": asset.kind,
+                    "classificationRequired": asset.kind.as_deref() == Some("unclassified"),
+                })
+            })
+            .collect(),
+    );
     Ok(Json(envelope).into_response())
 }
 
@@ -7850,6 +7866,36 @@ async fn verified_upload_metadata(
     Ok(metadata)
 }
 
+async fn existing_docusign_upload(
+    db: &store::application_store::ApplicationStore,
+    project_id: Uuid,
+    envelope_id: Option<Uuid>,
+    sha256: &str,
+) -> Result<Option<Response>, ApiError> {
+    let Some(envelope_id) = envelope_id else {
+        return Ok(None);
+    };
+    let existing = store::assets::for_docusign_envelope(db, project_id, envelope_id)
+        .await
+        .map_err(ApiError::Asset)?
+        .into_iter()
+        .find(|asset| asset.sha256_hex == sha256);
+    Ok(existing.map(|asset| {
+        let name = asset
+            .slug
+            .as_deref()
+            .or(asset.filename.as_deref())
+            .unwrap_or("unnamed");
+        conflict(
+            "docusign_document_exists",
+            &format!(
+                "This envelope's document is already filed as {name} (asset {}).",
+                asset.id
+            ),
+        )
+    }))
+}
+
 fn invalid_document_slug_response(filename: &str, slug: &str) -> Option<Response> {
     store::documents::validate_document_slug(filename, slug)
         .err()
@@ -8203,6 +8249,16 @@ async fn upload_document_door(
         input.metadata,
     )
     .await?;
+    if let Some(response) = existing_docusign_upload(
+        &state.application_store,
+        id,
+        input.envelope_id,
+        &store::assets::sha256_hex(&bytes),
+    )
+    .await?
+    {
+        return Ok(response);
+    }
     let mail_provenance = match input.mail_provenance.as_ref() {
         Some(provenance) => {
             let message_id = provenance.message_id.trim();
@@ -8678,6 +8734,16 @@ async fn create_upload_session_door(
         input.metadata.clone(),
     )
     .await?;
+    if let Some(response) = existing_docusign_upload(
+        &state.application_store,
+        id,
+        input.envelope_id,
+        &input.declared_sha256,
+    )
+    .await?
+    {
+        return Ok(response);
+    }
     let mut args = streaming_session_args(
         id,
         &input,
@@ -8862,6 +8928,16 @@ async fn complete_upload_session_door(
             Ok(None) => return Err(ApiError::NotFound),
             Err(error) => return Err(ApiError::UploadSession(error)),
         };
+    if let Some(response) = existing_docusign_upload(
+        &state.application_store,
+        id,
+        store::document_pointers::envelope_id_from_asset_metadata(session.metadata.as_ref()),
+        &session.declared_sha256,
+    )
+    .await?
+    {
+        return Ok(response);
+    }
     let slug = session
         .slug
         .clone()
