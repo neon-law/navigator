@@ -67,13 +67,22 @@ fn delete_refused_response(message: &str, redirect_to: &'static str) -> Response
     .into_response()
 }
 
+/// Back to a matter's People page with the reason a removal was refused.
+fn participants_refused(participants_path: &str, message: &str) -> Response {
+    Redirect::to(&format!(
+        "{participants_path}?error={}",
+        encode_query_value(message)
+    ))
+    .into_response()
+}
+
 const PROJECT_PARTICIPATION_DELETE_ERROR: &str = "Couldn't remove that person from this matter.";
 /// Refusal shown when removing a participation row would strand the matter's
 /// accountable lawyer. The lawyer DRI reaches a matter through this row, so
 /// dropping it while the column still names them would leave a matter whose
 /// own lawyer cannot open it. Reassigning the DRI is the deliberate path.
 const PROJECT_PARTICIPATION_DRI_LOCKOUT_ERROR: &str =
-    "This person is the matter's lawyer DRI. Assign a different lawyer DRI before removing them.";
+    "This person is the matter's lawyer DRI (its lead attorney). Press Make DRI beside another lawyer on this matter, then remove them.";
 /// The one matter surface. Both former prefixes collapse here.
 const APP_PROJECTS_PATH: &str = "/app/projects";
 
@@ -4864,6 +4873,8 @@ async fn project_participation_delete(
     if let Err(response) = project_participation_access(session, id).await {
         return response;
     }
+    // A refusal stays on the matter's People page, where the message shows beside the list.
+    let back = project_participants_path(&application_store, id).await;
     // Route the removal through the shared command (#355) — it owns the
     // lawyer-DRI-lockout invariant (the accountability marker rides this row, so
     // removing the DRI's row would strand the matter's accountable lawyer).
@@ -4875,22 +4886,20 @@ async fn project_participation_delete(
     )
     .await
     {
-        Ok(()) => {
-            Redirect::to(&project_participants_path(&application_store, id).await).into_response()
-        }
+        Ok(()) => Redirect::to(&back).into_response(),
         Err(store::participation::RemoveParticipantError::NotFound) => not_found_response(),
         Err(store::participation::RemoveParticipantError::DriLockout) => {
-            delete_refused_response(PROJECT_PARTICIPATION_DRI_LOCKOUT_ERROR, APP_PROJECTS_PATH)
+            participants_refused(&back, PROJECT_PARTICIPATION_DRI_LOCKOUT_ERROR)
         }
         Err(store::participation::RemoveParticipantError::Dri(error)) => {
             // Removing a row that carries a marker is a DRI change, so it can
             // be refused for the same reasons a designation can.
             tracing::warn!(error = %error, project_id = %id, role_id = %role_id, "project participation: dri removal refused");
-            delete_refused_response(&error.to_string(), APP_PROJECTS_PATH)
+            participants_refused(&back, &error.to_string())
         }
         Err(store::participation::RemoveParticipantError::Db(e)) => {
             tracing::error!(error = %e, project_id = %id, role_id = %role_id, "project participation delete failed");
-            delete_refused_response(PROJECT_PARTICIPATION_DELETE_ERROR, APP_PROJECTS_PATH)
+            participants_refused(&back, PROJECT_PARTICIPATION_DELETE_ERROR)
         }
     }
 }
