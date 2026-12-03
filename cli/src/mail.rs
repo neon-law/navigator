@@ -7687,7 +7687,12 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             );
             let eml = desk.bodies(&desk.door("mail/eml")).await;
             assert_eq!(eml.len(), 2);
-            assert_eq!(eml[0], eml[1]);
+            let mut gmail_filing = eml[0].clone();
+            assert_eq!(
+                gmail_filing.as_object_mut().unwrap().remove("mailbox"),
+                Some(json!(LAWYER))
+            );
+            assert_eq!(gmail_filing, eml[1]);
             assert_reference_filing_body(&eml[0]);
             assert_eq!(eml[0]["attachment_documents"], json!([attachment]));
 

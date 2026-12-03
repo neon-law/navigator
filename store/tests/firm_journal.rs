@@ -91,6 +91,42 @@ async fn entity(db: &store::application_store::ApplicationStore) -> Uuid {
     .id
 }
 
+async fn file_and_reupload_receipt(
+    db: &store::application_store::ApplicationStore,
+    storage: &std::sync::Arc<dyn cloud::StorageService>,
+    args: &store::documents::IngestArgs<'_>,
+    identity: &store::documents::DocumentIdentity<'_>,
+    source: &str,
+) -> Uuid {
+    use store::documents;
+    let bytes = args.filename.as_bytes();
+    let initial = documents::DocumentIdentity {
+        metadata: Some(serde_json::json!({"other": "preserved"})),
+        ..identity.clone()
+    };
+    let filed = store::assets::file_revision(db, storage, args, &initial, bytes)
+        .await
+        .unwrap();
+    let store::assets::Filed::Revision(filed) = filed else {
+        panic!("receipt must file a new document");
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            store::assets::file_revision(db, storage, args, identity, bytes)
+                .await.unwrap(),
+            store::assets::Filed::Unchanged { asset_id } if asset_id == filed.asset_id
+        ));
+    }
+    let revisions = store::assets::revisions(db, args.project_id, args.filename)
+        .await
+        .unwrap();
+    assert_eq!(revisions.len(), 1);
+    let metadata = revisions[0].metadata.as_ref().unwrap();
+    assert_eq!(metadata["other"], "preserved");
+    assert_eq!(metadata["receipt"]["transaction_id"], source);
+    filed.asset_id
+}
+
 #[tokio::test]
 async fn filed_receipts_post_one_confirmed_unbilled_cost_per_transaction() {
     use store::{documents, project_costs as costs};
@@ -148,28 +184,8 @@ async fn filed_receipts_post_one_confirmed_unbilled_cost_per_transaction() {
                 slug: Some(filename),
                 ..identity.clone()
             };
-            let initial = documents::DocumentIdentity {
-                metadata: Some(serde_json::json!({"other": "preserved"})),
-                ..identity.clone()
-            };
-            let filed = store::assets::file_revision(&db, &storage, &args, &initial, filename.as_bytes())
-                .await.unwrap();
-            let store::assets::Filed::Revision(filed) = filed else {
-                panic!("receipt must file a new document");
-            };
-            for _ in 0..2 {
-                assert!(matches!(
-                    store::assets::file_revision(&db, &storage, &args, &identity, filename.as_bytes())
-                        .await.unwrap(),
-                    store::assets::Filed::Unchanged { asset_id } if asset_id == filed.asset_id
-                ));
-            }
-            let revisions = store::assets::revisions(&db, project, filename).await.unwrap();
-            assert_eq!(revisions.len(), 1);
-            let metadata = revisions[0].metadata.as_ref().unwrap();
-            assert_eq!(metadata["other"], "preserved");
-            assert_eq!(metadata["receipt"]["transaction_id"], source);
-            receipts.push(filed.asset_id);
+            receipts
+                .push(file_and_reupload_receipt(&db, &storage, &args, &identity, &source).await);
         }
         assert!(costs::list_for_project(&pg, project)
             .await
@@ -178,16 +194,32 @@ async fn filed_receipts_post_one_confirmed_unbilled_cost_per_transaction() {
 
         let date = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
         let pending_metadata = model::documents::ReceiptMetadata::from_asset_metadata(
-            "receipt", identity.metadata.as_ref()
-        ).unwrap().unwrap();
-        let unmatched = || costs::post_receipt_cost(&pg, project, actor, receipts[0], date,
-            pending_metadata.clone(), None);
+            "receipt",
+            identity.metadata.as_ref(),
+        )
+        .unwrap()
+        .unwrap();
+        let unmatched = || {
+            costs::post_receipt_cost(
+                &pg,
+                project,
+                actor,
+                receipts[0],
+                date,
+                pending_metadata.clone(),
+                None,
+            )
+        };
         let (pending, created) = unmatched().await.unwrap();
         assert!(created);
         assert_eq!(pending.amount_status, "estimated");
         assert!(pending.source_reference.is_none());
         assert_eq!(unmatched().await.unwrap(), (pending.clone(), false));
-        assert!(costs::confirm_amount(&pg, pending.id, actor, pending.amount_cents).await.is_err());
+        assert!(
+            costs::confirm_amount(&pg, pending.id, actor, pending.amount_cents)
+                .await
+                .is_err()
+        );
 
         let post = |receipt| costs::create_from_receipt(&db, &pg, project, actor, receipt, date);
         let (first, created_first) = post(receipts[0]).await.unwrap();
