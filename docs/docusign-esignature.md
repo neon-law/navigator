@@ -505,13 +505,13 @@ Grant the connection's API user DocuSign account administrator access for [Conne
 reads](https://developers.docusign.com/docs/esign-rest-api/reference/connect/connectevents/listfailures/). Set
 `connect_configuration_id` to the numeric ID of this subscription in the encrypted Firm connection. Set
 `connect_ops_channel_id` to the Firm's private Slack operations channel ID and invite its Navigator bot. The worker
-checks health during its account poll and attempts at most one operations notice per hour while a configuration or
-delivery problem persists.
+checks health during its account poll and posts at most one operations notice per hour while a configuration or delivery
+problem persists. A failed post is eligible for retry at the next poll.
 
-Use `navigator site docusign health --host <host> --firm <firm-id>` from an administrator session. The report shows
-whether the configured subscription is active, whether logging and acknowledgement are enabled, the count in DocuSign's
-failure log for that subscription over the last 24 hours, and the last verified callback acknowledged by Navigator for
-this account. An unknown last callback is displayed as null.
+Use `navigator site docusign health --host <host> --firm <firm-id>` from an administrator session. The report shows the
+expected callback URL for that Firm, the configured subscription's active state and acknowledgement and logging
+settings, the count in DocuSign's failure log over the last 24 hours, and the last callback Navigator acknowledged. An
+unavailable callback URL or unknown last callback is displayed as null.
 
 To recover missed completions, run `navigator site docusign reconcile --host <host> --firm <firm-id> --from <utc>` with
 `--through <utc>`. Use RFC 3339 timestamps for a window of up to 31 days. The report gives provider hits and the count

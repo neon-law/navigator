@@ -4775,15 +4775,16 @@ fn canonical_document(base: &str) -> Value {
           "get": {
             "operationId": "readFirmDocuSignConnectHealth",
             "summary": "Read Connect delivery health for a Firm",
-            "description": "A Firm administrator can read the configured subscription's active state, acknowledgement and logging settings, its 24-hour failure count, and the time of the last acknowledged callback for the account.",
+            "description": "A Firm administrator can read the expected Firm callback URL, the configured subscription's active state, acknowledgement and logging settings, its 24-hour failure count, and the time of the last acknowledged callback for the account.",
             "tags": ["Firms"],
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "responses": {
               "200": { "description": "Connect health report", "content": { "application/json": { "schema": {
                 "type": "object",
-                "required": ["checked_at", "active", "require_acknowledgement", "logging_enabled", "recent_failures", "last_received_at"],
+                "required": ["checked_at", "expected_endpoint_url", "active", "require_acknowledgement", "logging_enabled", "recent_failures", "last_received_at"],
                 "properties": {
                   "checked_at": { "type": "string", "format": "date-time" },
+                  "expected_endpoint_url": { "type": ["string", "null"], "format": "uri" },
                   "active": { "type": ["boolean", "null"] },
                   "require_acknowledgement": { "type": "boolean" },
                   "logging_enabled": { "type": "boolean" },
