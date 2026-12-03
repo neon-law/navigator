@@ -6242,7 +6242,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
             })
             .map(|request| serde_json::from_slice(&request.body).unwrap())
             .collect();
-        assert_filed_eml_documents(&document_bodies, &parsed);
+        assert_filed_eml_documents(&document_bodies, &parsed, "Gmail thread abc123");
 
         // The filing request carries references and headers only — never the
         // MIME bytes (LAW-470).
@@ -6276,7 +6276,11 @@ SYNTHETIC-DOCX-BYTES\r\n\
         assert_eq!(pointer.folder.unwrap().as_str(), "Mail (Correspondence)");
     }
 
-    fn assert_filed_eml_documents(bodies: &[serde_json::Value], parsed: &ParsedEmlFile) {
+    fn assert_filed_eml_documents(
+        bodies: &[serde_json::Value],
+        parsed: &ParsedEmlFile,
+        evidence_source: &str,
+    ) {
         assert_eq!(bodies.len(), 2, "source plus one attachment");
         let source = bodies
             .iter()
@@ -6286,7 +6290,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
             .expect("the raw message files as the source document");
         assert_eq!(source["content_type"], "message/rfc822");
         assert_eq!(source["visibility"], "internal");
-        assert_eq!(source["evidence"]["source"], "Gmail thread abc123");
+        assert_eq!(source["evidence"]["source"], evidence_source);
         assert_eq!(source["evidence"]["dated_at"], "2025-10-09");
         assert_eq!(source["mail_provenance"]["message_id"], parsed.source_ref);
         assert_eq!(
@@ -7714,6 +7718,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             assert_filed_eml_documents(
                 &uploads[..2],
                 &parse_eml_for_filing(SIGNING_QUESTION).unwrap(),
+                "Gmail thread thread-02",
             );
             let eml = desk.bodies(&desk.door("mail/eml")).await;
             assert_eq!(eml.len(), 2);
