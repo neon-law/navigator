@@ -5075,6 +5075,8 @@ pub struct ProjectNotationRow {
     pub state_entered_at: std::collections::BTreeMap<String, String>,
     pub respondent_email: Option<String>,
     pub signature_request_id: Option<String>,
+    #[serde(default)]
+    pub signature_state: Option<String>,
     pub last_transition_at: Option<String>,
     /// Whether the run's pinned template digest has been overtaken by the
     /// template's current definition on the repository's main (LAW-201).
