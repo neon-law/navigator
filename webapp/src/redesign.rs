@@ -29,6 +29,7 @@ fn icon_paths(name: &str) -> &'static str {
         }
         "flag" => r#"<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>"#,
         "check" => r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
+        "filter" => r#"<path d="M4 6.5h16M7 12h10M10 17.5h4"/>"#,
         "tasks" => {
             r#"<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="m7.5 9 1.5 1.5L12 7.5M7.5 15l1.5 1.5L12 13.5M14.5 9h3M14.5 15h3"/>"#
         }

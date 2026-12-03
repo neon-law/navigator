@@ -174,3 +174,95 @@ html:has(#shell) body { font-optical-sizing: none; }
 .month .cell.today a.n:hover { background: var(--accent); }
 a.ev, a.more { text-decoration: none; }
 .cal-side .callout svg { width: 14px; height: 14px; vertical-align: -2px; }
+
+/* ---------- Navigator's own form components inside the redesigned shell ----------
+   Pages not yet rewritten in the prototype's markup still use the component library (`nav-btn`, `nav-input`, …).
+   Inside the shell they take the prototype's look, so a ported page can keep a library form. */
+#shell .nav-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#shell .nav-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 13px;
+  border-radius: 8px; border: 1px solid var(--rule-2); background: var(--surface); font: inherit; font-weight: 550;
+  font-size: 13px; white-space: nowrap; color: var(--ink); cursor: pointer;
+}
+#shell .nav-btn:hover { background: var(--surface-2); }
+#shell .nav-btn--primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+#shell .nav-btn--primary:hover { background: var(--accent-2); }
+#shell .nav-input, #shell .nav-select {
+  height: 36px; padding: 0 11px; border: 1px solid var(--rule-2); border-radius: 8px; background: var(--surface);
+  font: inherit; font-size: 13px; color: var(--ink); width: 100%; min-width: 0;
+}
+#shell textarea.nav-input { height: auto; padding: 9px 11px; min-height: 96px; resize: vertical; }
+#shell .nav-input:focus, #shell .nav-select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); }
+#shell .nav-label { display: block; font-size: 12.5px; font-weight: 550; color: var(--ink-2); margin-bottom: 5px; }
+#shell .nav-required { color: var(--red); }
+#shell .nav-field { margin-bottom: 12px; }
+#shell .nav-field__help, #shell .nav-muted { font-size: 12.5px; color: var(--ink-3); }
+#shell .nav-field__error { font-size: 12.5px; color: var(--red); }
+#shell .nav-link { color: var(--accent-ink); font-weight: 550; text-decoration: none; }
+#shell .nav-link:hover { text-decoration: underline; }
+#shell .nav-card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
+#shell .nav-card__body { padding: 14px 16px; }
+#shell .nav-form-card__title { margin: 0 0 10px; font-size: 14.5px; font-weight: 650; }
+#shell .nav-pagination__list { display: flex; gap: 10px; align-items: center; justify-content: flex-end; list-style: none; margin: 12px 0 0; padding: 0; font-size: 12.5px; color: var(--ink-3); }
+#shell .nav-pagination__link { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border: 1px solid var(--rule-2); border-radius: 8px; background: var(--surface); color: var(--ink); text-decoration: none; }
+#shell .nav-pagination__item--disabled .nav-pagination__link { opacity: .45; }
+
+/* ---------- Inbox ---------- */
+.inbox-filters .seg { margin: 0; }
+.inbox-more { position: relative; }
+.inbox-more summary { list-style: none; cursor: pointer; }
+.inbox-more summary::-webkit-details-marker { display: none; }
+.inbox-more summary svg { width: 14px; height: 14px; }
+.inbox-more__panel {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; width: 260px; max-height: 70vh; overflow-y: auto;
+  padding: 6px; box-shadow: var(--shadow-2);
+}
+.inbox-rail__group { padding: 4px 0; }
+.inbox-rail__group + .inbox-rail__group { border-top: 1px solid var(--rule); }
+.inbox-rail__title { margin: 6px 10px 2px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--ink-3); }
+.inbox-rail__group ul { list-style: none; margin: 0; padding: 0; }
+.inbox-rail__link { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 7px; font-size: 13px; color: var(--ink-2); text-decoration: none; }
+.inbox-rail__link:hover { background: var(--hover); color: var(--ink); }
+.inbox-rail__link--active { background: var(--accent-soft, var(--hover)); color: var(--ink); font-weight: 600; }
+.inbox-channel-icon { display: inline-flex; width: 15px; height: 15px; color: var(--ink-3); vertical-align: -2px; margin-right: 6px; }
+.inbox-channel-icon svg { width: 15px; height: 15px; }
+.inbox-table__state { width: 18px; padding-right: 0 !important; }
+.inbox-table__dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.inbox-table__row--unread .inbox-table__dot { background: var(--accent); }
+.inbox-table__row--unread .inbox-table__subject a { font-weight: 650; }
+.inbox-table__row--selected td { background: var(--surface-2); }
+.inbox-table__subject a { color: var(--ink); text-decoration: none; }
+.inbox-table__preview { max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inbox-table__date { white-space: nowrap; }
+
+/* The reading pane is the prototype's drawer; the compose dialog its modal. */
+dialog.inbox-pane {
+  position: fixed; inset: 0 0 0 auto; margin: 0; width: min(520px, 100vw); height: 100%; max-height: none; max-width: none;
+  border: 0; padding: 0; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-2);
+}
+dialog.inbox-pane[open] { display: flex; flex-direction: column; animation: slide .2s ease-out; }
+dialog.inbox-pane::backdrop, dialog.inbox-compose::backdrop { background: rgba(15, 23, 42, 0.32); }
+.inbox-pane__body { display: flex; flex-direction: column; min-height: 100%; }
+.inbox-pane__header { display: flex; align-items: center; gap: 10px; padding: 16px 20px 12px; border-bottom: 1px solid var(--rule); }
+.inbox-pane__title { margin: 0; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--ink-3); }
+.inbox-pane__header .inbox-compose__close { margin-left: auto; width: 32px; padding: 0; }
+.inbox-pane__thread { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+.inbox-pane__heading h3 { margin: 0 0 4px; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.3; }
+.inbox-pane__empty { color: var(--ink-3); padding: 16px 20px; }
+.inbox-chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.inbox-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 99px; background: var(--hover); font-size: 12px; color: var(--ink-2); }
+.inbox-facts__note { margin: 6px 0 0; font-size: 12px; color: var(--ink-3); }
+.inbox-assign { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
+.inbox-assign__label { font-size: 12.5px; font-weight: 550; color: var(--ink-2); width: 100%; }
+.inbox-assign .nav-input { flex: 1; width: auto; }
+.inbox-message { border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; }
+.inbox-message__header { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.inbox-message__from { margin: 0; font-weight: 600; font-size: 13px; }
+.inbox-message__to, .inbox-message__meta { margin: 0; font-size: 12px; color: var(--ink-3); }
+.inbox-message__body { white-space: pre-wrap; font-size: 13.5px; line-height: 1.55; }
+dialog.inbox-compose { border: 0; border-radius: var(--radius); padding: 0; width: min(480px, calc(100vw - 32px)); box-shadow: var(--shadow-2); color: var(--ink); }
+.inbox-compose__header { display: flex; align-items: center; padding: 14px 16px 0; }
+.inbox-compose__title { margin: 0; font-size: 16px; font-weight: 650; }
+.inbox-compose__header .inbox-compose__close { margin-left: auto; width: 32px; padding: 0; }
+.inbox-compose .nav-card { border: 0; }
+@media (max-width: 720px) { .inbox-table__preview { max-width: 180px; } }

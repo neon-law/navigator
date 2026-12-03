@@ -215,6 +215,42 @@ pub struct InboxPage {
     pub tokens_href: String,
     #[serde(default)]
     pub firm_name: String,
+    /// The redesigned shell's person menu, firm switcher and sidebar counts.
+    #[serde(default)]
+    pub(crate) shell: InboxShell,
+}
+
+/// What the redesigned shell around the inbox needs: the signed-in person, their Firms and the sidebar counts.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct InboxShell {
+    pub person: Option<crate::redesign::ShellPerson>,
+    pub firms: Vec<(uuid::Uuid, String)>,
+    pub counts: crate::workspace_agenda::Counts,
+}
+
+/// The shell's data for this request. A failed count or name lookup leaves that part empty rather than failing the
+/// inbox.
+#[cfg(feature = "server")]
+async fn inbox_shell(role: ViewerRole) -> InboxShell {
+    let db = consume_context::<store::application_store::ApplicationStore>();
+    let person = crate::workspace_agenda::shell_person(&db, person_id().await, role)
+        .await
+        .ok()
+        .flatten();
+    let Ok(scope) = crate::workspace_agenda::project_scope(&db).await else {
+        return InboxShell {
+            person,
+            ..InboxShell::default()
+        };
+    };
+    let counts = crate::workspace_agenda::workspace_counts(&scope.projects)
+        .await
+        .unwrap_or_default();
+    InboxShell {
+        person,
+        firms: scope.firms,
+        counts,
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1110,6 +1146,7 @@ pub async fn owner_inbox_page() -> Result<InboxPage, ServerFnError> {
         logo,
         tokens_href,
         firm_name,
+        shell: inbox_shell(role).await,
     })
 }
 
@@ -1417,6 +1454,7 @@ pub async fn project_inbox_page() -> Result<InboxPage, ServerFnError> {
         logo,
         tokens_href,
         firm_name,
+        shell: inbox_shell(role).await,
     })
 }
 
@@ -1592,19 +1630,24 @@ fn InboxWorkspace(page: InboxPage) -> Element {
     // filtered rows in their rendered order for the lifetime of this page.
     let rows = use_signal(|| vec![None::<Rc<MountedData>>; page.rows.len()]);
     let opener = use_signal(|| None::<usize>);
+    let active = if page.project_code.is_some() {
+        "Projects"
+    } else {
+        "Inbox"
+    };
     rsx! {
-        document::Title { "{page.firm_name} | {page.title}" }
+        document::Title { "{page.title} · Navigator" }
         document::Meta { name: "description", content: "Firm and project conversations." }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{page.tokens_href}" }
-        crate::components::AppNavbar {
-            main_id: "inbox",
-            destinations: crate::app_chrome::app_destinations(page.role),
+        crate::redesign::Shell {
+            destinations: page.shell.counts.destinations(page.role, None, false),
+            active,
             logo: page.logo.clone(),
-        }
-        main { id: "inbox", class: "nav-theme", tabindex: "-1",
-            { inbox_rail(&page) }
-            div { class: "inbox-main",
+            person: page.shell.person.clone(),
+            firms: crate::redesign::ShellFirms { firms: page.shell.firms.clone(), selected: None, path: page.base_href.clone() },
+            alerts: page.shell.counts.overdue(),
+            div { id: "inbox", class: "inbox-redesign",
+                { inbox_head(&page) }
+                { inbox_rail(&page) }
                 { inbox_list(&page, selected, rows, opener) }
                 InboxPane {
                     selected,
@@ -1615,8 +1658,76 @@ fn InboxWorkspace(page: InboxPage) -> Element {
                         }
                     },
                 }
+                { compose_dialog(&page) }
             }
-            { compose_dialog(&page) }
+        }
+    }
+}
+
+/// The prototype's page head (`inboxView`): the title and what the page is, Calls and texts, the triage review
+/// queue, and New text when this viewer may text a new number.
+fn inbox_head(page: &InboxPage) -> Element {
+    let folder = if page.trash_only {
+        Some("Trash")
+    } else if page.sent_only {
+        Some("Sent")
+    } else {
+        None
+    };
+    let title = match (page.project_code.is_some(), folder) {
+        (true, Some(folder)) => format!("{} · {folder}", page.title),
+        (false, Some(folder)) => folder.to_string(),
+        (_, None) => page.title.clone(),
+    };
+    let subtitle = if page.trash_only {
+        "Conversations moved out of the inbox. Nothing here is deleted; new mail restores a conversation."
+    } else if page.sent_only {
+        "Conversations someone at the firm wrote in, newest first."
+    } else if page.project_code.is_some() {
+        "Conversations assigned to this Project, newest first."
+    } else {
+        "Email, texts, calls and social messages, each filed to its matter. Open one to read it, assign it or reply."
+    };
+    let firm_side = page.role.is_lawyer_tier();
+    rsx! {
+        div { class: "page-head",
+            div {
+                h1 { "{title}" }
+                p { "{subtitle}" }
+                if let Some(client) = page.project_client.as_ref() {
+                    p { class: "small muted", "Client: {client}" }
+                }
+            }
+            div { class: "actions",
+                if let Some(href) = page.logged_communications_href.as_ref() {
+                    a { class: "btn", href: "{href}", "Logged communications" }
+                }
+                if firm_side && page.project_code.is_none() {
+                    a { class: "btn", href: crate::communication_dashboard::PARKED_CALLS_PATH, {crate::redesign::ic("clock")} "Calls and texts" }
+                    a { class: "btn", href: crate::inbox_triage::TRIAGE_QUEUE_PATH, {crate::redesign::ic("check")} "Triage review" }
+                }
+                if page.compose_action.is_some() {
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        "aria-haspopup": "dialog",
+                        "aria-controls": COMPOSE_DIALOG_ID,
+                        onclick: move |_| {
+                            document::eval(&format!(
+                                "document.getElementById('{COMPOSE_DIALOG_ID}')?.showModal();"
+                            ));
+                        },
+                        {crate::redesign::ic("plus")}
+                        "New text"
+                    }
+                }
+            }
+        }
+        if page.project_code.is_some() {
+            crate::sections::page::CaseNav {
+                tabs: page.project_tabs.clone(),
+                current: page.base_href.clone(),
+            }
         }
     }
 }
@@ -1696,27 +1807,6 @@ fn inbox_list(
     rows: Signal<Vec<Option<Rc<MountedData>>>>,
     opener: Signal<Option<usize>>,
 ) -> Element {
-    let folder = if page.trash_only {
-        Some("Trash")
-    } else if page.sent_only {
-        Some("Sent")
-    } else {
-        None
-    };
-    let title = match (page.project_code.is_some(), folder) {
-        (true, Some(folder)) => format!("{} · {folder}", page.title),
-        (false, Some(folder)) => folder.to_string(),
-        (_, None) => page.title.clone(),
-    };
-    let subtitle = if page.trash_only {
-        Some("Conversations moved out of the inbox. Nothing here is deleted; new mail restores a conversation.")
-    } else if page.sent_only {
-        Some("Conversations someone at the firm wrote in, newest first.")
-    } else if page.project_code.is_some() {
-        Some("Conversations assigned to this Project, newest first.")
-    } else {
-        None
-    };
     let total = page.rows.len();
     // The Brand chip earns its width only while rows of several Brands share
     // the list; once the switcher narrows to one, every row would repeat it.
@@ -1755,9 +1845,9 @@ fn inbox_list(
                 td { class: "inbox-table__sender",
                     {channel_icon(&row.channel)}
                     span { class: "nav-visually-hidden", "{channel_name(&row.channel)}: " }
-                    "{row.sender}"
+                    b { "{row.sender}" }
                     if let Some(person) = row.person.as_ref() {
-                        span { class: "inbox-person-badge", "{person.name}" }
+                        div { class: "small muted", "{person.name}" }
                     }
                 }
                 td { class: "inbox-table__subject",
@@ -1785,79 +1875,72 @@ fn inbox_list(
                         "{row.subject}"
                     }
                     if let Some(preview) = row.preview.as_ref() {
-                        span { class: "inbox-table__preview", " — {preview}" }
+                        div { class: "inbox-table__preview small muted", "{preview}" }
                     }
                 }
                 td { class: "inbox-table__matter",
                     if let Some(matter) = matter {
-                        span { class: "inbox-tag", "{matter}" }
+                        "{matter}"
                     } else {
-                        span { class: "inbox-tag inbox-tag--muted", "Unassigned" }
+                        span { class: "muted", "Unassigned" }
                     }
                     if show_brand {
                         if let Some(brand) = brand {
-                            span { class: "inbox-tag inbox-tag--brand", "{brand}" }
+                            div { class: "small muted", "{brand}" }
                         }
                     }
                 }
-                td { class: "inbox-table__date",
+                td { class: "hide-sm",
+                    span { class: "tag {triage_tone(&row.next_action)}", "{row.next_action}" }
+                }
+                td { class: "inbox-table__date hide-sm muted",
                     time { datetime: "{row.updated_iso}", title: "{row.updated}", "{row.updated_short}" }
                 }
             }
         }
     });
     rsx! {
-        div { class: "inbox-list",
-            header { class: "page-header inbox-list__header",
-                h1 { "{title}" }
-                { brand_switcher(page) }
-                if page.project_code.is_some() {
-                    crate::sections::page::CaseNav {
-                        tabs: page.project_tabs.clone(),
-                        current: page.base_href.clone(),
-                    }
-                    if let Some(client) = page.project_client.as_ref() {
-                        p { class: "page-subtitle", "Client: {client}" }
-                    }
-                    if let Some(href) = page.logged_communications_href.as_ref() {
-                        a { class: "nav-link", href: "{href}", "Logged communications" }
-                    }
-                }
-                if let Some(subtitle) = subtitle {
-                    p { class: "page-subtitle", "{subtitle}" }
-                }
-            }
-            if let Some(error) = page.error.clone() {
-                p { class: "page-subtitle", role: "alert", "{error}" }
-            }
+        if let Some(error) = page.error.clone() {
+            div { class: "callout warn", role: "alert", style: "margin-bottom:12px", "{error}" }
+        }
+        div { class: "card table-wrap inbox-list",
             if page.rows.is_empty() {
-                p { class: "page-subtitle", "No conversations yet." }
+                div { class: "empty", "No conversations yet." }
             } else {
-                p { id: "inbox-keyboard-help", class: "page-subtitle",
+                p { id: "inbox-keyboard-help", class: "nav-visually-hidden",
                     "Use the arrow keys to move, Enter to open, and Esc to return to the list."
                 }
-                div { class: "inbox-table__scroll",
-                    table { class: "inbox-table", "aria-label": "Conversations",
-                        "aria-describedby": "inbox-keyboard-help",
-                        thead {
-                            tr {
-                                th { scope: "col", class: "inbox-table__state",
-                                    span { class: "nav-visually-hidden", "Unread" }
-                                }
-                                th { scope: "col", "From" }
-                                th { scope: "col", "Subject" }
-                                th { scope: "col", "Matter" }
-                                th { scope: "col", class: "inbox-table__date", "Date" }
+                table { class: "table inbox-table", "aria-label": "Conversations",
+                    "aria-describedby": "inbox-keyboard-help",
+                    thead {
+                        tr {
+                            th { scope: "col", class: "inbox-table__state",
+                                span { class: "nav-visually-hidden", "Unread" }
                             }
+                            th { scope: "col", "From" }
+                            th { scope: "col", "Subject" }
+                            th { scope: "col", "Matter" }
+                            th { scope: "col", class: "hide-sm", "Triage" }
+                            th { scope: "col", class: "inbox-table__date hide-sm", "Received" }
                         }
-                        tbody { {items} }
                     }
+                    tbody { {items} }
                 }
             }
-            if page.total_rows > 0 {
-                {inbox_pagination(page)}
-            }
         }
+        if page.total_rows > 0 {
+            {inbox_pagination(page)}
+        }
+    }
+}
+
+/// The triage column's colour, as the prototype's: work waiting on the firm in amber, a reply due in the meeting
+/// colour, anything else grey.
+fn triage_tone(next_action: &str) -> &'static str {
+    match next_action {
+        "Assign to a project" | "Reconcile delivery" => "amber",
+        "Send a reply" => "meeting",
+        _ => "grey",
     }
 }
 
@@ -1897,58 +1980,6 @@ fn inbox_pagination(page: &InboxPage) -> Element {
             page_size: page.page_size.max(1),
             base_path: page.base_href.clone(),
             extra_query: extra,
-        }
-    }
-}
-
-/// The Brand switcher: one compact segmented row over the list, offered when
-/// the viewer's conversations span more than one Brand (or a Brand is already
-/// chosen, so it can be cleared). Choosing a Brand narrows the list only: the
-/// page keeps the look of the Brand the viewer signed in through, since one
-/// login wears one Brand. Every link keeps the other filters, so a view stays
-/// shareable.
-fn brand_switcher(page: &InboxPage) -> Element {
-    if page.brands.len() < 2 && page.brand_filter.is_none() {
-        return rsx! {};
-    }
-    let current = Filters::of(page);
-    let base = page.base_href.as_str();
-    let all = Filters {
-        brand: None,
-        ..current
-    }
-    .href(base);
-    let options = page.brands.iter().map(|option| {
-        let active = page.brand_filter.as_deref() == Some(option.key.as_str());
-        let href = Filters {
-            brand: Some(option.key.as_str()),
-            ..current
-        }
-        .href(base);
-        (option.name.clone(), href, active)
-    });
-    rsx! {
-        nav { class: "inbox-brands", "aria-label": "Filter inbox by Brand",
-            ul {
-                li {
-                    a {
-                        class: "inbox-brands__link",
-                        href: "{all}",
-                        "aria-current": page.brand_filter.is_none().then_some("true"),
-                        "All Brands"
-                    }
-                }
-                for (name, href, active) in options {
-                    li {
-                        a {
-                            class: "inbox-brands__link",
-                            href: "{href}",
-                            "aria-current": active.then_some("true"),
-                            "{name}"
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -2072,27 +2103,72 @@ fn inbox_rail(page: &InboxPage) -> Element {
             page.attachments_only,
         ),
     ];
-    rsx! {
-        aside { class: "inbox-rail", "aria-label": "Inbox folders",
-            if page.compose_action.is_some() {
-                button {
-                    class: "nav-btn nav-btn--primary inbox-rail__compose",
-                    r#type: "button",
-                    "aria-haspopup": "dialog",
-                    "aria-controls": COMPOSE_DIALOG_ID,
-                    onclick: move |_| {
-                        document::eval(&format!(
-                            "document.getElementById('{COMPOSE_DIALOG_ID}')?.showModal();"
-                        ));
-                    },
-                    "New text"
+    let mut brand_options = vec![rail_option(
+        "All Brands",
+        Filters {
+            brand: None,
+            ..current
+        }
+        .href(base),
+        page.brand_filter.is_none(),
+    )];
+    for option in &page.brands {
+        brand_options.push(rail_option(
+            &option.name,
+            Filters {
+                brand: Some(option.key.as_str()),
+                ..current
+            }
+            .href(base),
+            page.brand_filter.as_deref() == Some(option.key.as_str()),
+        ));
+    }
+    // Every filter beyond the mailbox and unread switches, named on the Filters chip while it is on.
+    let narrowed: Vec<String> = [
+        page.channel_filter
+            .as_deref()
+            .map(|c| channel_name(c).to_string()),
+        page.brand_filter.as_ref().map(|key| {
+            page.brands
+                .iter()
+                .find(|b| &b.key == key)
+                .map_or_else(|| key.clone(), |b| b.name.clone())
+        }),
+        page.direction_filter.clone(),
+        page.attachments_only
+            .then(|| "With attachments".to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let seg = |options: &[RailOption], label: &str| {
+        rsx! {
+            nav { class: "seg", "aria-label": "{label}",
+                for (text, href, active, _) in options.iter() {
+                    a { class: if *active { "on" } else { "" }, href: "{href}", "aria-current": active.then_some("true"), "{text}" }
                 }
             }
-            { inbox_rail_group("Mailboxes", "Mail", &mailbox_options) }
-            { inbox_rail_group("Filter inbox by channel", "Channel", &channel_options) }
-            { inbox_rail_group("Inbox unread filter", "Unread", &unread_options) }
-            { inbox_rail_group("Inbox direction filter", "Direction", &direction_options) }
-            { inbox_rail_group("Inbox attachments filter", "Attachments", &attachment_options) }
+        }
+    };
+    rsx! {
+        div { class: "filters inbox-filters",
+            {seg(&mailbox_options, "Mailboxes")}
+            {seg(&unread_options, "Inbox unread filter")}
+            span { class: "grow" }
+            details { class: "inbox-more",
+                summary { class: if narrowed.is_empty() { "chip" } else { "chip on" },
+                    {crate::redesign::ic("filter")}
+                    if narrowed.is_empty() { "Filters" } else { "Filters: {narrowed.join(\", \")}" }
+                }
+                div { class: "inbox-more__panel card",
+                    { inbox_rail_group("Filter inbox by channel", "Channel", &channel_options) }
+                    if page.brands.len() > 1 || page.brand_filter.is_some() {
+                        { inbox_rail_group("Filter inbox by Brand", "Brand", &brand_options) }
+                    }
+                    { inbox_rail_group("Inbox direction filter", "Direction", &direction_options) }
+                    { inbox_rail_group("Inbox attachments filter", "Attachments", &attachment_options) }
+                }
+            }
         }
     }
 }
@@ -2946,6 +3022,7 @@ mod tests {
             logo: None,
             tokens_href: String::new(),
             firm_name: "Practice".into(),
+            shell: InboxShell::default(),
             project_code: None,
             project_client: None,
             project_tabs: Vec::new(),
@@ -3063,7 +3140,7 @@ mod tests {
         assert!(html.contains("<h1>Sent</h1>"), "{html}");
         assert!(
             html.contains(
-                r#"inbox-rail__link--active" href="/app/inbox?channel=sms&#38;sent=true" aria-current="true">Sent</a>"#
+                r#"href="/app/inbox?channel=sms&#38;sent=true" aria-current="true">Sent</a>"#
             ),
             "{html}"
         );
@@ -3689,12 +3766,10 @@ mod tests {
         }];
         let html = list_html(&page);
         assert!(html.contains("Choose a project first."), "{html}");
-        // The filters live in the folder rail; the active filter is marked on
-        // its own link with aria-current rather than narrated beside the row.
-        assert!(
-            html.contains("<aside class=\"inbox-rail\" aria-label=\"Inbox folders\">"),
-            "{html}"
-        );
+        // The filters sit in the bar over the list; the active filter is marked
+        // on its own link with aria-current, and the Filters chip names it.
+        assert!(html.contains("class=\"filters inbox-filters\""), "{html}");
+        assert!(html.contains("Filters: Instagram, Neon Law"), "{html}");
         // Five filter groups plus the Inbox mailbox.
         assert_eq!(html.matches("aria-current=\"true\"").count(), 6, "{html}");
         assert!(
@@ -3705,10 +3780,10 @@ mod tests {
         );
         // The channel link names the provider beside its mark.
         assert!(html.contains("</span>Instagram</a>"), "{html}");
-        // The Brand switcher sits over the list and names the Brand.
+        // The Brand group names the Brand.
         assert!(
             html.contains(
-                "inbox-brands__link\" href=\"/app/inbox?channel=instagram&#38;brand=neon\" aria-current=\"true\">Neon Law</a>"
+                "inbox-rail__link--active\" href=\"/app/inbox?channel=instagram&#38;brand=neon\" aria-current=\"true\">Neon Law</a>"
             ),
             "{html}"
         );
