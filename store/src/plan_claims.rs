@@ -2,7 +2,9 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
-use model::billing_report::{ClaimFilingInstructions, FilingReview, FilingReviewTotal};
+use model::billing_report::{
+    ClaimFilingInstructions, ClaimFilingStatus as FilingStatus, FilingReview, FilingReviewTotal,
+};
 use model::plan_filing::{FilingRule, FilingTrigger};
 use serde::{Deserialize, Serialize};
 use sqlx::{types::Json, Postgres, Transaction};
@@ -18,6 +20,8 @@ use crate::{
 pub enum ClaimError {
     #[error("{0}")]
     Invalid(&'static str),
+    #[error("the configured filing milestone has not occurred ({0} covered minutes remaining)")]
+    AccruingHours(i32),
     #[error("claim or plan case not found")]
     NotFound,
     #[error("claim key or provider reference already used")]
@@ -73,6 +77,17 @@ fn label(value: &str) -> bool {
 }
 
 impl Work {
+    fn covered_time(&self) -> Option<(i32, i32)> {
+        let Some(Authorization::CappedHours {
+            covered_minutes, ..
+        }) = self.authorization
+        else {
+            return None;
+        };
+        let used = self.attorney_minutes?.min(covered_minutes);
+        Some((used, covered_minutes - used))
+    }
+
     fn validate(&self, plan: &str, today: NaiveDate, configured: bool) -> Result<(), ClaimError> {
         let provider = provider_for_plan_name(plan);
         let valid_service = match self.service {
@@ -119,13 +134,12 @@ impl Work {
             return Ok(Filing {
                 status,
                 due_on: None,
+                fileable_on: None,
             });
         };
-        let hours_exhausted = matches!(
-            self.authorization,
-            Some(Authorization::CappedHours { covered_minutes, .. })
-                if self.attorney_minutes.is_some_and(|actual| actual >= covered_minutes)
-        );
+        let hours_exhausted = self
+            .covered_time()
+            .is_some_and(|(_, remaining)| remaining == 0);
         let completed_on = Some(self.performed_on);
         let hours_on = completed_on.filter(|_| hours_exhausted);
         let closed_on = closed_on.map(|date| date.max(self.performed_on));
@@ -153,7 +167,11 @@ impl Work {
         } else {
             FilingStatus::Ready
         };
-        Ok(Filing { status, due_on })
+        Ok(Filing {
+            status,
+            due_on,
+            fileable_on: trigger_on.filter(|_| status != FilingStatus::VerifyTerms),
+        })
     }
 
     fn estimate(&self) -> Result<Option<i64>, ClaimError> {
@@ -190,18 +208,10 @@ impl Work {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum FilingStatus {
-    VerifyTerms,
-    Accruing,
-    Ready,
-    Expired,
-}
-
 struct Filing {
     status: FilingStatus,
     due_on: Option<NaiveDate>,
+    fileable_on: Option<NaiveDate>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -211,6 +221,9 @@ pub enum Event {
         work: Work,
     },
     Prepared,
+    PreparedWithInterimAuthorization {
+        authorization_reference: String,
+    },
     AuthorizationConfirmed {
         authorization: Authorization,
     },
@@ -295,6 +308,13 @@ impl Event {
                     "enter a provider decision evidence reference",
                 ))
             }
+            Self::PreparedWithInterimAuthorization {
+                authorization_reference,
+            } if !label(authorization_reference) => {
+                return Err(ClaimError::Invalid(
+                    "enter the verified interim authorization reference",
+                ));
+            }
             _ => return Ok(None),
         };
         if !label(value) {
@@ -333,6 +353,8 @@ struct ClaimState {
     filing_rule: Option<FilingRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     filing_due_on: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interim_filing_on: Option<NaiveDate>,
 }
 
 impl ClaimState {
@@ -349,6 +371,7 @@ impl ClaimState {
             net_cents: 0,
             filing_rule: None,
             filing_due_on: None,
+            interim_filing_on: None,
         }
     }
 
@@ -358,6 +381,7 @@ impl ClaimState {
         closed_on: Option<NaiveDate>,
         as_of: NaiveDate,
     ) -> Result<Filing, ClaimError> {
+        let rule = self.filing_rule.as_ref().or(current_rule);
         if let Some(due_on) = self.filing_due_on {
             let status = if due_on < as_of {
                 FilingStatus::Expired
@@ -369,10 +393,20 @@ impl ClaimState {
             return Ok(Filing {
                 status,
                 due_on: Some(due_on),
+                fileable_on: rule
+                    .filter(|_| status != FilingStatus::VerifyTerms)
+                    .and_then(|rule| rule.filing_window_days)
+                    .and_then(|days| due_on.checked_sub_days(Days::new(u64::from(days)))),
             });
         }
-        self.work
-            .filing(self.filing_rule.as_ref().or(current_rule), closed_on, as_of)
+        let mut filing = self.work.filing(rule, closed_on, as_of)?;
+        if filing.status == FilingStatus::Accruing {
+            if let Some(on) = self.interim_filing_on.filter(|on| *on <= as_of) {
+                filing.status = FilingStatus::Ready;
+                filing.fileable_on = Some(on);
+            }
+        }
+        Ok(filing)
     }
 
     async fn resolve_filing_rule(
@@ -406,10 +440,13 @@ impl ClaimState {
                 self.work.authorization = Some(authorization.clone());
                 self.work.estimate()?;
             }
-            Event::Prepared
+            Event::Prepared | Event::PreparedWithInterimAuthorization { .. }
                 if self.stage == Stage::Completed && self.work.estimate()?.is_some() =>
             {
                 self.stage = Stage::Prepared;
+                if matches!(event, Event::PreparedWithInterimAuthorization { .. }) {
+                    self.interim_filing_on = Some(on);
+                }
             }
             Event::Submission {
                 provider_reference,
@@ -650,10 +687,15 @@ pub async fn for_matter_billing(
                     .filter(|_| current_case)
                     .and_then(|date| date.parse().ok());
                 let filing = state.filing(Some(&rule), closed_on, today)?;
+                let covered = state.work.covered_time();
                 billing.filing = Some(ClaimFilingInstructions {
+                    status: filing.status,
                     destination: rule.filing_destination,
                     filer: rule.filer,
                     due_on: filing.due_on,
+                    fileable_on: filing.fileable_on,
+                    covered_minutes_used: covered.map(|(used, _)| used),
+                    covered_minutes_remaining: covered.map(|(_, remaining)| remaining),
                 });
                 billing.next_action = match filing.status {
                     FilingStatus::Accruing => {
@@ -939,23 +981,45 @@ async fn record_change(
             // The reference is already exclusively reserved to this claim.
             reference = None;
         }
-        if matches!(applied_event, Event::Prepared) {
+        let interim = matches!(
+            applied_event,
+            Event::PreparedWithInterimAuthorization { .. }
+        );
+        if interim || matches!(applied_event, Event::Prepared) {
             adopt_filing_rule(&mut tx, &mut claim).await?;
             let closed_on = plan_case_closed(&link, &claim);
             let filing = claim.state.filing(None, closed_on, change.occurred_on)?;
-            match filing.status {
-                FilingStatus::Ready => {}
-                FilingStatus::VerifyTerms => {
+            let awaiting_hours = claim.state.work.covered_time().filter(|(_, remaining)| {
+                *remaining > 0
+                    && claim.state.filing_rule.as_ref().is_some_and(|rule| {
+                        matches!(
+                            rule.trigger,
+                            FilingTrigger::HoursExhausted
+                                | FilingTrigger::HoursExhaustedOrMatterClosed
+                        )
+                    })
+            });
+            match (filing.status, interim, awaiting_hours) {
+                (FilingStatus::Ready, false, _) | (FilingStatus::Accruing, true, Some(_)) => {}
+                (FilingStatus::Ready | FilingStatus::Accruing, true, _) => {
+                    return Err(ClaimError::Invalid(
+                        "interim authorization applies only to a claim still accruing covered hours",
+                    ))
+                }
+                (FilingStatus::VerifyTerms, _, _) => {
                     return Err(ClaimError::Invalid(
                         "verify the claim's fee and filing terms before preparing",
                     ))
                 }
-                FilingStatus::Accruing => {
+                (FilingStatus::Accruing, false, Some((_, remaining))) => {
+                    return Err(ClaimError::AccruingHours(remaining))
+                }
+                (FilingStatus::Accruing, false, None) => {
                     return Err(ClaimError::Invalid(
                         "the configured claim filing milestone has not occurred",
                     ))
                 }
-                FilingStatus::Expired => {
+                (FilingStatus::Expired, _, _) => {
                     return Err(ClaimError::Invalid(
                         "the configured claim filing window has elapsed",
                     ))

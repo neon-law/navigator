@@ -29,7 +29,9 @@ fn response<T: serde::Serialize>(result: Result<T, ClaimError>) -> Response {
         Ok(value) => Json(value).into_response(),
         Err(error) => {
             let status = match error {
-                ClaimError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                ClaimError::Invalid(_) | ClaimError::AccruingHours(_) => {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                }
                 ClaimError::NotFound => StatusCode::NOT_FOUND,
                 ClaimError::Duplicate => StatusCode::CONFLICT,
                 ClaimError::Database(_) | ClaimError::Deadline(_) => {

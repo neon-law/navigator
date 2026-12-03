@@ -90,6 +90,7 @@ pub(crate) fn money(cents: Option<i64>) -> String {
 fn render(report: &BillingReport) -> Result<String, std::fmt::Error> {
     let mut text = String::new();
     write_actions(&mut text, &report.needs_my_action)?;
+    write_claim_group(&mut text, "Accruing", &report.accruing_claims)?;
     let (heading, time) = report
         .project_time
         .as_ref()
@@ -166,18 +167,28 @@ fn render(report: &BillingReport) -> Result<String, std::fmt::Error> {
             write_contingency(&mut text, matter)?;
         }
     }
-    if !report.other_claims.is_empty() {
-        writeln!(text, "\nOther Legal Plan Claims")?;
-        for claim in &report.other_claims {
-            writeln!(
-                text,
-                "  {} · {} · {}",
-                claim.project, claim.benefit, claim.id
-            )?;
-            write_claim(&mut text, claim)?;
-        }
-    }
+    write_claim_group(&mut text, "Other Legal Plan Claims", &report.other_claims)?;
     Ok(text)
+}
+
+fn write_claim_group(
+    text: &mut String,
+    heading: &str,
+    claims: &[ClaimBilling],
+) -> std::fmt::Result {
+    if claims.is_empty() {
+        return Ok(());
+    }
+    writeln!(text, "\n{heading}")?;
+    for claim in claims {
+        writeln!(
+            text,
+            "  {} · {} · {}",
+            claim.project, claim.benefit, claim.id
+        )?;
+        write_claim(text, claim)?;
+    }
+    Ok(())
 }
 
 fn write_actions(text: &mut String, actions: &[BillingAction]) -> std::fmt::Result {
@@ -237,7 +248,19 @@ fn write_claim(text: &mut String, claim: &ClaimBilling) -> std::fmt::Result {
         money(Some(claim.net_cash_received_cents))
     )?;
     if let Some(filing) = &claim.filing {
+        if let (Some(used), Some(remaining)) = (
+            filing.covered_minutes_used,
+            filing.covered_minutes_remaining,
+        ) {
+            writeln!(
+                text,
+                "    {used} covered min used · {remaining} covered min remaining"
+            )?;
+        }
         write!(text, "    ")?;
+        if let Some(on) = filing.fileable_on {
+            write!(text, "Fileable from {on} · ")?;
+        }
         if let Some(due_on) = filing.due_on {
             write!(text, "File by {due_on} · ")?;
         }

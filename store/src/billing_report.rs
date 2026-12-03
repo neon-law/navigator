@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use chrono::NaiveDate;
 use model::billing_report::{
-    BillingAction, BillingReport, BillingTime, ClaimBilling, ContingencyBilling,
+    BillingAction, BillingReport, BillingTime, ClaimBilling, ClaimFilingStatus, ContingencyBilling,
     ContingencyScenario, ContingencyTier, FeeProjection, ProjectPlanCoverage, UnverifiedFee,
 };
 use uuid::Uuid;
@@ -316,7 +316,13 @@ fn add_claim(report: &mut BillingReport, claim: ClaimBilling, responsible: bool)
             None => {}
         }
     }
-    if responsible && claim.next_action.is_some() {
+    if claim
+        .filing
+        .as_ref()
+        .is_some_and(|filing| filing.status == ClaimFilingStatus::Accruing)
+    {
+        report.accruing_claims.push(claim);
+    } else if responsible && claim.next_action.is_some() {
         report.needs_my_action.push(BillingAction::Claim(claim));
     } else {
         report.other_claims.push(claim);

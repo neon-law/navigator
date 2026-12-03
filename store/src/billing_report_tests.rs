@@ -758,9 +758,43 @@ async fn configured_plan_keeps_benefit_filing_and_deadlines_independent() {
         private["plans"][&config.name]["items"],
         serde_json::json!([])
     );
-    assert!(record(capped_claim, Uuid::new_v4(), Event::Prepared)
+    let billing = async || {
+        let project = crate::postgres::projects::find_by_id_on(&pg, project.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut report = BillingReport::default();
+        add_project(
+            &mut report,
+            &pg,
+            &project,
+            fixture.lawyer,
+            on,
+            ProjectScope {
+                responsible: true,
+                project_view: true,
+                claims_firm: Some(firm),
+            },
+        )
         .await
-        .is_err());
+        .unwrap();
+        serde_json::to_value(report).unwrap()
+    };
+    let not_yet = billing().await;
+    let accruing = &not_yet["accruing_claims"][0];
+    assert_eq!(accruing["id"], capped_claim.to_string());
+    assert_eq!(accruing["filing"]["covered_minutes_remaining"], 60);
+    assert_eq!(
+        not_yet["needs_my_action"].as_array().unwrap().len(),
+        1,
+        "only the completed fixed-fee claim needs action"
+    );
+    let premature = record(capped_claim, Uuid::new_v4(), Event::Prepared)
+        .await
+        .unwrap_err();
+    assert!(premature
+        .to_string()
+        .contains("60 covered minutes remaining"));
     record(fixed_claim, Uuid::new_v4(), Event::Prepared)
         .await
         .unwrap();
@@ -796,6 +830,86 @@ async fn configured_plan_keeps_benefit_filing_and_deadlines_independent() {
     assert_eq!(completed_deadlines.len(), 1);
     assert_eq!(completed_deadlines[0].0, "complete");
     assert_eq!(completed_deadlines[0].1, saved[0].1);
+
+    record(
+        capped_claim,
+        Uuid::new_v4(),
+        Event::WorkRecorded {
+            work: Work {
+                benefit: "CAPPED".into(),
+                service: Service::Manual,
+                performed_on: on,
+                attorney_minutes: Some(120),
+                time_entry_ids: vec![],
+                authorization: Some(Authorization::CappedHours {
+                    reference: "synthetic-authorization".into(),
+                    rate_cents_per_hour: 200,
+                    covered_minutes: 120,
+                    pending_minutes: 0,
+                }),
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let reached = billing().await;
+    assert!(reached.get("accruing_claims").is_none());
+    let claim = reached["needs_my_action"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|claim| claim["id"] == capped_claim.to_string())
+        .unwrap();
+    assert_eq!(claim["filing"]["fileable_on"], on.to_string());
+    assert_eq!(claim["filing"]["covered_minutes_remaining"], 0);
+    assert_eq!(deadlines().await.len(), 2);
+    record(capped_claim, Uuid::new_v4(), Event::Prepared)
+        .await
+        .unwrap();
+    let interim_claim = Uuid::new_v4();
+    record(
+        interim_claim,
+        Uuid::new_v4(),
+        Event::WorkRecorded {
+            work: Work {
+                benefit: "CAPPED".into(),
+                service: Service::Manual,
+                performed_on: on,
+                attorney_minutes: Some(30),
+                time_entry_ids: vec![],
+                authorization: Some(Authorization::CappedHours {
+                    reference: "synthetic-authorization".into(),
+                    rate_cents_per_hour: 200,
+                    covered_minutes: 120,
+                    pending_minutes: 0,
+                }),
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let event_id = Uuid::new_v4();
+    let authorization = Event::PreparedWithInterimAuthorization {
+        authorization_reference: "Synthetic provider confirmation".into(),
+    };
+    record(interim_claim, event_id, authorization.clone())
+        .await
+        .unwrap();
+    let replay = record(interim_claim, event_id, authorization)
+        .await
+        .unwrap();
+    let replay = serde_json::to_value(replay).unwrap();
+    assert_eq!(replay["evidence"].as_array().unwrap().len(), 2);
+    let authorized = billing().await;
+    let interim = authorized["needs_my_action"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|claim| claim["id"] == interim_claim.to_string())
+        .unwrap();
+    assert_eq!(interim["filing"]["fileable_on"], on.to_string());
+    assert_eq!(interim["filing"]["covered_minutes_remaining"], 90);
+    assert_eq!(deadlines().await.len(), 2);
 }
 
 #[tokio::test]
