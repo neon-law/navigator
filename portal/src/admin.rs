@@ -984,6 +984,11 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         // The matter dashboard's Tasks tab — native-form doors for the same
         // commands the JSON API in `project_tasks_api` serves (LAW-186). The
         // handlers redirect (303) back to the workbench's Tasks tab.
+        // The Communications tab's Add note (a firm-internal note; redirects back to the tab).
+        .route(
+            &format!("{prefix}/{{project_code}}/communications/note"),
+            post(crate::project_notes_forms::create),
+        )
         .route(
             &format!("{prefix}/{{project_code}}/tasks"),
             post(crate::project_tasks_forms::create),

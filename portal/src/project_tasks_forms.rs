@@ -92,40 +92,10 @@ pub(crate) async fn create(
     };
     let return_to = input.return_to.clone();
     let back_to_tasks = |code: &str, flash: Option<&str>| back_from_create(code, &return_to, flash);
-    let Some(session) = session else {
-        return not_found_response();
+    let (project, person_id) = match firm_side_matter(&application_store, session.as_ref(), &code).await {
+        Ok(admitted) => admitted,
+        Err(refused) => return refused,
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
-    let Some(person_id) = session.person_id else {
-        return not_found_response();
-    };
-    let Some(project) = store::projects::find_by_code(&application_store, &code)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return not_found_response();
-    };
-    if !crate::admin::is_lawyer_tier(Some(&session)) {
-        return not_found_response();
-    }
-    // The JSON door's own admission, verbatim: a firm-side viewer of this
-    // matter or the non-disclosing 404.
-    let viewer = store::access::matter_viewer(
-        &application_store,
-        session.person_id,
-        session.role,
-        project.id,
-    )
-    .await
-    .ok()
-    .flatten();
-    match viewer {
-        Some(viewer) if viewer.is_firm_side() => {}
-        _ => return not_found_response(),
-    }
 
     let title = input.title.trim().to_string();
     let body = input.body.trim().to_string();
@@ -371,16 +341,13 @@ struct RowActionGate {
     pg: store::postgres::PostgresDb,
 }
 
-/// The shared preamble of the two row-action doors — session, matter gate,
-/// firm side, prepared store. Every refusal is the same 404 an off-matter
-/// lawyer already gets.
-async fn row_action_gate(
+/// The admission every matter form door shares: a signed-in, lawyer-tier, firm-side viewer of the matter named by
+/// `code`, not viewing as a client DRI. Every refusal is the same non-disclosing 404 an off-matter lawyer gets.
+pub(crate) async fn firm_side_matter(
     application_store: &store::application_store::ApplicationStore,
     session: Option<&Extension<SessionData>>,
     code: &str,
-    operation: &'static str,
-    task_id: Uuid,
-) -> Result<RowActionGate, Response> {
+) -> Result<(store::projects::Project, Uuid), Response> {
     let Some(Extension(session)) = session else {
         return Err(not_found_response());
     };
@@ -415,6 +382,20 @@ async fn row_action_gate(
         Some(viewer) if viewer.is_firm_side() => {}
         _ => return Err(not_found_response()),
     }
+    Ok((project, person_id))
+}
+
+/// The shared preamble of the two row-action doors — session, matter gate,
+/// firm side, prepared store. Every refusal is the same 404 an off-matter
+/// lawyer already gets.
+async fn row_action_gate(
+    application_store: &store::application_store::ApplicationStore,
+    session: Option<&Extension<SessionData>>,
+    code: &str,
+    operation: &'static str,
+    task_id: Uuid,
+) -> Result<RowActionGate, Response> {
+    let (project, person_id) = firm_side_matter(application_store, session, code).await?;
     let Ok(pg) = crate::project_tasks_api::prepared_store(
         application_store,
         operation,

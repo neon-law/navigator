@@ -125,6 +125,7 @@ pub(crate) mod project_stages_api;
 pub(crate) mod project_star_forms;
 pub(crate) mod project_tab_forms;
 pub(crate) mod project_tasks_api;
+pub(crate) mod project_notes_forms;
 pub(crate) mod project_tasks_forms;
 mod receipt_mercury;
 pub(crate) mod recovery_archives_api;
