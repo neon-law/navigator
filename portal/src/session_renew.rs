@@ -108,10 +108,38 @@ pub async fn renew_session(
     next.run(req).await
 }
 
+/// Never send a cookie on a response a shared cache may store.
+///
+/// Renewal runs on every route, so a signed-in visitor's request for a
+/// `public` file (a stylesheet, font, or video) can carry their re-issued
+/// session cookie. That response is the same file for everyone, so the cookie
+/// is dropped: the session renews on the visitor's next private page, and the
+/// file stays storable by Cloud CDN without relying on the CDN to refuse it.
+/// Layered *outside* `tower_cookies::CookieManagerLayer`, which serializes
+/// `Set-Cookie`, so it sees every cookie the application sets.
+pub async fn never_store_cookies(req: Request, next: Next) -> Response {
+    let mut response = next.run(req).await;
+    let shared = response
+        .headers()
+        .get(header::CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|directive| directive.trim().eq_ignore_ascii_case("public"))
+        });
+    if shared {
+        response.headers_mut().remove(header::SET_COOKIE);
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests {
-    use super::should_renew;
-    use crate::session::{now_unix_secs, SessionData, SessionSource, DEFAULT_SESSION_TTL_SECS};
+    use super::{should_renew, IntoResponse};
+    use crate::session::{
+        now_unix_secs, SessionData, SessionSource, DEFAULT_SESSION_TTL_SECS, SESSION_COOKIE_NAME,
+    };
     use store::persons::Role;
 
     fn session(source: SessionSource, exp: i64) -> SessionData {
@@ -153,5 +181,43 @@ mod tests {
         // Even deep into its life, a CLI bearer is not a cookie to slide.
         let s = session(SessionSource::Cli, now + DEFAULT_SESSION_TTL_SECS / 4);
         assert!(!should_renew(&s, now));
+    }
+
+    /// A public file answered to a signed-in visitor whose session renews
+    /// carries no cookie and stays public; a private response keeps its cookie.
+    #[tokio::test]
+    async fn a_public_response_never_carries_a_cookie() {
+        use axum::body::Body;
+        use axum::http::{header, Request};
+        use tower::ServiceExt;
+        use tower_cookies::{Cookie, Cookies};
+
+        async fn respond(cookies: Cookies, req: Request<Body>) -> impl IntoResponse {
+            cookies.add(Cookie::new(SESSION_COOKIE_NAME, "renewed"));
+            let cache = if req.uri().path() == "/private" {
+                "private, no-store"
+            } else {
+                "public, max-age=3600"
+            };
+            ([(header::CACHE_CONTROL, cache)], "body")
+        }
+        let app = axum::Router::new()
+            .fallback(respond)
+            .layer(tower_cookies::CookieManagerLayer::new())
+            .layer(axum::middleware::from_fn(super::never_store_cookies));
+        let send = |uri: &'static str| {
+            app.clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        };
+
+        let public = send("/public/site.css").await.unwrap();
+        assert!(!public.headers().contains_key(header::SET_COOKIE));
+        assert_eq!(
+            public.headers()[header::CACHE_CONTROL],
+            "public, max-age=3600"
+        );
+
+        let private = send("/private").await.unwrap();
+        assert!(private.headers().contains_key(header::SET_COOKIE));
     }
 }

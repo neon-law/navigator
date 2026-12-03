@@ -52,10 +52,15 @@ impl StorageService for FsStorage {
     async fn get(&self, key: &str) -> Result<StoredObject, StorageError> {
         let bin = self.path_for(key, "bin");
         let bytes = read_bytes(&bin, key).await?;
+        let modified = fs::metadata(&bin)
+            .await
+            .ok()
+            .and_then(|metadata| metadata.modified().ok());
         let ctype_path = self.path_for(key, "ctype");
         let content_type =
             String::from_utf8_lossy(&read_bytes(&ctype_path, key).await?).into_owned();
         Ok(StoredObject {
+            modified,
             key: key.to_string(),
             bytes,
             content_type,

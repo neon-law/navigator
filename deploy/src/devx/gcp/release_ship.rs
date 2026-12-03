@@ -10,6 +10,8 @@
 //!    role (created when absent). The custom role is bound on the project
 //!    because a deny policy blocks `setIamPolicy` on the web service account
 //!    for everyone but its admin, so a resource-level binding cannot be written.
+//!    A production row also gets the custom [`CDN_INVALIDATOR_ROLE_ID`] role,
+//!    which clears Cloud CDN after a roll; staging runs no CDN.
 //! 2. `artifactregistry.reader` on the image repository — the hub's when
 //!    `--images-project-id` is set — and `storage.objectViewer` on the assets
 //!    bucket.
@@ -44,6 +46,40 @@ pub const RELEASE_WIF_PROVIDER_ID: &str = "github";
 /// Custom role for `ops ship --assert-signing-iam`.
 pub const SIGNING_IAM_READER_ROLE_ID: &str = "navigatorSigningIamReader";
 const SIGNING_IAM_READER_PERMISSION: &str = "iam.serviceAccounts.getIamPolicy";
+/// Custom role for clearing Cloud CDN after a production `ops ship`.
+pub const CDN_INVALIDATOR_ROLE_ID: &str = "navigatorCdnInvalidator";
+const CDN_INVALIDATOR_PERMISSION: &str = "compute.urlMaps.invalidateCache";
+
+/// A one-permission project role the ship identity holds.
+struct CustomRole {
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    permission: &'static str,
+}
+
+const SIGNING_IAM_READER: CustomRole = CustomRole {
+    id: SIGNING_IAM_READER_ROLE_ID,
+    title: "Navigator signing IAM reader",
+    description: "Read service-account IAM policy for ops ship --assert-signing-iam",
+    permission: SIGNING_IAM_READER_PERMISSION,
+};
+
+const CDN_INVALIDATOR: CustomRole = CustomRole {
+    id: CDN_INVALIDATOR_ROLE_ID,
+    title: "Navigator CDN invalidator",
+    description: "Clear Cloud CDN after a production ops ship",
+    permission: CDN_INVALIDATOR_PERMISSION,
+};
+
+/// Whether the row at `public_base_url` serves through Cloud CDN: production
+/// only, by the same host rule `ops ship` renders the CDN with.
+fn serves_cdn(public_base_url: Option<&str>) -> bool {
+    public_base_url
+        .and_then(|url| url.split_once("://"))
+        .map(|(_, rest)| rest.split(['/', ':']).next().unwrap_or_default())
+        .is_some_and(|host| !host.is_empty() && !views::brand::is_staging_host(host))
+}
 /// Predefined project roles. `clusterViewer` covers `get-credentials`;
 /// `developer` covers the apply and rollout reads; `secretmanager.viewer` reads
 /// version metadata for the enabled-version check, never a payload.
@@ -166,8 +202,15 @@ pub async fn ensure(
     ship.validate()?;
     let member = format!("serviceAccount:{}", service_account_email(project_id));
 
-    let custom_role = ensure_signing_iam_reader_role(client, project_id).await?;
-    for role in PROJECT_ROLES.iter().copied().chain([custom_role.as_str()]) {
+    let mut custom_roles = vec![ensure_custom_role(client, project_id, &SIGNING_IAM_READER).await?];
+    if serves_cdn(config.public_base_url.as_deref()) {
+        custom_roles.push(ensure_custom_role(client, project_id, &CDN_INVALIDATOR).await?);
+    }
+    for role in PROJECT_ROLES
+        .iter()
+        .copied()
+        .chain(custom_roles.iter().map(String::as_str))
+    {
         ensure_project_member(client, project_id, role, &member).await?;
     }
 
@@ -237,19 +280,20 @@ pub async fn ensure_project_member(
 
 /// Create the custom role when absent; restore it when soft-deleted; add its
 /// one permission when an existing role lacks it. Returns the role's full name.
-pub async fn ensure_signing_iam_reader_role(
+async fn ensure_custom_role(
     client: &GcpClient,
     project_id: &str,
+    role: &CustomRole,
 ) -> SetupResult<String> {
     let collection = format!("/v1/projects/{project_id}/roles");
-    let role_path = format!("{collection}/{SIGNING_IAM_READER_ROLE_ID}");
-    let name = format!("projects/{project_id}/roles/{SIGNING_IAM_READER_ROLE_ID}");
+    let role_path = format!("{collection}/{}", role.id);
+    let name = format!("projects/{project_id}/roles/{}", role.id);
     let body = json!({
-        "roleId": SIGNING_IAM_READER_ROLE_ID,
+        "roleId": role.id,
         "role": {
-            "title": "Navigator signing IAM reader",
-            "description": "Read service-account IAM policy for ops ship --assert-signing-iam",
-            "includedPermissions": [SIGNING_IAM_READER_PERMISSION],
+            "title": role.title,
+            "description": role.description,
+            "includedPermissions": [role.permission],
             "stage": "GA"
         }
     });
@@ -261,7 +305,7 @@ pub async fn ensure_signing_iam_reader_role(
         409 => {}
         status => {
             return Err(SetupError::BadStatus {
-                operation: format!("create custom role {SIGNING_IAM_READER_ROLE_ID}"),
+                operation: format!("create custom role {}", role.id),
                 status,
                 body: response.into_text(),
             })
@@ -289,9 +333,9 @@ pub async fn ensure_signing_iam_reader_role(
         .unwrap_or_default();
     if !permissions
         .iter()
-        .any(|p| p.as_str() == Some(SIGNING_IAM_READER_PERMISSION))
+        .any(|p| p.as_str() == Some(role.permission))
     {
-        permissions.push(json!(SIGNING_IAM_READER_PERMISSION));
+        permissions.push(json!(role.permission));
         expect_ok(
             client
                 .patch_json(
@@ -632,6 +676,20 @@ mod tests {
             "principalSet://iam.googleapis.com/projects/123456/locations/global/\
              workloadIdentityPools/navigator-release/attribute.environment/staging-deploy"
         );
+    }
+
+    #[test]
+    fn only_a_production_row_gets_the_cdn_invalidator() {
+        assert!(serves_cdn(Some("https://www.example.test")));
+        assert!(serves_cdn(Some("https://example.test:443/app")));
+        for staging in [
+            Some("https://staging.example.test"),
+            Some("https://staging-brand.example.test/"),
+            Some("not a url"),
+            None,
+        ] {
+            assert!(!serves_cdn(staging), "{staging:?}");
+        }
     }
 
     #[test]
@@ -985,7 +1043,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let name = ensure_signing_iam_reader_role(&client_for(&server), PROJECT)
+        let name = ensure_custom_role(&client_for(&server), PROJECT, &SIGNING_IAM_READER)
             .await
             .unwrap();
         assert_eq!(name, CUSTOM_ROLE);
@@ -1060,10 +1118,10 @@ mod tests {
             .position(|call| call.url.ends_with("/v1/projects/example-staging/roles"))
             .expect("the ship stage creates the custom role");
         let stage = &calls[start..calls.len() - 2];
-        // Role + 4 x project get/set + hub reader get/set + bucket get/put +
-        // secret create + secret get/set + pool + provider + impersonation
-        // get/set = 20.
-        assert_eq!(stage.len(), 20, "{stage:?}");
+        // 2 roles (a production row adds the CDN invalidator) + 5 x project
+        // get/set + hub reader get/set + bucket get/put + secret create +
+        // secret get/set + pool + provider + impersonation get/set = 23.
+        assert_eq!(stage.len(), 23, "{stage:?}");
         let plan = stage
             .iter()
             .map(|c| {
@@ -1078,6 +1136,8 @@ mod tests {
             .join("\n");
         for needle in PROJECT_ROLES.iter().copied().chain([
             CUSTOM_ROLE,
+            "projects/example-staging/roles/navigatorCdnInvalidator",
+            CDN_INVALIDATOR_PERMISSION,
             "/projects/ghcr/locations/example-region/repositories/navigator:setIamPolicy",
             "roles/artifactregistry.reader",
             "PUT http://127.0.0.1:1/storage/v1/b/example-staging-assets/iam",

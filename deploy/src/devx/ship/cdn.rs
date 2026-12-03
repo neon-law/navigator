@@ -1,0 +1,135 @@
+//! Cloud CDN in front of `navigator-web`, on production rows only.
+//!
+//! The web `BackendConfig` turns Cloud CDN on in `USE_ORIGIN_HEADERS` mode, so
+//! the edge stores only what `web` itself marks `public`: the `/assets/*`
+//! proxy of the public-assets bucket, `/public/*` files, and the public agent
+//! card. Pages, documents, and every signed-in response are `private,
+//! no-store`, and `web` never sends a cookie on a `public` response, so the
+//! edge never stores either. A staging row renders no CDN.
+//!
+//! Brands share one backend, so the cache key keeps the host. Stored files
+//! keep for up to an hour, so every roll that changes the image clears the
+//! cache once the new pods serve ([`invalidate`]).
+
+use std::process::Command;
+
+use anyhow::{ensure, Context, Result};
+
+use super::{exec, kubectl, ShipConfig, Substitution};
+
+/// The whole-line placeholder in `ingress/web-backendconfig.yaml`.
+const TOKEN: &str = "  # NAVIGATOR_WEB_CDN\n";
+
+/// The `spec.cdn` block a production row renders in place of [`TOKEN`].
+/// Negative caching is off so an asset uploaded after a 404 serves at once.
+const PRODUCTION_CDN: &str = "  cdn:\n    enabled: true\n    cacheMode: USE_ORIGIN_HEADERS\n    \
+     negativeCaching: false\n    cachePolicy:\n      includeHost: true\n      \
+     includeProtocol: true\n      includeQueryString: true\n";
+
+/// The GKE Ingress whose URL map carries the CDN-enabled backend.
+const INGRESS: &str = "navigator-web-gke";
+
+/// Whether the row serving `public_host` runs Cloud CDN: production only.
+pub(super) fn enabled(public_host: &str) -> bool {
+    !views::brand::is_staging_host(public_host)
+}
+
+pub(super) fn substitution(public_host: &str) -> Substitution {
+    Substitution {
+        token: TOKEN,
+        env: "NAVIGATOR_PUBLIC_HOST",
+        value: if enabled(public_host) {
+            PRODUCTION_CDN.to_owned()
+        } else {
+            String::new()
+        },
+    }
+}
+
+/// Clear every stored response after a roll, so no visitor gets the previous
+/// release's stylesheet beside the new page. The invalidation runs
+/// asynchronously at the edge; the release identity needs only
+/// `compute.urlMaps.invalidateCache`.
+pub(super) fn invalidate(cfg: &ShipConfig, dry_run: bool) -> Result<()> {
+    if !enabled(&cfg.public_host) {
+        return Ok(());
+    }
+    if dry_run {
+        eprintln!(
+            "DRY-RUN: would clear Cloud CDN for every path on ingress/{INGRESS}'s URL map in {}",
+            cfg.project_id
+        );
+        return Ok(());
+    }
+    let out = kubectl(cfg)
+        .args([
+            "get",
+            "ingress",
+            INGRESS,
+            "-o",
+            r"jsonpath={.metadata.annotations.ingress\.kubernetes\.io/url-map}",
+        ])
+        .output()
+        .with_context(|| format!("run kubectl get ingress {INGRESS}"))?;
+    ensure!(
+        out.status.success(),
+        "kubectl get ingress {INGRESS} failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    let url_map = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    ensure!(
+        !url_map.is_empty(),
+        "ingress/{INGRESS} names no URL map yet, so the Cloud CDN cache was not cleared; \
+         re-run the ship once the load balancer is provisioned"
+    );
+    eprintln!("==> clearing Cloud CDN on {url_map}");
+    exec(false, &mut invalidate_command(&cfg.project_id, &url_map))
+}
+
+fn invalidate_command(project_id: &str, url_map: &str) -> Command {
+    let mut cmd = Command::new("gcloud");
+    cmd.args([
+        "compute",
+        "url-maps",
+        "invalidate-cdn-cache",
+        url_map,
+        "--path=/*",
+        "--global",
+        "--async",
+        "--project",
+        project_id,
+    ]);
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_production_row_renders_the_cdn() {
+        let production = substitution("www.example.test").value;
+        assert!(production.contains("cacheMode: USE_ORIGIN_HEADERS"));
+        assert!(production.contains("includeHost: true"));
+        for staging in ["staging.example.test", "staging-brand.example.test"] {
+            assert!(substitution(staging).value.is_empty(), "{staging}");
+        }
+    }
+
+    #[test]
+    fn the_rendered_backend_config_parses_with_the_cdn() {
+        let template =
+            include_str!("../../../../examples/deploy/k8s/gke/ingress/web-backendconfig.yaml");
+        assert!(template.contains(TOKEN));
+        let rendered = template.replace(TOKEN, &substitution("www.example.test").value);
+        let config: serde_yaml::Value = serde_yaml::from_str(&rendered).unwrap();
+        let cdn = &config["spec"]["cdn"];
+        assert_eq!(cdn["enabled"], serde_yaml::Value::Bool(true));
+        assert_eq!(cdn["cacheMode"].as_str(), Some("USE_ORIGIN_HEADERS"));
+        assert_eq!(
+            cdn["cachePolicy"]["includeHost"],
+            serde_yaml::Value::Bool(true)
+        );
+        assert!(config["spec"]["customRequestHeaders"].is_mapping());
+    }
+}

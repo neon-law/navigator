@@ -288,6 +288,9 @@ impl StorageService for S3Storage {
             .into_bytes()
             .to_vec();
         Ok(StoredObject {
+            modified: object
+                .last_modified
+                .and_then(|at| std::time::SystemTime::try_from(at).ok()),
             key: key.into(),
             bytes,
             content_type: object

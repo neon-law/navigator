@@ -451,6 +451,7 @@ impl GcsStorage {
         }
         Ok(VersionedObject {
             object: StoredObject {
+                modified: None,
                 key: key.to_owned(),
                 bytes,
                 content_type: metadata
@@ -654,6 +655,7 @@ impl StorageService for GcsStorage {
             .await
             .map_err(|e| map_gcs_error(&e, key))?;
         Ok(StoredObject {
+            modified: metadata.updated.map(std::time::SystemTime::from),
             key: key.to_string(),
             bytes,
             content_type: metadata
@@ -758,6 +760,7 @@ impl StorageService for GcsStorage {
         }
         Ok(VersionedObject {
             object: StoredObject {
+                modified: None,
                 key: key.to_string(),
                 bytes,
                 content_type: metadata

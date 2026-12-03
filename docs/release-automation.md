@@ -152,6 +152,9 @@ The account holds what the full `ops ship` uses:
 - **Custom role `navigatorSigningIamReader`** (`iam.serviceAccounts.getIamPolicy`) on the project, for
   `--assert-signing-iam`. It is bound at the project level because a deny policy blocks `setIamPolicy` on the web
   service account for everyone but its admin, so the resource-level binding cannot be written.
+- **Custom role `navigatorCdnInvalidator`** (`compute.urlMaps.invalidateCache`) on a production row's project only.
+  After the new pods serve, `ops ship` clears Cloud CDN so no visitor gets the previous release's stylesheet beside the
+  new page. Staging runs no CDN and gets no grant.
 
 It holds no KMS decrypt (`ops ship` reads SOPS key names, never values) and no `setIamPolicy`.
 
