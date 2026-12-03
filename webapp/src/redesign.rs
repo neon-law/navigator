@@ -163,6 +163,21 @@ pub fn switcher_name(name: &str) -> &str {
 pub struct ShellPerson {
     pub name: String,
     pub role: String,
+    /// Whether the person has a profile photo; the sidebar shows it (`/app/me/avatar`) in place of the initials.
+    #[serde(default)]
+    pub photo: bool,
+}
+
+impl ShellPerson {
+    /// The sidebar person for a stored Person viewing as `role`. Every loader builds it here.
+    #[cfg(feature = "server")]
+    pub(crate) fn of(person: store::persons::Person, role: crate::people::ViewerRole) -> Self {
+        Self {
+            photo: person.profile_image_url.is_some(),
+            name: person.name,
+            role: crate::workspace_agenda::role_label(role).into(),
+        }
+    }
 }
 
 /// The firm switcher's choices: every Firm the person works in, and the one selected.
@@ -333,7 +348,11 @@ pub fn Shell(
                 }
                 button { class: "me", r#type: "button", "data-pop": "me-menu", "aria-haspopup": "menu",
                     if let Some(p) = &person {
-                        span { class: "avatar c1", "{initials(&p.name)}" }
+                        if p.photo {
+                            img { class: "avatar", src: "/app/me/avatar", alt: "", width: "28", height: "28" }
+                        } else {
+                            span { class: "avatar c1", "{initials(&p.name)}" }
+                        }
                         div { b { "{p.name}" } span { "{p.role}" } }
                     } else {
                         span { class: "avatar c1", "?" }
@@ -341,7 +360,8 @@ pub fn Shell(
                     }
                     span { class: "chev", "⌄" }
                 }
-                template { id: "me-menu",
+                // Real links, hidden until the menu opens, so Sign out and Profile are on the page without the script.
+                div { id: "me-menu", class: "pop-source", hidden: true,
                     for link in &account { a { class: "mi", href: "{link.href}", "{link.label}" } }
                 }
             }
@@ -349,6 +369,8 @@ pub fn Shell(
                 header { class: "topbar",
                     button { class: "icon-btn menu-btn", r#type: "button", "data-act": "nav-open", "aria-label": "Menu", {ic("menu")} }
                     button { class: "search", r#type: "button", "data-nav-palette-open": "true", "aria-haspopup": "dialog", "aria-keyshortcuts": "Meta+K Control+K",
+                        // The visible text is hidden on a phone; the name stays.
+                        "aria-label": "Search matters, people, deadlines",
                         {ic("search")}
                         span { "Search matters, people, deadlines…" }
                         kbd { "⌘K" }
@@ -356,7 +378,7 @@ pub fn Shell(
                     div { class: "spacer" }
                     crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::TopBar }
                     if lawyer {
-                    button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu",
+                    button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu", "aria-label": "New",
                         {ic("plus")} span { class: "new-label", "New" }
                     }
                     template { id: "new-menu",
@@ -494,6 +516,39 @@ mod tests {
         assert!(!client.contains("new-menu") && !client.contains("bell-menu"), "{client}");
         let lawyer = shell_html(crate::app_chrome::app_destinations(crate::people::ViewerRole::Lawyer));
         assert!(lawyer.contains("new-menu") && lawyer.contains("bell-menu"), "{lawyer}");
+    }
+
+    /// The person's own photo replaces the initials once they have uploaded one.
+    #[test]
+    fn the_sidebar_shows_the_viewers_photo_when_there_is_one() {
+        let render = |photo| {
+            let person = Some(ShellPerson { name: "Waleed Amer".into(), role: "Lawyer".into(), photo });
+            dioxus_ssr::render_element(rsx! {
+                Shell { destinations: Vec::new(), active: "Projects", person, firms: ShellFirms::default(), alerts: 0, div {} }
+            })
+        };
+        let with = render(true);
+        assert!(with.contains(r#"src="/app/me/avatar""#) && !with.contains(">WA<"), "{with}");
+        let without = render(false);
+        assert!(!without.contains("/app/me/avatar") && without.contains(">WA<"), "{without}");
+    }
+
+    /// Sign out is a link on the page itself, not inert `<template>` content, so it works without the menu script.
+    #[test]
+    fn sign_out_is_a_real_link_in_the_person_menu() {
+        let html = shell_html(crate::app_chrome::app_destinations(crate::people::ViewerRole::Lawyer));
+        let menu = html.split_once(r#"id="me-menu""#).expect("person menu").1;
+        let menu = menu.split_once("</div>").expect("menu end").0;
+        assert!(menu.contains(r#"href="/auth/logout""#), "{html}");
+        assert!(!html.contains(r#"<template id="me-menu""#), "{html}");
+    }
+
+    /// On a phone the top bar hides its button text, so each button carries its name as a label too (WCAG 4.1.2).
+    #[test]
+    fn top_bar_buttons_keep_their_names_without_visible_text() {
+        let html = shell_html(crate::app_chrome::app_destinations(crate::people::ViewerRole::Lawyer));
+        assert!(html.contains(r#"aria-label="Search matters, people, deadlines""#), "{html}");
+        assert!(html.contains(r#"data-pop="new-menu" aria-haspopup="menu" aria-label="New""#), "{html}");
     }
 
     #[test]

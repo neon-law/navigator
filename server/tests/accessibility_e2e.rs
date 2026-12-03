@@ -87,7 +87,7 @@ use std::time::{Duration, Instant};
 use fantoccini::{Client, Locator};
 use features::webdriver::{
     assert_color_scheme, base_url, login_as_lawyer, login_as_owner, new_client_or_skip_in_scheme,
-    ColorScheme,
+    settle_animations, ColorScheme,
 };
 
 /// axe-core, injected into the page at test time only.
@@ -657,31 +657,26 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             .unwrap()
             .contains("width=device-width"));
         viewport::set_viewport(&c, 390, 844).await;
-        let clear = c.execute(
-            "const trigger = document.querySelector('.workspace-mobile summary'); \
-             const rect = trigger.getBoundingClientRect(); \
-             trigger.addEventListener('click', event => { \
-               if (event.isTrusted) trigger.parentElement.dataset.nativeOpen = 'true'; \
-             }, {once: true}); \
-             return trigger.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));",
-            vec![],
-        ).await.unwrap();
-        assert_eq!(clear, true, "the More target is unobstructed");
-        c.find(Locator::Css(".workspace-mobile summary"))
-            .await
-            .unwrap()
-            .click()
+        // On a phone the bottom bar's More opens the sidebar as a drawer.
+        let more = ".bottom-nav a[data-act='nav-open']";
+        let clear = c
+            .execute(
+                "const trigger = document.querySelector(arguments[0]); \
+                 const rect = trigger.getBoundingClientRect(); \
+                 return trigger.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));",
+                vec![serde_json::json!(more)],
+            )
             .await
             .unwrap();
+        assert_eq!(clear, true, "the More target is unobstructed");
+        c.find(Locator::Css(more)).await.unwrap().click().await.unwrap();
         c.wait()
             .at_most(Duration::from_secs(5))
-            .for_element(Locator::Css(
-                ".workspace-mobile details[open][data-native-open]",
-            ))
+            .for_element(Locator::Css("#shell.nav-open"))
             .await
-            .expect("a trusted pointer action opens More");
+            .expect("a pointer action opens More");
         let current = c
-            .find_all(Locator::Css(r#".workspace-mobile a[aria-current="page"]"#))
+            .find_all(Locator::Css(r#"#shell .sidebar nav a[aria-current="page"]"#))
             .await
             .unwrap();
         assert_eq!(
@@ -689,23 +684,26 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             1,
             "one current destination in the open mobile navigation"
         );
+        // Let the drawer finish sliding in before the audit reads its colours.
+        settle_animations(&c).await;
         assert_visible_scope_passes_axe(&c, "mobile navigation", DOCUMENT_AXE_SCOPE, scheme).await;
-        let link = c
-            .find(Locator::Css(".workspace-mobile details[open] a"))
+        c.active_element()
             .await
-            .unwrap();
-        link.send_keys("\u{e00c}")
+            .unwrap()
+            .send_keys("\u{e00c}")
             .await
-            .expect("send Escape to the open menu");
+            .expect("send Escape to the open drawer");
         let dismissed = c
             .execute(
-                "const menu = document.querySelector('.workspace-mobile details'); \
-             return !menu.open && document.activeElement === menu.querySelector('summary');",
-                vec![],
+                "return !document.getElementById('shell').classList.contains('nav-open') \
+                   && document.activeElement === document.querySelector(arguments[0]);",
+                vec![serde_json::json!(more)],
             )
             .await
             .unwrap();
         assert_eq!(dismissed, true, "Escape returns focus to More");
+        // The drawer slides back out before the top bar is clickable again.
+        settle_animations(&c).await;
         c.find(Locator::Css("[data-nav-palette-open]"))
             .await
             .unwrap()

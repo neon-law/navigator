@@ -485,10 +485,7 @@ pub(crate) async fn shell_person(
     Ok(store::persons::find_by_id(db, id)
         .await
         .map_err(crate::lawyer_project_detail::server_error)?
-        .map(|person| crate::redesign::ShellPerson {
-            name: person.name,
-            role: role_label(role).into(),
-        }))
+        .map(|person| crate::redesign::ShellPerson::of(person, role)))
 }
 
 /// Each visible matter with its current case stage and that stage's place in the Firm's stage list.

@@ -372,6 +372,37 @@ fn confirm_suggestion(row: &TriageRowView, csrf: &str) -> Option<Element> {
     })
 }
 
+/// The form that assigns the row to a different project, with the reason why: an email row's Project proposal.
+fn reassign_form(row: &TriageRowView, csrf: &str) -> Element {
+    let override_choices = row
+        .projects
+        .iter()
+        .map(|project| Choice::new(project.id.clone(), project.name.clone()))
+        .collect();
+    let rationale_label = "Why this project instead";
+    rsx! {
+            FormCard {
+                title: "Assign a different project".to_string(),
+                action: row.override_action.clone(),
+                submit_label: if row.channel == "email" {
+                    "Update Project proposal".to_string()
+                } else {
+                    "Override".to_string()
+                },
+                heading: Heading::Hidden,
+                csrf_token: Some(csrf.to_string()),
+                fields: vec![
+                    Field::select("Project", "project_id", override_choices, None)
+                        .id(format!("triage-{}-override-project", row.triage_id))
+                        .required(),
+                    Field::textarea(rationale_label, "rationale", "", 2)
+                        .id(format!("triage-{}-override-reason", row.triage_id))
+                        .required(),
+                ],
+            }
+    }
+}
+
 /// One awaiting triage row and its four doors. Confirm is offered only when
 /// a suggestion still resolves; the override form carries the row's Firm's
 /// projects and requires a rationale; the resolve form settles an uncertain
@@ -382,12 +413,9 @@ fn triage_row(row: &TriageRowView, csrf: &str) -> Element {
         .clone()
         .map(|confidence| format!(" · confidence {confidence}"))
         .unwrap_or_default();
-    let override_choices = row
-        .projects
-        .iter()
-        .map(|project| Choice::new(project.id.clone(), project.name.clone()))
-        .collect();
-    let rationale_label = "Why this project instead";
+    let reassign = reassign_form(row, csrf);
+    // With no suggestion to confirm, reassigning the project is the row's main action rather than one of the others.
+    let reassign_first = row.confirm_action.is_none();
     rsx! {
         li { class: "card triage-review__row", id: "triage-row-{row.triage_id}",
             div { class: "card-head",
@@ -418,27 +446,14 @@ fn triage_row(row: &TriageRowView, csrf: &str) -> Element {
                     {attachment_filing_form(filing, attachment, csrf)}
                 }
             }
+            if reassign_first {
+                {reassign.clone()}
+            }
             details { class: "triage-review__more",
                 summary { class: "btn sm ghost", "Other actions" }
                 div { class: "stack", style: "gap:10px;margin-top:10px",
-            FormCard {
-                title: "Assign a different project".to_string(),
-                action: row.override_action.clone(),
-                submit_label: if row.channel == "email" {
-                    "Update Project proposal".to_string()
-                } else {
-                    "Override".to_string()
-                },
-                heading: Heading::Hidden,
-                csrf_token: Some(csrf.to_string()),
-                fields: vec![
-                    Field::select("Project", "project_id", override_choices, None)
-                        .id(format!("triage-{}-override-project", row.triage_id))
-                        .required(),
-                    Field::textarea(rationale_label, "rationale", "", 2)
-                        .id(format!("triage-{}-override-reason", row.triage_id))
-                        .required(),
-                ],
+            if !reassign_first {
+                {reassign}
             }
             FormCard {
                 title: "Settle the privilege label".to_string(),
@@ -609,6 +624,18 @@ mod tests {
         assert!(!html.contains("Confirm the suggestion"), "{html}");
         assert!(!html.contains("File this message internally"), "{html}");
         assert!(html.contains("Assign a different project"), "{html}");
+        // With nothing to confirm, the project proposal is the row's own action, not one folded under Other actions.
+        let proposal = html.find("Update Project proposal").expect("proposal action");
+        let fold = html.find("triage-review__more").expect("other actions");
+        assert!(proposal < fold, "{html}");
+    }
+
+    #[test]
+    fn a_suggested_row_folds_the_reassignment_under_other_actions() {
+        let html = dioxus_ssr::render_element(triage_queue_body(&page(vec![row()])));
+        let proposal = html.find("Update Project proposal").expect("proposal action");
+        let fold = html.find("triage-review__more").expect("other actions");
+        assert!(fold < proposal, "{html}");
     }
 
     #[test]

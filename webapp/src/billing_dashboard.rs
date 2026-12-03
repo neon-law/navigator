@@ -147,10 +147,7 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
         view.person = store::persons::find_by_id(&db, id)
             .await
             .map_err(server_error)?
-            .map(|person| crate::redesign::ShellPerson {
-                name: person.name,
-                role: crate::workspace_agenda::role_label(role).into(),
-            });
+            .map(|person| crate::redesign::ShellPerson::of(person, role));
     }
     if clerk {
         return Ok(view);

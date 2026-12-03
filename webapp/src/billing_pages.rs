@@ -114,10 +114,7 @@ async fn load() -> Result<Loaded, ServerFnError> {
     let person = store::persons::find_by_id(&db, actor)
         .await
         .map_err(server_error)?
-        .map(|p| crate::redesign::ShellPerson {
-            name: p.name,
-            role: crate::workspace_agenda::role_label(role).into(),
-        });
+        .map(|p| crate::redesign::ShellPerson::of(p, role));
     let axum::Extension(csrf) =
         FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>().await?;
     let own = store::billing_cycles::for_projects(&pg, &ids)

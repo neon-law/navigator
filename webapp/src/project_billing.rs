@@ -526,7 +526,7 @@ pub(crate) fn TimerControl(place: TimerPlace) -> Element {
     };
     match (&menu.running, place) {
         (None, TimerPlace::TopBar) => rsx! {
-            button { class: "nav-timer timer-chip", r#type: "button", "data-pop": "{start_id}", "aria-haspopup": "menu",
+            button { class: "nav-timer timer-chip", r#type: "button", "data-pop": "{start_id}", "aria-haspopup": "menu", "aria-label": "Start timer",
                 {crate::redesign::ic("clock")}
                 span { class: "tlabel", "Start timer" }
             }

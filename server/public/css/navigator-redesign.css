@@ -19,14 +19,14 @@
   --focus: rgba(15, 118, 110, 0.28);
 
   /* Event types: one colour each, used on the calendar, agenda and chips. */
-  --t-deadline: #d6453d;  --t-deadline-bg: #fdecea;
+  --t-deadline: #b9332c;  --t-deadline-bg: #fdecea;
   --t-hearing: #7048e8;   --t-hearing-bg: #f0ebff;
-  --t-meeting: #1f6feb;   --t-meeting-bg: #e8f0fe;
-  --t-task: #b7791f;      --t-task-bg: #fdf3e1;
+  --t-meeting: #1a5fd0;   --t-meeting-bg: #e8f0fe;
+  --t-task: #8f5c0f;      --t-task-bg: #fdf3e1;
   --t-sol: #9f1239;       --t-sol-bg: #fde7ee;
 
-  --green: #15803d; --green-bg: #e7f6ec;
-  --amber: #a16207; --amber-bg: #fdf4dc;
+  --green: #13753a; --green-bg: #e7f6ec;
+  --amber: #8f5a06; --amber-bg: #fdf4dc;
   --red: #c53030;   --red-bg: #fdecec;
 
   --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05);
@@ -57,7 +57,9 @@ a { color: inherit; text-decoration: none; }
 /* ---------- Shell ---------- */
 .shell { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); min-height: 100vh; }
 .sidebar {
-  position: sticky; top: 0; height: 100vh; background: var(--surface); border-right: 1px solid var(--rule);
+  /* A banner above the shell (sample matters, viewing as client) pushes it down; --shell-top keeps the sidebar's
+     foot, the person menu, on screen. */
+  position: sticky; top: 0; height: calc(100vh - var(--shell-top, 0px)); background: var(--surface); border-right: 1px solid var(--rule);
   display: flex; flex-direction: column; padding: 14px 12px 12px; z-index: 30;
 }
 .logo { display: flex; align-items: center; gap: 10px; padding: 6px 8px 14px; }
@@ -275,7 +277,7 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
   flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0;
 }
 .mini-grid button:hover { background: var(--hover); }
-.mini-grid button.out { color: #c1c8d2; }
+.mini-grid button.out { color: #6b7585; }
 .mini-grid button.today { background: var(--accent); color: #fff; font-weight: 650; }
 .mini-grid button.sel:not(.today) { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .mini-grid .dots { display: flex; gap: 2px; height: 4px; }
@@ -338,7 +340,7 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .month .cell:nth-child(7n) { border-right: 0; }
 .month .cell:hover { background: var(--surface-2); }
 .month .cell.out { background: #fbfbfc; }
-.month .cell.out .n { color: #c1c8d2; }
+.month .cell.out .n { color: #6b7585; font-weight: 500; }
 .month .cell .n { font-size: 12px; font-weight: 600; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; color: var(--ink-2); }
 .month .cell.today .n { background: var(--accent); color: #fff; }
 .month .cell.weekend { background: #fcfcfd; }
@@ -346,13 +348,13 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
   display: flex; align-items: center; gap: 5px; padding: 2px 6px; border-radius: 5px; font-size: 11.5px; font-weight: 550;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; text-align: left; width: 100%; min-height: 20px;
 }
-.ev .t { opacity: .75; font-weight: 500; }
+.ev .t { font-weight: 500; }
 .ev.deadline { background: var(--t-deadline-bg); color: var(--t-deadline); }
 .ev.hearing { background: var(--t-hearing-bg); color: var(--t-hearing); }
 .ev.meeting { background: var(--t-meeting-bg); color: var(--t-meeting); }
 .ev.task { background: var(--t-task-bg); color: var(--t-task); }
 .ev.sol { background: var(--t-sol-bg); color: var(--t-sol); }
-.ev.done { opacity: .45; text-decoration: line-through; }
+.ev.done { background: var(--surface-2); color: var(--ink-3); text-decoration: line-through; }
 .ev:hover { filter: brightness(.96); }
 .more { font-size: 11.5px; color: var(--ink-3); padding: 0 6px; font-weight: 550; border: 0; background: transparent; text-align: left; }
 .more:hover { color: var(--ink); }
@@ -503,7 +505,7 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
 @media (max-width: 860px) {
   :root { --topbar: 54px; }
   .shell { grid-template-columns: 1fr; }
-  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 272px; transform: translateX(-100%); transition: transform .2s; box-shadow: var(--shadow-2); }
+  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; height: auto; width: 272px; transform: translateX(-100%); transition: transform .2s; box-shadow: var(--shadow-2); }
   .shell.nav-open .sidebar { transform: none; }
   .menu-btn { display: grid; }
   .topbar { padding: 0 12px; gap: 6px; }

@@ -240,7 +240,9 @@ dialog.inbox-pane {
   position: fixed; inset: 0 0 0 auto; margin: 0; width: min(520px, 100vw); height: 100%; max-height: none; max-width: none;
   border: 0; padding: 0; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-2);
 }
-dialog.inbox-pane[open] { display: flex; flex-direction: column; animation: slide .2s ease-out; }
+/* Slides in without fading, so its links count as visible from the first frame. */
+@keyframes pane-in { from { transform: translateX(30px); } }
+dialog.inbox-pane[open] { display: flex; flex-direction: column; animation: pane-in .2s ease-out; }
 dialog.inbox-pane::backdrop, dialog.inbox-compose::backdrop { background: rgba(15, 23, 42, 0.32); }
 .inbox-pane__body { display: flex; flex-direction: column; min-height: 100%; }
 .inbox-pane__header { display: flex; align-items: center; gap: 10px; padding: 16px 20px 12px; border-bottom: 1px solid var(--rule); }
@@ -371,6 +373,8 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 #shell .nav-theme h2 { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
 #shell .nav-theme a:not(.nav-btn):not(.btn):not(.chip):not(.mi):not(.dt-fname) { color: var(--accent-ink); text-decoration: none; }
 #shell .nav-theme a:not(.nav-btn):not(.btn):not(.chip):not(.mi):not(.dt-fname):hover { text-decoration: underline; }
+/* A bare link inside running text keeps its underline, so it is told apart by more than colour (WCAG 1.4.1). */
+#shell .nav-theme :is(p, li, dd) > a:not([class]):not(.nav-btn):not(.btn):not(.chip):not(.mi):not(.dt-fname) { text-decoration: underline; text-underline-offset: 2px; }
 #shell :not(.table-wrap) > .nav-table-wrap {
   background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: var(--shadow-1);
   margin-bottom: 16px;

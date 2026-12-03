@@ -3,6 +3,7 @@
 (() => {
   "use strict";
   let pop = null;
+  let opener = null;
   const overlay = () => document.getElementById("overlay");
   const shell = () => document.getElementById("shell");
 
@@ -20,7 +21,9 @@
     pop = document.createElement("div");
     pop.className = "popover";
     pop.setAttribute("role", "menu");
-    pop.appendChild(template.content.cloneNode(true));
+    // A <template> holds a menu's links, or a hidden element does where the links must be on the page anyway.
+    if (template.content) pop.appendChild(template.content.cloneNode(true));
+    else template.querySelectorAll(":scope > *").forEach((node) => pop.appendChild(node.cloneNode(true)));
     document.body.appendChild(pop);
     const align = anchor.closest(".sidebar") ? "left" : "right";
     const r = anchor.getBoundingClientRect();
@@ -33,6 +36,7 @@
     pop.style.left = left + "px";
     pop.style.top = top + "px";
     anchor.setAttribute("aria-expanded", "true");
+    opener = anchor;
     pop.querySelector("a,button")?.focus();
   }
 
@@ -47,10 +51,13 @@
         return;
       }
     }
-    if (event.target.closest("[data-act=nav-open]")) {
+    const drawer = event.target.closest("[data-act=nav-open]");
+    if (drawer) {
       event.preventDefault();
       closeAll();
+      opener = drawer;
       shell()?.classList.add("nav-open");
+      shell()?.querySelector(".sidebar nav a")?.focus();
       const o = overlay();
       if (o) o.hidden = false;
       return;
@@ -194,7 +201,26 @@
     button.setAttribute("aria-label", (starring ? "Unstar " : "Star ") + name);
     on.value = starring ? "0" : "1";
   });
-  document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeAll(); });
+  // How much of the viewport's top a banner above the shell still covers, for the sidebar's height.
+  let placing = false;
+  function placeSidebar() {
+    placing = false;
+    const el = shell();
+    if (el) document.documentElement.style.setProperty("--shell-top", Math.max(0, el.getBoundingClientRect().top) + "px");
+  }
+  const schedulePlace = () => { if (!placing) { placing = true; requestAnimationFrame(placeSidebar); } };
+  addEventListener("scroll", schedulePlace, { passive: true });
+  addEventListener("resize", schedulePlace);
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", placeSidebar);
+  else placeSidebar();
+  // Escape closes a menu or the drawer and hands focus back to whatever opened it.
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const back = opener;
+    closeAll();
+    opener = null;
+    back?.focus();
+  });
   addEventListener("resize", () => { if (pop) closeAll(); });
 
   // The week grid's red line marks the viewer's own time of day, as the prototype's does.

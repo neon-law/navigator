@@ -50,6 +50,7 @@ const ADMIN_SECTIONS: &[(&str, &[AdminLink])] = &[
         ("Brands", crate::app_chrome::APP_BRANDS_HREF, "Each brand’s website, letterhead, logo, font and social accounts"),
         ("Blog", "/app/admin/blog", "Posts across the brands"),
         ("Social", "/app/social", "Publishing status for each post"),
+        ("Social calendar", "/app/social/calendar", "Scheduled brand posts by date"),
         ("Plausible", "https://plausible.io/sites", "Public-site traffic, measured by Plausible"),
     ]),
     ("Systems", &[
@@ -182,6 +183,7 @@ mod tests {
             "/app/admin/people",
             "/app/admin/entities",
             "/app/social",
+            "/app/social/calendar",
             crate::matter_directory::MATTER_DIRECTORY_PATH,
             crate::app_chrome::APP_BRANDS_HREF,
             crate::admin_leads::LEADS_PATH,
