@@ -271,3 +271,11 @@ dialog.inbox-compose { border: 0; border-radius: var(--radius); padding: 0; widt
 .inbox-redesign .facts dd .inbox-channel-icon { margin-right: 4px; }
 .inbox-redesign .nav-form-card { box-shadow: var(--shadow-1); }
 .inbox-facts { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); padding: 12px 14px; }
+/* Calls and texts: the prototype's stat row (pages-matter.css), four across. */
+.pm-stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }
+.pm-stat-row dd { margin: 0; }
+@media (max-width: 720px) { .pm-stat-row { grid-template-columns: 1fr 1fr; } }
+ul.plain { list-style: none; margin: 0; padding: 0; }
+
+/* The library resets form margins inside #shell; keep the filter bar's gap above the card below it. */
+#shell form.filters { margin-bottom: 14px; }

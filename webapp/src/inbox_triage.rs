@@ -92,6 +92,9 @@ pub struct TriageQueuePage {
     pub tokens_href: String,
     #[serde(default)]
     pub firm_name: String,
+    /// The redesigned shell's person menu, Firms and sidebar counts.
+    #[serde(default)]
+    pub(crate) shell: crate::inbox::InboxShell,
 }
 
 #[cfg(feature = "server")]
@@ -263,6 +266,7 @@ pub async fn triage_queue_page() -> Result<TriageQueuePage, ServerFnError> {
         logo,
         tokens_href,
         firm_name,
+        shell: crate::inbox::inbox_shell(role).await,
     })
 }
 
@@ -385,24 +389,27 @@ fn triage_row(row: &TriageRowView, csrf: &str) -> Element {
         .collect();
     let rationale_label = "Why this project instead";
     rsx! {
-        li { class: "triage-review__row", id: "triage-row-{row.triage_id}",
-            p { class: "triage-review__sender",
-                a { href: "{row.conversation_href}", "{row.sender}" }
-                span { class: "triage-review__context",
-                    " · {row.channel} · {row.brand} · {row.privilege}"
-                }
-                if let Some(confidence) = row.privilege_confidence.as_ref() {
-                    span { class: "triage-review__confidence", " · confidence {confidence}" }
+        li { class: "card triage-review__row", id: "triage-row-{row.triage_id}",
+            div { class: "card-head",
+                h2 { class: "triage-review__sender", a { href: "{row.conversation_href}", "{row.sender}" } }
+                div { class: "right triage-review__context",
+                    span { class: "tag grey", "{row.channel}" }
+                    span { class: "tag grey", "{row.brand}" }
+                    span { class: if row.privilege == "uncertain" { "tag amber" } else { "tag grey" }, "{row.privilege}" }
+                    if let Some(confidence) = row.privilege_confidence.as_ref() {
+                        span { class: "small muted triage-review__confidence", "confidence {confidence}" }
+                    }
                 }
             }
-            p { class: "triage-review__disposition", "{row.disposition}" }
+            div { class: "card-body stack", style: "gap:10px",
+            p { class: "triage-review__disposition", style: "margin:0", b { "{row.disposition}" } }
             if let Some(project) = row.suggested_project.as_ref() {
-                p { class: "triage-review__suggestion",
+                p { class: "triage-review__suggestion", style: "margin:0",
                     "Suggested project: {project}{project_confidence}"
                 }
             }
             if let Some(rationale) = row.rationale.as_ref() {
-                p { class: "triage-review__rationale nav-muted", "{rationale}" }
+                p { class: "triage-review__rationale small muted", style: "margin:0", "{rationale}" }
             }
             {confirm_suggestion(row, csrf)}
             if let Some(filing) = &row.filing_action {
@@ -411,6 +418,9 @@ fn triage_row(row: &TriageRowView, csrf: &str) -> Element {
                     {attachment_filing_form(filing, attachment, csrf)}
                 }
             }
+            details { class: "triage-review__more",
+                summary { class: "btn sm ghost", "Other actions" }
+                div { class: "stack", style: "gap:10px;margin-top:10px",
             FormCard {
                 title: "Assign a different project".to_string(),
                 action: row.override_action.clone(),
@@ -461,6 +471,9 @@ fn triage_row(row: &TriageRowView, csrf: &str) -> Element {
                 csrf_token: Some(csrf.to_string()),
                 fields: vec![],
             }
+                }
+            }
+            }
         }
     }
 }
@@ -473,30 +486,38 @@ pub fn triage_queue_body(page: &TriageQueuePage) -> Element {
         .iter()
         .map(|row| triage_row(row, &page.csrf_token));
     rsx! {
-        document::Title { "{page.firm_name} | {page.title}" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{page.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(page.role),
+        document::Title { "{page.title} · Navigator" }
+        crate::redesign::Shell {
+            destinations: page.shell.counts.destinations(page.role, None, false),
+            active: "Inbox",
             logo: page.logo.clone(),
-        }
-        main { id: "triage", class: "nav-theme",
-            h1 { "{page.title}" }
-            if page.role.is_lawyer_tier() {
-                a { href: crate::plan_intake::PLAN_INTAKE_PATH, "Plan intake" }
-            }
-            if page.filing_queued {
-                p { role: "status", "Filing queued." }
-            }
-            if let Some(error) = page.error.as_ref() {
-                p { class: "nav-error", "{error}" }
-            }
-            if page.rows.is_empty() {
-                p { class: "nav-muted",
-                    "No messages are waiting for review. Triage sends uncertain or unassigned messages here."
+            person: page.shell.person.clone(),
+            firms: crate::redesign::ShellFirms { firms: page.shell.firms.clone(), selected: None, path: TRIAGE_QUEUE_PATH.into() },
+            alerts: page.shell.counts.overdue(),
+            div { id: "triage",
+                a { class: "pm-back", href: "/app/inbox", {crate::redesign::ic("left")} "Inbox" }
+                div { class: "page-head",
+                    div {
+                        h1 { "{page.title}" }
+                        p { "Messages triage could not settle on its own: an uncertain privilege label or no clear matter. Accept what triage suggests, choose another matter, or settle the label." }
+                    }
+                    if page.role.is_lawyer_tier() {
+                        div { class: "actions", a { class: "btn", href: crate::plan_intake::PLAN_INTAKE_PATH, "Plan intake" } }
+                    }
                 }
-            } else {
-                ul { class: "triage-review", {rows} }
+                if page.filing_queued {
+                    div { class: "callout accent", role: "status", style: "margin-bottom:12px", "Filing queued." }
+                }
+                if let Some(error) = page.error.as_ref() {
+                    div { class: "callout warn nav-error", role: "alert", style: "margin-bottom:12px", "{error}" }
+                }
+                if page.rows.is_empty() {
+                    div { class: "card", div { class: "empty",
+                        "No messages are waiting for review. Triage sends uncertain or unassigned messages here."
+                    } }
+                } else {
+                    ul { class: "triage-review plain stack", {rows} }
+                }
             }
         }
     }
@@ -551,6 +572,7 @@ mod tests {
             logo: None,
             tokens_href: "/tokens.css".into(),
             firm_name: "Neon Law".into(),
+            shell: crate::inbox::InboxShell::default(),
         }
     }
 

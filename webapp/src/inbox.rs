@@ -231,7 +231,7 @@ pub(crate) struct InboxShell {
 /// The shell's data for this request. A failed count or name lookup leaves that part empty rather than failing the
 /// inbox.
 #[cfg(feature = "server")]
-async fn inbox_shell(role: ViewerRole) -> InboxShell {
+pub(crate) async fn inbox_shell(role: ViewerRole) -> InboxShell {
     let db = consume_context::<store::application_store::ApplicationStore>();
     let person = crate::workspace_agenda::shell_person(&db, person_id().await, role)
         .await
