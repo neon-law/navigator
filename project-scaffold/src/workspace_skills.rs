@@ -111,6 +111,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/records-subpoena/SKILL.md"),
     ),
     (
+        "san-luis-obispo-civil-efiling",
+        include_str!("../../.agents/skills/san-luis-obispo-civil-efiling/SKILL.md"),
+    ),
+    (
         "signer-identity",
         include_str!("../../.agents/skills/signer-identity/SKILL.md"),
     ),
