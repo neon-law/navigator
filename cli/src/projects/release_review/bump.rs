@@ -1,7 +1,8 @@
 //! Prepare signed release topics and resume the protected review lane.
 
 use super::{
-    fetch, git, git_text, pin_at, review_checkout, skip_reason, staging, Ledger, Mode, Targets,
+    fetch, git, git_text, pin_at, review_checkout, skip_reason, verify_staging_review, Ledger,
+    Mode, Targets,
 };
 use crate::{
     credentials,
@@ -257,21 +258,22 @@ async fn verify_staging_delivery(
     draft: bool,
     ledger: &Ledger,
 ) -> Result<Option<Value>> {
+    let (_, inventory) = super::workspace::checkout_remotes(&fleet.staging).await?;
     if draft {
-        staging(&fleet.staging, tag, &fleet.root).await?;
+        verify_staging_review(&fleet.staging, tag, inventory).await?;
         return Ok(None);
     }
-    let (_, inventory) = super::workspace::checkout_remotes(&fleet.staging).await?;
     let primary = inventory
         .origin
+        .as_deref()
         .context("the staging Project has no recorded forge")?;
     ensure!(
-        super::github_origin(&fleet.staging, &primary)
+        super::github_origin(&fleet.staging, primary)
             .await
             .is_none(),
         "the staging review must run on the recorded Forgejo primary"
     );
-    let forge = super::ForgejoForge::from_remote(&primary)?;
+    let forge = super::ForgejoForge::from_remote(primary)?;
     let registry = forge.release_registry()?;
     if let Err(err) = super::read_with_backoff(|| registry.verify_archive(tag)).await {
         return Ok(Some(json!({
@@ -292,7 +294,7 @@ async fn verify_staging_delivery(
         return Ok(Some(stage));
     }
     if stage.get("delivery").is_none() {
-        staging(&fleet.staging, tag, &fleet.root).await?;
+        verify_staging_review(&fleet.staging, tag, inventory).await?;
     }
     Ok(None)
 }

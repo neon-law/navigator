@@ -134,15 +134,17 @@ pub async fn run_sync(host: &str, dir: Option<&Path>, dry_run: bool, verbose: bo
 pub async fn sync_project(host: Option<&str>, code: &str, root: Option<&Path>) -> Result<()> {
     let (base, _) = remote::resolve(host)?;
     let dir = super::workspace_root::selected(root)?;
-    let issues = sync_once(&base, Some(code), &dir, false, None)
+    sync_once(&base, Some(code), &dir, false, None)
         .await
+        .and_then(|issues| {
+            if let Some(issue) = issues.get(code) {
+                bail!("{issue}");
+            }
+            Ok(())
+        })
         .context(
             "Project is open, but checkout setup is incomplete; retry navigator sync --host <host>",
-        )?;
-    if let Some(issue) = issues.get(code) {
-        bail!("Project is open, but checkout setup is incomplete: {issue}");
-    }
-    Ok(())
+        )
 }
 
 pub(super) async fn sync_release_checkouts(

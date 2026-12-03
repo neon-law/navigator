@@ -198,6 +198,14 @@ async fn staging(dir: &Path, tag: &str, fleet: &Path) -> Result<(String, Value)>
         "the staging Project must target a staging deployment"
     );
     let (_, inventory) = workspace::checkout_remotes(dir).await?;
+    verify_staging_review(dir, tag, inventory).await
+}
+
+async fn verify_staging_review(
+    dir: &Path,
+    tag: &str,
+    inventory: workspace::Remotes,
+) -> Result<(String, Value)> {
     let primary = inventory
         .origin
         .context("the staging Project has no recorded forge")?;
