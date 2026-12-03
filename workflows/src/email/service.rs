@@ -506,6 +506,19 @@ mod tests {
     }
 
     #[test]
+    fn build_request_body_disables_click_and_open_tracking() {
+        let svc = SendGridEmail::new("KEY", "support@example.com");
+        let body = svc.build_request_body(&OutboundEmail::new("libra@example.com", "Hi", "Body"));
+        assert_eq!(
+            body["tracking_settings"],
+            serde_json::json!({
+                "click_tracking": {"enable": false, "enable_text": false},
+                "open_tracking": {"enable": false}
+            })
+        );
+    }
+
+    #[test]
     fn sendgrid_build_request_body_appends_html_part_when_present() {
         let svc = SendGridEmail::new("KEY", "support@neonlaw.com");
         let body = svc.build_request_body(

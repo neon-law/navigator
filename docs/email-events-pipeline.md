@@ -6,10 +6,11 @@ Two halves of the outbound-email audit picture, joined in BigQuery.
   `workflows-service` worker. A SendGrid `202` proves the message was *accepted*, not *delivered*. Each row carries
   `sg_message_id` (SendGrid's `X-Message-Id`, the join key to the delivery stream), `template_slug` and the addressee's
   `person_id`. See [the request-side store](#the-request-side-store) below.
-- **Delivery side** — SendGrid's Event Webhook POSTs lifecycle events (`processed`, `delivered`, `open`, `click`,
-  `bounce`, `dropped`, `deferred`, `spam_report`, `unsubscribe`). The `portal::email_events` handler lands each POST as
-  one Snappy Parquet object on GCS — the same Parquet-on-GCS shape the [`archives`](../cloud/README.md) snapshot uses,
-  so BigQuery reads it through an external table.
+- **Delivery side** — SendGrid's Event Webhook POSTs lifecycle events (`processed`, `delivered`, `bounce`, `dropped`,
+  `deferred`, `spam_report`, `unsubscribe`). Every send turns click and open tracking off, so no `open` or `click`
+  events arrive: a tracking pixel and links rewritten through SendGrid's shared domain push Brand mail toward spam. The
+  `portal::email_events` handler lands each POST as one Snappy Parquet object on GCS — the same Parquet-on-GCS shape the
+  [`archives`](../cloud/README.md) snapshot uses, so BigQuery reads it through an external table.
 
 Inbound Parse is a separate callback adapter. In raw mode, `portal::inbound_email` extracts MIME attachments from the
 RFC 5322 `email` field, scans each exactly once through the configured cluster-private ClamAV service, and only then
@@ -178,8 +179,6 @@ SELECT
   e.template_slug,
   COUNT(DISTINCT e.sg_message_id)                          AS messages,
   COUNTIF(e.event = 'delivered')                           AS delivered,
-  COUNTIF(e.event = 'open')                                AS opened,
-  COUNTIF(e.event = 'click')                               AS clicked,
   COUNTIF(e.event IN ('bounce', 'dropped', 'spam_report')) AS problems
 FROM `YOUR_PROJECT_ID.navigator_bi.email_events` AS e
 WHERE e.dt >= '2026-05-01'

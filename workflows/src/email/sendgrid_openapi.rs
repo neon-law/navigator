@@ -33,6 +33,27 @@ pub(crate) struct SendMailRequest {
     custom_args: Option<std::collections::BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     attachments: Option<Vec<Attachment>>,
+    tracking_settings: TrackingSettings,
+}
+
+/// Click and open tracking stay off: rewriting links through SendGrid's
+/// shared click domain and adding a tracking pixel to mail from a Brand's
+/// own domain reads as spam to receiving filters.
+#[derive(Debug, Serialize)]
+struct TrackingSettings {
+    click_tracking: ClickTracking,
+    open_tracking: OpenTracking,
+}
+
+#[derive(Debug, Serialize)]
+struct ClickTracking {
+    enable: bool,
+    enable_text: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct OpenTracking {
+    enable: bool,
 }
 #[derive(Debug, Serialize)]
 struct Personalization {
@@ -129,6 +150,13 @@ impl SendMailRequest {
             }),
             custom_args: (!custom_args.is_empty()).then_some(custom_args),
             attachments,
+            tracking_settings: TrackingSettings {
+                click_tracking: ClickTracking {
+                    enable: false,
+                    enable_text: false,
+                },
+                open_tracking: OpenTracking { enable: false },
+            },
         }
     }
 
