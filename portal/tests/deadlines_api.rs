@@ -27,8 +27,12 @@ async fn fixture() -> Fixture {
     fixture_with_integrations(None).await
 }
 async fn fixture_with_integrations(mock: Option<&wiremock::MockServer>) -> Fixture {
+    fixture_for_calendar(mock, mock.is_some()).await
+}
+
+async fn fixture_for_calendar(mock: Option<&wiremock::MockServer>, with_firm: bool) -> Fixture {
     let application_store = store::application_store::ApplicationStore::uninitialized();
-    let firm = if mock.is_some() {
+    let firm = if with_firm {
         store::test_support::seed_compiled_brands_postgres(&application_store).await;
         store::brands::find_by_key(&application_store, "neon")
             .await
@@ -170,6 +174,32 @@ async fn send(
             .unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into()))
     };
     (status, json)
+}
+
+#[tokio::test]
+async fn calendar_sync_names_the_owning_firm_only_for_an_authorized_project() {
+    with_postgres(async {
+        let fixture = fixture_for_calendar(None, true).await;
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let pg = store::postgres::PostgresDb::from_env().await.unwrap();
+        let project = store::projects::find_by_id(&db, fixture.project_id)
+            .await.unwrap().unwrap();
+        let firm = store::firms::find_by_id(&db, project.firm_id.unwrap())
+            .await.unwrap().unwrap();
+        for session in [&fixture.participant, &fixture.outsider] {
+            sqlx::query("INSERT INTO person_firm_role(person_id, firm_id, membership) VALUES ($1, $2, 'lawyer') ON CONFLICT DO NOTHING")
+                .bind(session.person_id.unwrap()).bind(firm.id).execute(pg.pool()).await.unwrap();
+        }
+        let request = json!({"project_code": project.code, "dry_run": true});
+        let uri = "/app/api/integrations/calendar/deadline-mirror";
+        let (status, result) = send(&fixture.app, "POST", uri, &fixture.participant, request.to_string().into_bytes()).await;
+        assert_eq!(status, 422, "{result}");
+        assert_eq!(result["error"], "calendar_owner_missing");
+        assert!(result["message"].as_str().unwrap().contains(&firm.name));
+        let (status, result) = send(&fixture.app, "POST", uri, &fixture.outsider, request.to_string().into_bytes()).await;
+        assert_eq!(status, 404, "{result}");
+        assert!(!result.to_string().contains(&firm.name));
+    }).await;
 }
 
 #[tokio::test]

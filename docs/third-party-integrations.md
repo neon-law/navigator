@@ -147,6 +147,9 @@ login, never every row in the deployment.
 See [`project-repositories.md`](project-repositories.md#existing-project-setup) for the credential prerequisite, the
 full outcome vocabulary, and how the CLI's exit code follows the typed outcome rather than the HTTP status.
 
+`navigator project deadline sync` exits `2` when the owning Firm has no Workspace calendar owner. The message names the
+Firm and points to Firm Settings. Choose an owner before retrying. A provider refusal or transient failure exits `1`.
+
 Each integration sweep response is one outcome slug per Project and nothing else. No page id, no channel id, no provider
 URL: those are the Firm-private coordinates this boundary exists to keep on the firm side, and they are recorded on the
 Project row for the surfaces entitled to read them. The Project repository mirror repair is a separate admin operation:

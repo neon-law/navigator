@@ -612,6 +612,46 @@ async fn mount_mirror(server: &MockServer, body: Value, status: u16) {
         .await;
 }
 
+#[tokio::test]
+async fn deadline_sync_names_the_firm_calendar_owner_setup_gap_once() {
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let credentials = credentials(root.path(), &host);
+    let message =
+        "Firm \"Synthetic Practice\" has no Workspace calendar owner. Choose one in Firm Settings.";
+    mount_mirror(
+        &server,
+        json!({"error": "calendar_owner_missing", "message": message}),
+        422,
+    )
+    .await;
+
+    let output = Command::cargo_bin("navigator")
+        .unwrap()
+        .current_dir(root.path())
+        .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+        .args([
+            "project",
+            "deadline",
+            "sync",
+            "--dry-run",
+            "--project",
+            "acme",
+            "--host",
+            &host,
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!("navigator project deadline: {message}\n")
+    );
+}
+
 /// `sync` prints one line per matter the door reports, with the detail
 /// sentence where the door supplied one.
 #[tokio::test]

@@ -2419,7 +2419,7 @@ fn canonical_document(base: &str) -> Value {
           "post": {
             "summary": "Reconcile Deadline events against the stored Project rows",
             "description":
-              "Reconciles the Project's shared Google Calendar against its Deadline rows. The applied pass ensures the calendar before reconciling events. A dry run reads provider state and plans writes without making them. After a lost response, use a dry run to verify whether the calendar is recorded and how many event changes remain. Mirrored events carry the Deadline id so a retry can resume from provider state. An incomplete or unavailable result can follow partial writes. Calendar provider refusals include a sanitized reason and the action when available. A participating lawyer with Firm calendar access may sync one Project. With no recorded calendar or shared owner, an individual sync targets the signed-in attorney’s primary Workspace calendar. Bulk sync requires the admin tier and uses shared calendars.",
+              "Reconciles the Project's shared Google Calendar against its Deadline rows. The applied pass ensures the calendar before reconciling events. A dry run reads provider state and plans writes without making them. After a lost response, use a dry run to verify whether the calendar is recorded and how many event changes remain. Mirrored events carry the Deadline id so a retry can resume from provider state. An incomplete or unavailable result can follow partial writes. Calendar provider refusals include a sanitized reason and the action when available. A participating lawyer with Firm calendar access may sync one Project. A single-Project request returns calendar_owner_missing before calling Google when the owning Firm has no Workspace calendar owner. Bulk sync requires the admin tier and reports one outcome per Project.",
             "requestBody": { "required": true, "content": { "application/json": {
               "schema": { "$ref": "#/components/schemas/DeadlineMirrorRequest" }
             } } },
@@ -2435,6 +2435,9 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
               "404": { "description": "No Project with that code is visible to the caller, or the caller may not use its Firm's integrations — the two answer identically on purpose", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "422": { "description": "The selected Project's Firm has no Workspace calendar owner", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } }
             }

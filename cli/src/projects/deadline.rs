@@ -523,7 +523,7 @@ pub async fn ics(host: Option<&str>, project: Option<&str>) -> ExitCode {
 /// rows through the portal door — the portal owns the Firm's calendar
 /// credential. `dry_run` plans the same writes without making them.
 pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> ExitCode {
-    let mirrored: anyhow::Result<()> = async {
+    let mirrored: anyhow::Result<ExitCode> = async {
         let (base, token, code) = project_context(host, project)?;
         let client = reqwest::Client::new();
         let request = |dry_run| {
@@ -540,16 +540,36 @@ pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> E
             .await
         {
             Ok(response) if !dry_run && matches!(response.status().as_u16(), 502..=504) => {
-                return verify_mirror(request(true), &code).await;
+                return verify_mirror(request(true), &code)
+                    .await
+                    .map(|()| ExitCode::SUCCESS);
+            }
+            Ok(response) if response.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY => {
+                let body = response.text().await.context("read deadline response")?;
+                if let Ok(gap) = serde_json::from_str::<Value>(&body) {
+                    if gap["error"] == "calendar_owner_missing" {
+                        if let Some(message) = gap["message"].as_str() {
+                            eprintln!("navigator project deadline: {message}");
+                            return Ok(ExitCode::from(2));
+                        }
+                    }
+                }
+                return Err(anyhow!(
+                    "deadline sync refused: 422 Unprocessable Entity {body}"
+                ));
             }
             Ok(response) => match deadline_response(response, "sync").await {
                 Err(error) if !dry_run && timed_out(&error) => {
-                    return verify_mirror(request(true), &code).await;
+                    return verify_mirror(request(true), &code)
+                        .await
+                        .map(|()| ExitCode::SUCCESS);
                 }
                 result => result?,
             },
             Err(error) if !dry_run && error.is_timeout() => {
-                return verify_mirror(request(true), &code).await;
+                return verify_mirror(request(true), &code)
+                    .await
+                    .map(|()| ExitCode::SUCCESS);
             }
             Err(error) => return Err(error).context("sync deadline"),
         };
@@ -588,11 +608,11 @@ pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> E
             accepted,
             "calendar mirror did not report a successful outcome"
         );
-        Ok(())
+        Ok(ExitCode::SUCCESS)
     }
     .await;
     match mirrored {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("navigator project deadline: {error:#}");
             ExitCode::FAILURE

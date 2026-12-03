@@ -110,7 +110,7 @@ async fn mirror_after_write(state: &ApiState, project_id: Uuid) {
             let result = crate::integrations_api::mirror_one(state, &project, false).await;
             if !matches!(
                 result.outcome,
-                "mirrored" | "skipped_closed" | "runtime_not_configured"
+                "mirrored" | "skipped_closed" | "runtime_not_configured" | "calendar_owner_missing"
             ) {
                 tracing::warn!(%project_id, outcome = result.outcome, "Deadline Calendar reconcile pending");
             }
