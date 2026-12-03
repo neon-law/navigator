@@ -2629,6 +2629,8 @@ pub fn bootstrap_with_forgejo_oidc(
     // has already run.
     // Session renewal sits *inside* the cookie manager so the cookie it
     // re-issues is serialized into the response's `Set-Cookie` header.
+    // `never_store_cookies` sits just outside the cookie manager so a response
+    // that sets any cookie is never stored by the production CDN.
     // The Guieb & Shook static site sits innermost: the brand is resolved and the
     // cookies are parsed by the time it decides whether a path is the site's.
     Ok(router
@@ -2641,6 +2643,7 @@ pub fn bootstrap_with_forgejo_oidc(
             session_renew::renew_session,
         ))
         .layer(tower_cookies::CookieManagerLayer::new())
+        .layer(axum::middleware::from_fn(session_renew::never_store_cookies))
         .layer(axum::middleware::from_fn_with_state(
             firm_context_store,
             inject_resolved_firm_context,

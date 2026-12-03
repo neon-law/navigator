@@ -73,6 +73,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use include_dir::{include_dir, Dir};
 use tempfile::TempDir;
 
+mod cdn;
 mod forgejo_workloads;
 
 use portal::inbound_email::NAVIGATOR_SUMMARY_ENVELOPE_RECIPIENTS;
@@ -505,6 +506,7 @@ where
         env: "views::brand::BrandKey",
         value: brand_ingress_rule_lines(&brand_hosts),
     });
+    substitutions.push(cdn::substitution(&public_host));
     Ok(substitutions)
 }
 
@@ -3547,6 +3549,7 @@ fn image_only_steps(
 
     pin_cronjob_images(cfg, tag, None, dry_run)?;
     wait_rollouts(cfg, dry_run, ROLLOUT_TIMEOUT, rollout_wait_deployments(cfg))?;
+    cdn::invalidate(cfg, dry_run)?;
     finish_roll(
         ShipLane::ImageOnly,
         cfg,
@@ -3808,7 +3811,9 @@ fn roll(
         )?;
     }
 
-    // Verify public assets after the new pods are ready.
+    // Clear the production CDN, then verify public assets, once the new pods
+    // are ready.
+    cdn::invalidate(cfg, dry_run)?;
     finish_roll(
         ShipLane::Roll,
         cfg,
