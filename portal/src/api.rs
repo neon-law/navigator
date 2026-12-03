@@ -6741,6 +6741,9 @@ async fn request_notation_changes_door(
                 "The completed questionnaire definition is unavailable; begin a fresh intake.",
             ))
         }
+        Err(e @ crate::retainer_walk::RequestChangesError::ReaskUnavailable) => {
+            Ok(conflict("reask_unavailable", &e.to_string()))
+        }
         Err(crate::retainer_walk::RequestChangesError::OffRouteQuestion) => Ok(bad_request(
             "question_not_on_route",
             "Flag only answers on the completed questionnaire route.",
