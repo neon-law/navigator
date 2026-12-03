@@ -527,7 +527,7 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         action: "witness",
         detail: "Observed the signing",
     };
-    let reused = PostgresDb(
+    let reused = PostgresDb::from_pool(
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect_with(options.clone().database(&database))

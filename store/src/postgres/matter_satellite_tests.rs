@@ -70,7 +70,7 @@ async fn a_closed_postgres_pool_does_not_fall_back_to_the_other_client() {
             .database("smoke"),
     );
     pool.close().await;
-    let pg = PostgresDb(pool);
+    let pg = PostgresDb::from_pool(pool);
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
     with_test_db(pg, async {
         let error = expunge_records::for_project(&unavailable, Uuid::new_v4())

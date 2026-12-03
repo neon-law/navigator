@@ -127,6 +127,7 @@ async fn journal_routes_refuse_an_unrelated_administrator_and_forged_actor() {
     assert!(store::firm_journal::entries(&pg, firm.id).await.unwrap().is_empty());
     assert_eq!(sqlx::query("UPDATE public._sqlx_migrations SET success=false WHERE version=(SELECT max(version) FROM public._sqlx_migrations)")
         .execute(pg.pool()).await.unwrap().rows_affected(), 1);
+    store::test_support::expire_application_admission(&pg).await;
     let app = portal::router(portal::test_support::app_state(store::application_store::ApplicationStore::uninitialized()).await);
     let response = app.oneshot(Request::builder()
         .uri(format!("/app/api/firms/{}/journal/migration-triage", firm.id))

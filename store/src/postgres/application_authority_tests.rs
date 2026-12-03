@@ -1,4 +1,9 @@
 use super::{PostgresDb, PostgresError};
+use crate::test_support::PostgresFixture;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 
 #[tokio::test]
 async fn absent_postgres_configuration_cannot_select_source() {
@@ -52,6 +57,106 @@ async fn application_history_rejects_unenrolled_database() {
             index + 1 == families.len()
         );
     }
+}
+
+#[tokio::test]
+async fn application_reuses_admission_without_postgres_queries() {
+    let (options, admin_database) = super::fixtures::test_postgres();
+    let fixture = PostgresFixture::create_unactivated(options.clone().database(&admin_database))
+        .await
+        .unwrap();
+    super::fixtures::activate_application(fixture.postgres()).await;
+
+    // Every guard query acquires this already-open connection from the pool.
+    let queries = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&queries);
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .test_before_acquire(false)
+        .before_acquire(move |_, _| {
+            observed.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(true) })
+        })
+        .connect_with(options.database(fixture.database()))
+        .await
+        .unwrap();
+    queries.store(0, Ordering::Relaxed);
+    let pg = PostgresDb::from_pool(pool);
+    PostgresDb::with_test_db(pg.clone(), async {
+        let (first, second) = tokio::join!(PostgresDb::application(), PostgresDb::application());
+        first.unwrap();
+        second.unwrap();
+        let cold_queries = queries.load(Ordering::Relaxed);
+        assert!(
+            (1..=22).contains(&cold_queries),
+            "{cold_queries} admission queries"
+        );
+
+        let store = crate::application_store::ApplicationStore::from(pg.clone());
+        for _ in 0..4 {
+            PostgresDb::application().await.unwrap();
+            store.postgres().await.unwrap();
+        }
+        assert_eq!(queries.load(Ordering::Relaxed), cold_queries);
+
+        let family = super::history::Family::Identity;
+        let removed = sqlx::query("DELETE FROM mirror_backfill_run WHERE scope = $1")
+            .bind(family.scope())
+            .execute(fixture.postgres().pool())
+            .await
+            .unwrap();
+        assert_eq!(removed.rows_affected(), 1);
+        PostgresDb::application().await.unwrap();
+        assert_eq!(queries.load(Ordering::Relaxed), cold_queries);
+        pg.expire_application_admission().await;
+        assert!(matches!(
+            PostgresDb::application().await,
+            Err(PostgresError::History)
+        ));
+
+        // The failure grants no admission and does not delay a retry.
+        super::fixtures::activate_family(fixture.postgres(), family).await;
+        PostgresDb::application().await.unwrap();
+    })
+    .await;
+    pg.pool().close().await;
+    fixture.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn application_refuses_pending_recovery_after_admission_expires() {
+    let (options, admin_database) = super::fixtures::test_postgres();
+    let fixture = PostgresFixture::create(options.database(&admin_database))
+        .await
+        .unwrap();
+    let pg = fixture.postgres();
+    PostgresDb::with_test_db(pg.clone(), async {
+        PostgresDb::application().await.unwrap();
+        let recovery = sqlx::query(
+            "INSERT INTO public.database_recovery
+             (recovery_operation, creation_operation, manifest_sha256, manifest_bytes, source_identity_bytes)
+             SELECT $1, creation_operation, repeat('a', 64), decode('01', 'hex'), decode('02', 'hex')
+             FROM public.database_origin",
+        )
+        .bind(uuid::Uuid::new_v4())
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(recovery.rows_affected(), 1);
+        PostgresDb::application().await.unwrap();
+
+        pg.expire_application_admission().await;
+        for _ in 0..2 {
+            assert!(matches!(
+                PostgresDb::application().await,
+                Err(PostgresError::History)
+            ));
+        }
+        PostgresDb::from_env().await.unwrap().ping().await.unwrap();
+    })
+    .await;
+    fixture.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -900,6 +1005,7 @@ async fn notation_creation_history_never_skips_unconfigured_or_incomplete_applic
             .execute(pg.pool())
             .await
             .unwrap();
+        pg.expire_application_admission().await;
         assert!(matches!(
             attempts::database().await,
             Err(PostgresError::History)

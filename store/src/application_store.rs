@@ -11,11 +11,11 @@ impl ApplicationStore {
         PostgresDb::application().await.map(Self::from)
     }
 
-    /// Resolve the database for this operation and verify its application history.
+    /// Resolve the admitted database for this operation using the pool's refresh interval.
     pub async fn postgres(&self) -> Result<PostgresDb, PostgresError> {
         match &self.0 {
             Some(postgres) => {
-                postgres.require_application_history().await?;
+                postgres.admit_application().await?;
                 Ok(postgres.clone())
             }
             None => PostgresDb::application().await,

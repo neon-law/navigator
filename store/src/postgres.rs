@@ -5,6 +5,11 @@ use include_dir::{include_dir, Dir};
 use sqlx::migrate::{Migration, MigrationType, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{AssertSqlSafe, PgPool, SqlSafeStr};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
 /// PostgreSQL authority for the accounting domain — Matter Invoices, IOLTA
 /// accounts and withdrawals, and the finance aggregate.
 pub mod accounting;
@@ -139,8 +144,10 @@ tokio::task_local! { static TEST_POSTGRES: PostgresDb; }
 // Application callbacks carry their existing owning pool across executor task boundaries.
 tokio::task_local! { static APPLICATION_POSTGRES: PostgresDb; }
 
+const APPLICATION_ADMISSION_TTL: Duration = Duration::from_secs(30);
+
 #[derive(Clone)]
-pub struct PostgresDb(pub(crate) PgPool);
+pub struct PostgresDb(pub(crate) PgPool, Arc<Mutex<Option<Instant>>>);
 impl std::fmt::Debug for PostgresDb {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("PostgresDb")
@@ -158,6 +165,10 @@ pub enum PostgresError {
     History,
 }
 impl PostgresDb {
+    pub(crate) fn from_pool(pool: PgPool) -> Self {
+        Self(pool, Arc::new(Mutex::new(None)))
+    }
+
     /// Scope a PostgreSQL integration fixture without changing process-wide configuration.
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_test_db<T>(
@@ -169,7 +180,8 @@ impl PostgresDb {
 
     /// Bind an owned application pool inside the callback that performs its work.
     /// The scope never enrolls a database or changes raw operator/environment resolution.
-    /// Spawned tasks must enter their own scope; application access rechecks history.
+    /// Spawned tasks must enter their own scope. Admission follows the pool's
+    /// refresh interval described by [Self::application].
     ///
     /// # Errors
     /// Refuses before running the body unless normal application history is complete.
@@ -178,7 +190,7 @@ impl PostgresDb {
         future: impl std::future::Future<Output = T>,
     ) -> impl std::future::Future<Output = Result<T, PostgresError>> {
         Box::pin(async move {
-            pg.require_application_history().await?;
+            pg.admit_application().await?;
             Ok(APPLICATION_POSTGRES.scope(pg, future).await)
         })
     }
@@ -261,20 +273,55 @@ impl PostgresDb {
             .await
             .cloned()
     }
-    /// Connect an application only after its complete historical enrollment.
-    /// Operators and migrations use `from_env` before activation instead.
+    /// Resolve the application pool after verifying its authority history.
+    ///
+    /// A pool shares successful admission across its clones for 30 seconds from
+    /// the start of validation. Recovery and history changes can take that long
+    /// to reach application admission. After expiry, callers wait for validation
+    /// and a failed check grants no admission. Operators and importers connect
+    /// through [Self::from_env] to work on a database before activation.
     pub async fn application() -> Result<Self, PostgresError> {
         let pg = match APPLICATION_POSTGRES.try_with(Clone::clone) {
             Ok(pg) => pg,
             Err(_) => Self::from_env().await?,
         };
-        Box::pin(pg.require_application_history()).await?;
+        Box::pin(pg.admit_application()).await?;
         Ok(pg)
     }
 
-    /// Require the existing global import and every current scoped activation.
-    /// Importers connect directly and never use this application admission check.
+    pub(crate) async fn admit_application(&self) -> Result<(), PostgresError> {
+        let mut expires_at = self.1.lock().await;
+        if !self.pool().is_closed() && expires_at.is_some_and(|expiry| Instant::now() < expiry) {
+            return Ok(());
+        }
+        self.refresh_application_admission(&mut expires_at).await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn expire_application_admission(&self) {
+        let mut expires_at = self.1.lock().await;
+        assert!(expires_at.is_some());
+        *expires_at = Some(Instant::now());
+    }
+
+    /// Verify authority directly for callers that need a fresh decision.
     pub(crate) async fn require_application_history(&self) -> Result<(), PostgresError> {
+        let mut expires_at = self.1.lock().await;
+        self.refresh_application_admission(&mut expires_at).await
+    }
+
+    async fn refresh_application_admission(
+        &self,
+        expires_at: &mut Option<Instant>,
+    ) -> Result<(), PostgresError> {
+        *expires_at = None;
+        let started = Instant::now();
+        self.check_application_history().await?;
+        *expires_at = Some(started + APPLICATION_ADMISSION_TTL);
+        Ok(())
+    }
+
+    async fn check_application_history(&self) -> Result<(), PostgresError> {
         if native_origin::admits(self)
             .await
             .map_err(|_| PostgresError::History)?
@@ -287,7 +334,7 @@ impl PostgresDb {
         {
             return Err(PostgresError::History);
         }
-        Box::pin(history::require_runtime_scopes(self))
+        Box::pin(history::require_captured_runtime_scopes(self))
             .await
             .map_err(|_| PostgresError::History)
     }
@@ -324,7 +371,7 @@ impl PostgresDb {
         Self::connect(options).await
     }
     pub async fn connect(options: PgConnectOptions) -> Result<Self, PostgresError> {
-        Ok(Self(
+        Ok(Self::from_pool(
             PgPoolOptions::new()
                 .max_connections(10)
                 .acquire_timeout(std::time::Duration::from_secs(5))
@@ -379,7 +426,7 @@ mod tests {
                     .ssl_mode(PgSslMode::Disable),
             );
         assert!(matches!(
-            PostgresDb(pool).ping().await,
+            PostgresDb::from_pool(pool).ping().await,
             Err(PostgresError::Connection)
         ));
     }

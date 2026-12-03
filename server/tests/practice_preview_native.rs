@@ -76,6 +76,7 @@ async fn independent_brand_previews_bind_their_own_pool_and_recheck_admission() 
                     1,
                     "the owned native schema attestation must actually be damaged"
                 );
+                store::test_support::expire_application_admission(&pg).await;
                 let response = client.get(&preview.sites[0].1).send().await.unwrap();
                 assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
             })

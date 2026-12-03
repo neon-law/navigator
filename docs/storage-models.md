@@ -10,8 +10,9 @@ historical enrollment. Missing configuration, unavailable PostgreSQL, or invalid
 
 ## Historical admission
 
-`PostgresDb::application` checks the completed global import and every current scoped activation. A database with tables
-but no valid handoff cannot serve application requests. Each scope names an exact versioned set:
+`PostgresDb::application` requires a valid fresh-native origin or a completed global import and every current scoped
+activation. Each process reuses a successful admission for up to 30 seconds per pool. Pending recovery or invalid
+history blocks admission when the cache refreshes. Each captured scope names an exact versioned set:
 
 | Scope | Enrollment |
 | --- | --- |

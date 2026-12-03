@@ -95,6 +95,7 @@ mod tests {
             assert!(!store::postgres::native_origin::admits(&pg).await.unwrap());
             sqlx::query("DELETE FROM mirror_backfill_checkpoint WHERE run_id IN (SELECT id FROM mirror_backfill_run WHERE scope='application:1')")
                 .execute(pg.pool()).await.unwrap();
+            store::test_support::expire_application_admission(&pg).await;
             assert!(matches!(verify().await, Err(PostgresError::History)));
         }).await;
     }

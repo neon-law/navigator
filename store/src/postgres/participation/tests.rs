@@ -156,7 +156,7 @@ async fn unavailable_postgres_returns_errors_without_any_legacy_connection() {
         .connect_lazy("postgresql://postgres:synthetic@127.0.0.1:1/smoke")
         .unwrap();
     pool.close().await;
-    let pg = PostgresDb(pool);
+    let pg = PostgresDb::from_pool(pool);
     let id = Uuid::new_v4();
     assert!(for_person_on(&pg, id, id).await.is_err());
     assert!(for_project_on(&pg, id).await.is_err());

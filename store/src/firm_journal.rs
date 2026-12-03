@@ -1850,6 +1850,7 @@ mod tests {
             .execute(pg.pool())
             .await
             .unwrap();
+            pg.expire_application_admission().await;
             assert!(matches!(
                 super::JournalStore::from_env().await,
                 Err(PostgresError::History)
