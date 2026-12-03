@@ -343,6 +343,7 @@ struct Repository {
 #[derive(Deserialize)]
 struct Pull {
     number: u64,
+    title: Option<String>,
     head: Branch,
     base: Branch,
     html_url: String,
@@ -530,11 +531,17 @@ impl super::release_review::ReleaseForge for ForgejoForge {
         if !pull.draft {
             return Ok(());
         }
+        let title = pull
+            .title
+            .as_deref()
+            .and_then(|title| title.strip_prefix("WIP: "))
+            .filter(|title| !title.is_empty())
+            .context("the draft title needs review before marking it ready")?;
         let ready: Pull = self
             .request(
                 Method::PATCH,
                 &format!("repos/{}/pulls/{}", self.repository, review.number),
-                Some(&json!({"title": "Update Navigator release"})),
+                Some(&json!({"title": title})),
             )
             .await?;
         ensure!(

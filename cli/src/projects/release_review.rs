@@ -365,21 +365,7 @@ async fn review_checkout(
             }
         }
     }
-    for url in &destinations {
-        // A URL-based push can still be redirected by Git's pushInsteadOf.
-        // Verify the effective endpoints before querying their provider identities.
-        let remote = format!("navigator-release-{}", uuid::Uuid::now_v7());
-        let config = format!("remote.{remote}.url={url}");
-        for option in [vec!["--all"], vec!["--push", "--all"]] {
-            let mut args = vec!["-c", &config, "remote", "get-url"];
-            args.extend(option);
-            args.push(&remote);
-            ensure!(
-                git_text(dir, &args)? == *url,
-                "release destination is rewritten by Git"
-            );
-        }
-    }
+    verify_git_destinations(dir, &destinations)?;
     let forge = backend(dir, &primary).await?;
     let source = read_with_backoff(|| forge.source()).await?;
     source.matches_project(&code)?;
@@ -431,6 +417,25 @@ async fn review_checkout(
         }
     }
     Ok(row)
+}
+
+fn verify_git_destinations(dir: &Path, destinations: &[String]) -> Result<()> {
+    for url in destinations {
+        // A URL-based push can still be redirected by Git's pushInsteadOf.
+        // Verify the effective endpoints before querying their provider identities.
+        let remote = format!("navigator-release-{}", uuid::Uuid::now_v7());
+        let config = format!("remote.{remote}.url={url}");
+        for option in [vec!["--all"], vec!["--push", "--all"]] {
+            let mut args = vec!["-c", &config, "remote", "get-url"];
+            args.extend(option);
+            args.push(&remote);
+            ensure!(
+                git_text(dir, &args)? == *url,
+                "release destination is rewritten by Git"
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn read_with_backoff<T, F, Fut>(mut get: F) -> Result<T>
@@ -846,10 +851,10 @@ async fn review(
     progress.save()?;
     let mut row = json!({"status":"review","url":review.url,"base":source.default_branch,"base_sha":base_sha,"branch":branch,"head":head,"draft":draft});
     if matches!(mode, Mode::Bump { draft: true }) {
-        if !draft {
-            row["error"] = json!("the existing review is already ready");
-        } else {
+        if draft {
             row["status"] = json!("draft");
+        } else {
+            row["error"] = json!("the existing review is already ready");
         }
         return Ok(row);
     }

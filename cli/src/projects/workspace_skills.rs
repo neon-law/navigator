@@ -763,50 +763,7 @@ pub(super) async fn sync_selected(
     }
 
     let firm_root = root.join(FIRM_DIRECTORY);
-    let mut available = BTreeSet::new();
-    for (slug, source) in &libraries {
-        if conflicts.contains(slug) {
-            continue;
-        }
-        if !model::workspace::is_valid_slug(slug) {
-            report
-                .missing
-                .push(format!("Firm slug `{slug}` is not a valid folder name"));
-            continue;
-        }
-        let Some(url) = &source.url else {
-            if source.library {
-                report.missing.push(format!(
-                    "Firm `{slug}` has no Firm Library repository on its host"
-                ));
-            }
-            continue;
-        };
-        let folder = firm_root.join(slug);
-        let matches_binding = checked_out_from(&folder, url);
-        if dry_run {
-            if matches_binding {
-                available.insert(slug);
-            }
-            continue;
-        }
-        if let Err(error) = checkout_library(&firm_root, slug, url).await {
-            let label = if source.library {
-                "library"
-            } else {
-                "rules repository"
-            };
-            report
-                .missing
-                .push(format!("Firm `{slug}` {label} {url}: {error:#}"));
-        } else {
-            available.insert(slug);
-            continue;
-        }
-        if matches_binding {
-            available.insert(slug);
-        }
-    }
+    let available = sync_libraries(&firm_root, &libraries, &conflicts, dry_run, &mut report).await;
     // An unresolved UUID cannot identify its existing slug-named library for cleanup.
     let unresolved_id = all.iter().any(|checkout| {
         !project_firms.contains_key(&checkout.code)
@@ -832,6 +789,60 @@ pub(super) async fn sync_selected(
     report.notes.append(&mut materialized.notes);
     report.missing.append(&mut materialized.missing);
     Ok(report)
+}
+
+async fn sync_libraries<'a>(
+    firm_root: &Path,
+    libraries: &'a BTreeMap<String, FirmRulesSource>,
+    conflicts: &BTreeSet<String>,
+    dry_run: bool,
+    report: &mut Report,
+) -> BTreeSet<&'a String> {
+    let mut available = BTreeSet::new();
+    for (slug, source) in libraries {
+        if conflicts.contains(slug) {
+            continue;
+        }
+        if !model::workspace::is_valid_slug(slug) {
+            report
+                .missing
+                .push(format!("Firm slug `{slug}` is not a valid folder name"));
+            continue;
+        }
+        let Some(url) = &source.url else {
+            if source.library {
+                report.missing.push(format!(
+                    "Firm `{slug}` has no Firm Library repository on its host"
+                ));
+            }
+            continue;
+        };
+        let folder = firm_root.join(slug);
+        let matches_binding = checked_out_from(&folder, url);
+        if dry_run {
+            if matches_binding {
+                available.insert(slug);
+            }
+            continue;
+        }
+        if let Err(error) = checkout_library(firm_root, slug, url).await {
+            let label = if source.library {
+                "library"
+            } else {
+                "rules repository"
+            };
+            report
+                .missing
+                .push(format!("Firm `{slug}` {label} {url}: {error:#}"));
+        } else {
+            available.insert(slug);
+            continue;
+        }
+        if matches_binding {
+            available.insert(slug);
+        }
+    }
+    available
 }
 
 async fn firm_libraries(host: &str) -> Result<Vec<FirmLibrary>> {

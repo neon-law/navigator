@@ -25,7 +25,11 @@ struct Fleet {
 }
 
 impl Fleet {
-    fn read(root: PathBuf, excluded: &[String], staging: Option<&Path>) -> Result<Self> {
+    fn read(root: &Path, excluded: &[String], staging: Option<&Path>) -> Result<Self> {
+        ensure!(
+            root.symlink_metadata()?.is_dir(),
+            "release workspace must be a directory"
+        );
         let root = root.canonicalize().context("open the release workspace")?;
         let directories: BTreeMap<_, _> = workspace_skills::project_directories(&root)?
             .into_iter()
@@ -176,7 +180,7 @@ async fn bump(
     staging_project: Option<&Path>,
 ) -> Result<bool> {
     crate::release::parse(tag)?;
-    let fleet = Fleet::read(workspace_root::selected(dir)?, excluded, staging_project)?;
+    let fleet = Fleet::read(&workspace_root::selected(dir)?, excluded, staging_project)?;
     let credentials = credentials::load(&credentials::default_credentials_path())?;
     let sessions = sessions(&fleet.hosts, &credentials, chrono::Utc::now().timestamp());
     let sign_in = sessions.values().any(|row| row.get("login").is_some());
@@ -473,6 +477,8 @@ pub(super) async fn verify_prepared(dir: &Path, head: &str) -> Result<()> {
 }
 
 fn update_tree(root: &Path, tag: &str, forge: ForgeBackend) -> Result<()> {
+    let canonical = root.canonicalize()?;
+    let root = canonical.as_path();
     let manifest_path = root.join(manifest::FILE);
     let manifest = fs::read_to_string(&manifest_path)?;
     let rewritten =
@@ -497,7 +503,12 @@ fn update_tree(root: &Path, tag: &str, forge: ForgeBackend) -> Result<()> {
     let link = regex::Regex::new(r"\[([^\[\]\n]+)\]\(([^()\s]+)\)")?;
     for path in paths {
         let file = root.join(path);
-        if path.starts_with(".github/workflows/") && path.ends_with(".yml") {
+        let extension = file.extension();
+        if path.starts_with(".github/workflows/")
+            && extension.is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml")
+            })
+        {
             let content = fs::read_to_string(&file)?;
             let updated = workflow.replace_all(&content, |cap: &regex::Captures<'_>| {
                 format!("{}{tag}", &cap[1])
@@ -505,7 +516,9 @@ fn update_tree(root: &Path, tag: &str, forge: ForgeBackend) -> Result<()> {
             if updated != content {
                 fs::write(file, updated.as_bytes())?;
             }
-        } else if !licences.is_empty() && path.ends_with(".md") {
+        } else if !licences.is_empty()
+            && extension.is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        {
             let content = fs::read_to_string(&file)?;
             let updated = link.replace_all(&content, |cap: &regex::Captures<'_>| {
                 let target = cap[2].split(['#', '?']).next().unwrap_or_default();
@@ -555,7 +568,7 @@ mod tests {
         checkout(&root, "canary", "staging.example.test")?;
         checkout(&root, "active-project", "firm.example.test")?;
         let excluded = checkout(&root, "held-project", "another.example.test")?;
-        let fleet = Fleet::read(root.clone(), &["held-project".into()], None)?;
+        let fleet = Fleet::read(&root, &["held-project".into()], None)?;
         assert_eq!(
             fleet.projects.keys().collect::<Vec<_>>(),
             ["active-project"]
@@ -563,8 +576,8 @@ mod tests {
         assert_eq!(fleet.hosts.len(), 2);
         assert!(!fleet.hosts.contains_key("https://another.example.test"));
         assert_eq!(fleet.staging, root.join("canary"));
-        assert!(Fleet::read(root.clone(), &["held-project".into()], Some(&excluded)).is_err());
-        assert!(Fleet::read(root, &["mistyped".into()], None).is_err());
+        assert!(Fleet::read(&root, &["held-project".into()], Some(&excluded)).is_err());
+        assert!(Fleet::read(&root, &["mistyped".into()], None).is_err());
         Ok(())
     }
 
