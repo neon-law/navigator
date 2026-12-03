@@ -26,6 +26,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/california-oah-special-ed-filing/SKILL.md"),
     ),
     (
+        "california-second-district-appeal",
+        include_str!("../../.agents/skills/california-second-district-appeal/SKILL.md"),
+    ),
+    (
         "certified-mail",
         include_str!("../../.agents/skills/certified-mail/SKILL.md"),
     ),
