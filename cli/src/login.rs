@@ -9,6 +9,7 @@
 //! back via `portal::auth::inject_bearer_session`. We never build a parallel
 //! auth system, and the token never touches argv, env, or the logs.
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -33,7 +34,7 @@ pub(crate) struct WhoAmI {
 /// `navigator site login --host <h>` — run the loopback browser flow and
 /// persist the resulting token, host-keyed, at `0o600`.
 pub async fn run_login(host: &str, no_browser: bool) -> ExitCode {
-    match login_inner(host, no_browser).await {
+    match login_inner(host, no_browser, &mut io::stdout()).await {
         Ok(summary) => {
             println!("{summary}");
             ExitCode::SUCCESS
@@ -45,7 +46,15 @@ pub async fn run_login(host: &str, no_browser: bool) -> ExitCode {
     }
 }
 
-async fn login_inner(host: &str, no_browser: bool) -> Result<String> {
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct LoginCanceled(&'static str);
+
+pub(crate) async fn login_inner(
+    host: &str,
+    no_browser: bool,
+    progress: &mut (impl Write + Send),
+) -> Result<String> {
     let base = base_url(host);
 
     // Bind the loopback FIRST so we know which port to send the browser
@@ -58,16 +67,22 @@ async fn login_inner(host: &str, no_browser: bool) -> Result<String> {
     let state = random_state();
     let start_url = build_start_url(&base, &redirect_uri, &state);
 
-    println!("{}", palette::dim("Opening your browser to sign in…"));
-    println!();
-    println!("    {}", palette::highlight(&start_url));
-    println!();
-    println!(
+    writeln!(
+        progress,
+        "{}",
+        palette::dim("Opening your browser to sign in…")
+    )?;
+    writeln!(progress)?;
+    writeln!(progress, "    {}", palette::highlight(&start_url))?;
+    writeln!(progress)?;
+    writeln!(
+        progress,
         "{}",
         palette::dim(format!(
             "Waiting for the redirect on {redirect_uri} (Ctrl-C to cancel)…"
         ))
-    );
+    )?;
+    progress.flush()?;
     if !no_browser {
         open_in_browser(&start_url);
     }
@@ -228,7 +243,7 @@ async fn wait_for_token(listener: TcpListener, expected_state: &str, base: &str)
     let timeout = Duration::from_secs(5 * 60);
     let (socket, _) = tokio::time::timeout(timeout, listener.accept())
         .await
-        .map_err(|_| anyhow!("timed out waiting for the browser redirect"))?
+        .map_err(|_| LoginCanceled("timed out waiting for the browser redirect"))?
         .context("accept callback connection")?;
     handle_callback_socket(socket, expected_state, base).await
 }
@@ -342,6 +357,9 @@ async fn handle_callback_socket(
             &format!("<p>{}</p>", escape_html(&err)),
         );
         send_response(&mut socket, 400, "Bad Request", "text/html", &body).await;
+        if err == "access_denied" {
+            return Err(LoginCanceled("login failed: access_denied").into());
+        }
         return Err(anyhow!("login failed: {err}"));
     }
     let state = state.ok_or_else(|| anyhow!("callback missing `state`"))?;

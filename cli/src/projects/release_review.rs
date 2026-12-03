@@ -6,7 +6,7 @@ use super::{
     forge_forgejo::ForgejoForge,
     forge_github::GitHubForge,
     lifecycle::{git, git_text, github_origin, github_token},
-    mirror, push, workspace, workspace_root, workspace_skills,
+    manifest, mirror, push, workspace, workspace_root, workspace_sessions, workspace_skills,
 };
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
@@ -88,6 +88,7 @@ pub(crate) async fn run(
     forgejo_first: bool,
     land: bool,
     staging_project: &Path,
+    dry_run: bool,
 ) -> Result<bool> {
     crate::release::parse(tag)?;
     let root = workspace_root::selected(dir)?;
@@ -95,7 +96,25 @@ pub(crate) async fn run(
     let staging_project = staging_project
         .canonicalize()
         .context("open the staging Project")?;
-    let (checksum, canary) = staging(&staging_project, tag, root.as_path()).await?;
+    ensure!(
+        staging_project != root.canonicalize()?,
+        "select a separate staging Project"
+    );
+    let staging_manifest =
+        manifest::read(&staging_project).context("the staging Project needs navigator.yaml")?;
+    let staging_host = staging_manifest
+        .host
+        .as_deref()
+        .context("the staging Project needs a host")?;
+    ensure!(
+        staging_host.starts_with("staging."),
+        "the staging Project must target a staging deployment"
+    );
+    workspace_sessions::check(&root, Some(staging_host), dry_run).await?;
+    if dry_run {
+        return Ok(true);
+    }
+    let (checksum, canary) = staging(&staging_project, tag).await?;
     let home = std::env::home_dir().context("cannot locate the private release ledger")?;
     let ledger = Ledger::open(&home, tag)?;
     let mut rows = BTreeMap::new();
@@ -149,20 +168,7 @@ pub(crate) async fn run(
     Ok(complete)
 }
 
-async fn staging(dir: &Path, tag: &str, fleet: &Path) -> Result<(String, Value)> {
-    ensure!(
-        dir != fleet.canonicalize()?,
-        "select a separate staging Project"
-    );
-    let manifest =
-        super::manifest::read(dir).context("the staging Project needs navigator.yaml")?;
-    ensure!(
-        manifest
-            .host
-            .as_deref()
-            .is_some_and(|host| host.starts_with("staging.")),
-        "the staging Project must target a staging deployment"
-    );
+async fn staging(dir: &Path, tag: &str) -> Result<(String, Value)> {
     let (_, inventory) = workspace::checkout_remotes(dir).await?;
     let primary = inventory
         .origin

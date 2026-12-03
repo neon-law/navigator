@@ -79,6 +79,7 @@ pub mod trademark;
 pub mod watch;
 mod workspace;
 pub mod workspace_root;
+mod workspace_sessions;
 pub mod workspace_skills;
 
 /// Resolve the explicit matter scope or the enclosing Project checkout.

@@ -233,6 +233,9 @@ enum ReleaseCmd {
         /// Signed synthetic staging Project to verify before opening fleet reviews.
         #[arg(long)]
         staging_project: PathBuf,
+        /// Check required Navigator sessions without signing in or opening reviews.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Check a Project commit and its live document pointers. Prints JSON.
     Preflight {
@@ -325,12 +328,14 @@ async fn run_release(action: ReleaseCmd) -> ExitCode {
             forgejo_first,
             land,
             staging_project,
+            dry_run,
         } => match projects::release_review::run(
             dir.as_deref(),
             &tag,
             forgejo_first,
             land,
             &staging_project,
+            dry_run,
         )
         .await
         {
