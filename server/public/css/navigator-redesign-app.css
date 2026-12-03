@@ -266,3 +266,8 @@ dialog.inbox-compose { border: 0; border-radius: var(--radius); padding: 0; widt
 .inbox-compose__header .inbox-compose__close { margin-left: auto; width: 32px; padding: 0; }
 .inbox-compose .nav-card { border: 0; }
 @media (max-width: 720px) { .inbox-table__preview { max-width: 180px; } }
+.pm-back { text-decoration: none; }
+.pm-back svg { width: 14px; height: 14px; }
+.inbox-redesign .facts dd .inbox-channel-icon { margin-right: 4px; }
+.inbox-redesign .nav-form-card { box-shadow: var(--shadow-1); }
+.inbox-facts { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); padding: 12px 14px; }

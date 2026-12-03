@@ -256,6 +256,9 @@ async fn inbox_shell(role: ViewerRole) -> InboxShell {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent conversation facts the thread renders.
 pub struct InboxThreadPage {
+    /// The redesigned shell around the full conversation page; empty for the reading pane, which sits in the list's.
+    #[serde(default)]
+    pub(crate) shell: InboxShell,
     pub role: ViewerRole,
     pub title: String,
     #[serde(default)]
@@ -1157,7 +1160,9 @@ pub async fn owner_inbox_thread() -> Result<InboxThreadPage, ServerFnError> {
         dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Path<uuid::Uuid>, _>()
             .await
             .map_err(|_| ServerFnError::new("missing conversation"))?;
-    firm_thread_page(conversation_id).await
+    let mut page = firm_thread_page(conversation_id).await?;
+    page.shell = inbox_shell(page.role).await;
+    Ok(page)
 }
 
 /// The reading pane's fetch: one firm-inbox conversation by id, the same
@@ -1233,6 +1238,7 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
         None => None,
     };
     Ok(InboxThreadPage {
+        shell: InboxShell::default(),
         role,
         project_code: None,
         title: detail
@@ -1468,7 +1474,9 @@ pub async fn project_inbox_thread() -> Result<InboxThreadPage, ServerFnError> {
         >()
         .await
         .map_err(|_| ServerFnError::new("missing conversation"))?;
-    project_thread_page(project_code, conversation_id).await
+    let mut page = project_thread_page(project_code, conversation_id).await?;
+    page.shell = inbox_shell(page.role).await;
+    Ok(page)
 }
 
 /// The Project reading pane's fetch: one conversation by id under its
@@ -1518,6 +1526,7 @@ async fn project_thread_page(
     )
     .await;
     Ok(InboxThreadPage {
+        shell: InboxShell::default(),
         role,
         project_code: Some(project_code.clone()),
         title: thread
@@ -2575,7 +2584,6 @@ fn inbox_message_article(message: &InboxMessageView, page: &InboxThreadPage) -> 
 #[allow(clippy::too_many_lines)]
 pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
     let role = page.role;
-    let firm_name = page.firm_name.clone();
     let title = page.title.clone();
     let unread = if page.unread { "Unread" } else { "Read" };
     let brand = page.brand_key.as_deref().unwrap_or("unbranded");
@@ -2649,72 +2657,108 @@ pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
                 }
             }
         });
+    let (back, back_label, active) = match page.project_code.as_ref() {
+        Some(code) => (
+            format!("/app/projects/{code}/inbox"),
+            "Communications inbox",
+            "Projects",
+        ),
+        None => (INBOX_PATH.to_string(), "Inbox", "Inbox"),
+    };
     rsx! {
-        document::Title { "{firm_name} | {title}" }
+        document::Title { "{title} · Navigator" }
         document::Meta { name: "description", content: "One inbox conversation." }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{page.tokens_href}" }
-        crate::components::AppNavbar {
-            main_id: "inbox-thread",
-            destinations: crate::app_chrome::app_destinations(role),
+        crate::redesign::Shell {
+            destinations: page.shell.counts.destinations(role, None, false),
+            active,
             logo: page.logo.clone(),
-        }
-        main { id: "inbox-thread", class: "nav-theme", tabindex: "-1",
-            if let Some(code) = page.project_code.as_ref() {
-                a { href: "/app/projects/{code}/inbox", "Back to Communications inbox" }
-            } else {
-                a { href: INBOX_PATH, "Back to Inbox" }
-            }
-            header { class: "page-header",
-                h1 { "{title}" }
-                ul { class: "inbox-chips", "aria-label": "Conversation facts",
-                    li { class: "inbox-chip",
-                        {channel_icon(&page.channel)}
-                        "{channel_name(&page.channel)}"
+            person: page.shell.person.clone(),
+            firms: crate::redesign::ShellFirms { firms: page.shell.firms.clone(), selected: None, path: back.clone() },
+            alerts: page.shell.counts.overdue(),
+            div { id: "inbox-thread", class: "inbox-redesign",
+                a { class: "pm-back", href: "{back}", {crate::redesign::ic("left")} "{back_label}" }
+                div { class: "page-head",
+                    div {
+                        h1 { "{title}" }
+                        p {
+                            "From "
+                            if let Some(href) = page.contact_href.as_ref() {
+                                a { class: "nav-link", href: "{href}", "{page.sender}" }
+                            } else {
+                                b { "{page.sender}" }
+                            }
+                            " · {channel_name(&page.channel)} · "
+                            if let Some(href) = page.project_href.as_ref() {
+                                a { class: "nav-link", href: "{href}", "{page.assignee}" }
+                            } else {
+                                "{page.assignee}"
+                            }
+                        }
                     }
-                    li { class: "inbox-chip", "{brand}" }
-                    li { class: "inbox-chip", "Project: {page.assignee}" }
-                    li { class: "inbox-chip", "{unread}" }
-                    li { class: "inbox-chip", "Delivery: {page.delivery}" }
-                    li { class: "inbox-chip", "Next: {next_action}" }
-                    { contact_chip(page) }
-                    li { class: "inbox-chip", "Account: {page.provider_account}" }
-                    li { class: "inbox-chip", "{page.interaction_type}" }
-                    if let Some(source) = page.source_page.as_ref() {
-                        li { class: "inbox-chip", "Received via: {source}" }
-                    }
-                    if let Some(reference) = page.provider_post_id.as_ref() {
-                        li { class: "inbox-chip", "Provider post: {reference}" }
-                    }
-                    if let Some(reference) = page.provider_thread_ref.as_ref() {
-                        li { class: "inbox-chip", "Provider thread: {reference}" }
+                    div { class: "actions",
+                        span { class: "tag {triage_tone(next_action)}", "{next_action}" }
                     }
                 }
-                { facts_list(page) }
-                { assign_control(page, false) }
-                { trash_control(page) }
-                if unsupported_private {
-                    p { class: "nav-muted", "This channel supports public comment replies only; private replies are unavailable." }
+                if let Some(error) = page.error.clone() {
+                    div { class: "callout warn", role: "alert", style: "margin-bottom:12px", "{error}" }
                 }
-                if fi_metadata {
-                    p { class: "nav-muted", "Imported Fi history cannot send external replies." }
-                } else if page.reply_action.is_none() {
-                    p { class: "nav-muted", "Replies require an assigned Project and active Lawyer or Clerk participation. Owner and the Firm Admin DRI may reply to texts and supported social interactions." }
+                div { class: "two",
+                    div { class: "stack",
+                        div { class: "card",
+                            div { class: "card-head", h2 { "Messages" } span { class: "sub", "{page.messages.len()}" } }
+                            div { class: "card-body",
+                                if page.bodies_visible {
+                                    div { id: "inbox-messages", class: "stack", style: "gap:10px", {messages} }
+                                } else {
+                                    p { id: "inbox-bodies-hidden", class: "muted",
+                                        "Message bodies stay on the project. Assign or reassign from here."
+                                    }
+                                }
+                            }
+                        }
+                        {reply}
+                        if unsupported_private {
+                            p { class: "small muted", "This channel supports public comment replies only; private replies are unavailable." }
+                        }
+                        if fi_metadata {
+                            p { class: "small muted", "Imported Fi history cannot send external replies." }
+                        } else if page.reply_action.is_none() {
+                            p { class: "small muted", "Replies require an assigned Project and active Lawyer or Clerk participation. Owner and the Firm Admin DRI may reply to texts and supported social interactions." }
+                        }
+                    }
+                    div { class: "stack",
+                        div { class: "card",
+                            div { class: "card-head", h2 { "Conversation" } }
+                            dl { class: "facts", "aria-label": "Conversation facts",
+                                dt { "Channel" } dd { {channel_icon(&page.channel)} "{channel_name(&page.channel)}" }
+                                dt { "Brand" } dd { "{brand}" }
+                                dt { "Project" } dd { "{page.assignee}" }
+                                dt { "Status" } dd { "{unread}" }
+                                dt { "Delivery" } dd { "{page.delivery}" }
+                                dt { "Account" } dd { "{page.provider_account}" }
+                                dt { "Type" } dd { "{page.interaction_type}" }
+                                if let Some(source) = page.source_page.as_ref() {
+                                    dt { "Received via" } dd { "{source}" }
+                                }
+                                if let Some(reference) = page.provider_post_id.as_ref() {
+                                    dt { "Provider post" } dd { "{reference}" }
+                                }
+                                if let Some(reference) = page.provider_thread_ref.as_ref() {
+                                    dt { "Provider thread" } dd { "{reference}" }
+                                }
+                            }
+                            div { class: "card-body stack", style: "gap:10px;padding-top:0",
+                                { assign_control(page, false) }
+                                { trash_control(page) }
+                            }
+                        }
+                        { facts_list(page) }
+                        {note}
+                        { link_phone_control(page) }
+                        div { class: "callout", "Filed by Navigator’s inbound triage. The original message is kept on the matter as a Communication." }
+                    }
                 }
             }
-            if let Some(error) = page.error.clone() {
-                p { class: "page-subtitle", "{error}" }
-            }
-            if page.bodies_visible {
-                div { id: "inbox-messages", {messages} }
-            } else {
-                p { id: "inbox-bodies-hidden",
-                    "Message bodies stay on the project. Assign or reassign from here."
-                }
-            }
-            {note}
-            {reply}
-            { link_phone_control(page) }
         }
     }
 }
@@ -3041,6 +3085,7 @@ mod tests {
 
     fn base_thread() -> InboxThreadPage {
         InboxThreadPage {
+            shell: InboxShell::default(),
             role: ViewerRole::Owner,
             title: "Question".into(),
             project_code: None,
@@ -3274,13 +3319,16 @@ mod tests {
     }
 
     #[test]
-    fn the_full_thread_assigns_above_the_messages_and_stays_on_the_conversation() {
+    fn the_full_thread_assigns_from_its_conversation_card_and_stays_on_the_conversation() {
         let html = dioxus_ssr::render_element(inbox_thread_body(&base_thread()));
+        // The prototype's message page: messages on the left, the conversation card with the assign control on the
+        // right.
+        let messages = html.find(r#"id="inbox-messages""#).expect(&html);
+        let card = html.find("<h2>Conversation</h2>").expect(&html);
         let assign = html
             .find(r#"action="/app/owner/inbox/c1/assign""#)
             .expect(&html);
-        let messages = html.find(r#"id="inbox-messages""#).expect(&html);
-        assert!(assign < messages, "{html}");
+        assert!(messages < card && card < assign, "{html}");
         assert!(!html.contains(r#"name="next""#), "{html}");
     }
 
