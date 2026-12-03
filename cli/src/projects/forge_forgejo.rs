@@ -57,6 +57,13 @@ impl ForgejoForge {
         Self::from_remote_with(remote, |root| git_credential_token(root, &[]))
     }
 
+    pub(super) fn release_registry(&self) -> Result<crate::forgejo_release::Registry> {
+        crate::forgejo_release::Registry::with_credential(
+            &self.root,
+            crate::forgejo_release::Credential::operator(&self.root),
+        )
+    }
+
     /// Bind a checkout's remote to the forge it names. The root is
     /// `NAVIGATOR_FORGEJO_ROOT_URL` when set, otherwise the remote's own host,
     /// which callers have already tied to the Project's recorded source. The
@@ -240,6 +247,7 @@ impl ForgejoForge {
         merge_commit: &str,
         event: &str,
         workflow: &str,
+        saved_url: Option<&str>,
     ) -> Result<Option<DeploymentRun>> {
         #[derive(Deserialize)]
         struct Runs {
@@ -276,7 +284,10 @@ impl ForgejoForge {
             .workflow_runs
             .into_iter()
             .filter(|run| {
-                run.commit_sha == merge_commit && run.event == event && run.workflow_id == workflow
+                run.commit_sha == merge_commit
+                    && run.event == event
+                    && run.workflow_id == workflow
+                    && saved_url.is_none_or(|url| run.html_url == url)
             })
             .max_by_key(|run| run.id)
         else {
@@ -419,6 +430,18 @@ impl super::release_review::ReleaseForge for ForgejoForge {
         Ok(source)
     }
 
+    async fn is_draft(&self, review: &ReviewRef) -> Result<bool> {
+        Ok(self.pull(review).await?.draft)
+    }
+
+    async fn deployment_run(
+        &self,
+        merge: &str,
+        saved_url: Option<&str>,
+    ) -> Result<Option<DeploymentRun>> {
+        self.workflow_run(merge, "push", "cd.yml", saved_url).await
+    }
+
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool> {
         #[derive(Deserialize)]
         struct Protection {
@@ -483,11 +506,7 @@ impl super::release_review::ReleaseForge for ForgejoForge {
         if latest["status"] != "waiting" {
             return None;
         }
-        let registry = crate::forgejo_release::Registry::with_credential(
-            &self.root,
-            crate::forgejo_release::Credential::operator(&self.root),
-        )
-        .ok()?;
+        let registry = self.release_registry().ok()?;
         let (package, publisher) = match registry.is_available(tag).await {
             Ok(true) => ("available", "not_required"),
             Ok(false) => ("missing", "required"),
@@ -642,11 +661,12 @@ impl Forge for ForgejoForge {
     }
 
     async fn deployment(&self, merge_commit: &str) -> Result<Option<DeploymentRun>> {
-        self.workflow_run(merge_commit, "push", "cd.yml").await
+        self.workflow_run(merge_commit, "push", "cd.yml", None)
+            .await
     }
 
     async fn verification(&self, review: &ReviewRef) -> Result<Option<DeploymentRun>> {
-        self.workflow_run(&review.head_sha, "pull_request", "gate.yml")
+        self.workflow_run(&review.head_sha, "pull_request", "gate.yml", None)
             .await
     }
 }

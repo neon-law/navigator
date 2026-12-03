@@ -181,7 +181,21 @@ pub fn fast_forward(
     mirror_url: &str,
     reference: &str,
 ) -> Result<Parity> {
+    fast_forward_at(dir, authoritative_url, mirror_url, reference, None)
+}
+
+pub(super) fn fast_forward_at(
+    dir: &Path,
+    authoritative_url: &str,
+    mirror_url: &str,
+    reference: &str,
+    expected: Option<&str>,
+) -> Result<Parity> {
     let mut parity = inspect(dir, authoritative_url, mirror_url, reference)?;
+    ensure!(
+        expected.is_none_or(|expected| parity.authoritative == expected),
+        "authoritative main changed before mirror reconciliation"
+    );
     match parity.relation {
         Some(Relation::Behind) => {
             let refspec = format!("{}:{reference}", parity.authoritative);

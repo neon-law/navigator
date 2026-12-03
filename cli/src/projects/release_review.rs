@@ -1,6 +1,8 @@
 //! Publish prepared signed release topics from immediate Project checkouts.
+mod ledger;
+
 use super::{
-    forge::{ArmOutcome, Forge, ReviewRef, ReviewRequest},
+    forge::{ArmOutcome, DeploymentRun, Forge, ReviewRef, ReviewRequest},
     forge_forgejo::ForgejoForge,
     forge_github::GitHubForge,
     lifecycle::{git, git_text, github_origin, github_token},
@@ -8,6 +10,7 @@ use super::{
 };
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
+use ledger::{Ledger, Progress};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path, time::Duration};
@@ -59,7 +62,13 @@ impl Source {
 pub(super) trait ReleaseForge: Forge {
     async fn source(&self) -> Result<Source>;
     async fn draft(&self, request: ReviewRequest) -> Result<(ReviewRef, bool)>;
+    async fn is_draft(&self, review: &ReviewRef) -> Result<bool>;
     async fn checks(&self, review: &ReviewRef, base: &str) -> Result<bool>;
+    async fn deployment_run(
+        &self,
+        merge: &str,
+        saved_url: Option<&str>,
+    ) -> Result<Option<DeploymentRun>>;
 
     async fn pending_hold(&self, _review: &ReviewRef, _tag: &str) -> Option<Value> {
         None
@@ -78,26 +87,50 @@ pub(crate) async fn run(
     tag: &str,
     forgejo_first: bool,
     land: bool,
+    staging_project: &Path,
 ) -> Result<bool> {
     crate::release::parse(tag)?;
     let root = workspace_root::selected(dir)?;
     ensure!(root.is_dir(), "workspace is not a directory");
+    let staging_project = staging_project
+        .canonicalize()
+        .context("open the staging Project")?;
+    let (checksum, canary) = staging(&staging_project, tag, root.as_path()).await?;
+    let home = std::env::home_dir().context("cannot locate the private release ledger")?;
+    let ledger = Ledger::open(&home, tag)?;
     let mut rows = BTreeMap::new();
     let mut complete = true;
     let mut live = BTreeMap::new();
     for checkout in workspace_skills::project_directories(&root)? {
-        if let Some(reason) = skip_reason(&checkout, &mut live).await {
+        let checkout = checkout.canonicalize()?;
+        if checkout == staging_project {
+            continue;
+        }
+        let name = checkout
+            .file_name()
+            .context("missing Project directory name")?
+            .to_string_lossy()
+            .into_owned();
+        if !complete {
             rows.insert(
-                checkout
-                    .file_name()
-                    .context("missing Project directory name")?
-                    .to_string_lossy()
-                    .into_owned(),
-                json!({"status":"skipped","reason":reason}),
+                name,
+                json!({"status":"held","reason":"a prior repository needs attention"}),
             );
             continue;
         }
-        let outcome = match review_checkout(&checkout, tag, forgejo_first, land).await {
+        let reason = match skip_reason(&checkout, &mut live).await {
+            Ok(reason) => reason,
+            Err(err) => {
+                complete = false;
+                rows.insert(name, json!({"status":"held","reason":"live Project status unavailable","error":format!("{err:#}")}));
+                continue;
+            }
+        };
+        if let Some(reason) = reason {
+            rows.insert(name, json!({"status":"skipped","reason":reason}));
+            continue;
+        }
+        let outcome = match review_checkout(&checkout, tag, forgejo_first, land, &ledger).await {
             Ok(row) => {
                 complete &= row.get("error").is_none();
                 row
@@ -107,56 +140,131 @@ pub(crate) async fn run(
                 json!({"status":"unresolved","error":format!("{err:#}")})
             }
         };
-        rows.insert(
-            checkout
-                .file_name()
-                .context("missing Project directory name")?
-                .to_string_lossy()
-                .into_owned(),
-            outcome,
-        );
+        rows.insert(name, outcome);
     }
-    println!("{}", json!({"release": tag, "projects": rows}));
+    println!(
+        "{}",
+        json!({"release":tag,"staging":{"sha256":checksum,"review":canary},"projects":rows})
+    );
     Ok(complete)
 }
 
+async fn staging(dir: &Path, tag: &str, fleet: &Path) -> Result<(String, Value)> {
+    ensure!(
+        dir != fleet.canonicalize()?,
+        "select a separate staging Project"
+    );
+    let manifest =
+        super::manifest::read(dir).context("the staging Project needs navigator.yaml")?;
+    ensure!(
+        manifest
+            .host
+            .as_deref()
+            .is_some_and(|host| host.starts_with("staging.")),
+        "the staging Project must target a staging deployment"
+    );
+    let (_, inventory) = workspace::checkout_remotes(dir).await?;
+    let primary = inventory
+        .origin
+        .context("the staging Project has no recorded forge")?;
+    ensure!(
+        github_origin(dir, &primary).await.is_none(),
+        "the staging review must run on the recorded Forgejo primary"
+    );
+    let forge = ForgejoForge::from_remote(&primary)?;
+    let registry = forge.release_registry()?;
+    let digest = read_with_backoff(|| registry.verify_archive(tag))
+        .await
+        .context("verify the exact staging release archive")?;
+    // This preflight only inspects a completed staging review. The operator
+    // exercises the normal protected lane before starting a fleet batch.
+    let source = read_with_backoff(|| forge.source()).await?;
+    ensure!(
+        source.private && !source.archived,
+        "the staging review needs an active private repository"
+    );
+    let branch = format!("release/{tag}");
+    let head = git_text(
+        dir,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    )
+    .context("the staging Project must retain its signed release topic")?;
+    git_text(dir, &["verify-commit", &head]).context("verify the staging release signature")?;
+    ensure!(
+        pin_at(dir, &head)? == tag,
+        "the staging topic pins another release"
+    );
+    let review =
+        read_with_backoff(|| forge.find_merged_review(&branch, &source.default_branch, &head))
+            .await?
+            .context("a protected staging review must merge before opening the fleet")?;
+    ensure!(
+        read_with_backoff(|| forge.checks(&review, &source.default_branch)).await?,
+        "the staging review must pass its required checks before opening the fleet"
+    );
+    let merge = read_with_backoff(|| forge.merge_commit(&review))
+        .await?
+        .context("the staging review has no merge commit")?;
+    fetch(
+        dir,
+        &primary,
+        &format!("refs/heads/{}", source.default_branch),
+    )
+    .await?;
+    ensure!(
+        pin_at(dir, &merge)? == tag,
+        "the staging merge pins another release"
+    );
+    let deployment = read_with_backoff(|| forge.deployment(&merge))
+        .await?
+        .context("the staging merge has no deployment")?;
+    ensure!(
+        deployment.commit == merge && deployment.conclusion.as_deref() == Some("success"),
+        "the exact-commit staging deployment must succeed before opening the fleet"
+    );
+    Ok((
+        digest,
+        json!({"review":review,"merge":merge,"deployment":deployment}),
+    ))
+}
+
 /// Why a checkout takes no release: its live Project is closed or archived and
-/// its manifest does not declare `no_live_row`, the case the gate refuses. A
-/// checkout whose live status cannot be read (no session for its host, an
-/// unreachable site, no row) is not skipped; the lane's own checks then speak.
+/// its manifest does not declare `no_live_row`, the case the gate refuses.
 /// `live` caches each host's project list for the run.
 async fn skip_reason(
     dir: &Path,
-    live: &mut BTreeMap<String, Option<Vec<super::surfaces::VisibleProject>>>,
-) -> Option<String> {
-    let manifest = super::manifest::read(dir)?;
+    live: &mut BTreeMap<String, Vec<super::surfaces::VisibleProject>>,
+) -> Result<Option<String>> {
+    let manifest = super::manifest::read(dir).context("missing Project manifest")?;
     if manifest.no_live_row.is_some() {
-        return None;
+        return Ok(None);
     }
-    let host = manifest.host.as_deref()?;
-    let code = manifest.project.as_deref()?;
+    let host = manifest.host.as_deref().context("missing Project host")?;
+    let code = manifest
+        .project
+        .as_deref()
+        .context("missing Project code")?;
     if !live.contains_key(host) {
-        let projects = match crate::remote::resolve(Some(host)) {
-            Ok((base, token)) => super::surfaces::list_visible_projects(&base, &token)
-                .await
-                .ok(),
-            Err(_) => None,
-        };
+        let (base, token) = crate::remote::resolve(Some(host))?;
+        let projects =
+            read_with_backoff(|| super::surfaces::list_visible_projects(&base, &token)).await?;
         live.insert(host.to_owned(), projects);
     }
     let status = live
-        .get(host)?
-        .as_ref()?
+        .get(host)
+        .context("missing live Project inventory")?
         .iter()
-        .find(|project| project.code == code)?
+        .find(|project| project.code == code)
+        .context("Project is absent from the live inventory")?
         .status
-        .as_deref()?;
-    matches!(status, "closed" | "archived").then(|| {
+        .as_deref()
+        .context("the live Project has no status")?;
+    Ok(matches!(status, "closed" | "archived").then(|| {
         format!(
             "the live Project is {status} and navigator.yaml does not declare no_live_row; \
              skipped. Archive the repository, or declare no_live_row: <reason> to take a release"
         )
-    })
+    }))
 }
 
 async fn backend(dir: &Path, remote: &str) -> Result<Box<dyn ReleaseForge>> {
@@ -173,7 +281,13 @@ async fn backend(dir: &Path, remote: &str) -> Result<Box<dyn ReleaseForge>> {
     }
 }
 
-async fn review_checkout(dir: &Path, tag: &str, forgejo_first: bool, land: bool) -> Result<Value> {
+async fn review_checkout(
+    dir: &Path,
+    tag: &str,
+    forgejo_first: bool,
+    land: bool,
+    ledger: &Ledger,
+) -> Result<Value> {
     ensure!(
         dir.join(".git").exists()
             && Path::new(&git_text(dir, &["rev-parse", "--show-toplevel"])?)
@@ -230,14 +344,15 @@ async fn review_checkout(dir: &Path, tag: &str, forgejo_first: bool, land: bool)
         }
     }
     let forge = backend(dir, &primary).await?;
-    let source = forge.source().await?;
+    let source = read_with_backoff(|| forge.source()).await?;
     source.matches_project(&code)?;
     if source.archived {
         return Ok(json!({"status":"archived"}));
     }
     source.writable()?;
     for url in destinations.iter().filter(|url| **url != primary) {
-        let secondary = backend(dir, url).await?.source().await?;
+        let backend = backend(dir, url).await?;
+        let secondary = read_with_backoff(|| backend.source()).await?;
         secondary.matches_project(&code)?;
         secondary.writable()?;
         ensure!(
@@ -250,13 +365,53 @@ async fn review_checkout(dir: &Path, tag: &str, forgejo_first: bool, land: bool)
         reference,
         destinations,
     };
-    let mut row = review(dir, tag, &targets, forge.as_ref(), &source, land)
-        .await
-        .unwrap_or_else(|err| json!({"status":"unresolved","error":format!("{err:#}")}));
+    let mut progress = ledger.repository(&targets.primary)?;
+    let mut row = review(
+        dir,
+        tag,
+        &targets,
+        forge.as_ref(),
+        &source,
+        land,
+        &mut progress,
+    )
+    .await
+    .unwrap_or_else(|err| json!({"status":"unresolved","error":format!("{err:#}")}));
     row["cutover_gap"] = json!(targets.primary != targets.reference);
     row["review_forge"] = json!(if github { "github" } else { "forgejo" });
     row["reference_forge"] = json!(if dual { "forgejo" } else { "github" });
     Ok(row)
+}
+
+async fn read_with_backoff<T, F, Fut>(mut get: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    use crate::remote::{retry_gate_call, transient_status, transient_transport, AttemptOutcome};
+    retry_gate_call(4, Duration::from_secs(1), |_| {
+        let attempt = get();
+        async move {
+            match attempt.await {
+                Ok(value) => AttemptOutcome::Done(value),
+                Err(error)
+                    if error.chain().any(|cause| {
+                        cause.downcast_ref::<reqwest::Error>().is_some_and(|http| {
+                            transient_transport(http)
+                                || http.status().is_some_and(|status| {
+                                    transient_status(status)
+                                        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                                })
+                        })
+                    }) =>
+                {
+                    AttemptOutcome::Transient(error)
+                }
+                Err(error) => AttemptOutcome::Terminal(error),
+            }
+        }
+    })
+    .await
 }
 
 fn pin_at(dir: &Path, sha: &str) -> Result<String> {
@@ -379,7 +534,7 @@ async fn checks(
 ) -> Result<Option<Value>> {
     let mut hold_after = Some(tokio::time::Instant::now() + Duration::from_secs(60));
     let result = tokio::time::timeout(push::CHECK_TIMEOUT, async {
-        while !forge.checks(review, base).await? {
+        while !read_with_backoff(|| forge.checks(review, base)).await? {
             if hold_after.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                 hold_after = None;
                 let hold = forge.pending_hold(review, tag).await;
@@ -407,26 +562,33 @@ async fn landed(
     forge: &dyn ReleaseForge,
     review: &ReviewRef,
     base: &str,
+    progress: &mut Progress,
 ) -> Result<Value> {
-    let merge = if let Some(merge) = forge.merge_commit(review).await? {
+    let observed_merge = read_with_backoff(|| forge.merge_commit(review)).await?;
+    let merge = if let Some(saved) = &progress.receipt.merge {
+        ensure!(
+            observed_merge.as_ref() == Some(saved),
+            "authoritative merge differs from saved release progress"
+        );
+        saved.clone()
+    } else if let Some(merge) = observed_merge {
         merge
     } else {
         match forge.arm_merge(review).await? {
             ArmOutcome::MergedNow { merge_commit } => merge_commit,
-            _ => push::watch_check(forge, review, tokio::time::sleep).await?,
+            _ => read_with_backoff(|| push::watch_check(forge, review, tokio::time::sleep)).await?,
         }
     };
     ensure!(
-        forge.merge_commit(review).await?.as_deref() == Some(&merge),
+        read_with_backoff(|| forge.merge_commit(review))
+            .await?
+            .as_deref()
+            == Some(&merge),
         "authoritative merge is unconfirmed"
     );
-    let deployment = push::watch_deployment(
-        forge,
-        &merge,
-        std::time::Instant::now() + push::CHECK_TIMEOUT,
-        tokio::time::sleep,
-    )
-    .await?;
+    progress.receipt.merge = Some(merge.clone());
+    progress.save()?;
+    let deployment = deployment(forge, &merge, progress).await?;
     ensure!(
         deployment.commit == merge && deployment.conclusion.as_deref() == Some("success"),
         "deployment {} for {merge} did not succeed",
@@ -436,17 +598,28 @@ async fn landed(
     // The merge landed on the primary. Each other destination follows it by a
     // fast-forward that is read back; one that is ahead or diverged is
     // preserved, and the run reports both SHAs rather than overwriting it.
-    let mut mirrors = serde_json::Map::new();
     for url in targets
         .destinations
         .iter()
         .filter(|url| **url != targets.primary)
     {
-        let parity = mirror::fast_forward(dir, &targets.primary, url, &main)?;
+        let existing = remote_ref(dir, url, &main).await?;
+        let already_verified = progress.receipt.mirrors.get(url).is_some_and(|result| {
+            result["after"].as_str() == Some(merge.as_str())
+                && existing.as_deref() == Some(merge.as_str())
+        });
+        if already_verified {
+            continue;
+        }
+        let parity = mirror::fast_forward_at(dir, &targets.primary, url, &main, Some(&merge))?;
+        progress
+            .receipt
+            .mirrors
+            .insert(url.clone(), serde_json::to_value(&parity)?);
+        progress.save()?;
         if let Some(why) = parity.explanation() {
             anyhow::bail!("main parity unconfirmed for {merge}: {why}");
         }
-        mirrors.insert(url.clone(), serde_json::to_value(&parity)?);
     }
     for url in &targets.destinations {
         ensure!(
@@ -454,9 +627,42 @@ async fn landed(
             "main parity unconfirmed for {merge}"
         );
     }
-    Ok(json!({"merge":merge, "deployment":deployment,"main":merge,"mirror":mirrors}))
+    progress.receipt.verified = true;
+    progress.save()?;
+    Ok(
+        json!({"merge":merge,"deployment":deployment,"main":merge,"mirror":progress.receipt.mirrors}),
+    )
 }
 
+async fn deployment(
+    forge: &dyn ReleaseForge,
+    merge: &str,
+    progress: &mut Progress,
+) -> Result<DeploymentRun> {
+    tokio::time::timeout(push::CHECK_TIMEOUT, async {
+        loop {
+            let saved_url = progress.receipt.deployments.last().and_then(|run| {
+                matches!(run.conclusion.as_deref(), None | Some("success"))
+                    .then_some(run.url.as_str())
+            });
+            if let Some(run) = read_with_backoff(|| forge.deployment_run(merge, saved_url)).await? {
+                ensure!(
+                    run.commit == merge,
+                    "deployment run belongs to another commit"
+                );
+                progress.deployment(&run)?;
+                if run.conclusion.is_some() {
+                    return Ok(run);
+                }
+            }
+            tokio::time::sleep(push::CHECK_POLL).await;
+        }
+    })
+    .await
+    .context("exact-commit deployment remains unverified")?
+}
+
+#[allow(clippy::too_many_lines)] // The signed topic, protected review, and delivery checkpoints share one receipt.
 async fn review(
     dir: &Path,
     tag: &str,
@@ -464,6 +670,7 @@ async fn review(
     forge: &dyn ReleaseForge,
     source: &Source,
     land: bool,
+    progress: &mut Progress,
 ) -> Result<Value> {
     let base = format!("refs/heads/{}", source.default_branch);
     let Some(base_sha) = remote_ref(dir, &targets.reference, &base).await? else {
@@ -480,7 +687,20 @@ async fn review(
     let topic = format!("refs/heads/{branch}");
     ensure!(topic != base, "release topic is the default branch");
     fetch(dir, &targets.reference, &base).await?;
-    let Some(head) = proposal(dir, targets, &topic).await? else {
+    let head = if progress.receipt.review.is_some() {
+        progress.receipt.head.clone()
+    } else {
+        let observed = proposal(dir, targets, &topic).await?;
+        ensure!(
+            observed
+                .as_ref()
+                .zip(progress.receipt.head.as_ref())
+                .is_none_or(|(a, b)| a == b),
+            "release topic differs from the saved signed head"
+        );
+        observed.or_else(|| progress.receipt.head.clone())
+    };
+    let Some(head) = head else {
         verify_bases(dir, targets, &base, &base_sha).await?;
         ensure!(
             !land && pin_at(dir, &base_sha)? == tag,
@@ -490,19 +710,34 @@ async fn review(
             json!({"status":"base_pinned","base":source.default_branch,"base_sha":base_sha}),
         );
     };
+    if let Some(saved) = &progress.receipt.review {
+        if git_text(dir, &["cat-file", "-t", &head]).is_err() {
+            fetch(
+                dir,
+                &targets.primary,
+                &format!("refs/pull/{}/head", saved.number),
+            )
+            .await
+            .context("read back the saved signed review head")?;
+        }
+    }
     ensure!(
         pin_at(dir, &head)? == tag,
         "topic manifest does not pin the selected release"
     );
     git_text(dir, &["verify-commit", &head]).context("verify the signed release topic")?;
-    let merged = if land {
-        forge
-            .find_merged_review(&branch, &source.default_branch, &head)
+    progress.receipt.head = Some(head.clone());
+    progress.save()?;
+    let merged = if land && progress.receipt.review.is_none() {
+        read_with_backoff(|| forge.find_merged_review(&branch, &source.default_branch, &head))
             .await?
     } else {
         None
     };
-    let (review, draft) = if let Some(merged) = merged {
+    let (review, draft) = if let Some(saved) = progress.receipt.review.clone() {
+        let draft = read_with_backoff(|| forge.is_draft(&saved)).await?;
+        (saved, draft)
+    } else if let Some(merged) = merged {
         (merged, false)
     } else {
         git_text(dir, &["merge-base", &base_sha, &head])
@@ -527,6 +762,8 @@ async fn review(
         review.head_sha == head,
         "review head differs from the signed topic"
     );
+    progress.receipt.review = Some(review.clone());
+    progress.save()?;
     let mut row = json!({"status":"review","url":review.url,"base":source.default_branch,"base_sha":base_sha,"branch":branch,"head":head,"draft":draft});
     match checks(forge, &review, &source.default_branch, tag).await {
         Err(err) => {
@@ -546,8 +783,23 @@ async fn review(
         if draft {
             row["error"] = json!("mark the draft ready through the authoritative review");
         } else {
-            match landed(dir, targets, forge, &review, &source.default_branch).await {
-                Ok(delivery) => row["delivery"] = delivery,
+            let was_verified = progress.receipt.verified;
+            match landed(
+                dir,
+                targets,
+                forge,
+                &review,
+                &source.default_branch,
+                progress,
+            )
+            .await
+            {
+                Ok(delivery) => {
+                    row["delivery"] = delivery;
+                    if was_verified {
+                        row["status"] = json!("already_current");
+                    }
+                }
                 Err(err) => row["error"] = json!(format!("{err:#}")),
             }
         }
@@ -635,7 +887,13 @@ mod tests {
             .await;
     }
 
-    async fn mock_review(server: &MockServer, prefix: &str, github: bool, head: &str) {
+    async fn mock_review(
+        server: &MockServer,
+        prefix: &str,
+        github: bool,
+        head: &str,
+        fail_once: bool,
+    ) {
         let repo = format!("{prefix}/repos/example/sample");
         let pulls = format!("{repo}/pulls");
         get_json(
@@ -656,13 +914,15 @@ mod tests {
             })
             .mount(server)
             .await;
-        Mock::given(method("POST"))
-            .and(path(&pulls))
-            .respond_with(ResponseTemplate::new(503))
-            .up_to_n_times(1)
-            .expect(1)
-            .mount(server)
-            .await;
+        if fail_once {
+            Mock::given(method("POST"))
+                .and(path(&pulls))
+                .respond_with(ResponseTemplate::new(503))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(server)
+                .await;
+        }
         let pull = json!({
             "number":1,"html_url":"https://forge.example.test/pull/1",
             "head":{"sha":head,"ref":"release/2.0.0","repo":{"full_name":"example/sample"}},
@@ -783,20 +1043,29 @@ mod tests {
             json!({"workflow_runs":[]}),
         )
         .await;
-        assert!(landed(&dir, &targets, &forge, &review, "main")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("did not succeed"));
-        assert!(landed(&dir, &targets, &forge, &review, "main")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("parity"));
+        let mut progress = Progress::default();
+        assert!(
+            landed(&dir, &targets, &forge, &review, "main", &mut progress)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("did not succeed")
+        );
+        assert!(
+            landed(&dir, &targets, &forge, &review, "main", &mut progress)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("parity")
+        );
         git_text(&dir, &["push", mirror.to_str().unwrap(), "main"])?;
-        let delivery = landed(&dir, &targets, &forge, &review, "main").await?;
+        let delivery = landed(&dir, &targets, &forge, &review, "main", &mut progress).await?;
         assert_eq!(delivery["main"], merge);
         assert_eq!(delivery["deployment"]["commit"], merge);
+        assert_eq!(
+            progress.receipt.deployments[0].conclusion.as_deref(),
+            Some("failure")
+        );
         Ok(())
     }
 
@@ -862,7 +1131,15 @@ mod tests {
             };
             let server = MockServer::start().await;
             let forge = merged_forge(&server, &head, &head).await;
-            let outcome = landed(&dir, &targets, &forge, &review, "main").await;
+            let outcome = landed(
+                &dir,
+                &targets,
+                &forge,
+                &review,
+                "main",
+                &mut Progress::default(),
+            )
+            .await;
             if diverged {
                 let error = outcome.unwrap_err().to_string();
                 assert!(error.contains("diverged"), "{error}");
@@ -892,8 +1169,8 @@ mod tests {
     }
 
     /// ENG-1418: a closed Project is skipped by name with its reason, and an
-    /// open one, one that declares `no_live_row`, and one with no readable
-    /// live status are not.
+    /// open one and one that declares `no_live_row` proceed. Unavailable
+    /// live status holds the next review.
     #[tokio::test]
     async fn a_closed_project_is_skipped_with_its_reason() {
         use crate::projects::test_login::site;
@@ -923,21 +1200,29 @@ mod tests {
         let unknown = checkout("unlisted-matter", "");
         let mut live = BTreeMap::new();
         for dir in [&closed, &archived] {
-            let reason = skip_reason(dir, &mut live).await.unwrap();
+            let reason = skip_reason(dir, &mut live).await.unwrap().unwrap();
             assert!(reason.contains("no_live_row"), "{reason}");
             assert!(reason.contains("skipped"), "{reason}");
         }
         assert!(skip_reason(&closed, &mut live)
             .await
             .unwrap()
+            .unwrap()
             .contains("closed"));
         assert!(skip_reason(&archived, &mut live)
             .await
             .unwrap()
+            .unwrap()
             .contains("archived"));
-        for dir in [&open, &declared, &unknown] {
-            assert_eq!(skip_reason(dir, &mut live).await, None, "{}", dir.display());
+        for dir in [&open, &declared] {
+            assert_eq!(
+                skip_reason(dir, &mut live).await.unwrap(),
+                None,
+                "{}",
+                dir.display()
+            );
         }
+        assert!(skip_reason(&unknown, &mut live).await.is_err());
         assert_eq!(live.len(), 1, "the host's list is read once per run");
 
         let signed_out = tempfile::tempdir().unwrap();
@@ -948,7 +1233,7 @@ mod tests {
             "project:\n  host: other.example.test\n  name: closed-matter\n",
         )
         .unwrap();
-        assert_eq!(skip_reason(&elsewhere, &mut BTreeMap::new()).await, None);
+        assert!(skip_reason(&elsewhere, &mut BTreeMap::new()).await.is_err());
     }
 
     #[tokio::test]
@@ -1055,18 +1340,43 @@ mod tests {
                     "/api/v1",
                 )
             };
-            mock_review(&server, prefix, github, &head).await;
+            mock_review(&server, prefix, github, &head, true).await;
             let source = forge.source().await?;
             source.writable()?;
             // Recover after just the first of the topic pushes reached its destination.
             git_text(&dir, &["push", mirror.to_str().unwrap(), "release/2.0.0"])?;
-            assert!(
-                review(&dir, "2.0.0", &targets, forge.as_ref(), &source, false)
-                    .await
-                    .is_err()
-            );
-            let first = review(&dir, "2.0.0", &targets, forge.as_ref(), &source, false).await?;
-            let second = review(&dir, "2.0.0", &targets, forge.as_ref(), &source, false).await?;
+            let mut progress = Progress::default();
+            assert!(review(
+                &dir,
+                "2.0.0",
+                &targets,
+                forge.as_ref(),
+                &source,
+                false,
+                &mut progress
+            )
+            .await
+            .is_err());
+            let first = review(
+                &dir,
+                "2.0.0",
+                &targets,
+                forge.as_ref(),
+                &source,
+                false,
+                &mut progress,
+            )
+            .await?;
+            let second = review(
+                &dir,
+                "2.0.0",
+                &targets,
+                forge.as_ref(),
+                &source,
+                false,
+                &mut progress,
+            )
+            .await?;
             assert_eq!(first, second);
             assert_eq!(second["draft"], true);
             assert_eq!(second["head"], head);
@@ -1086,6 +1396,136 @@ mod tests {
                     "release/2.0.0",
                 ],
             )?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // The interruptions and later readbacks use the same fixture.
+    async fn interrupted_fleet_resumes_each_protected_review_and_exact_deployment() -> Result<()> {
+        let fleet = tempfile::tempdir()?;
+        for name in ["sample-one", "sample-two", "sample-three"] {
+            let repo = fleet.path().join(name);
+            std::fs::create_dir(&repo)?;
+            let dir = repo.join("checkout");
+            let origin = repo.join("origin.git");
+            let mirror = repo.join("mirror.git");
+            let signed_head = signed_topic(&repo, &dir, &origin, &mirror)?;
+            let primary = origin.to_str().unwrap().to_owned();
+            let secondary = mirror.to_str().unwrap().to_owned();
+            let targets = Targets {
+                primary: primary.clone(),
+                reference: secondary.clone(),
+                destinations: vec![primary.clone(), secondary.clone()],
+            };
+            git_text(&dir, &["push", &secondary, "main"])?;
+            let server = MockServer::start().await;
+            mock_review(&server, "/api/v1", false, &signed_head, false).await;
+            let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+            let source = forge.source().await?;
+            let tag = "2.0.0";
+            {
+                let ledger = Ledger::open(fleet.path(), tag)?;
+                let mut progress = ledger.repository(&primary)?;
+                let row =
+                    review(&dir, tag, &targets, &forge, &source, false, &mut progress).await?;
+                assert_eq!(row["checks"], "passed");
+                assert_eq!(row["draft"], true);
+            }
+            // The protected review becomes ready and merges during the interruption.
+            git_text(&dir, &["switch", "-c", "synthetic-merge"])?;
+            git_text(&dir, &["reset", "--", "unrelated"])?;
+            git_text(&dir, &["merge", "--squash", "release/2.0.0"])?;
+            git_text(&dir, &["commit", "-m", "Merge signed release review"])?;
+            let merge = git_text(&dir, &["rev-parse", "HEAD"])?;
+            assert_ne!(merge, signed_head);
+            git_text(&dir, &["push", &primary, "HEAD:main"])?;
+            let api = "/api/v1/repos/example/sample";
+            Mock::given(method("GET"))
+                .and(path(format!("{api}/pulls/1")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "number":1,"html_url":"https://forge.example.test/pull/1",
+                    "head":{"sha":signed_head,"ref":"release/2.0.0"},
+                    "base":{"sha":merge,"ref":"main"},
+                    "draft":false,"merged":true,"merge_commit_sha":merge,"mergeable":true
+                })))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            get_json(
+                &server,
+                &format!("{api}/actions/tasks"),
+                json!({"workflow_runs":[]}),
+            )
+            .await;
+            let run = |status| {
+                json!({"workflow_runs":[{
+                    "id":7,"index_in_repo":7,"commit_sha":merge,"workflow_id":"cd.yml","event":"push",
+                    "html_url":"https://forge.example.test/runs/7","status":status
+                }]})
+            };
+            get_json(&server, &format!("{api}/actions/runs"), run("running")).await;
+            {
+                let ledger = Ledger::open(fleet.path(), tag)?;
+                let mut progress = ledger.repository(&primary)?;
+                assert_eq!(progress.receipt.review.as_ref().unwrap().number, 1);
+                let watch = review(&dir, tag, &targets, &forge, &source, true, &mut progress);
+                let observed = async {
+                    while ledger.repository(&primary)?.receipt.deployments.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                tokio::select! {
+                    result = watch => panic!("deployment should still be running: {result:?}"),
+                    result = tokio::time::timeout(Duration::from_secs(5), observed) => result??,
+                }
+            }
+            Mock::given(method("GET"))
+                .and(path(format!("{api}/actions/runs")))
+                .respond_with(ResponseTemplate::new(502))
+                .with_priority(1)
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let mut runs = run("success");
+            let mut unrelated = runs["workflow_runs"][0].clone();
+            unrelated["id"] = json!(8);
+            unrelated["index_in_repo"] = json!(8);
+            unrelated["status"] = json!("failure");
+            unrelated["html_url"] = json!("https://forge.example.test/runs/8");
+            runs["workflow_runs"]
+                .as_array_mut()
+                .unwrap()
+                .push(unrelated);
+            Mock::given(method("GET"))
+                .and(path(format!("{api}/actions/runs")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(runs))
+                .with_priority(2)
+                .mount(&server)
+                .await;
+            let ledger = Ledger::open(fleet.path(), tag)?;
+            let mut progress = ledger.repository(&primary)?;
+            assert_eq!(progress.receipt.merge.as_deref(), Some(merge.as_str()));
+            assert_eq!(progress.receipt.deployments[0].conclusion, None);
+            assert_eq!(progress.receipt.head.as_deref(), Some(signed_head.as_str()));
+            let row = review(&dir, tag, &targets, &forge, &source, true, &mut progress).await?;
+            assert_eq!(
+                row["delivery"]["deployment"]["url"],
+                "https://forge.example.test/runs/7"
+            );
+            assert_eq!(row["delivery"]["deployment"]["commit"], merge);
+            assert_eq!(row["delivery"]["mirror"][&secondary]["after"], merge);
+            assert_eq!(progress.receipt.deployments.len(), 1);
+            let mut saved = ledger.repository(&primary)?;
+            let repeated = review(&dir, tag, &targets, &forge, &source, true, &mut saved).await?;
+            assert_eq!(repeated["status"], "already_current");
+            assert_eq!(
+                repeated["delivery"]["mirror"][&secondary]["action"],
+                "fast-forwarded"
+            );
+            server.verify().await;
         }
         Ok(())
     }
@@ -1199,6 +1639,7 @@ mod tests {
             &forge,
             &source("example/sample", false, true, true),
             false,
+            &mut Progress::default(),
         )
         .await?;
         assert_eq!(row["status"], "empty");
@@ -1216,6 +1657,7 @@ mod tests {
             &forge,
             &source("example/sample", false, true, true),
             false,
+            &mut Progress::default(),
         )
         .await
         .unwrap_err();

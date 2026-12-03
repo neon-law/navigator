@@ -12,10 +12,10 @@
 
 use anyhow::Result;
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A forge run pinned to the commit whose effects it verifies.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DeploymentRun {
     pub url: String,
     pub commit: String,
@@ -23,14 +23,14 @@ pub struct DeploymentRun {
     pub jobs: Vec<DeploymentJob>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DeploymentJob {
     pub name: String,
     pub conclusion: Option<String>,
 }
 
 /// A review request's coordinates once it exists on the forge.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ReviewRef {
     pub number: u64,
     /// The head commit the review request was opened from.

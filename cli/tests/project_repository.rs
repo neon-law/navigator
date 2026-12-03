@@ -325,6 +325,13 @@ fn the_reusable_gate_requires_live_checks_and_seed_validation() {
     assert!(source.contains("navigator project gate --ci"));
     assert!(!source.contains("enable-automerge:"));
     assert!(source.contains("needs: [read-manifest, verify, documents, seeds]"));
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&source).unwrap();
+    for name in ["verify", "documents", "seeds"] {
+        let job = &workflow["jobs"][name];
+        assert_eq!(job["permissions"]["id-token"].as_str(), Some("write"));
+        assert_eq!(job["needs"].as_str(), Some("read-manifest"));
+        assert!(job["outputs"].is_null());
+    }
 }
 
 /// The gate is one job, because it is one command: `verify` builds every

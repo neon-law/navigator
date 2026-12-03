@@ -640,15 +640,7 @@ async fn resolve_ci(host: &str) -> Result<(String, String)> {
 /// dry-run (a pull request).
 async fn resolve_ci_on(host: &str, forge: CiForge) -> Result<(String, String)> {
     let base = credentials::base_url(host);
-    let client = reqwest::Client::new();
-    let minted = mint_actions_ci_token(&client, &base, forge, forge.seed_mint_path()).await?;
-    eprintln!(
-        "{}",
-        palette::dim(format!(
-            "minted a project-scoped seed session for {}",
-            minted.project_code
-        ))
-    );
+    let minted = mint_actions_ci_token(&base, forge, forge.seed_mint_path()).await?;
     Ok((base, minted.token))
 }
 
@@ -667,15 +659,7 @@ pub async fn resolve_ci_document_on(host: &str, forge: CiForge) -> Result<(Strin
     let base = credentials::base_url(host);
     let mint_path = forge.document_mint_path();
     preflight_dns(&base, mint_path)?;
-    let client = reqwest::Client::new();
-    let minted = mint_actions_ci_token(&client, &base, forge, mint_path).await?;
-    eprintln!(
-        "{}",
-        palette::dim(format!(
-            "minted a project-scoped document session for {}",
-            minted.project_code
-        ))
-    );
+    let minted = mint_actions_ci_token(&base, forge, mint_path).await?;
     Ok((base, minted.token))
 }
 
@@ -780,31 +764,29 @@ async fn actions_oidc_token(
                 Ok(response) => response,
                 Err(error) if transient_transport(&error) => {
                     return AttemptOutcome::Transient(
-                        anyhow::Error::new(error).context(format!("request {runner} OIDC token")),
+                        anyhow::Error::new(error.without_url())
+                            .context(format!("request {runner} OIDC token")),
                     );
                 }
                 Err(error) => {
                     return AttemptOutcome::Terminal(
-                        anyhow::Error::new(error).context(format!("request {runner} OIDC token")),
+                        anyhow::Error::new(error.without_url())
+                            .context(format!("request {runner} OIDC token")),
                     );
                 }
             };
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
             if !status.is_success() {
-                let failure = anyhow!(
-                    "{runner} OIDC token request failed: {status}: {}",
-                    first_line(&body)
-                );
+                let failure = anyhow!("{runner} OIDC token request failed: {status}");
                 if transient_status(status) && attempt < GATE_MINT_ATTEMPTS {
                     return AttemptOutcome::Transient(failure);
                 }
                 return AttemptOutcome::Terminal(failure);
             }
-            match serde_json::from_str::<ActionsOidcResponse>(&body) {
+            match response.json::<ActionsOidcResponse>().await {
                 Ok(token) => AttemptOutcome::Done(token.value),
                 Err(error) => AttemptOutcome::Terminal(
-                    anyhow::Error::new(error)
+                    anyhow::Error::new(error.without_url())
                         .context(format!("parse {runner} OIDC token response")),
                 ),
             }
@@ -813,130 +795,111 @@ async fn actions_oidc_token(
     .await
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("Forgejo Actions OIDC token has already been exchanged")]
-struct ForgejoOidcReplay;
-
 async fn mint_actions_ci_token(
-    client: &reqwest::Client,
     base: &str,
     forge: CiForge,
     mint_path: &str,
 ) -> Result<CiSeedTokenResponse> {
-    let token = actions_oidc_token(client, base, forge).await?;
-    let first = mint_ci_token(client, base, mint_path, &token).await;
-    if !first
-        .as_ref()
-        .is_err_and(anyhow::Error::is::<ForgejoOidcReplay>)
-    {
-        return first;
-    }
-
-    // Forgejo signs run claims with second-resolution issue times and no
-    // job identifier. Parallel CD jobs can receive identical tokens.
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let refreshed = actions_oidc_token(client, base, forge).await?;
-    let result = if refreshed == token {
-        first
-    } else {
-        mint_ci_token(client, base, mint_path, &refreshed).await
-    };
-    if result
-        .as_ref()
-        .is_err_and(anyhow::Error::is::<ForgejoOidcReplay>)
-    {
-        eprintln!(
-            "{}",
-            mint_refusal_annotation(
-                mint_path,
-                "401 Unauthorized: Forgejo Actions OIDC token has already been exchanged"
-            )
-        );
-    }
-    result
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    mint_ci_token(&client, base, mint_path, || {
+        actions_oidc_token(&client, base, forge)
+    })
+    .await
 }
 
-/// Exchange `github_token` for a Navigator session at one `/auth/ci/*` mint
-/// endpoint.
-///
-/// A non-success response here is the door itself saying no — unauthorized,
-/// forbidden, or unavailable — before any gate has run. That is a different
-/// kind of failure than a gate that ran and found a problem (exit code `2`),
-/// so this prints its own GitHub `::error::` annotation naming the door and
-/// the server's message, and marks the error with [`MintRefusal`] so the
-/// caller's `run` wrapper exits `3` instead. See cli/README.md.
-async fn mint_ci_token(
+/// Exchange a job's token. A failed response can arrive after Navigator has
+/// spent the token, so each retry must start with a fresh issuance. Forgejo
+/// can return identical JWTs within a second, even for different jobs.
+async fn mint_ci_token<F, Fut>(
     client: &reqwest::Client,
     base: &str,
     mint_path: &str,
-    github_token: &str,
-) -> Result<CiSeedTokenResponse> {
-    retry_gate_call(GATE_MINT_ATTEMPTS, GATE_MINT_RETRY_DELAY, |attempt| {
-        let request = client
-            .post(format!("{base}{mint_path}"))
-            .json(&serde_json::json!({ "token": github_token }))
-            .timeout(GATE_MINT_TIMEOUT);
-        async move {
-            let response = match request.send().await {
-                Ok(response) => response,
-                Err(error) => {
-                    // A DNS miss never got a server response and does not
-                    // recover by waiting, so it is terminal like a 4xx
-                    // refusal, annotation and all; other transport failures
-                    // and timeouts retry like every other gate remote call.
-                    let dns = is_dns_failure(&error);
-                    let transient = !dns && transient_transport(&error);
-                    let mapped = unreachable_host_error(base, &format!("POST {mint_path}"), error);
-                    if dns {
-                        eprintln!(
-                            "{}",
-                            mint_refusal_annotation(mint_path, &mapped.to_string())
-                        );
-                        return AttemptOutcome::Terminal(mapped);
-                    }
-                    if transient && attempt < GATE_MINT_ATTEMPTS {
-                        return AttemptOutcome::Transient(mapped);
-                    }
-                    return AttemptOutcome::Terminal(mapped);
+    mut issue: F,
+) -> Result<CiSeedTokenResponse>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
+    let mut submitted = Vec::new();
+    let mut failure = None;
+    for attempt in 1..=GATE_MINT_ATTEMPTS {
+        let token = issue().await?;
+        if !submitted.contains(&token) {
+            match exchange_ci_token(client, base, mint_path, &token).await {
+                AttemptOutcome::Done(minted) => return Ok(minted),
+                AttemptOutcome::Terminal(error) => {
+                    failure = Some(error);
+                    break;
                 }
-            };
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            if status.is_success() {
-                return match serde_json::from_str(&body) {
-                    Ok(minted) => AttemptOutcome::Done(minted),
-                    Err(error) => AttemptOutcome::Terminal(
-                        anyhow::Error::new(error).context(format!("parse {mint_path} response")),
-                    ),
-                };
+                AttemptOutcome::Transient(error) => failure = Some(error),
             }
-            let message = mint_refusal_message(&body);
-            if transient_status(status) && attempt < GATE_MINT_ATTEMPTS {
-                return AttemptOutcome::Transient(anyhow!(
-                    "CI token mint at {mint_path} failed: {status}: {message}"
-                ));
-            }
-            let refusal = anyhow::Error::new(MintRefusal).context(format!(
-                "CI token mint at {mint_path} failed: {status}: {message}"
-            ));
-            if status == reqwest::StatusCode::UNAUTHORIZED
-                && [
-                    CiForge::Forgejo.document_mint_path(),
-                    CiForge::Forgejo.seed_mint_path(),
-                ]
-                .contains(&mint_path)
-                && message == ForgejoOidcReplay.to_string()
-            {
-                return AttemptOutcome::Terminal(refusal.context(ForgejoOidcReplay));
-            }
-            eprintln!(
-                "{}",
-                mint_refusal_annotation(mint_path, &format!("{status}: {message}"))
-            );
-            AttemptOutcome::Terminal(refusal)
+            submitted.push(token);
         }
-    })
-    .await
+        if attempt < GATE_MINT_ATTEMPTS {
+            tokio::time::sleep(GATE_MINT_RETRY_DELAY * attempt).await;
+        }
+    }
+    let error = failure.context("OIDC exchange ended without a response")?;
+    eprintln!("::error::{error}");
+    Err(error)
+}
+
+async fn exchange_ci_token(
+    client: &reqwest::Client,
+    base: &str,
+    mint_path: &str,
+    token: &str,
+) -> AttemptOutcome<CiSeedTokenResponse> {
+    let response = match client
+        .post(format!("{base}{mint_path}"))
+        .json(&serde_json::json!({ "token": token }))
+        .timeout(GATE_MINT_TIMEOUT)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            let transient =
+                !is_dns_failure(&error) && (transient_transport(&error) || error.is_request());
+            let error = unreachable_host_error(base, &format!("POST {mint_path}"), error);
+            return if transient {
+                AttemptOutcome::Transient(error)
+            } else {
+                AttemptOutcome::Terminal(error)
+            };
+        }
+    };
+    let status = response.status();
+    if status.is_success() {
+        return match response.json::<CiSeedTokenResponse>().await {
+            Ok(minted) if !minted.token.trim().is_empty() => AttemptOutcome::Done(minted),
+            _ => AttemptOutcome::Transient(anyhow::Error::new(MintRefusal).context(format!(
+                "CI token mint at {mint_path} returned an incomplete response"
+            ))),
+        };
+    }
+    if transient_status(status) {
+        return AttemptOutcome::Transient(anyhow::Error::new(MintRefusal).context(format!(
+            "CI token mint at {mint_path} unavailable: {status}"
+        )));
+    }
+    let message = mint_refusal_message(&response.text().await.unwrap_or_default());
+    let refusal = anyhow::Error::new(MintRefusal).context(format!(
+        "CI token mint at {mint_path} failed: {status}: {message}"
+    ));
+    if status == reqwest::StatusCode::UNAUTHORIZED
+        && matches!(
+            message.as_str(),
+            "Forgejo Actions OIDC token has already been exchanged"
+                | "GitHub Actions OIDC token has already been exchanged"
+        )
+    {
+        AttemptOutcome::Transient(refusal)
+    } else {
+        AttemptOutcome::Terminal(refusal)
+    }
 }
 
 /// Resolve the serving host before any request leaves the runner, so a host
@@ -1096,7 +1059,6 @@ struct ActionsOidcResponse {
 #[derive(Debug, Deserialize)]
 struct CiSeedTokenResponse {
     token: String,
-    project_code: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -7065,6 +7027,133 @@ mod tests {
         assert_eq!(result.unwrap(), (base, "ci-session".to_owned()));
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn github_mint_recovers_with_a_fresh_token_after_an_ambiguous_response() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        for (seed, lost_response) in [(false, false), (true, true)] {
+            let issuer = MockServer::start().await;
+            let navigator = MockServer::start().await;
+            let base = navigator.uri();
+            let previous_url = std::env::var_os("ACTIONS_ID_TOKEN_REQUEST_URL");
+            let previous_token = std::env::var_os("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+            std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", issuer.uri());
+            std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "synthetic-runner");
+            for token in ["first-id", "fresh-id"] {
+                Mock::given(method("GET"))
+                    .and(path("/"))
+                    .and(query_param("audience", base.as_str()))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "value": token,
+                    })))
+                    .up_to_n_times(1)
+                    .expect(1)
+                    .mount(&issuer)
+                    .await;
+            }
+            let forge = super::CiForge::GitHub;
+            let mint_path = if seed {
+                forge.seed_mint_path()
+            } else {
+                forge.document_mint_path()
+            };
+            let ambiguous = if lost_response {
+                ResponseTemplate::new(200).set_body_raw("{", "application/json")
+            } else {
+                ResponseTemplate::new(502)
+            };
+            Mock::given(method("POST"))
+                .and(path(mint_path))
+                .and(body_json(serde_json::json!({ "token": "first-id" })))
+                .respond_with(ambiguous)
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&navigator)
+                .await;
+            Mock::given(method("POST"))
+                .and(path(mint_path))
+                .and(body_json(serde_json::json!({ "token": "first-id" })))
+                .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                    "error": "unauthorized",
+                    "message": "GitHub Actions OIDC token has already been exchanged",
+                })))
+                .expect(0)
+                .mount(&navigator)
+                .await;
+            Mock::given(method("POST"))
+                .and(path(mint_path))
+                .and(body_json(serde_json::json!({ "token": "fresh-id" })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "token": "scoped-session",
+                    "project_code": "sample",
+                })))
+                .expect(1)
+                .mount(&navigator)
+                .await;
+
+            let result = if seed {
+                super::resolve_ci_on(&base, forge).await
+            } else {
+                super::resolve_ci_document_on(&base, forge).await
+            };
+            for (name, previous) in [
+                ("ACTIONS_ID_TOKEN_REQUEST_URL", previous_url),
+                ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", previous_token),
+            ] {
+                match previous {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+            assert_eq!(result.unwrap(), (base, "scoped-session".to_owned()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_mint_response_is_retried_with_another_token() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for token in ["first-synthetic-id", "fresh-synthetic-id"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut body = Vec::new();
+                let mut buffer = [0; 1024];
+                while !String::from_utf8_lossy(&body).contains(token) {
+                    let count = socket.read(&mut buffer).await.unwrap();
+                    assert!(count > 0, "mint request closed before the expected token");
+                    body.extend_from_slice(&buffer[..count]);
+                }
+                if token == "fresh-synthetic-id" {
+                    let json = r#"{"token":"scoped-session"}"#;
+                    socket
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                                json.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                // The first response is lost after the mint receives the token.
+                socket.shutdown().await.unwrap();
+            }
+        });
+        let mut issued = ["first-synthetic-id", "fresh-synthetic-id"].into_iter();
+        let minted = super::mint_ci_token(
+            &reqwest::Client::new(),
+            &base,
+            "/auth/ci/document-token",
+            || std::future::ready(Ok(issued.next().unwrap().to_owned())),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(minted.token, "scoped-session");
+    }
+
     /// A transient 5xx from the mint door recovers: the third attempt mints
     /// the session the first two could not.
     #[tokio::test(flavor = "current_thread")]
@@ -7087,11 +7176,15 @@ mod tests {
             .mount(&navigator)
             .await;
 
+        let mut issued = 0;
         let minted = super::mint_ci_token(
             &reqwest::Client::new(),
             &navigator.uri(),
             "/auth/ci/document-token",
-            "oidc",
+            || {
+                issued += 1;
+                std::future::ready(Ok(format!("synthetic-id-{issued}")))
+            },
         )
         .await
         .expect("the third attempt succeeds");
@@ -7118,7 +7211,7 @@ mod tests {
             &reqwest::Client::new(),
             &navigator.uri(),
             "/auth/ci/document-token",
-            "oidc",
+            || std::future::ready(Ok("synthetic-id".to_owned())),
         )
         .await
         .expect_err("a 403 refusal is never retried");
@@ -7141,11 +7234,15 @@ mod tests {
             .mount(&navigator)
             .await;
 
+        let mut issued = 0;
         let error = super::mint_ci_token(
             &reqwest::Client::new(),
             &navigator.uri(),
             "/auth/ci/document-token",
-            "oidc",
+            || {
+                issued += 1;
+                std::future::ready(Ok(format!("synthetic-id-{issued}")))
+            },
         )
         .await
         .expect_err("a door that never answers cannot mint");
@@ -7174,7 +7271,7 @@ mod tests {
             &reqwest::Client::new(),
             &navigator.uri(),
             "/auth/ci/document-token",
-            "oidc",
+            || std::future::ready(Ok("synthetic-id".to_owned())),
         )
         .await
         .expect_err("a hung endpoint cannot mint");
@@ -7382,7 +7479,7 @@ mod tests {
             &client,
             "https://unpublished-brand-host.invalid",
             "/auth/ci/document-token",
-            "oidc",
+            || std::future::ready(Ok("synthetic-id".to_owned())),
         )
         .await
         .expect_err("an .invalid host cannot resolve");
