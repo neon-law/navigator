@@ -1,12 +1,14 @@
-//! The lawyer workbench's documents panel: the grouped document table with its
-//! Visibility column, per-revision history, and service lines, plus the rows
-//! and server-side helpers it renders from
+//! A matter's Documents tab: the Documents page's folder tree for this one matter
+//! (the five standard folders first), each file with a menu holding Download, its
+//! earlier versions, its Service and Move, plus the rows and server-side helpers
+//! it renders from
 //! ([`crate::lawyer_project_detail`] composes the page around it).
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::lawyer_project_detail::LawyerDetailView;
+use crate::workspace_documents::{matter_tree, DocFilters, DocRow};
 
 /// One revision in a grouped lawyer document history.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -46,6 +48,9 @@ pub struct LawyerDocRow {
     /// display-ready line each, earliest served first.
     #[serde(default)]
     pub service: Vec<String>,
+    /// When it was published, else received.
+    #[serde(default)]
+    pub date: Option<chrono::NaiveDate>,
 }
 
 /// Each document revision's Service, as the row prints it: the method, the
@@ -163,95 +168,83 @@ pub(crate) fn asset_kind_choices() -> Vec<(String, String)> {
 
 /// Browse the current folder and each file's revision history.
 pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
-    let folder = crate::document_folder::Folder::open(
-        &view.document_folder,
-        view.documents.iter().map(|doc| {
-            let path = if doc.path.is_empty() {
-                &doc.filename
-            } else {
-                &doc.path
-            };
-            (path.as_str(), doc)
-        }),
-    );
+    let docs: Vec<DocRow> = view
+        .documents
+        .iter()
+        .map(|doc| {
+            let path = if doc.path.is_empty() { doc.filename.as_str() } else { doc.path.as_str() };
+            let (folder, name) = crate::workspace_documents::split_path(path);
+            DocRow {
+                id: doc.id.clone(),
+                matter: view.code.clone(),
+                ext: name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default(),
+                name,
+                folder,
+                date: doc.date,
+                client: doc.visibility == "shared",
+            }
+        })
+        .collect();
+    let filters = DocFilters {
+        term: view.document_term.clone(),
+        folder: view.document_folder.clone(),
+        expand: view.document_expand,
+        ..DocFilters::default()
+    };
+    let end = |row: &DocRow| match view.documents.iter().find(|doc| doc.id == row.id) {
+        Some(doc) => file_menu(view, doc, &row.name),
+        None => rsx! { span {} },
+    };
     rsx! {
-        {folder.navigation()}
-        if folder.files.is_empty() && folder.directories.is_empty() {
+        if view.documents.is_empty() {
             p { class: "projects-empty", "No documents yet." }
-        } else if !folder.files.is_empty() {
-            div { class: "nav-table-wrap",
-                table { class: "nav-table",
-                    thead {
-                        tr {
-                            th { scope: "col", "Filename" }
-                            th { scope: "col", "Client access" }
-                            th { scope: "col", "Revisions" }
-                            th { scope: "col", "File actions" }
-                        }
-                    }
-                    tbody {
-                        for (name, doc) in &folder.files {
+        }
+        {matter_tree(&view.code, &docs, &filters, &end)}
+    }
+}
+
+/// A file's menu on the tab: Download, its earlier versions, the Service recorded on it, and Move.
+fn file_menu(view: &LawyerDetailView, doc: &LawyerDocRow, name: &str) -> Element {
+    let base = format!("/app/projects/{}/documents", view.code);
+    rsx! {
+        details { class: "row-menu",
+            summary { class: "icon-btn dt-more", "aria-label": "More for {name}", "\u{22ef}" }
+            div { class: "row-menu__body",
+                a { class: "nav-link", href: "{base}/{doc.id}/download", "Download" }
+                span { class: "small muted",
+                    "{access_label(&doc.visibility)} · "
+                    if doc.revisions.len() == 1 { "1 revision" } else if doc.revisions.is_empty() { "No revisions" } else { "{doc.revisions.len()} revisions" }
+                }
+                if doc.revisions.len() > 1 {
+                    table { class: "nav-table",
+                        caption { "Previous versions" }
+                        thead {
                             tr {
-                                td {
-                                    if doc.revisions.len() < 2 {
-                                        a { class: "nav-link", href: "/app/projects/{view.code}/documents/{doc.id}", "{name}" }
-                                    } else {
-                                        details {
-                                            summary {
-                                                a { class: "nav-link", href: "/app/projects/{view.code}/documents/{doc.id}", "{name}" }
-                                            }
-                                            table { class: "nav-table",
-                                                caption { "Previous versions" }
-                                                thead {
-                                                    tr {
-                                                        th { scope: "col", "Filename" }
-                                                        th { scope: "col", "Created at" }
-                                                        th { scope: "col", "Client access" }
-                                                        th { scope: "col", "Download" }
-                                                    }
-                                                }
-                                                tbody {
-                                                    // The first revision is the operative one the row already shows.
-                                                    for revision in doc.revisions.iter().skip(1) {
-                                                        tr {
-                                                            td { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{revision.id}", "{revision.filename}" } }
-                                                            td { "{revision.created_at}" }
-                                                            td { {access_label(&revision.visibility)} }
-                                                            td { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{revision.id}/download", "Download" } }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                td {
-                                    {access_label(&doc.visibility)}
-                                    if !doc.service.is_empty() {
-                                        ul { class: "project-documents__service",
-                                            for line in doc.service.iter() {
-                                                li { "{line}" }
-                                            }
-                                        }
-                                    }
-                                }
-                                td {
-                                    if doc.revisions.is_empty() {
-                                        "—"
-                                    } else if doc.revisions.len() == 1 {
-                                        "1 revision"
-                                    } else {
-                                        "{doc.revisions.len()} revisions"
-                                    }
-                                }
-                                td {
-                                    a { class: "nav-link", href: "/app/projects/{view.code}/documents/{doc.id}/download", "Download" }
-                                    {move_form(view, doc, name)}
+                                th { scope: "col", "Filename" }
+                                th { scope: "col", "Created at" }
+                                th { scope: "col", "Client access" }
+                            }
+                        }
+                        tbody {
+                            // The first revision is the operative one the row already shows.
+                            for revision in doc.revisions.iter().skip(1) {
+                                tr {
+                                    td { a { class: "nav-link", href: "{base}/{revision.id}/download", "{revision.filename}" } }
+                                    td { "{revision.created_at}" }
+                                    td { {access_label(&revision.visibility)} }
                                 }
                             }
                         }
                     }
                 }
+                if !doc.service.is_empty() {
+                    ul { class: "project-documents__service",
+                        for line in doc.service.iter() {
+                            li { "{line}" }
+                        }
+                    }
+                }
+                {move_form(view, doc, name)}
             }
         }
     }
@@ -316,6 +309,7 @@ mod tests {
             visibility: "internal".into(),
             revisions: vec![],
             service: vec![],
+            date: None,
         }]);
         view.document_folder = "Work Product".into();
         view.document_move_folders = vec!["Work Product".into(), "Engagement".into()];
@@ -352,8 +346,9 @@ mod tests {
             path: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
+            date: None,
         }]);
-        assert!(html.contains("<td>Internal</td>"), "{html}");
+        assert!(html.contains("Internal · ") && html.contains(">Internal</span>"), "{html}");
     }
 
     #[test]
@@ -366,8 +361,9 @@ mod tests {
             path: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
+            date: None,
         }]);
-        assert!(html.contains("<td>Shared with client</td>"), "{html}");
+        assert!(html.contains("Shared with client · ") && html.contains("Client can see"), "{html}");
     }
 
     /// LAW-124: a document's Service lines print beside its visibility,
@@ -386,6 +382,7 @@ mod tests {
                     .into(),
                 "Served by electronic service on 2026-03-06 on Other Counsel (D.I. 12)".into(),
             ],
+            date: None,
         }]);
         assert_eq!(html.matches("<li>Served ").count(), 2, "{html}");
         assert!(html.contains("project-documents__service"), "{html}");
@@ -398,6 +395,7 @@ mod tests {
             path: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
+            date: None,
         }]);
         assert!(!none.contains("project-documents__service"), "{none}");
     }
@@ -414,9 +412,9 @@ mod tests {
             path: String::new(),
             revisions: Vec::new(),
             service: Vec::new(),
+            date: None,
         }]);
-        assert!(html.contains("Client access"), "{html}");
-        assert!(html.contains("<td>Internal</td>"), "{html}");
+        assert!(html.contains("Internal · No revisions"), "{html}");
     }
 
     #[test]
@@ -444,8 +442,9 @@ mod tests {
                 },
             ],
             service: Vec::new(),
+            date: None,
         }]);
-        assert!(html.contains("<td>Shared with client</td>"), "{html}");
+        assert!(html.contains("Shared with client · 2 revisions"), "{html}");
         assert!(html.contains("Previous versions"), "{html}");
         assert!(html.contains("<td>1 Nov 26 14:30 UTC</td>"), "{html}");
         assert!(html.contains("<td>Internal</td>"), "{html}");
@@ -470,13 +469,16 @@ mod tests {
                 created_at: "2 Nov 26 09:00 UTC".to_string(),
             }],
             service: Vec::new(),
+            date: None,
         }]);
         assert!(html.contains("1 revision"), "{html}");
         assert!(!html.contains("Previous versions"), "{html}");
     }
 
+    /// The tab is the Documents page's tree for this matter: the five standard folders always, a folder outside
+    /// them flagged, files in their folders, and a link to a folder opening the folds down to it.
     #[test]
-    fn documents_list_only_populated_folders_and_keep_nested_paths_browsable() {
+    fn the_tab_is_the_matters_folder_tree() {
         let row = |id: &str, path: &str| LawyerDocRow {
             id: id.to_string(),
             filename: path.rsplit('/').next().unwrap().to_string(),
@@ -485,36 +487,25 @@ mod tests {
             path: path.to_string(),
             revisions: Vec::new(),
             service: Vec::new(),
+            date: None,
         };
-        let view = LawyerDetailView {
-            document_move_folders: vec!["Docket Filings".to_string(), "Work Product".to_string()],
-            document_folder: "Work Product".into(),
-            ..view_with_documents(vec![
-                row(
-                    "00000000-0000-0000-0000-0000000000a1",
-                    "onboarding/engagement.pdf",
-                ),
-                row(
-                    "00000000-0000-0000-0000-0000000000a2",
-                    "Docket Filings/pleadings/motion.pdf",
-                ),
-            ])
-        };
+        let view = view_with_documents(vec![
+            row("a1", "onboarding/engagement.pdf"),
+            row("a2", "Docket Filings/pleadings/motion.pdf"),
+        ]);
         let html = dioxus_ssr::render_element(documents_table(&view));
-        let docket = html.find(">Docket Filings<").unwrap();
-        let onboarding = html.find(">onboarding<").unwrap();
-        assert!(docket < onboarding, "{html}");
-        assert!(!html.contains(">Work Product<"), "{html}");
-        assert!(!html.contains("document-breadcrumb"), "{html}");
-        assert!(!html.contains("motion.pdf"), "{html}");
-        let nested = LawyerDetailView {
-            document_folder: "Docket Filings/pleadings".into(),
-            ..view
-        };
-        let html = dioxus_ssr::render_element(documents_table(&nested));
-        assert!(html.contains(">motion.pdf<"), "{html}");
-        assert!(html.contains("?folder=Docket%20Filings"), "{html}");
-        assert!(html.contains(r#"aria-current="page""#), "{html}");
-        assert!(!html.contains("engagement.pdf"), "{html}");
+        assert!(html.contains(r#"class="card dt""#), "{html}");
+        for top in crate::workspace_documents::TOP {
+            assert!(html.contains(&format!("<b>{top}</b>")), "{top}: {html}");
+        }
+        assert!(html.find("<b>Work Product</b>").unwrap() < html.find("<b>onboarding</b>").unwrap(), "{html}");
+        assert!(html.contains("Not a standard folder"), "{html}");
+        assert!(html.contains(r#"href="/app/projects/sample-litigation/documents/a2""#), "{html}");
+        assert!(html.contains(r#"action="/app/projects/sample-litigation/documents""#), "the search: {html}");
+        assert!(html.contains("?expand=1") && html.contains("#document-upload"), "{html}");
+        assert!(!html.contains("<details class=\"dt-fold\" open"), "closed by default: {html}");
+        let linked = LawyerDetailView { document_folder: "Docket Filings/pleadings".into(), ..view };
+        let html = dioxus_ssr::render_element(documents_table(&linked));
+        assert_eq!(html.matches("<details class=\"dt-fold\" open").count(), 2, "{html}");
     }
 }

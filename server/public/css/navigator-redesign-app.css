@@ -369,8 +369,8 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 #shell .page-header h1 { margin: 0; flex: 1 1 auto; }
 #shell .page-header p { margin: 4px 0 0; color: var(--ink-2); }
 #shell .nav-theme h2 { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
-#shell .nav-theme a:not(.nav-btn):not(.btn):not(.chip):not(.mi) { color: var(--accent-ink); text-decoration: none; }
-#shell .nav-theme a:not(.nav-btn):not(.btn):not(.chip):not(.mi):hover { text-decoration: underline; }
+#shell .nav-theme a:not(.nav-btn):not(.btn):not(.chip):not(.mi):not(.dt-fname) { color: var(--accent-ink); text-decoration: none; }
+#shell .nav-theme a:not(.nav-btn):not(.btn):not(.chip):not(.mi):not(.dt-fname):hover { text-decoration: underline; }
 #shell :not(.table-wrap) > .nav-table-wrap {
   background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: var(--shadow-1);
   margin-bottom: 16px;
@@ -398,3 +398,10 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
   min-width: 240px; padding: 10px; background: var(--card, #fff); border: 1px solid var(--rule); border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0,0,0,.12); }
 #shell .row-menu__body form { display: flex; gap: 6px; align-items: center; margin: 0; }
+
+/* Links styled as the prototype's buttons and rows keep the prototype's colours inside legacy .nav-theme pages
+   (theme.css colours every `.nav-theme a` as a link, unlayered, which beats the redesign layer). */
+#shell .nav-theme :is(a.btn, a.icon-btn, a.card) { color: revert-layer; text-decoration: revert-layer; }
+#shell .dt-row.dt-file[data-href] { cursor: pointer; }
+#shell .dt-row a.dt-fname { color: inherit; text-decoration: none; }
+#shell .dt-row .row-menu__body { cursor: default; }

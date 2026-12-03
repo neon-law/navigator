@@ -30,7 +30,8 @@ pub(crate) const TOP: [&str; 5] = [
 /// One document, as the page lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocRow {
-    pub id: Uuid,
+    /// The operative revision's asset id.
+    pub id: String,
     pub matter: String,
     pub name: String,
     /// The folder path under the matter's `documents/`; empty for a file at the top level.
@@ -55,7 +56,6 @@ impl DocRow {
 }
 
 /// Split `documents_path()` into its folder and file name.
-#[cfg(any(feature = "server", test))]
 pub(crate) fn split_path(path: &str) -> (String, String) {
     match path.rsplit_once('/') {
         Some((folder, name)) => (folder.to_string(), name.to_string()),
@@ -220,6 +220,16 @@ pub async fn load_documents_page() -> Result<DocumentsPage, ServerFnError> {
 }
 
 /// A matter's documents, each at its current revision.
+/// The date a document's row shows: when it was published, else when it was received.
+#[cfg(feature = "server")]
+pub(crate) fn asset_date(doc: &store::assets::Asset) -> Option<NaiveDate> {
+    doc.published_at
+        .as_deref()
+        .or(doc.received_at.as_deref())
+        .and_then(|s| s.get(..10))
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+}
+
 #[cfg(feature = "server")]
 pub(crate) async fn matter_docs(
     db: &store::application_store::ApplicationStore,
@@ -238,14 +248,9 @@ pub(crate) async fn matter_docs(
                 .rsplit_once('.')
                 .map(|(_, e)| e.to_lowercase())
                 .unwrap_or_default();
-            let date = doc
-                .published_at
-                .as_deref()
-                .or(doc.received_at.as_deref())
-                .and_then(|s| s.get(..10))
-                .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+            let date = asset_date(&doc);
             DocRow {
-                id: doc.id,
+                id: doc.id.to_string(),
                 matter: code.to_string(),
                 name,
                 folder,
@@ -323,14 +328,22 @@ fn flag_chip(text: &str) -> Element {
     rsx! { span { class: "dt-flag", title: "{text}", span { dangerous_inner_html: WARN_SVG } "{text}" } }
 }
 
-fn file_row(doc: &DocRow, depth: usize, loose: bool) -> Element {
+/// What a file row ends with: nothing on the Documents page, the file's menu on a matter's Documents tab.
+pub(crate) type FileEnd<'a> = &'a dyn Fn(&DocRow) -> Element;
+
+fn no_end(_: &DocRow) -> Element {
+    rsx! { span {} }
+}
+
+fn file_row(doc: &DocRow, depth: usize, loose: bool, end: FileEnd) -> Element {
     let chip = doc.ext.to_uppercase().chars().take(4).collect::<String>();
     rsx! {
-        a { class: "dt-row dt-file", style: "--d:{depth}", href: "{doc.href()}",
+        // A div, not a link, so the row can end in a menu; the name is the link and the whole row opens it.
+        div { class: "dt-row dt-file", style: "--d:{depth}", "data-href": "{doc.href()}",
             span { class: "dt-name",
                 span { class: "dt-chev" }
                 span { class: "ft {doc.ext}", "{chip}" }
-                span { class: "dt-fname", "{doc.name}" }
+                a { class: "dt-fname", href: "{doc.href()}", "{doc.name}" }
                 if loose { {flag_chip("Loose at the top level")} }
             }
             span { class: "dt-c hide-sm", {doc.date.map(|d| d.format("%b %-d, %Y").to_string()).unwrap_or_default()} }
@@ -338,28 +351,31 @@ fn file_row(doc: &DocRow, depth: usize, loose: bool) -> Element {
                 span { class: if doc.client { "tag green" } else { "tag grey" }, if doc.client { "Client can see" } else { "Internal" } }
             }
             span { class: "dt-c small muted", if doc.is_draft() { "Draft" } }
-            span {}
+            {end(doc)}
         }
     }
 }
 
 /// A folder's rows: its subfolders (each a fold of its own), then its files. `depth` is the indent on screen and
 /// `level` the folder's depth within the matter.
-fn folder_rows(folder: &Folder, depth: usize, level: usize, filters: &DocFilters) -> Element {
+fn folder_rows(folder: &Folder, depth: usize, level: usize, filters: &DocFilters, end: FileEnd) -> Element {
     let term = filters.term.to_lowercase();
     rsx! {
         for kid in folder.kids.iter().filter(|k| term.is_empty() || k.matches(&term)) {
-            {folder_fold(kid, depth, level, filters)}
+            {folder_fold(kid, depth, level, filters, end)}
         }
         for doc in folder.files.iter().filter(|f| term.is_empty() || f.name.to_lowercase().contains(&term)) {
-            {file_row(doc, depth, level == 0)}
+            {file_row(doc, depth, level == 0, end)}
         }
     }
 }
 
-fn folder_fold(folder: &Folder, depth: usize, level: usize, filters: &DocFilters) -> Element {
+fn folder_fold(folder: &Folder, depth: usize, level: usize, filters: &DocFilters, end: FileEnd) -> Element {
     let count = folder.count();
-    let open = !filters.term.is_empty() || filters.expand == Some(true);
+    // A link to a folder (`?folder=Docket Filings/pleadings`) opens the folds down to it.
+    let on_path = !filters.folder.is_empty()
+        && (filters.folder == folder.path || filters.folder.starts_with(&format!("{}/", folder.path)));
+    let open = !filters.term.is_empty() || filters.expand == Some(true) || on_path;
     let has_content = !folder.kids.is_empty() || !folder.files.is_empty();
     rsx! {
         details { class: "dt-fold", open,
@@ -376,8 +392,16 @@ fn folder_fold(folder: &Folder, depth: usize, level: usize, filters: &DocFilters
                 span { class: "dt-c" }
                 span {}
             }
-            {folder_rows(folder, depth + 1, level + 1, filters)}
+            {folder_rows(folder, depth + 1, level + 1, filters, end)}
         }
+    }
+}
+
+/// The tree's file-name search, on the Documents page and on a matter's Documents tab.
+fn search_box(term: &str) -> Element {
+    rsx! {
+        input { class: "field", r#type: "search", name: "term", value: "{term}", placeholder: "Search file names",
+            "aria-label": "Search file names", style: "max-width:300px" }
     }
 }
 
@@ -395,8 +419,7 @@ fn by_matter(page: &DocumentsPage) -> Element {
             form { class: "dt-bar", method: "get", action: DOCUMENTS, role: "search",
                 input { r#type: "hidden", name: "view", value: "matter" }
                 if let Some(firm) = filters.firm { input { r#type: "hidden", name: "firm", value: "{firm}" } }
-                input { class: "field", r#type: "search", name: "term", value: "{filters.term}", placeholder: "Search file names",
-                    "aria-label": "Search file names", style: "max-width:300px" }
+                {search_box(&filters.term)}
                 a { class: "btn sm", href: "{expand_all}", "Expand all" }
                 a { class: "btn sm", href: "{collapse_all}", "Collapse all" }
                 span { class: "grow small muted", "{page.matters.len()} matters · {total} files" }
@@ -434,7 +457,33 @@ fn matter_fold(matter: &MatterDocs, filters: &DocFilters) -> Element {
                 a { class: "icon-btn dt-more", href: "/app/projects/{matter.code}/documents", title: "Open the matter’s Documents tab",
                     "aria-label": "Open {matter.code} documents", {ic("arrow")} }
             }
-            {folder_rows(&root, 1, 0, filters)}
+            {folder_rows(&root, 1, 0, filters, &no_end)}
+        }
+    }
+}
+
+/// A matter's Documents tab (`NAV_DOCS.render(m)`): the same tree as the Documents page for this one matter, its
+/// five standard folders at the top, with search, Expand all and Upload. `end` renders each file's menu.
+pub(crate) fn matter_tree(code: &str, docs: &[DocRow], filters: &DocFilters, end: FileEnd) -> Element {
+    let root = tree(docs);
+    let here = format!("/app/projects/{code}/documents");
+    let term = filters.term.to_lowercase();
+    rsx! {
+        div { class: "card dt",
+            form { class: "dt-bar", method: "get", action: "{here}", role: "search",
+                {search_box(&filters.term)}
+                a { class: "btn sm", href: "{here}?expand=1", "Expand all" }
+                a { class: "btn sm", href: "{here}?expand=0", "Collapse all" }
+                span { class: "grow small muted", "{docs.len()} files" }
+                a { class: "btn sm primary", href: "#document-upload", {ic("plus")} "Upload" }
+            }
+            div { class: "dt-head", span { "Name" } span { class: "hide-sm", "Date" } span { class: "hide-sm", "Visibility" } span { "Status" } span {} }
+            div { class: "dt-body",
+                {folder_rows(&root, 0, 0, filters, end)}
+                if !term.is_empty() && !docs.iter().any(|d| d.name.to_lowercase().contains(&term)) {
+                    div { class: "empty", "No files match." }
+                }
+            }
         }
     }
 }
@@ -587,7 +636,7 @@ mod tests {
 
     fn doc(folder: &str, name: &str) -> DocRow {
         DocRow {
-            id: Uuid::nil(),
+            id: Uuid::nil().to_string(),
             matter: "m".into(),
             name: name.into(),
             folder: folder.into(),
@@ -621,7 +670,7 @@ mod tests {
             doc("Work Product/Work Product/Motions", "x.docx"),
             doc("", "loose.pdf"),
         ]);
-        let html = dioxus_ssr::render_element(folder_rows(&root, 1, 0, &DocFilters::default()));
+        let html = dioxus_ssr::render_element(folder_rows(&root, 1, 0, &DocFilters::default(), &no_end));
         assert!(html.contains("Top folder nested inside another"), "{html}");
         assert!(html.contains("Loose at the top level"), "{html}");
     }

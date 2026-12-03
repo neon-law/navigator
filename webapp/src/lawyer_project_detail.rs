@@ -56,6 +56,12 @@ use crate::lawyer_project_participation::to_participation_rows;
 pub struct MatterQuery {
     #[serde(default)]
     pub folder: String,
+    /// The Documents tab's file-name search.
+    #[serde(default)]
+    pub term: String,
+    /// The Documents tab's Expand all (`1`) or Collapse all (`0`).
+    #[serde(default)]
+    pub expand: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
@@ -222,6 +228,10 @@ impl From<store::answers::MatterAnswer> for MatterAnswerRow {
 pub struct LawyerDetailView {
     #[serde(default)]
     pub document_folder: String,
+    #[serde(default)]
+    pub document_term: String,
+    #[serde(default)]
+    pub document_expand: Option<bool>,
     #[serde(default)]
     pub record_sort: String,
     #[serde(default)]
@@ -891,6 +901,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 .collect();
             let path = group.current.documents_path();
             LawyerDocRow {
+                date: crate::workspace_documents::asset_date(&group.current),
                 id: group.current.id.to_string(),
                 move_from: viewer
                     .is_firm_side()
@@ -1085,6 +1096,8 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             Vec::new()
         },
         document_folder: query.folder,
+        document_term: query.term.trim().to_string(),
+        document_expand: query.expand.as_deref().map(|e| e == "1"),
         record_sort: crate::project_calendar::sort_field(
             calendar_query.sort.as_deref(),
             crate::project_calendar::MATTER_COLUMNS,
@@ -1410,7 +1423,6 @@ pub fn LawyerProjectDetail() -> Element {
                     },
                     MatterTab::Documents => rsx! {
                         section { class: "lawyer-detail__section project-documents",
-                            h2 { "Documents" }
                             {documents_table(&view)}
                             // Real-time upload progress: `upload-progress.js` finds the
                             // form via this field's id and replays the native submit as
@@ -1431,6 +1443,7 @@ pub fn LawyerProjectDetail() -> Element {
                                 "data-max-bytes": "{view.upload_limits.max_bytes}",
                                 "{view.upload_limits.refusal}"
                             }
+                            div { id: "document-upload" }
                             FormCard {
                                 title: "Upload documents".to_string(),
                                 action: "/app/projects/{view.code}/documents/upload",

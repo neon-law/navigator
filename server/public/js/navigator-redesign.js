@@ -58,8 +58,10 @@
     if (pop && !event.target.closest(".popover")) closeAll();
     if (event.target === overlay()) closeAll();
     // An agenda row opens its item, except where the click lands on its check circle or a link.
-    const item = event.target.closest(".item[data-href], tr[data-href]");
-    if (item && !event.target.closest("a, button, form")) window.location.href = item.dataset.href;
+    const item = event.target.closest(".item[data-href], tr[data-href], .dt-row[data-href]");
+    // Only controls inside the row count: a document row itself sits inside its folder's <details>.
+    const control = event.target.closest("a, button, form, details");
+    if (item && !(control && item.contains(control))) window.location.href = item.dataset.href;
   });
   // A checked-off task returns to this same Home view, filters included.
   document.addEventListener("submit", (event) => {
