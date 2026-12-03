@@ -89,7 +89,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
     if role.is_lawyer_tier() {
         destinations.push(AppNavLink::new(
             "Contacts",
-            crate::workspace_directory::CONTACTS,
+            crate::workspace_contacts::CONTACTS,
         ));
         destinations.push(AppNavLink::new(
             "Documents",

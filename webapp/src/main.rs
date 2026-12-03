@@ -131,7 +131,7 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         "/app/deadlines" => workspace_agenda::WorkspaceDeadlines,
         "/app/tasks" => workspace_agenda::WorkspaceTasks,
         workspace_directory::DOCUMENTS => workspace_directory::Documents,
-        workspace_directory::CONTACTS => workspace_directory::Contacts,
+        webapp::workspace_contacts::CONTACTS => webapp::workspace_contacts::Contacts,
         path if path
             .strip_prefix("/app/contacts/")
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) =>

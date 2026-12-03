@@ -40,7 +40,10 @@ use crate::application_store::ApplicationStore;
 use crate::postgres::PostgresDb;
 use crate::postgres_graph::graph_authority;
 use crate::relationships::{Endpoint, NewRelationship, Relationship};
-pub use model::project_references::{is_reason, REASONS};
+pub use model::project_references::{
+    is_reason, label as reason_label, side as reason_side, ContactSide, CONTACT_FORM_REASONS,
+    REASONS,
+};
 pub use model::project_references::{
     REASON_ADVERSE_PARTY, REASON_COUNTERPARTY_ENTITY, REASON_COUNTERPARTY_OFFICER,
     REASON_GOVERNMENT_OFFICIAL, REASON_REGISTERED_AGENT, REASON_SIGNATORY,

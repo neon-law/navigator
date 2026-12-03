@@ -353,6 +353,9 @@ pub struct LawyerDetailView {
     #[serde(default)]
     pub tasks: Vec<TaskRow>,
     pub pending_handoffs: Vec<crate::project_tasks::HandoffRow>,
+    /// The Contacts tab: the matter's client and references, grouped by side, and the reasons its Add form offers.
+    #[serde(default)]
+    pub matter_contacts: crate::workspace_contacts::MatterContacts,
     /// The people a task on this matter can be assigned to, resolved
     /// server-side to `(person id, display name)` — the matter's
     /// participants, since the store refuses an assignee off the matter.
@@ -727,6 +730,11 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         None => Vec::new(),
     };
 
+    let matter_contacts = if active_tab == MatterTab::Contacts && role.is_lawyer_tier() {
+        crate::workspace_contacts::matter_tab_data(&application_store, id, &project.code).await?
+    } else {
+        crate::workspace_contacts::MatterContacts::default()
+    };
     let pending_handoffs = if active_tab == MatterTab::Tasks {
         store::task_handoffs::for_project(pg.as_ref(), viewer, id, &project.code, true)
             .await
@@ -1149,6 +1157,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         unread_inbox,
         tasks,
         pending_handoffs,
+        matter_contacts,
         task_assignees,
         stage,
         billing_entries,
@@ -1500,6 +1509,11 @@ pub fn LawyerProjectDetail() -> Element {
                         }
 
                     },
+                    MatterTab::Contacts => crate::workspace_contacts::matter_tab(
+                        &view.code,
+                        &csrf,
+                        &view.matter_contacts,
+                    ),
                     MatterTab::Participants => rsx! {
                         ParticipationTable {
                             code: view.code.clone(),

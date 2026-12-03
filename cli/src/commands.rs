@@ -2813,7 +2813,9 @@ pub enum ReferenceCmd {
     Add {
         /// Why the Project names them: `counterparty_officer`,
         /// `registered_agent`, `signatory`, `adverse_party`,
-        /// `counterparty_entity`, or `government_official`.
+        /// `counterparty_entity`, `government_official`, `opposing_counsel`,
+        /// `court`, `court_clerk`, `expert`, `witness`, `family`, `fiduciary`,
+        /// or `other_contact`.
         #[arg(long)]
         reason: String,
         #[command(flatten)]

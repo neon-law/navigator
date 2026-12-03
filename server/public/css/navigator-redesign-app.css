@@ -279,3 +279,24 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 
 /* The library resets form margins inside #shell; keep the filter bar's gap above the card below it. */
 #shell form.filters { margin-bottom: 14px; }
+
+/* Contacts (§5.8): the matter sections and the card's inline Edit and the tab's Add contact fold open in place. */
+#shell .ct-matter > summary { list-style: none; }
+#shell .ct-matter > summary::-webkit-details-marker { display: none; }
+#shell .ct-matter[open] > .ct-mhead .dt-chev { transform: rotate(90deg); }
+#shell .ct-matter .link { font-size: 13px; color: var(--accent); }
+#shell .ct-actions { flex-wrap: wrap; align-items: flex-start; }
+#shell .ct-edit > summary, #shell .ct-add > summary { list-style: none; }
+#shell .ct-edit > summary::-webkit-details-marker, #shell .ct-add > summary::-webkit-details-marker { display: none; }
+#shell .ct-edit[open] { flex-basis: 100%; }
+#shell .ct-id a { color: inherit; text-decoration: none; }
+#shell .ct-add { position: relative; }
+#shell .ct-add-form { position: absolute; right: 0; top: calc(100% + 6px); width: min(380px, calc(100vw - 32px)); z-index: 20; box-shadow: var(--shadow-2, 0 8px 24px rgba(0,0,0,.12)); }
+#shell .form-row { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+#shell .form-row > span { color: var(--ink-2); font-weight: 500; }
+#shell .ct-mhead .link { white-space: nowrap; }
+@media (max-width: 640px) {
+  #shell .ct-mhead { gap: 8px; padding: 12px 14px; }
+  #shell .ct-mhead .code { display: none; }
+  #shell .ct-matter .ct-grid { padding: 0 12px 12px !important; }
+}

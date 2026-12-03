@@ -149,6 +149,8 @@ pub enum MatterTab {
     Documents,
     Billing,
     Participants,
+    /// Everyone tied to the matter who is not on the firm: the client, the other side, the court, and others.
+    Contacts,
     Testimonial,
     Timeline,
     Docket,
@@ -161,7 +163,7 @@ pub enum MatterTab {
 
 impl MatterTab {
     /// Every built-in with its own path, which the show-page mount routes.
-    pub const ROUTED: [Self; 15] = [
+    pub const ROUTED: [Self; 16] = [
         Self::Onboarding,
         Self::Deadlines,
         Self::Billing,
@@ -169,6 +171,7 @@ impl MatterTab {
         Self::Communications,
         Self::Documents,
         Self::Participants,
+        Self::Contacts,
         Self::Testimonial,
         Self::Timeline,
         Self::Docket,
@@ -180,7 +183,7 @@ impl MatterTab {
     ];
 
     /// The built-in sections available on the firm workbench.
-    pub const WORKBENCH: [Self; 14] = [
+    pub const WORKBENCH: [Self; 15] = [
         Self::Onboarding,
         Self::Deadlines,
         Self::Billing,
@@ -188,6 +191,7 @@ impl MatterTab {
         Self::Communications,
         Self::Documents,
         Self::Participants,
+        Self::Contacts,
         Self::Timeline,
         Self::Docket,
         Self::Notes,
@@ -217,6 +221,7 @@ impl MatterTab {
             Self::Documents => "documents",
             Self::Billing => "finances",
             Self::Participants => "participants",
+            Self::Contacts => "contacts",
             Self::Testimonial => "testimonial",
             Self::Timeline => "matter-timeline",
             Self::Docket => "court-docket",
@@ -241,6 +246,7 @@ impl MatterTab {
             Self::Documents => "Documents",
             Self::Billing => "Finances",
             Self::Participants => "Participants",
+            Self::Contacts => "Contacts",
             Self::Testimonial => "Testimonial",
             Self::Timeline => "Matter timeline",
             Self::Docket => "Court docket",
@@ -310,16 +316,7 @@ pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<Page
     match viewer {
         MatterViewer::Lawyer | MatterViewer::LawyerDri => MatterTab::WORKBENCH
             .iter()
-            .flat_map(|tab| {
-                let mut tabs = vec![tab.page_tab(code)];
-                if *tab == MatterTab::Documents {
-                    tabs.push(PageTab {
-                        label: "Contacts".into(),
-                        href: format!("/app/contacts?project={code}"),
-                    });
-                }
-                tabs
-            })
+            .map(|tab| tab.page_tab(code))
             .collect(),
         MatterViewer::Clerk => vec![
             PageTab {
@@ -1509,8 +1506,8 @@ mod tests {
                 "/app/projects/m/finances",
                 "/app/projects/m/communications",
                 "/app/projects/m/documents",
-                "/app/contacts?project=m",
                 "/app/projects/m/participants",
+                "/app/projects/m/contacts",
                 "/app/projects/m/matter-timeline",
                 "/app/projects/m/court-docket",
                 "/app/projects/m/matter-notes",

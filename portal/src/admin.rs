@@ -1019,6 +1019,15 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             &format!("{prefix}/{{project_code}}/star"),
             post(crate::project_star_forms::star),
         )
+        // A matter's Contacts tab: add a contact, and edit one's phone and preferred method.
+        .route(
+            &format!("{prefix}/{{project_code}}/contacts/add"),
+            post(crate::project_contact_forms::add),
+        )
+        .route(
+            &format!("{prefix}/{{project_code}}/contacts/{{person_id}}/edit"),
+            post(crate::project_contact_forms::edit),
+        )
         // The matter dashboard's Billing tab — native-form doors for the
         // same commands the time-tracking and invoice-generation JSON APIs
         // serve. The handlers redirect (303) back to the Billing tab's path

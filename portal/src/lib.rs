@@ -117,6 +117,7 @@ mod private_chart;
 mod profile_birth_details;
 pub(crate) mod project_billing_api;
 pub(crate) mod project_billing_forms;
+pub(crate) mod project_contact_forms;
 pub(crate) mod project_costs_api;
 pub(crate) mod project_labels_api;
 pub(crate) mod project_stage_forms;
@@ -1971,8 +1972,8 @@ pub fn bootstrap_with_forgejo_oidc(
         state.auth.clone(),
     );
     let workspace_contacts = dioxus_app::csrf_page_router(
-        webapp::workspace_directory::CONTACTS,
-        webapp::workspace_directory::Contacts,
+        webapp::workspace_contacts::CONTACTS,
+        webapp::workspace_contacts::Contacts,
         state.application_store.clone(),
         state.sessions.clone(),
         state.policy.clone(),

@@ -1,19 +1,11 @@
-//! Firm-side contacts and filed documents grouped by participating Project.
+//! Filed documents grouped by participating Project. Contacts moved to `workspace_contacts`.
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-pub const CONTACTS: &str = "/app/contacts";
 pub const DOCUMENTS: &str = "/app/documents";
 
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
-struct Contact {
-    person_id: Option<Uuid>,
-    name: String,
-    role: String,
-    email: Option<String>,
-}
 #[derive(Clone, Serialize, Deserialize, PartialEq, Default)]
 struct Folder {
     children: BTreeMap<String, Folder>,
@@ -45,7 +37,6 @@ fn folder_body(folder: &Folder, expanded: bool) -> Element {
 struct Matter {
     name: String,
     code: String,
-    contacts: Vec<Contact>,
     folder: Folder,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -58,68 +49,6 @@ pub struct Directory {
     matters: Vec<Matter>,
     project: Option<String>,
     term: String,
-}
-
-#[cfg(feature = "server")]
-async fn contacts(
-    db: &store::application_store::ApplicationStore,
-    project: Uuid,
-) -> Result<Vec<Contact>, ServerFnError> {
-    use crate::lawyer_project_detail::server_error;
-    use store::relationships::Endpoint;
-    let mut people = Vec::new();
-    let mut entities = Vec::new();
-    for p in store::projects::participations_for_project(db, project)
-        .await
-        .map_err(server_error)?
-    {
-        people.push((p.person_id, p.participation));
-    }
-    for r in store::project_references::for_project(db, project)
-        .await
-        .map_err(server_error)?
-    {
-        match r.party.kind {
-            Endpoint::Person => people.push((r.party.id, r.reason)),
-            Endpoint::Entity => entities.push((r.party.id, r.reason)),
-        }
-    }
-    let person_ids: Vec<_> = people.iter().map(|(id, _)| *id).collect();
-    let entity_ids: Vec<_> = entities.iter().map(|(id, _)| *id).collect();
-    let names: BTreeMap<_, _> = store::persons::find_by_ids(db, &person_ids)
-        .await
-        .map_err(server_error)?
-        .into_iter()
-        .map(|p| (p.id, (p.name, p.email)))
-        .collect();
-    let organizations: BTreeMap<_, _> = store::entities::find_by_ids(db, &entity_ids)
-        .await
-        .map_err(server_error)?
-        .into_iter()
-        .map(|e| (e.id, e.name))
-        .collect();
-    let mut rows: Vec<_> = people
-        .into_iter()
-        .filter_map(|(id, role)| {
-            let (name, email) = names.get(&id)?;
-            Some(Contact {
-                person_id: Some(id),
-                name: name.clone(),
-                email: Some(email.clone()),
-                role,
-            })
-        })
-        .collect();
-    rows.extend(entities.into_iter().filter_map(|(id, role)| {
-        Some(Contact {
-            person_id: None,
-            name: organizations.get(&id)?.clone(),
-            email: None,
-            role,
-        })
-    }));
-    rows.sort_by(|a, b| (&a.name, &a.role).cmp(&(&b.name, &b.role)));
-    Ok(rows)
 }
 
 #[server]
@@ -149,7 +78,6 @@ async fn load_directory_data(documents: bool) -> Result<Directory, ServerFnError
         .filter(|p| filter.project.as_ref().is_none_or(|code| code == &p.code))
     {
         let mut folder = Folder::default();
-        let mut roster = Vec::new();
         let matter_matches = project.code.to_lowercase().contains(&term)
             || project.name.to_lowercase().contains(&term);
         let mut found_file = false;
@@ -179,24 +107,13 @@ async fn load_directory_data(documents: bool) -> Result<Directory, ServerFnError
                     format!("/app/projects/{}/documents/{}", project.code, document.id),
                 );
             }
-        } else {
-            roster = contacts(&db, project.id).await?;
-            roster.retain(|r| {
-                r.name.to_lowercase().contains(&term)
-                    || r.email
-                        .as_ref()
-                        .is_some_and(|s| s.to_lowercase().contains(&term))
-                    || matter_matches
-                    || r.role.to_lowercase().contains(&term)
-            });
         }
-        if !matter_matches && !found_file && roster.is_empty() {
+        if !matter_matches && !found_file {
             continue;
         }
         matters.push(Matter {
             name: project.name,
             code: project.code,
-            contacts: roster,
             folder,
         });
     }
@@ -238,18 +155,11 @@ fn DirectoryPage(documents: bool) -> Element {
             if view.matters.is_empty() { p { if view.term.is_empty() { "No participating matters." } else { "No matching records." } } }
             for matter in &view.matters {
                 details { class: "workspace-matter", open:view.project.is_some() || !view.term.is_empty(), summary { "{matter.name}" }
-                    if documents { {folder_body(&matter.folder, !view.term.is_empty())} }
-                    else { for contact in &matter.contacts { p { strong { if let Some(id) = contact.person_id { a { href: "/app/contacts/{id}", "{contact.name}" } } else { "{contact.name}" } } " · {contact.role}"
-                        if let Some(email) = &contact.email { " · {email}" }
-                    } } }
+                    {folder_body(&matter.folder, !view.term.is_empty())}
                 }
             }
         }
     }
-}
-#[component]
-pub fn Contacts() -> Element {
-    rsx! { DirectoryPage { documents:false } }
 }
 #[component]
 pub fn Documents() -> Element {

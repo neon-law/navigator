@@ -1,12 +1,20 @@
 /// Every reason the schema admits, in the schema's order. The `ASSERT` on
 /// `project_reference.reason` is the engine's copy of this list.
-pub const REASONS: [&str; 6] = [
+pub const REASONS: [&str; 14] = [
     REASON_COUNTERPARTY_OFFICER,
     REASON_REGISTERED_AGENT,
     REASON_SIGNATORY,
     REASON_ADVERSE_PARTY,
     REASON_COUNTERPARTY_ENTITY,
     REASON_GOVERNMENT_OFFICIAL,
+    REASON_OPPOSING_COUNSEL,
+    REASON_COURT,
+    REASON_COURT_CLERK,
+    REASON_EXPERT,
+    REASON_WITNESS,
+    REASON_FAMILY,
+    REASON_FIDUCIARY,
+    REASON_OTHER_CONTACT,
 ];
 
 /// Whether `reason` is one the schema admits.
@@ -32,3 +40,137 @@ pub const REASON_COUNTERPARTY_ENTITY: &str = "counterparty_entity";
 
 /// Reason: a person who works at a government office.
 pub const REASON_GOVERNMENT_OFFICIAL: &str = "government_official";
+
+/// Reason: the lawyer for the other side.
+pub const REASON_OPPOSING_COUNSEL: &str = "opposing_counsel";
+
+/// Reason: the court the matter is before.
+pub const REASON_COURT: &str = "court";
+
+/// Reason: the court's clerk, or a clerk's-office contact.
+pub const REASON_COURT_CLERK: &str = "court_clerk";
+
+/// Reason: an expert, retained or consulted.
+pub const REASON_EXPERT: &str = "expert";
+
+/// Reason: a witness.
+pub const REASON_WITNESS: &str = "witness";
+
+/// Reason: a member of the client's family (a parent on a special-education matter, for example).
+pub const REASON_FAMILY: &str = "family";
+
+/// Reason: a fiduciary, such as a personal representative or trustee.
+pub const REASON_FIDUCIARY: &str = "fiduciary";
+
+/// Reason: anyone else the matter needs to reach.
+pub const REASON_OTHER_CONTACT: &str = "other_contact";
+
+/// The side of a matter a contact sits on, for the Contacts tab's groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ContactSide {
+    /// The client and the client's people.
+    ClientSide,
+    /// The other side: parties, their officers and counsel, a prosecutor.
+    OtherSide,
+    /// The court and its clerk.
+    Court,
+    /// Everyone else.
+    Other,
+}
+
+impl ContactSide {
+    /// Every side, in the order the Contacts tab shows them.
+    pub const ALL: [Self; 4] = [Self::ClientSide, Self::OtherSide, Self::Court, Self::Other];
+
+    /// The group's heading.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClientSide => "Client side",
+            Self::OtherSide => "Other side",
+            Self::Court => "Court",
+            Self::Other => "Other",
+        }
+    }
+
+    /// The short key the page's classes use.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::ClientSide => "client",
+            Self::OtherSide => "other-side",
+            Self::Court => "court",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The side a reference reason puts a contact on.
+#[must_use]
+pub fn side(reason: &str) -> ContactSide {
+    match reason {
+        REASON_FAMILY | REASON_FIDUCIARY => ContactSide::ClientSide,
+        REASON_ADVERSE_PARTY
+        | REASON_COUNTERPARTY_ENTITY
+        | REASON_COUNTERPARTY_OFFICER
+        | REASON_OPPOSING_COUNSEL
+        | REASON_GOVERNMENT_OFFICIAL => ContactSide::OtherSide,
+        REASON_COURT | REASON_COURT_CLERK => ContactSide::Court,
+        _ => ContactSide::Other,
+    }
+}
+
+/// A reason as the Contacts tab names it.
+#[must_use]
+pub fn label(reason: &str) -> &str {
+    match reason {
+        REASON_COUNTERPARTY_OFFICER => "Counterparty officer",
+        REASON_REGISTERED_AGENT => "Registered agent",
+        REASON_SIGNATORY => "Signatory",
+        REASON_ADVERSE_PARTY => "Opposing party",
+        REASON_COUNTERPARTY_ENTITY => "Counterparty",
+        REASON_GOVERNMENT_OFFICIAL => "Government official",
+        REASON_OPPOSING_COUNSEL => "Opposing counsel",
+        REASON_COURT => "Court",
+        REASON_COURT_CLERK => "Court clerk",
+        REASON_EXPERT => "Expert",
+        REASON_WITNESS => "Witness",
+        REASON_FAMILY => "Family",
+        REASON_FIDUCIARY => "Fiduciary",
+        REASON_OTHER_CONTACT => "Other",
+        other => other,
+    }
+}
+
+/// The reasons a person can be added under from a matter's Contacts tab, in the order its picker lists them. The
+/// party reasons (adverse party, counterparty and its officers, registered agent, signatory) are recorded by intake and
+/// the conflict check, and a court as an organization is referenced through the CLI.
+pub const CONTACT_FORM_REASONS: [&str; 9] = [
+    REASON_OPPOSING_COUNSEL,
+    REASON_GOVERNMENT_OFFICIAL,
+    REASON_COURT_CLERK,
+    REASON_EXPERT,
+    REASON_WITNESS,
+    REASON_FAMILY,
+    REASON_FIDUCIARY,
+    REASON_OTHER_CONTACT,
+    REASON_ADVERSE_PARTY,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_reason_has_a_label_and_a_side() {
+        for reason in REASONS {
+            assert_ne!(label(reason), reason, "{reason} has no label");
+            let _ = side(reason);
+        }
+        assert_eq!(side(REASON_OPPOSING_COUNSEL), ContactSide::OtherSide);
+        assert_eq!(side(REASON_COURT_CLERK), ContactSide::Court);
+        assert_eq!(side(REASON_FAMILY), ContactSide::ClientSide);
+        assert_eq!(side(REASON_EXPERT), ContactSide::Other);
+        assert!(CONTACT_FORM_REASONS.iter().all(|r| is_reason(r)));
+    }
+}

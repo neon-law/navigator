@@ -1677,6 +1677,11 @@ erDiagram
         string kind
         uuid person_id
     }
+    person_contact_preference {
+        string method
+        uuid person_id
+        datetime updated_at
+    }
     person_deactivation_events {
         uuid actor_person_id
         string event_kind
@@ -2745,6 +2750,7 @@ erDiagram
     person }o--|| person : references
     person }o--|| person_birth_details : references
     person }o--|| person_calendar : references
+    person }o--|| person_contact_preference : references
     person }o--|| person_deactivation_events : references
     person }o--|| person_delegate : references
     person }o--|| person_external_identity : references

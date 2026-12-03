@@ -194,12 +194,8 @@ pub(crate) const FIXED_TABS: [&str; 9] = [
     "participants",
 ];
 
-/// A tab's key: the path segment after `/app/projects/{code}/`, empty for Overview, `contacts` for the matter's
-/// contact list.
+/// A tab's key: the path segment after `/app/projects/{code}/`, empty for Overview.
 pub(crate) fn tab_key(code: &str, href: &str) -> String {
-    if href.starts_with("/app/contacts") {
-        return "contacts".into();
-    }
     let base = format!("/app/projects/{code}");
     href.strip_prefix(&base)
         .map(|rest| rest.trim_start_matches('/'))
@@ -230,22 +226,18 @@ pub(crate) fn matter_strip(
     use crate::sections::page::PageTab;
     let mut strip: Vec<PageTab> = FIXED_TABS
         .iter()
-        .map(|key| match *key {
-            "contacts" => PageTab {
-                label: "Contacts".into(),
-                href: format!("/app/contacts?project={code}"),
-            },
-            key => available
+        .map(|key| {
+            available
                 .iter()
-                .find(|tab| tab_key(code, &tab.href) == key)
+                .find(|tab| tab_key(code, &tab.href) == *key)
                 .cloned()
                 .unwrap_or_else(|| {
                     MatterTab::ROUTED
                         .into_iter()
-                        .find(|tab| tab.segment() == key)
+                        .find(|tab| tab.segment() == *key)
                         .unwrap_or_default()
                         .page_tab(code)
-                }),
+                })
         })
         .collect();
     let extras: Vec<ExtraTab> = available

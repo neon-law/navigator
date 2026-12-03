@@ -171,6 +171,7 @@ pub mod transactional_page;
 pub mod walker_step;
 pub mod whatsapp_export;
 pub mod workspace_agenda;
+pub mod workspace_contacts;
 pub mod workspace_directory;
 pub mod world_page;
 
