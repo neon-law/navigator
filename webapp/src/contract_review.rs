@@ -543,13 +543,12 @@ pub fn LawyerContractReview() -> Element {
             }
         }
     };
-    let role = view.role;
 
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "contract-review", destinations: crate::app_chrome::app_destinations(role) }
-        main { id: "contract-review", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "contract-review", tabindex: "-1", class: "nav-theme",
             if view.found {
                 {review_body(&view)}
             } else {
@@ -557,6 +556,7 @@ pub fn LawyerContractReview() -> Element {
                 h1 { "Not found" }
                 p { "No contract review is available at this address." }
             }
+        }
         }
     }
 }

@@ -221,12 +221,10 @@ pub fn BrandNew() -> Element {
         document::Title { "{view.site_name} | Brands | Create" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "brand-new", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "brand-new", class: "nav-theme",
             {new_body(&view)}
+        }
         }
     }
 }

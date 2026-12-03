@@ -134,11 +134,8 @@ fn notation_new_body(view: &ProjectNotationNewView) -> Element {
         document::Title { "{view.firm_name} | Lawyer | Notations | New" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "project-notation-new", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "project-notation-new", class: "nav-theme",
             header { class: "page-header",
                 h1 { "New notation" }
                 p { class: "nav-muted",
@@ -158,6 +155,7 @@ fn notation_new_body(view: &ProjectNotationNewView) -> Element {
                 a { class: "nav-btn nav-btn--secondary", href: "/app/projects/{view.project_code}", "Cancel" }
             }
         }
+        }
     }
 }
 
@@ -170,14 +168,12 @@ pub fn LawyerProjectNotationNew() -> Element {
         Some(Ok(view)) => {
             return rsx! {
                 document::Title { "{view.firm_name} | Lawyer | Not found" }
-                crate::components::AppNavbar {
-                    destinations: crate::app_chrome::app_destinations(view.role),
-                    logo: view.logo.clone(),
-                }
-                main { id: "project-notation-new", class: "nav-theme",
+                crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+                div { id: "project-notation-new", class: "nav-theme",
                     h1 { "Not found" }
                     p { "No notation form is available at this address." }
                 }
+        }
             };
         }
         Some(Err(_)) => {

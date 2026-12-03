@@ -1408,6 +1408,7 @@ pub fn lawyer_dashboard_router(
             LAWYER_DASHBOARD_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_dri_view))
@@ -1449,6 +1450,7 @@ pub fn notation_outline_router(
             NOTATION_OUTLINE_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_person_id))
                 .layer(from_fn(dioxus_document_head)),
@@ -1494,6 +1496,8 @@ where
             path,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(dioxus_document_head)),
         )
@@ -1546,6 +1550,7 @@ pub fn app_forms_router(
             APP_FORMS_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_dri_view))
@@ -1781,6 +1786,7 @@ where
             path,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_person_id))
                 .layer(from_fn_with_state(
@@ -2025,6 +2031,7 @@ pub fn client_intake_router(
             PORTAL_INTAKE_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn_with_state(state, inject_client_intake))
@@ -2107,6 +2114,7 @@ pub fn clause_editor_router(
             LAWYER_CLAUSES_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(dioxus_document_head))
@@ -2180,6 +2188,7 @@ pub fn walker_step_router(
             LAWYER_WALKER_STEP_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(dioxus_document_head))
@@ -2254,6 +2263,7 @@ pub fn intake_review_router(
             LAWYER_INTAKE_REVIEW_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(dioxus_document_head))
@@ -2320,6 +2330,7 @@ pub fn reask_router(
             LAWYER_REASK_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(dioxus_document_head))
@@ -2484,6 +2495,8 @@ pub fn entity_types_router(
             LAWYER_ENTITY_TYPES_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(dioxus_document_head))
                 .layer(from_fn(reject_unadvertised_entity_types_sort)),
@@ -2550,6 +2563,7 @@ pub fn graph_views_router(
             get(render_handler)
                 .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(dioxus_document_head)),
         )
@@ -2563,6 +2577,7 @@ pub fn graph_views_router(
             get(render_handler)
                 .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(dioxus_document_head)),
         )
@@ -2575,6 +2590,8 @@ pub fn graph_views_router(
             FIRM_GRAPH_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(dioxus_document_head)),
         )
@@ -2617,6 +2634,7 @@ pub fn expunge_queue_router(
             LAWYER_EXPUNGE_QUEUE_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(dioxus_document_head)),
@@ -3043,6 +3061,7 @@ pub fn entity_list_router(
             LAWYER_ENTITIES_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(dioxus_document_head))
@@ -3180,6 +3199,7 @@ where
                 // fail-closed direction, but the wrong page. Pinned by
                 // `matter_content_listings_are_scoped_to_participation`.
                 .layer(from_fn(inject_person_id))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(dioxus_document_head)),
         )
@@ -3268,6 +3288,7 @@ where
             path,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
                 // Same injection the fixed-listing factory carries, so a
                 // matter-content listing that later becomes sortable moves
                 // between the two factories without silently losing its
@@ -4864,6 +4885,8 @@ pub fn app_team_router(
             get(render_handler)
                 .layer(from_fn(dioxus_document_head))
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark)),
         )
         .with_state(fullstack_state(
@@ -4908,6 +4931,7 @@ pub fn app_brands_router(
             get(render_handler)
                 .layer(from_fn(dioxus_document_head))
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark)),
         )
@@ -5148,6 +5172,7 @@ pub fn app_owner_router(
                 .layer(from_fn(dioxus_document_head))
                 .layer(from_fn(inject_viewer_role))
                 .layer(from_fn(inject_person_id))
+                .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark)),
         )
         .with_state(fullstack_state(cfg, webapp::owner_home::OwnerHome))
@@ -5328,6 +5353,7 @@ pub fn personal_chart_router(
                 .layer(from_fn(inject_birth_details_person))
                 .layer(from_fn(dioxus_document_head))
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark)),
         )

@@ -797,28 +797,22 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
             document::Title { "{title} | Not found" }
             document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
             document::Stylesheet { href: "{view.tokens_href}" }
-            crate::components::AppNavbar {
-                destinations: crate::app_chrome::app_destinations(role),
-                logo: view.logo.clone(),
-            }
-            main { id: "firm-show",
+            crate::redesign::AppShell { active: "Firm", path: crate::app_chrome::APP_OWNER_HREF,
+            div { id: "firm-show",
                 h1 { "Firm not found" }
                 p { a { href: "{back_href}", "← Back" } }
             }
+        }
         };
     };
 
-    let brands = crate::brand_website::attached_lines(&fields.brand_keys);
 
     rsx! {
         document::Title { "{title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(role),
-            logo: view.logo.clone(),
-        }
-        main { id: "firm-show", class: "nav-theme",
+        crate::redesign::AppShell { active: "Firm", path: crate::app_chrome::APP_OWNER_HREF,
+        div { id: "firm-show", class: "nav-theme",
             header { class: "page-header",
                 h1 { "{fields.name}" }
                 p { class: "page-subtitle",
@@ -860,9 +854,9 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                     a { class: "nav-btn nav-btn--secondary", href: "{FIRM_SHOW_PATH}/{view.id}/finances", "Finances" }
                 }
             }
-            section { id: "firm-brands",
-                h2 { "Brands" }
-                p { "{brands}" }
+            section { id: "firm-brands", class: "card table-wrap", style: "margin:16px 0",
+                div { class: "card-head", h2 { "Brands" } }
+                {crate::owner_home::brand_table(&fields.brand_keys)}
             }
             section { id: "firm-admin-dri",
                 h2 { "Admin DRI" }
@@ -1094,6 +1088,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
             }
             p { a { href: "{back_href}", "← Back" } }
         }
+        }
     }
 }
 
@@ -1178,11 +1173,8 @@ fn firm_finances_body(view: &FirmShowView, finances: &FirmFinances) -> Element {
         document::Title { "{finances.name} | Finances" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "firm-finances", class: "nav-theme",
+        crate::redesign::AppShell { active: "Firm", path: crate::app_chrome::APP_OWNER_HREF,
+        div { id: "firm-finances", class: "nav-theme",
             header { class: "page-header",
                 p { a { class: "nav-link", href: "{FIRM_SHOW_PATH}/{view.id}", "{finances.name}" } }
                 h1 { "Finances" }
@@ -1191,6 +1183,7 @@ fn firm_finances_body(view: &FirmShowView, finances: &FirmFinances) -> Element {
             crate::firm_expenses::UnbilledExpenses { view: finances.expenses.clone() }
             crate::projected_cash::FirmProjectedCash { view: finances.projected_cash.clone() }
             crate::outcome_calibration::FirmOutcomeCalibration { view: finances.calibration.clone() }
+        }
         }
     }
 }
@@ -1417,7 +1410,7 @@ mod tests {
             ..Default::default()
         }));
         assert!(html.contains("Nick Shook (nick@neonlaw.com)"), "{html}");
-        assert!(html.contains("neon (www.neonlaw.com)"), "{html}");
+        assert!(html.contains(r#"href="https://www.neonlaw.com""#), "{html}");
         assert!(html.contains("Pat Lawyer"), "{html}");
         // Only a non-DRI admin gets the demotion button.
         assert_eq!(html.matches("Remove admin").count(), 0, "{html}");

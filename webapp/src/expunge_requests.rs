@@ -122,7 +122,6 @@ pub fn LawyerExpungeQueue() -> Element {
         }
     };
 
-    let role = view.role;
     let is_admin = view.is_admin;
     let csrf = view.csrf_token.clone();
     let is_empty = view.rows.is_empty();
@@ -131,8 +130,8 @@ pub fn LawyerExpungeQueue() -> Element {
         document::Title { "{view.firm_name} | Lawyer | Document deletion requests" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "expunge-queue", destinations: crate::app_chrome::app_destinations(role) }
-        main { id: "expunge-queue", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "expunge-queue", tabindex: "-1", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Document deletion requests" }
                 p { class: "muted",
@@ -199,6 +198,7 @@ pub fn LawyerExpungeQueue() -> Element {
                     }
                 }
             }
+        }
         }
     }
 }

@@ -443,11 +443,8 @@ pub fn plan_intake_body(page: &PlanIntakePage) -> Element {
         document::Title { "{page.firm_name} | {page.title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{page.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(page.role),
-            logo: page.logo.clone(),
-        }
-        main { id: "plan-intake", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "plan-intake", class: "nav-theme",
             h1 { "{page.title}" }
             if let Some(error) = page.error.as_ref() {
                 p { class: "nav-error", "{error}" }
@@ -459,6 +456,7 @@ pub fn plan_intake_body(page: &PlanIntakePage) -> Element {
             } else {
                 ul { class: "plan-intake", {rows} }
             }
+        }
         }
     }
 }

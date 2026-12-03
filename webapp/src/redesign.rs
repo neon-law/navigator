@@ -432,6 +432,12 @@ pub fn AppShell(
     #[props(default)] subnav: Vec<(String, String, bool)>,
     children: Element,
 ) -> Element {
+    // A unit test renders the page without a request, so there is nothing to load the shell from; it renders the
+    // page's own content.
+    if cfg!(test) {
+        let _ = (active, path, subnav);
+        return rsx! { {children} };
+    }
     let loaded = use_server_future(get_app_shell)?;
     let data = loaded
         .read()

@@ -138,7 +138,6 @@ fn editor_body(view: &ClauseEditorView) -> Element {
         "{} | Lawyer | Notations | {} | Custom clauses",
         view.firm_name, view.flow_label
     );
-    let role = view.role;
     let csrf = view.csrf_token.clone();
     let is_empty = view.clauses.is_empty();
 
@@ -146,8 +145,8 @@ fn editor_body(view: &ClauseEditorView) -> Element {
         document::Title { "{page_title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "clauses", destinations: crate::app_chrome::app_destinations(role) }
-        main { id: "clauses", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "clauses", tabindex: "-1", class: "nav-theme",
             p {
                 a { href: "{back}", "← Back to the intake walk" }
             }
@@ -185,6 +184,7 @@ fn editor_body(view: &ClauseEditorView) -> Element {
                         .placeholder("A custom paragraph for this project only…"),
                 ],
             }
+        }
         }
     }
 }

@@ -339,18 +339,6 @@ pub async fn get_project_edit_form() -> Result<ProjectEditView, ServerFnError> {
     })
 }
 
-/// The `/app` navbar every matter form carries, from the viewer's tier and the
-/// deploy's brand mark. Shared with the matter-open form, which renders the same
-/// chrome.
-pub(crate) fn app_navbar(role: ViewerRole, logo: Option<crate::components::AppLogo>) -> Element {
-    rsx! {
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(role),
-            logo,
-        }
-    }
-}
-
 /// The entity picker's options, with the blank "—" lead the form rendered.
 /// Shared with the create form, which offers the same list.
 pub(crate) fn entity_options(entities: &[EntityOption]) -> Vec<Choice> {
@@ -665,8 +653,9 @@ pub fn LawyerProjectEdit() -> Element {
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        {app_navbar(view.role, view.logo.clone())}
-        main { id: "project-edit", class: "nav-theme",
+        
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "project-edit", class: "nav-theme",
             if view.found {
                 {edit_body(&view)}
             } else {
@@ -674,6 +663,7 @@ pub fn LawyerProjectEdit() -> Element {
                 h1 { "Not found" }
                 p { "No project is available at this address." }
             }
+        }
         }
     }
 }

@@ -226,8 +226,8 @@ pub fn LawyerEntityList() -> Element {
         document::Title { "{view.firm_name} | Lawyer | Entities" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "entities", destinations: crate::app_chrome::app_destinations(view.role) }
-        main { id: "entities", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "entities", tabindex: "-1", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Entities" }
                 p { a { class: "nav-btn nav-btn--primary", href: "/app/admin/entities/new", "Add entity" } }
@@ -271,6 +271,7 @@ pub fn LawyerEntityList() -> Element {
                     }
                 }
             }
+        }
         }
     }
 }

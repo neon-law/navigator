@@ -416,8 +416,8 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
                 document::Title { "{title}" }
                 document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
                 document::Stylesheet { href: "{view.tokens_href}" }
-                crate::components::AppNavbar { main_id: "admin-people", destinations: crate::app_chrome::app_destinations(view.role) }
-                main { id: "admin-people", tabindex: "-1",
+                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                div { id: "admin-people", tabindex: "-1",
                     h1 { if view.former { "Former staff" } else { "People" } }
                     p {
                         a { class: "nav-btn nav-btn--primary people-new", href: "{NEW_HREF}", "Add person" }
@@ -470,6 +470,7 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
                     }
                     {people_pager(&view)}
                 }
+        }
             }
         }
         None => rsx! {

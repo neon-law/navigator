@@ -129,13 +129,12 @@ pub fn LawyerLetterDetail() -> Element {
         }
     };
 
-    let role = view.role;
 
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "letter-detail", destinations: crate::app_chrome::app_destinations(role) }
-        main { id: "letter-detail", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "letter-detail", tabindex: "-1", class: "nav-theme",
             match view.fields {
                 Some(fields) => rsx! {
                     document::Title { "{view.firm_name} | Lawyer | Letters | Letter #{view.id}" }
@@ -165,6 +164,7 @@ pub fn LawyerLetterDetail() -> Element {
                     p { a { href: "/app/admin/letters", "← Back to letters" } }
                 },
             }
+        }
         }
     }
 }

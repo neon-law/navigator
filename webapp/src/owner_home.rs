@@ -150,11 +150,6 @@ fn firm_card(firm: &FirmCard) -> Element {
     if let Some(first) = status.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
-    let sites: Vec<_> = firm
-        .brand_keys
-        .iter()
-        .map(crate::brand_website::BrandWebsite::from_key)
-        .collect();
     rsx! {
         div { class: "card table-wrap", id: "firm-card-{firm.id}", key: "{firm.id}",
             div { class: "card-head",
@@ -162,24 +157,35 @@ fn firm_card(firm: &FirmCard) -> Element {
                 span { class: "sub", "Entity: {firm.entity_name}" }
                 span { class: "{status_class}", "{status}" }
             }
-            if sites.is_empty() {
-                div { class: "empty", "No house brands attached." }
-            } else {
-                table { class: "table",
-                    thead { tr { th { style: "width:34%", "Brand" } th { "Website" } th { style: "width:110px", "Site" } } }
-                    tbody {
-                        for site in sites {
-                            tr { key: "{site.key}",
-                                td { b { "{site.key}" } }
-                                td {
-                                    match site.production_host {
-                                        Some(host) => rsx! { a { class: "link", href: "https://{host}", "{host}" } },
-                                        None => rsx! { span { class: "muted", "No public host" } },
-                                    }
+            {brand_table(&firm.brand_keys)}
+        }
+    }
+}
+
+/// A firm's brands, one row each: the brand, its public website and whether the site is live.
+pub(crate) fn brand_table(keys: &[String]) -> Element {
+    let sites: Vec<_> = keys
+        .iter()
+        .map(crate::brand_website::BrandWebsite::from_key)
+        .collect();
+    rsx! {
+        if sites.is_empty() {
+            div { class: "empty", "No house brands attached." }
+        } else {
+            table { class: "table",
+                thead { tr { th { style: "width:34%", "Brand" } th { "Website" } th { style: "width:110px", "Site" } } }
+                tbody {
+                    for site in sites {
+                        tr { key: "{site.key}",
+                            td { b { "{site.key}" } }
+                            td {
+                                match site.production_host {
+                                    Some(host) => rsx! { a { class: "link", href: "https://{host}", "{host}" } },
+                                    None => rsx! { span { class: "muted", "No public host" } },
                                 }
-                                td {
-                                    if site.live { span { class: "tag green", "Live" } } else { span { class: "tag grey", "Not live" } }
-                                }
+                            }
+                            td {
+                                if site.live { span { class: "tag green", "Live" } } else { span { class: "tag grey", "Not live" } }
                             }
                         }
                     }

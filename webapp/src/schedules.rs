@@ -273,8 +273,8 @@ fn schedules_body(view: &SchedulesView) -> Element {
         document::Title { "{view.firm_name} | Lawyer | Cron schedules" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "schedules", destinations: crate::app_chrome::app_destinations(view.role) }
-        main { id: "schedules", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Firm", path: crate::app_chrome::APP_OWNER_HREF,
+        div { id: "schedules", tabindex: "-1", class: "nav-theme",
             if let Some(notice) = view.notice.as_ref() {
                 Toast {
                     message: notice.message.clone(),
@@ -320,6 +320,7 @@ fn schedules_body(view: &SchedulesView) -> Element {
                     }
                 }
             }
+        }
         }
     }
 }

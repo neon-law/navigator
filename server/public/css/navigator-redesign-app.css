@@ -347,3 +347,44 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 #shell .ct-elig .tag { white-space: normal; }
 #shell .ct-list { flex-direction: column; gap: 2px; }
 #shell .ct-month .ev { display: block; }
+
+/* Admin listings in the shell: the legacy pager, restyled. */
+#shell .nav-pagination__list { display: flex; gap: 8px; align-items: center; list-style: none; padding: 0; margin: 12px 0 0; }
+#shell .nav-pagination__link { display: inline-flex; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--card, #fff); font-size: 13px; color: var(--ink); text-decoration: none; }
+#shell .nav-pagination__item--disabled .nav-pagination__link { color: var(--ink-3); }
+#shell .nav-pagination__status { font-size: 13px; color: var(--ink-3); }
+#shell .nav-table-wrap { overflow-x: auto; }
+#shell .admin-hub .chip { text-decoration: none; }
+#shell #admin-listing .crumb { font-size: 13px; color: var(--ink-3); margin-bottom: 6px; }
+#shell #admin-listing .crumb a { color: var(--ink-3); text-decoration: none; }
+#shell #admin-listing .crumb a:hover { color: var(--ink); }
+
+/* ---------- Earlier pages inside the shell ----------
+   Admin, Firm and the matter forms that are not yet rewritten in the prototype's markup keep their components
+   (`page-header`, `nav-table`, `nav-card`); inside the shell they take the prototype's page head, card and table. */
+#shell .nav-theme { font-family: var(--font); color: var(--ink); }
+#shell .nav-theme :is(h1, h2, h3) { font-family: var(--font); color: var(--ink); }
+#shell .nav-theme > h1, #shell .page-header h1 { margin: 0 0 20px; font-size: 24px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; }
+#shell .page-header { display: flex; align-items: flex-end; gap: 8px 16px; margin-bottom: 20px; flex-wrap: wrap; }
+#shell .page-header h1 { margin: 0; flex: 1 1 auto; }
+#shell .page-header p { margin: 4px 0 0; color: var(--ink-2); }
+#shell .nav-theme h2 { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+#shell .nav-theme a:not(.nav-btn):not(.btn):not(.chip):not(.mi) { color: var(--accent-ink); text-decoration: none; }
+#shell .nav-theme a:not(.nav-btn):not(.btn):not(.chip):not(.mi):hover { text-decoration: underline; }
+#shell :not(.table-wrap) > .nav-table-wrap {
+  background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: var(--shadow-1);
+  margin-bottom: 16px;
+}
+#shell .nav-table-wrap { overflow-x: auto; }
+#shell .nav-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+#shell .nav-table th {
+  text-align: left; font-size: 11.5px; font-weight: 600; color: var(--ink-3); padding: 9px 12px;
+  border-bottom: 1px solid var(--rule); background: var(--surface-2); white-space: nowrap;
+}
+#shell .nav-table th a { color: inherit !important; }
+#shell .nav-table td { padding: 10px 12px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+#shell .nav-table tr:last-child td { border-bottom: 0; }
+#shell .nav-table tbody tr:nth-child(even) { background: transparent; }
+#shell .nav-table tbody tr:hover td { background: var(--surface-2); }
+#shell .nav-card { box-shadow: var(--shadow-1); margin-bottom: 16px; }
+#shell .nav-card :is(h2, h3) { margin: 0 0 8px; }

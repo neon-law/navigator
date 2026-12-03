@@ -213,7 +213,6 @@ fn review_body(view: &IntakeReviewView) -> Element {
     let send = format!("/app/lawyer/notations/{notation_id}/send");
     let request_changes = format!("/app/lawyer/notations/{notation_id}/request-changes");
     let reask = format!("/app/lawyer/notations/{notation_id}/reask");
-    let role = view.role;
     let csrf = view.csrf_token.clone();
     let signature = data.signature_request_id.clone().unwrap_or("—".to_string());
     let approve_label = data.approve_send_label.clone();
@@ -225,8 +224,8 @@ fn review_body(view: &IntakeReviewView) -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: crate::components::NOTATION_DOCUMENT_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "intake-review", destinations: crate::app_chrome::app_destinations(role) }
-        main { id: "intake-review", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "intake-review", tabindex: "-1", class: "nav-theme",
             h1 { {phase.heading()} }
             if can_approve {
                 p { class: "nav-muted",
@@ -292,6 +291,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
             p {
                 a { href: "/app/lawyer/retainers/new", "Start another intake" }
             }
+        }
         }
     }
 }

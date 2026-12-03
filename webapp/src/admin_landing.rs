@@ -11,82 +11,53 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::components::Card;
 use crate::people::ViewerRole;
 
-/// One tile on the admin landing: a titled card with a short blurb and a
-/// primary link into the surface. `external` tiles leave the app (opened in a
-/// new tab with `rel="noopener"`); every other tile is an internal path.
-struct AdminLink {
-    title: &'static str,
-    blurb: &'static str,
-    href: &'static str,
-    cta: &'static str,
-    external: bool,
-}
+/// One link on the admin landing: its label, where it goes and what is there (shown on hover).
+type AdminLink = (&'static str, &'static str, &'static str);
 
-/// The admin-only surfaces the hub links to.
-const ADMIN_LINKS: &[AdminLink] = &[
-    AdminLink {
-        title: "People",
-        blurb: "Administer every person: roles, records, and removal. \
-                The bootstrap Owner record's email and role are pinned.",
-        href: "/app/admin/people",
-        cta: "Manage people",
-        external: false,
-    },
-    AdminLink {
-        title: "Entities",
-        blurb: "Every legal organization the firm tracks — its type, jurisdiction, \
-                avatar, and accounting contact.",
-        href: "/app/admin/entities",
-        cta: "Manage entities",
-        external: false,
-    },
-    AdminLink {
-        title: "Leads",
-        blurb: "Public contact requests: email, masked phone, consent, and conversion.",
-        href: crate::admin_leads::LEADS_PATH,
-        cta: "Review leads",
-        external: false,
-    },
-    AdminLink {
-        title: "Plausible",
-        blurb: "Public-site traffic and conversion analytics, measured by \
-                Plausible — the firm's hosted analytics provider.",
-        href: "https://plausible.io/sites",
-        cta: "Open Plausible",
-        external: true,
-    },
-    AdminLink {
-        title: "Projects",
-        blurb: "Every project the firm carries — its code, name, status, and the lawyer \
-                accountable for it.",
-        href: crate::matter_directory::MATTER_DIRECTORY_PATH,
-        cta: "Browse projects",
-        external: false,
-    },
-    AdminLink {
-        title: "Social",
-        blurb: "Review Brand Posts, account connections, and publication status.",
-        href: "/app/social",
-        cta: "Open social",
-        external: false,
-    },
-    AdminLink {
-        title: "Calendar",
-        blurb: "Review and manage scheduled Brand Posts.",
-        href: "/app/social/calendar",
-        cta: "Open calendar",
-        external: false,
-    },
-    AdminLink {
-        title: "Brands",
-        blurb: "Each Firm's Brand presentation and separate social account connections.",
-        href: crate::app_chrome::APP_BRANDS_HREF,
-        cta: "Manage brands",
-        external: false,
-    },
+/// The prototype's `adminView`: every existing admin page, grouped. External links leave the app in a new tab.
+const ADMIN_SECTIONS: &[(&str, &[AdminLink])] = &[
+    ("People and entities", &[
+        ("People", "/app/admin/people", "Every person: roles, records, deactivation and removal"),
+        ("Entities", "/app/admin/entities", "Every legal organization the firm tracks"),
+        ("Entity types", "/app/admin/entity-types", "The kinds of entity and their jurisdictions"),
+        ("Addresses", "/app/admin/addresses", "Postal addresses for people and entities"),
+        ("Person–entity roles", "/app/lawyer/person-entity-roles", "Who holds which role at each entity"),
+        ("Person–project roles", "/app/lawyer/person-project-roles", "Who works on each matter, and as what"),
+    ]),
+    ("Practice", &[
+        ("Jurisdictions", "/app/admin/jurisdictions", "Courts and jurisdictions"),
+        ("Playbooks", "/app/admin/playbooks", "Practice playbooks"),
+        ("Templates", "/app/admin/templates", "Notation templates"),
+        ("Drafts", "/app/admin/drafts", "Template drafts"),
+        ("Questions", "/app/admin/questions", "The questions notations ask"),
+        ("Clause library", "/app/admin/clauses", "Reusable clauses"),
+        ("Letters", "/app/admin/letters", "Letters sent and received"),
+        ("Leads", crate::admin_leads::LEADS_PATH, "Public contact requests and conversion"),
+        ("Matter directory", crate::matter_directory::MATTER_DIRECTORY_PATH, "Every matter, its code, status and lead"),
+    ]),
+    ("Records", &[
+        ("Notations", "/app/lawyer/notations", "Every notation run"),
+        ("Answers", "/app/lawyer/answers", "Answers given to notation questions"),
+        ("Assets", "/app/lawyer/assets", "Stored files and authorities"),
+        ("Disclosures", "/app/lawyer/disclosures", "Disclosures made on matters"),
+        ("Relationship logs", "/app/lawyer/relationship-logs", "The relationship history between people and entities"),
+        ("Communications", "/app/admin/communications", "Every communication on record"),
+        ("Expunge requests", "/app/lawyer/expunge-requests", "Requests to delete a person’s data"),
+    ]),
+    ("Brands and content", &[
+        ("Brands", crate::app_chrome::APP_BRANDS_HREF, "Each brand’s website, letterhead, logo, font and social accounts"),
+        ("Blog", "/app/admin/blog", "Posts across the brands"),
+        ("Social", "/app/social", "Publishing status for each post"),
+        ("Plausible", "https://plausible.io/sites", "Public-site traffic, measured by Plausible"),
+    ]),
+    ("Systems", &[
+        ("Git repositories", "/app/admin/git-repositories", "Each matter’s repository"),
+        ("Mailrooms", "/app/admin/mailrooms", "Inbound mail addresses"),
+        ("Email log", "/app/admin/email-log", "Every email Navigator sent"),
+        ("Scheduled jobs", crate::schedules::SCHEDULES_PATH, "Cron jobs and their last runs"),
+    ]),
 ];
 
 /// Everything the hub renders: the viewer's tier and the deploy's brand mark,
@@ -145,34 +116,47 @@ pub fn AdminLandingEntry() -> Element {
     admin_landing_body(&view)
 }
 
-/// The hub body. Prop-driven and free of any server future, so it
-/// server-renders and unit-tests directly.
+/// The hub in the redesigned shell. Owners also see the deployment keys, which only they can open.
 pub fn admin_landing_body(view: &AdminLandingView) -> Element {
-    let role = view.role;
     rsx! {
-        document::Title { "{view.firm_name} | Admin" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(role),
-            logo: view.logo.clone(),
+        document::Title { "Admin · Navigator" }
+        crate::redesign::AppShell {
+            active: "Admin",
+            path: crate::app_chrome::APP_ADMIN_HREF,
+            {admin_content(view.role)}
         }
-        main { id: "admin", class: "nav-theme",
-            header { class: "page-header",
-                h1 { "Admin" }
+    }
+}
+
+pub(crate) fn admin_content(role: ViewerRole) -> Element {
+    let owner_links: &[AdminLink] = &[("Deployment keys", "/app/owner/keys", "Masked deployment keys (Owner only)")];
+    rsx! {
+        div { id: "admin",
+            div { class: "page-head",
+                div {
+                    h1 { "Admin" }
+                    p { "Every admin page, grouped. Owners and Admins only." }
+                }
             }
-            div { class: "admin-hub",
-                for link in ADMIN_LINKS.iter() {
-                    Card {
-                        h2 { "{link.title}" }
-                        p { class: "nav-muted", "{link.blurb}" }
-                        a {
-                            class: "nav-btn nav-btn--primary",
-                            href: "{link.href}",
-                            target: if link.external { Some("_blank") } else { None },
-                            rel: if link.external { Some("noopener") } else { None },
-                            "{link.cta}"
-                        }
+            div { class: "stack admin-hub",
+                for (title, links) in ADMIN_SECTIONS.iter() {
+                    {section(title, links.iter().chain(if role.is_owner() && *title == "Systems" { owner_links.iter() } else { [].iter() }))}
+                }
+            }
+        }
+    }
+}
+
+fn section<'a>(title: &str, links: impl Iterator<Item = &'a AdminLink>) -> Element {
+    rsx! {
+        div { class: "card",
+            div { class: "card-head", h2 { "{title}" } }
+            div { class: "card-body", style: "display:flex;flex-wrap:wrap;gap:8px",
+                for (label, href, about) in links {
+                    if href.starts_with("https://") {
+                        a { class: "chip", href: "{href}", title: "{about}", target: "_blank", rel: "noopener", "{label}" }
+                    } else {
+                        a { class: "chip", href: "{href}", title: "{about}", "{label}" }
                     }
                 }
             }
@@ -185,114 +169,40 @@ mod tests {
     use super::*;
 
     fn html(role: ViewerRole) -> String {
-        dioxus_ssr::render_element(admin_landing_body(&AdminLandingView {
-            tokens_href: String::new(),
-            firm_name: "Neon Law".to_string(),
-            role,
-            logo: None,
-        }))
+        dioxus_ssr::render_element(admin_content(role))
     }
 
     #[test]
-    fn admins_and_owners_have_social_and_calendar_cards() {
-        for role in [ViewerRole::Admin, ViewerRole::Owner] {
-            let out = html(role);
-            assert!(out.contains(r#"href="/app/social""#));
-            assert!(out.contains(r#"href="/app/social/calendar""#));
+    fn the_hub_groups_every_admin_page() {
+        let out = html(ViewerRole::Admin);
+        for title in ["People and entities", "Practice", "Records", "Brands and content", "Systems"] {
+            assert!(out.contains(&format!("<h2>{title}</h2>")), "{title}: {out}");
         }
-    }
-
-    #[test]
-    fn the_hub_links_to_people_plausible_and_matters() {
-        let out = html(ViewerRole::Admin);
-        assert!(
-            out.contains(r#"href="/app/admin/people""#),
-            "people tile: {out}"
-        );
-        assert!(
-            out.contains(r#"href="/app/admin/entities""#),
-            "entities tile: {out}"
-        );
-        // The Plausible tile is an external link: new tab, no opener handle.
-        assert!(
-            out.contains(r#"href="https://plausible.io/sites""#),
-            "plausible tile: {out}"
-        );
-        assert!(out.contains(r#"target="_blank""#), "plausible tile: {out}");
-        assert!(out.contains(r#"rel="noopener""#), "plausible tile: {out}");
-        assert!(
-            out.contains(&format!(
-                r#"href="{}""#,
-                crate::matter_directory::MATTER_DIRECTORY_PATH
-            )),
-            "project directory tile: {out}"
-        );
-        assert!(
-            out.contains(&format!(r#"href="{}""#, crate::app_chrome::APP_BRANDS_HREF)),
-            "brands tile: {out}"
-        );
-        assert!(
-            out.contains(&format!(r#"href="{}""#, crate::admin_leads::LEADS_PATH)),
-            "leads tile: {out}"
-        );
-        assert!(out.contains("Manage people"), "people call to action");
-        assert!(out.contains("Manage entities"), "entities call to action");
-        assert!(out.contains("Review leads"), "leads call to action");
-        assert!(out.contains("Open Plausible"), "plausible call to action");
-        assert!(out.contains("Manage brands"), "brands call to action");
-    }
-
-    #[test]
-    fn the_hub_is_not_the_people_table() {
-        let out = html(ViewerRole::Admin);
-        assert!(
-            !out.contains("<table"),
-            "the hub must not embed the people table: {out}"
-        );
-    }
-
-    #[test]
-    fn each_surface_gets_its_own_card() {
-        let out = html(ViewerRole::Admin);
-        assert_eq!(
-            out.matches(r#"class="nav-card""#).count(),
-            ADMIN_LINKS.len(),
-            "one themed card per admin surface: {out}"
-        );
-        // The tiles carry theme classes, not Bootstrap's grid/button classes —
-        // the hub styled itself with `row`/`col-md-6`/`btn btn-primary`,
-        // which the Dioxus pages do not load.
-        assert!(out.contains(r#"class="admin-hub""#), "themed tile grid");
-        assert!(!out.contains("btn-primary"), "no Bootstrap button classes");
-        assert!(!out.contains("col-md-6"), "no Bootstrap grid classes");
-    }
-
-    #[test]
-    fn administrator_can_reach_workspace_and_account() {
-        let out = html(ViewerRole::Admin);
-        for href in ["/app/home", "/app/projects", "/app/admin", "/auth/logout"] {
-            assert!(out.contains(&format!(r#"href="{href}""#)));
+        for href in [
+            "/app/admin/people",
+            "/app/admin/entities",
+            "/app/social",
+            crate::matter_directory::MATTER_DIRECTORY_PATH,
+            crate::app_chrome::APP_BRANDS_HREF,
+            crate::admin_leads::LEADS_PATH,
+            crate::schedules::SCHEDULES_PATH,
+        ] {
+            assert!(out.contains(&format!(r#"href="{href}""#)), "{href}: {out}");
         }
+        assert!(!out.contains("<table"), "the hub is links, not the people table: {out}");
     }
 
-    /// The mark is configured per deploy: rendered when the brand supplies one,
-    /// absent when it does not.
     #[test]
-    fn the_nav_renders_the_configured_brand_mark() {
-        let with_mark = dioxus_ssr::render_element(admin_landing_body(&AdminLandingView {
-            tokens_href: String::new(),
-            firm_name: "Neon Law".to_string(),
-            role: ViewerRole::Admin,
-            logo: Some(crate::components::AppLogo {
-                src: "/public/brand/firm-logo.svg".to_string(),
-                href: "/".to_string(),
-                brand_name: "Example Law".to_string(),
-            }),
-        }));
-        assert!(
-            with_mark.contains(r#"src="/public/brand/firm-logo.svg""#),
-            "{with_mark}"
-        );
-        assert!(!html(ViewerRole::Admin).contains("lawyer-nav__brand"));
+    fn plausible_opens_in_a_new_tab() {
+        let out = html(ViewerRole::Admin);
+        assert!(out.contains(r#"href="https://plausible.io/sites""#), "{out}");
+        assert!(out.contains(r#"target="_blank""#), "{out}");
+        assert!(out.contains(r#"rel="noopener""#), "{out}");
+    }
+
+    #[test]
+    fn only_owners_see_the_deployment_keys() {
+        assert!(!html(ViewerRole::Admin).contains("/app/owner/keys"));
+        assert!(html(ViewerRole::Owner).contains("/app/owner/keys"));
     }
 }

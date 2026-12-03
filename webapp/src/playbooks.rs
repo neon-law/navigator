@@ -189,14 +189,14 @@ fn playbook_list_body(view: &PlaybookListView) -> Element {
         Column::fixed("actions", ""),
     ];
     let rows = view.rows.clone();
-    let role = view.role;
 
     rsx! {
         document::Title { "{view.firm_name} | Lawyer | Playbooks" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        LawyerNav { role }
-        main { id: "playbooks", class: "nav-theme",
+        
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "playbooks", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Playbooks" }
                 p { class: "nav-muted",
@@ -236,6 +236,7 @@ fn playbook_list_body(view: &PlaybookListView) -> Element {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -357,15 +358,15 @@ fn playbook_new_body(view: &PlaybookNewView) -> Element {
             .help(POSITIONS_HELP)
             .required(),
     ];
-    let role = view.role;
     let error = view.error.clone();
 
     rsx! {
         document::Title { "{view.firm_name} | Lawyer | Playbooks | Add playbook" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        LawyerNav { role }
-        main { id: "playbook-new", class: "nav-theme",
+        
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "playbook-new", class: "nav-theme",
             if let Some(error) = error.as_ref() {
                 p { class: "nav-form-error", role: "alert", "{error}" }
             }
@@ -377,6 +378,7 @@ fn playbook_new_body(view: &PlaybookNewView) -> Element {
                 fields,
             }
             p { a { href: "/app/admin/playbooks", "← Cancel" } }
+        }
         }
     }
 }
@@ -512,14 +514,14 @@ pub fn LawyerPlaybookEdit() -> Element {
 /// the tests render a fixed view without standing up the server function.
 fn playbook_edit_body(view: &PlaybookEditView) -> Element {
     let view = view.clone();
-    let role = view.role;
     let error = view.error.clone();
 
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        LawyerNav { role }
-        main { id: "playbook-edit", class: "nav-theme",
+        
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "playbook-edit", class: "nav-theme",
             if let Some(error) = error.as_ref() {
                 p { class: "nav-form-error", role: "alert", "{error}" }
             }
@@ -557,18 +559,11 @@ fn playbook_edit_body(view: &PlaybookEditView) -> Element {
                 },
             }
         }
+        }
     }
 }
 
 // ---- shared ---------------------------------------------------------------
-
-/// The lawyer chrome the three pages share.
-#[component]
-fn LawyerNav(role: ViewerRole) -> Element {
-    rsx! {
-        crate::components::AppNavbar { destinations: crate::app_chrome::app_destinations(role) }
-    }
-}
 
 /// The session CSRF token injected by the route's `inject_csrf_token` layer.
 #[cfg(feature = "server")]

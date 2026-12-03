@@ -149,7 +149,6 @@ pub fn BrandsHome() -> Element {
 /// The loaded page. Split from the component so tests render a fixed view
 /// without standing up the server function.
 pub fn brands_home_body(view: &BrandsHomeView) -> Element {
-    let role = view.role;
     let firm_name = view.firm_name.clone();
 
     let cards = view.cards.iter().map(|c| {
@@ -186,11 +185,8 @@ pub fn brands_home_body(view: &BrandsHomeView) -> Element {
         document::Meta { name: "description", content: DESCRIPTION }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(role),
-            logo: view.logo.clone(),
-        }
-        main { id: "brands-home", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "brands-home", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Brands" }
                 p { class: "page-subtitle",
@@ -205,6 +201,7 @@ pub fn brands_home_body(view: &BrandsHomeView) -> Element {
                     {cards}
                 }
             }
+        }
         }
     }
 }

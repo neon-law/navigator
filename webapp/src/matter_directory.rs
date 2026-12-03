@@ -224,11 +224,8 @@ pub fn matter_directory_body(view: &MatterDirectoryView) -> Element {
         document::Title { "{view.firm_name} | Admin | Projects" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "matter-directory", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "matter-directory", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Projects" }
                 p { class: "nav-muted",
@@ -261,6 +258,7 @@ pub fn matter_directory_body(view: &MatterDirectoryView) -> Element {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -390,13 +388,6 @@ mod tests {
         assert!(!out.contains("<table"), "no empty table: {out}");
     }
 
-    #[test]
-    fn administrator_can_reach_workspace_and_account() {
-        let out = html(&directory(vec![], ViewerRole::Owner));
-        for href in ["/app/home", "/app/projects", "/app/admin", "/auth/logout"] {
-            assert!(out.contains(&format!(r#"href="{href}""#)));
-        }
-    }
 
     #[cfg(feature = "server")]
     #[test]

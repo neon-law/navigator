@@ -238,13 +238,6 @@ pub async fn get_expunge_document() -> Result<ExpungeDocumentView, ServerFnError
     })
 }
 
-/// The role-appropriate lawyer nav chrome every migrated admin page carries.
-fn expunge_nav(role: ViewerRole) -> Element {
-    rsx! {
-        crate::components::AppNavbar { destinations: crate::app_chrome::app_destinations(role) }
-    }
-}
-
 /// The confirmation form: the irreversibility warning, the document and its
 /// storage key, and the native `POST` that runs the expunge.
 fn confirm_body(view: &ExpungeDocumentView, target: &ExpungeTarget) -> Element {
@@ -344,13 +337,13 @@ pub fn AdminExpungeDocument() -> Element {
             }
         }
     };
-    let role = view.role;
 
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        {expunge_nav(role)}
-        main { id: "expunge-document", class: "nav-theme",
+        
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "expunge-document", class: "nav-theme",
             match &view.state {
                 ExpungeState::Confirm(target) => confirm_body(&view, target),
                 ExpungeState::Done(outcome) => done_body(outcome, &view.firm_name),
@@ -360,6 +353,7 @@ pub fn AdminExpungeDocument() -> Element {
                     p { "No expungeable document is available at this address." }
                 },
             }
+        }
         }
     }
 }

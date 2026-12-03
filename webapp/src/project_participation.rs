@@ -301,17 +301,6 @@ pub async fn get_participation_edit() -> Result<ParticipationView, ServerFnError
     load(&project_code, Some(role_id)).await
 }
 
-/// The `/app` navbar this form carries, from the viewer's tier and the deploy's
-/// brand mark.
-fn participation_nav(view: &ParticipationView) -> Element {
-    rsx! {
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-    }
-}
-
 /// The label for one side's radio choice, naming who already holds it.
 fn dri_choice(label: &str, holders: &[String]) -> String {
     if holders.is_empty() {
@@ -430,8 +419,9 @@ fn render_participation(resource: &Resource<Result<ParticipationView, ServerFnEr
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        {participation_nav(&view)}
-        main { id: "project-participation", class: "nav-theme",
+        
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "project-participation", class: "nav-theme",
             if view.found {
                 {participation_body(&view)}
             } else {
@@ -439,6 +429,7 @@ fn render_participation(resource: &Resource<Result<ParticipationView, ServerFnEr
                 h1 { "Not found" }
                 p { "No project participation is available at this address." }
             }
+        }
         }
     }
 }

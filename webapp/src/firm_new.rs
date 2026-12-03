@@ -340,11 +340,8 @@ pub fn OwnerFirmNew() -> Element {
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "firm-new", class: "nav-theme",
+        crate::redesign::AppShell { active: "Firm", path: crate::app_chrome::APP_OWNER_HREF,
+        div { id: "firm-new", class: "nav-theme",
             if view.found {
                 {new_body(&view)}
             } else {
@@ -352,6 +349,7 @@ pub fn OwnerFirmNew() -> Element {
                 h1 { "Not found" }
                 p { "No create-firm form is available at this address." }
             }
+        }
         }
     }
 }

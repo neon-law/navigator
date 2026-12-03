@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::components::{Choice, Field, FormCard, Heading, PersonChoice};
 use crate::people::ViewerRole;
-use crate::project_edit::{app_navbar, entity_options, DESCRIPTION_HELP, ENTITY_HELP};
+use crate::project_edit::{entity_options, DESCRIPTION_HELP, ENTITY_HELP};
 
 /// Everything the create page reads off the query string: the three forms'
 /// error flashes, the ids of a just-created entity/client, and the echoed
@@ -428,8 +428,9 @@ pub fn LawyerProjectNew() -> Element {
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        {app_navbar(view.role, view.logo.clone())}
-        main { id: "project-new", class: "nav-theme",
+        
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "project-new", class: "nav-theme",
             if view.found {
                 {new_body(&view)}
             } else {
@@ -437,6 +438,7 @@ pub fn LawyerProjectNew() -> Element {
                 h1 { "Not found" }
                 p { "No matter-open form is available at this address." }
             }
+        }
         }
     }
 }
