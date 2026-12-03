@@ -291,12 +291,6 @@ async fn get_clerk_project_data() -> Result<ClerkProjectDetailView, ServerFnErro
     })
 }
 
-fn clerk_nav() -> Element {
-    rsx! {
-        crate::components::AppNavbar { destinations: crate::app_chrome::app_destinations(crate::people::ViewerRole::Clerk) }
-    }
-}
-
 /// The page body shown when the Clerk surface does not exist for this viewer.
 fn clerk_not_found(heading: &str, message: &str) -> Element {
     rsx! {
@@ -326,39 +320,42 @@ pub fn ClerkProjects() -> Element {
         }
     };
 
-    let is_empty = view.rows.is_empty();
-
     rsx! {
         document::Title { "{view.firm_name} | Clerk projects" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        {clerk_nav()}
-        main { id: "clerk-projects", class: "nav-theme",
-            if view.found {
-                h1 { "Clerk projects" }
-                if is_empty {
-                    p { class: "nav-muted",
+        crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_list_body(&view)} }
+    }
+}
+
+/// The clerk's matters: each one a row naming its supervising lawyer.
+fn clerk_list_body(view: &ClerkProjectsView) -> Element {
+    if !view.found {
+        return clerk_not_found("Not found", "This page is not available.");
+    }
+    rsx! {
+        div { id: "clerk-projects",
+            div { class: "page-head",
+                div {
+                    h1 { "Matters you support" }
+                    p { "A read-only coordination view. Your supervising lawyer is named on every matter; legal advice, drafts, documents, approvals, Git and conversations are not available here." }
+                }
+            }
+            div { class: "card",
+                if view.rows.is_empty() {
+                    div { class: "empty",
                         "No supervised projects are assigned to you. A project appears here only after an administrator records your firm-side participation and a licensed lawyer is its disclosed lawyer DRI."
                     }
-                } else {
-                    p { class: "nav-muted",
-                        "This is a read-only coordination view. Your supervising lawyer is named on every project; legal advice, drafts, documents, approvals, Git, and conversations are not available here."
-                    }
-                    div { class: "portal-projects",
-                        for row in view.rows.iter().cloned() {
-                            a { class: "portal-project-card", key: "{row.id}", href: "/app/projects/{row.code}",
-                                div { class: "portal-project-card__name", "{row.name}" }
-                                div { class: "portal-project-card__status", "Status: {row.status}" }
-                                div { class: "clerk-supervisor",
-                                    "Supervising lawyer: "
-                                    strong { "{row.lawyer_dri}" }
-                                }
-                            }
+                }
+                for row in view.rows.iter() {
+                    a { class: "item", key: "{row.id}", href: "/app/projects/{row.code}", style: "grid-template-columns:minmax(0,1fr) auto",
+                        div { class: "what",
+                            b { "{row.name}" }
+                            span { span { class: "code", "{row.code}" } "Supervised by " strong { "{row.lawyer_dri}" } }
                         }
+                        span { class: "tag grey", "{row.status}" }
                     }
                 }
-            } else {
-                {clerk_not_found("Not found", "This page is not available.")}
             }
         }
     }
@@ -390,55 +387,95 @@ pub fn ClerkProjectDetail() -> Element {
         document::Title { "{view.firm_name} | Clerk project" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        {clerk_nav()}
-        main { id: "clerk-project-detail", class: "nav-theme",
-            match view.project.as_ref() {
-                Some(project) => rsx! {
-                    p { class: "portal-detail__back", a { href: "/app/projects", "← Projects" } }
-                    h1 { class: "project-heading",
-                        span { "{project.name}" }
-                        span { class: "project-heading__code", "{project.code}" }
+        crate::redesign::AppShell { active: "Projects", path: "/app/projects", {clerk_detail_body(&view)} }
+    }
+}
+
+/// The prototype's clerk view: who supervises, the facts, the matter's resources or court-date proposals, and what a
+/// clerk cannot see.
+fn clerk_detail_body(view: &ClerkProjectDetailView) -> Element {
+    let Some(project) = view.project.as_ref() else {
+        return rsx! {
+            {clerk_not_found("Not found", "This project is not available to you.")}
+            p { a { href: "/app/projects", "Back to matters" } }
+        };
+    };
+    let current = if view.court_date_review {
+        crate::sections::page::clerk_court_dates_href(&project.code)
+    } else {
+        crate::sections::page::MatterTab::Overview.href(&project.code)
+    };
+    rsx! {
+        div { id: "clerk-project-detail",
+            nav { class: "crumb", a { href: "/app/projects", "Matters" } " / {project.code}" }
+            div { class: "page-head",
+                div {
+                    h1 { "{project.name}" }
+                    p { "Supervised by {project.lawyer_dri} (licensed lawyer DRI). A clerk sees facts and logistics only." }
+                }
+                div { class: "actions",
+                    crate::components::dri_view::ViewAsClient {
+                        code: project.code.clone(), csrf: view.csrf_token.clone(), new_tab: view.client_preview_new_tab,
                     }
-                    div { class: "project-workbench",
-                        crate::sections::page::CaseNav {
-                            tabs: view.page_tabs.clone(),
-                            workbench: true,
-                            current: if view.court_date_review {
-                                crate::sections::page::clerk_court_dates_href(&project.code)
-                            } else {
-                                crate::sections::page::MatterTab::Overview.href(&project.code)
-                            },
-                        }
-                        div { class: "project-workbench__content",
-                            p { class: "nav-muted", "Read-only coordination view for a supervised non-lawyer Clerk." }
-                            dl { class: "clerk-facts",
-                                dt { "Project status" }
-                                dd { "{project.status}" }
-                                dt { "Supervising lawyer" }
-                                dd { "{project.lawyer_dri}" }
-                            }
-                            crate::components::dri_view::ViewAsClient {
-                                code: project.code.clone(), csrf: view.csrf_token.clone(), new_tab: view.client_preview_new_tab,
-                            }
-                            if view.court_date_review {
-                                crate::court_date_review::CourtDateReview {
-                                    project_id: project.id.clone(), project_code: project.code.clone(), csrf: view.csrf_token.clone(), supervised: true,
-                                }
-                            } else {
-                                crate::project_resources::ProjectResourcesPanel { view: view.resources.clone() }
-                            }
-                            div { class: "nav-form-notice", role: "note",
-                                strong { "Limited access. " }
-                                "Legal advice, drafting, approval, filing, Git, MCP, A2A, and conversations are not available on this surface."
-                            }
+                }
+            }
+            {crate::sections::page::tab_strip(&view.page_tabs, &current)}
+            div { class: "two",
+                div { class: "stack",
+                    div { class: "card",
+                        div { class: "card-head", h2 { "Facts" } }
+                        dl { class: "facts clerk-facts",
+                            dt { "Matter" } dd { span { class: "code", "{project.code}" } }
+                            dt { "Project status" } dd { "{project.status}" }
+                            dt { "Supervising lawyer" } dd { "{project.lawyer_dri}" }
                         }
                     }
-                },
-                None => rsx! {
-                    {clerk_not_found("Not found", "This project is not available to you.")}
-                    p { a { href: "/app/projects", "← Projects" } }
-                },
+                    if view.court_date_review {
+                        crate::court_date_review::CourtDateReview {
+                            project_id: project.id.clone(), project_code: project.code.clone(), csrf: view.csrf_token.clone(), supervised: true,
+                        }
+                    } else {
+                        crate::project_resources::ProjectResourcesPanel { view: view.resources.clone() }
+                    }
+                }
+                div { class: "stack",
+                    div { class: "callout", role: "note",
+                        strong { "Limited access. " }
+                        "Legal advice, drafting, approval, filing, Git, MCP, A2A, and conversations are not available on this surface. Hidden from clerks: documents, notes and legal work, Tasks and Billing."
+                    }
+                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row() -> ClerkProjectRow {
+        ClerkProjectRow {
+            id: "p1".into(), code: "acme".into(), name: "Acme v. Roe".into(), status: "open".into(), lawyer_dri: "Nicholas Shook".into(),
+        }
+    }
+
+    /// Each supported matter is a row naming the lawyer who supervises the clerk on it.
+    #[test]
+    fn the_clerk_list_names_each_supervising_lawyer() {
+        let view = ClerkProjectsView { found: true, rows: vec![row()], ..ClerkProjectsView::default() };
+        let html = dioxus_ssr::render_element(clerk_list_body(&view));
+        assert!(html.contains(r#"href="/app/projects/acme""#) && html.contains("<b>Acme v. Roe</b>"), "{html}");
+        assert!(html.contains("Supervised by <strong>Nicholas Shook</strong>"), "{html}");
+    }
+
+    /// The prototype's clerk view: who supervises, the facts, and what a clerk cannot see.
+    #[test]
+    fn the_clerk_view_shows_facts_and_what_is_hidden() {
+        let view = ClerkProjectDetailView { project: Some(row()), ..ClerkProjectDetailView::default() };
+        let html = dioxus_ssr::render_element(clerk_detail_body(&view));
+        assert!(html.contains("<h1>Acme v. Roe</h1>"), "{html}");
+        assert!(html.contains("Supervised by Nicholas Shook (licensed lawyer DRI)"), "{html}");
+        assert!(html.contains("<dt>Supervising lawyer</dt><dd>Nicholas Shook</dd>"), "{html}");
+        assert!(html.contains("Hidden from clerks"), "{html}");
     }
 }

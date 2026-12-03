@@ -271,6 +271,8 @@ pub fn Shell(
             .find(|link| link.label == label)
             .map(|link| link.href.clone())
     };
+    // New and the reminders bell are a lawyer's (matters, deadlines, time); a client or clerk has no Deadlines page.
+    let lawyer = find("Deadlines").is_some();
     let deadlines = find("Deadlines").unwrap_or_else(|| "/app/deadlines".into());
     let overdue = workspace
         .iter()
@@ -353,6 +355,7 @@ pub fn Shell(
                     }
                     div { class: "spacer" }
                     crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::TopBar }
+                    if lawyer {
                     button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu",
                         {ic("plus")} span { class: "new-label", "New" }
                     }
@@ -371,6 +374,7 @@ pub fn Shell(
                         a { class: "mi", href: "{deadlines}{separator}status=overdue", "Overdue deadlines" }
                         a { class: "mi", href: "{deadlines}{separator}status=week", "Due this week" }
                         a { class: "mi", href: "{deadlines}#deadline-proposals", "Deadline Proposals" }
+                    }
                     }
                 }
                 main { class: "content", id: "workspace-main", tabindex: "-1", {children} }
@@ -475,6 +479,21 @@ mod tests {
         assert_eq!(switcher_name("Guieb & Shook P.C."), "Guieb & Shook");
         assert_eq!(switcher_name("Guieb & Shook PC"), "Guieb & Shook");
         assert_eq!(switcher_name("Example Law"), "Example Law");
+    }
+
+    fn shell_html(destinations: Vec<AppNavLink>) -> String {
+        dioxus_ssr::render_element(rsx! {
+            Shell { destinations, active: "Projects", person: None, firms: ShellFirms::default(), alerts: 0, div {} }
+        })
+    }
+
+    /// A client or clerk gets no New menu and no reminders bell: both lead to a lawyer's pages.
+    #[test]
+    fn only_a_lawyers_shell_offers_new_and_reminders() {
+        let client = shell_html(crate::app_chrome::app_destinations(crate::people::ViewerRole::Client));
+        assert!(!client.contains("new-menu") && !client.contains("bell-menu"), "{client}");
+        let lawyer = shell_html(crate::app_chrome::app_destinations(crate::people::ViewerRole::Lawyer));
+        assert!(lawyer.contains("new-menu") && lawyer.contains("bell-menu"), "{lawyer}");
     }
 
     #[test]

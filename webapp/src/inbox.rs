@@ -237,6 +237,14 @@ pub(crate) async fn inbox_shell(role: ViewerRole) -> InboxShell {
         .await
         .ok()
         .flatten();
+    // The counts and firm switcher are a lawyer's; `project_scope` refuses anyone else with a 403, which would stamp
+    // that status on a client's or clerk's page.
+    if !role.is_lawyer_tier() {
+        return InboxShell {
+            person,
+            ..InboxShell::default()
+        };
+    }
     let Ok(scope) = crate::workspace_agenda::project_scope(&db).await else {
         return InboxShell {
             person,

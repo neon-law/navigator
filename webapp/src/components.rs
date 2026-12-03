@@ -721,7 +721,6 @@ mod control_contract {
         ("catalog_step.rs", 4),
         ("clause_editor.rs", 1),
         ("clause_library.rs", 2),
-        ("clerk.rs", 2),
         ("conversation.rs", 1),
         ("entity_edit.rs", 2),
         ("entity_new.rs", 1),

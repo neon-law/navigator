@@ -1168,6 +1168,21 @@ pub fn CaseNav(tabs: Vec<PageTab>, current: String, #[props(default)] workbench:
     rsx! { crate::components::Tabs { aria_label: "Matter pages".to_string(), tabs, show_label: workbench } }
 }
 
+/// A matter's pages in the prototype's tab strip (`nav.tabs`), for the client and clerk views; one page shows none.
+pub fn tab_strip(tabs: &[PageTab], current: &str) -> Element {
+    if tabs.len() < 2 {
+        return rsx! {};
+    }
+    rsx! {
+        nav { class: "tabs", "aria-label": "Matter pages",
+            for tab in tabs.iter() {
+                a { class: if tab.href == current { "on" } else { "" }, href: "{tab.href}",
+                    "aria-current": (tab.href == current).then_some("page"), "{tab.label}" }
+            }
+        }
+    }
+}
+
 /// Project title and shared navigation used by built-in and declared pages.
 #[component]
 pub fn MatterHeading(

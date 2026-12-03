@@ -1312,6 +1312,7 @@ pub fn bootstrap_with_forgejo_oidc(
         state.sessions.clone(),
         state.policy.clone(),
         state.auth.clone(),
+        state.application_store.clone(),
     );
     let dioxus_app_brands = dioxus_app::app_brands_router(
         state.sessions.clone(),

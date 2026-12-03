@@ -314,6 +314,9 @@ const TESTIMONIAL_CONSENT: &str = "You can keep this testimonial private or requ
 pub struct ProjectDetailView {
     #[serde(default)]
     pub document_folder: String,
+    /// The matter's lawyer DRIs, by name, for the portal's header ("your lawyer is …").
+    #[serde(default)]
+    pub lawyers: Vec<String>,
     /// The matter's page strip from its synced `pages:`, client lens.
     pub page_tabs: Vec<crate::sections::page::PageTab>,
     pub id: String,
@@ -722,7 +725,14 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
     let page_tabs =
         crate::sections::page::stored_page_tabs(&application_store, id, &project.code, viewer)
             .await;
+    let lawyers = store::projects::lawyer_dri_people(&application_store, project.id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|person| person.name)
+        .collect();
     Ok(ProjectDetailView {
+        lawyers,
         page_tabs,
         id: project.id.to_string(),
         code: project.code,
@@ -1113,6 +1123,26 @@ fn testimonial_fields(view: &ProjectDetailView) -> Vec<Field> {
     ]
 }
 
+/// The portal's header (`pm-portal-head`): the firm's badge, the matter, and who the client's lawyer is.
+fn portal_head(view: &ProjectDetailView) -> Element {
+    let lawyer = match view.lawyers.as_slice() {
+        [] => String::new(),
+        [one] => format!(" · your lawyer is {one}"),
+        many => format!(" · your lawyers are {}", many.join(" and ")),
+    };
+    rsx! {
+        div { class: "pm-portal-head",
+            if let Some(logo) = view.logo.as_ref() {
+                img { class: "brand-badge", src: "{logo.src}", alt: "{view.brand_name}" }
+            }
+            div {
+                h1 { "Your matter: {view.name}" }
+                p { "{view.brand_name}{lawyer}" }
+            }
+        }
+    }
+}
+
 /// The pure matter-detail page. Prop-driven so SSR tests can render it without
 /// a server future.
 #[component]
@@ -1134,21 +1164,11 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
-        crate::components::AppNavbar {
-            main_id: "portal-project",
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "portal-project", class: "nav-theme portal-detail", tabindex: "-1",
-            nav { class: "portal-detail__back",
-                a { class: "nav-link", href: "/app/projects", "← Your Projects" }
-            }
-            crate::sections::page::MatterHeading {
-                name: view.name.clone(),
-                code: None,
-                tabs: view.page_tabs.clone(),
-                current: view.selected_tab.href(&view.code),
-            }
+        crate::redesign::AppShell { active: "Projects", path: "/app/projects/{view.code}",
+        div { id: "portal-project", class: "nav-theme portal-detail",
+            nav { class: "crumb", a { href: "/app/projects", "Your matters" } " / {view.name}" }
+            {portal_head(&view)}
+            {crate::sections::page::tab_strip(&view.page_tabs, &view.selected_tab.href(&view.code))}
             if view.selected_tab == MatterTab::Billing {
                 crate::sections::InvoiceSection { rows: view.invoices.clone() }
                 crate::sections::ProjectCostsSection { view: view.project_costs.clone() }
@@ -1370,6 +1390,7 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
             }
 
         }
+        }
         if !view.legal_entity.is_empty() {
             crate::firm_footer::ClientPortalFooter {
                 model: crate::firm_footer::ClientPortalFooterModel {
@@ -1400,6 +1421,20 @@ mod render_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         dioxus_ssr::render(&vdom)
+    }
+
+    /// The prototype's portal header: the matter as the client's own, the firm, and their lawyer.
+    #[test]
+    fn the_portal_names_the_matter_the_firm_and_the_lawyer() {
+        let html = render_page(ProjectDetailView {
+            name: "Estate plan".into(),
+            brand_name: "Guieb & Shook P.C.".into(),
+            lawyers: vec!["Nicholas Shook".into()],
+            ..ProjectDetailView::default()
+        });
+        assert!(html.contains("<h1>Your matter: Estate plan</h1>"), "{html}");
+        assert!(html.contains("Guieb &#38; Shook P.C. · your lawyer is Nicholas Shook"), "{html}");
+        assert!(html.contains(r#"href="/app/projects""#) && html.contains("Your matters"), "{html}");
     }
 
     #[test]
@@ -1531,7 +1566,7 @@ mod render_tests {
         });
 
         assert!(
-            html.contains(r#"class="project-heading"><span>Sample Matter</span></h1>"#),
+            html.contains("<h1>Your matter: Sample Matter</h1>"),
             "{html}"
         );
         assert!(!html.contains("status-chip"), "{html}");
