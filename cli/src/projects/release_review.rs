@@ -95,9 +95,9 @@ pub(crate) async fn run(
     let staging_project = staging_project
         .canonicalize()
         .context("open the staging Project")?;
+    let (checksum, canary) = staging(&staging_project, tag, root.as_path()).await?;
     let home = std::env::home_dir().context("cannot locate the private release ledger")?;
     let ledger = Ledger::open(&home, tag)?;
-    let (checksum, canary) = staging(&staging_project, tag, root.as_path()).await?;
     let mut rows = BTreeMap::new();
     let mut complete = true;
     let mut live = BTreeMap::new();

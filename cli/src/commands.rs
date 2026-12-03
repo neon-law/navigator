@@ -7035,6 +7035,8 @@ mod gate_helpers_tests {
                 "26.11.29",
                 "--dir",
                 root,
+                "--staging-project",
+                root,
             ],
             &["navigator", "project", "skill", "list"],
             &["navigator", "project", "skill", "show", "zz", "zz"],
