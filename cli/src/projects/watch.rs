@@ -123,8 +123,14 @@ pub async fn run_sync(host: &str, dir: Option<&Path>, dry_run: bool, verbose: bo
     if dry_run {
         return run_preview(host, &dir, verbose).await;
     }
-    match sync_once(host, None, &dir, verbose).await {
-        Ok(()) => ExitCode::SUCCESS,
+    match sync_once(host, None, &dir, verbose, None).await {
+        Ok(issues) if issues.is_empty() => ExitCode::SUCCESS,
+        Ok(issues) => {
+            for (project, error) in issues {
+                eprintln!("navigator sync: Project {project}: {error}");
+            }
+            ExitCode::FAILURE
+        }
         Err(error) => {
             eprintln!("navigator sync: {error:#}");
             ExitCode::FAILURE
@@ -136,12 +142,34 @@ pub async fn run_sync(host: &str, dir: Option<&Path>, dry_run: bool, verbose: bo
 pub async fn sync_project(host: Option<&str>, code: &str, root: Option<&Path>) -> Result<()> {
     let (base, _) = remote::resolve(host)?;
     let dir = super::workspace_root::selected(root)?;
-    sync_once(&base, Some(code), &dir, false).await.context(
-        "Project is open, but checkout setup is incomplete; retry navigator sync --host <host>",
-    )
+    sync_once(&base, Some(code), &dir, false, None)
+        .await
+        .and_then(|issues| {
+            if let Some(issue) = issues.get(code) {
+                bail!("{issue}");
+            }
+            Ok(())
+        })
+        .context(
+            "Project is open, but checkout setup is incomplete; retry navigator sync --host <host>",
+        )
 }
 
-async fn sync_once(host: &str, code: Option<&str>, root: &Path, verbose: bool) -> Result<()> {
+pub(super) async fn sync_release_checkouts(
+    host: &str,
+    root: &Path,
+    selected: &std::collections::BTreeSet<String>,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    sync_once(host, None, root, false, Some(selected)).await
+}
+
+async fn sync_once(
+    host: &str,
+    code: Option<&str>,
+    root: &Path,
+    verbose: bool,
+    selected: Option<&std::collections::BTreeSet<String>>,
+) -> Result<std::collections::BTreeMap<String, String>> {
     std::fs::create_dir_all(root)?;
     ensure!(
         !std::fs::symlink_metadata(root)?.is_symlink(),
@@ -150,11 +178,14 @@ async fn sync_once(host: &str, code: Option<&str>, root: &Path, verbose: bool) -
     let dir = root.canonicalize()?;
     let (base, token) = remote::resolve(Some(host))?;
     let projects = visible_projects(&base, &token).await?;
-    let mut failed = false;
+    let mut issues = std::collections::BTreeMap::new();
     let mut matched = false;
     for project in projects {
+        if selected.is_some_and(|codes| !codes.contains(&project.code)) {
+            continue;
+        }
         if !matches!(project.status.as_str(), "open" | "pitch") {
-            if dir.join(&project.code).exists() {
+            if selected.is_none() && dir.join(&project.code).exists() {
                 eprintln!("Closed Project checkout retained: {}", project.code);
             }
             continue;
@@ -164,21 +195,18 @@ async fn sync_once(host: &str, code: Option<&str>, root: &Path, verbose: bool) -
         }
         matched = true;
         if let Err(error) = sync_checkout(&dir, &project, &base, &token).await {
-            eprintln!("navigator sync: Project {}: {error:#}", project.code);
-            failed = true;
+            issues.insert(project.code, format!("{error:#}"));
         }
     }
     ensure!(
         code.is_none() || matched,
         "opened Project is absent from the active participation inventory"
     );
-    let workspace = Box::pin(super::workspace_skills::sync(&dir, host, false)).await?;
-    print_workspace(&workspace, false, verbose);
-    ensure!(
-        !failed,
-        "some checkouts need attention; other Projects were still processed"
-    );
-    Ok(())
+    if selected.is_none() {
+        let workspace = Box::pin(super::workspace_skills::sync(&dir, host, false)).await?;
+        print_workspace(&workspace, false, verbose);
+    }
+    Ok(issues)
 }
 
 fn print_workspace(workspace: &super::workspace_skills::Report, dry_run: bool, verbose: bool) {
@@ -451,6 +479,57 @@ async fn update_checkout(
     }
     command(&root, "jj", &fetch).await?;
     advance_clean_checkout(&root, &project.code, &previous_main).await
+}
+
+/// Refresh only the verified source and preserve local user revisions.
+pub(super) async fn refresh_release_checkout(
+    root: &Path,
+    source: &str,
+    branch: &str,
+) -> Result<()> {
+    ensure!(
+        command(root, "git", &["remote", "get-url", "origin"])
+            .await?
+            .trim()
+            == source,
+        "checkout origin differs from the verified release source"
+    );
+    if root.join(".jj").is_dir() && branch == "main" {
+        let previous = checkout_commit(root, "present(main@origin)").await?;
+        command(
+            root,
+            "jj",
+            &[
+                "--ignore-working-copy",
+                "git",
+                "fetch",
+                "--remote",
+                "origin",
+            ],
+        )
+        .await?;
+        return advance_clean_checkout(root, branch, &previous).await;
+    }
+    ensure!(
+        git_working_copy_clean(root).await?,
+        "local changes were preserved"
+    );
+    ensure!(
+        command(root, "git", &["branch", "--show-current"])
+            .await?
+            .trim()
+            == branch,
+        "the local default branch is not checked out"
+    );
+    let reference = format!("refs/heads/{branch}");
+    command(
+        root,
+        "git",
+        &["fetch", "--no-tags", "--", source, &reference],
+    )
+    .await?;
+    command(root, "git", &["merge", "--ff-only", "FETCH_HEAD"]).await?;
+    Ok(())
 }
 
 pub(super) async fn checkout_commit(root: &Path, revision: &str) -> Result<String> {
@@ -1260,11 +1339,8 @@ mod tests {
         );
 
         std::fs::create_dir_all(root.join("closed-matter")).unwrap();
-        let error = sync_once(&host, None, &root, false).await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "some checkouts need attention; other Projects were still processed"
-        );
+        let issues = sync_once(&host, None, &root, false, None).await.unwrap();
+        assert!(issues.contains_key("sample-matter"));
         assert!(root.join("AGENTS.md").is_file());
         assert!(root.join("closed-matter").is_dir());
         assert_eq!(
@@ -1288,7 +1364,9 @@ mod tests {
 
         let link = temp.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
-        let error = sync_once(&host, None, &link, false).await.unwrap_err();
+        let error = sync_once(&host, None, &link, false, None)
+            .await
+            .unwrap_err();
         assert_eq!(error.to_string(), "checkout root is a symlink");
 
         let signed_out = Some("signed-out.example.test");

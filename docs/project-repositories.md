@@ -845,6 +845,19 @@ fails. Repair reports the same recovery step for credential, access, and reposit
 
 ## Reviewing a Project release
 
+From the workspace root, run `navigator sync --bump <tag>` with the matching Navigator release. The command selects the
+sole staging checkout in the workspace, or the one supplied via `--staging-project <checkout>`. It checks the stored
+session for every selected host before making changes. `--dry-run` lists the selected Projects, session expirations and
+any required login commands. Repeat `--exclude <checkout-name>` to omit a checkout from session discovery, workspace
+sync, release preparation, review, deployment and mirror reconciliation. Repeat the same command to resume.
+
+The command verifies the staging registry and lands the signed staging review before beginning fleet delivery. It
+prepares each release from the verified source in a disposable clone, runs the local and live document preflight, and
+signs the release topic. An open review resumes from its saved head. The command follows the required checks, the
+protected merge and the exact-commit deployment, verifies configured mirror refs, and refreshes the local checkout when
+it can fast-forward safely. The summary counts verified repositories and lists the ones that need attention. `--draft`
+requires a verified staging delivery and stops with draft review URLs.
+
 Prepare and sign the release changes on `release/<tag>` in each changed Project. With the pinned Navigator release, run
 `navigator release preflight --repo <checkout> --revision release/<tag>`. Its JSON names the commit, the repository
 checks, the paths a local gate would repair and the live document findings. A failed check, pending repair or

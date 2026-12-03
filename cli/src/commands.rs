@@ -138,12 +138,24 @@ enum Command {
     /// supplemental Firm skills.
     Sync {
         /// Target Navigator host.
+        #[arg(long, required_unless_present = "bump", conflicts_with = "bump")]
+        host: Option<String>,
+        /// Prepare or resume a signed Project release through verified deployment.
         #[arg(long)]
-        host: String,
+        bump: Option<String>,
+        /// Stop at open drafts after verifying a protected staging delivery.
+        #[arg(long, requires = "bump")]
+        draft: bool,
+        /// Omit this Project checkout throughout the release. Repeat for each exclusion.
+        #[arg(long, requires = "bump")]
+        exclude: Vec<String>,
+        /// Synthetic staging Project checkout. Defaults to the sole staging checkout in the workspace.
+        #[arg(long, requires = "bump")]
+        staging_project: Option<PathBuf>,
         /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Projects`).
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Report checkout state without changing files or contacting the forge.
+        /// Report the plan without changing files or contacting the forge.
         #[arg(long)]
         dry_run: bool,
         /// Show individual workspace skill and link changes.
@@ -672,15 +684,29 @@ fn run() -> ExitCode {
         } => run_validate(&dir, fix, errors_only),
         Command::Sync {
             host,
+            bump,
+            draft,
+            exclude,
+            staging_project,
             dir,
             dry_run,
             verbose,
-        } => runtime().block_on(projects::watch::run_sync(
-            &host,
-            dir.as_deref(),
-            dry_run,
-            verbose,
-        )),
+        } => match bump {
+            Some(tag) => runtime().block_on(projects::release_review::bump::run(
+                dir.as_deref(),
+                &tag,
+                draft,
+                dry_run,
+                &exclude,
+                staging_project.as_deref(),
+            )),
+            None => runtime().block_on(projects::watch::run_sync(
+                &host.expect("clap requires --host without --bump"),
+                dir.as_deref(),
+                dry_run,
+                verbose,
+            )),
+        },
         Command::Projects { action } => runtime().block_on(run_projects(action)),
         Command::Notation {
             action: NotationCmd::Envelope { host, action },

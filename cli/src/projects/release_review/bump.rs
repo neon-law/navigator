@@ -1,0 +1,648 @@
+//! Prepare signed release topics and resume the protected review lane.
+
+use super::{
+    fetch, git, git_text, pin_at, review_checkout, skip_reason, verify_staging_review, Ledger,
+    Mode, Targets,
+};
+use crate::{
+    credentials,
+    projects::{manifest, release_preflight, repository, watch, workspace_root, workspace_skills},
+};
+use anyhow::{ensure, Context, Result};
+use model::forge::ForgeBackend;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+struct Fleet {
+    root: PathBuf,
+    staging: PathBuf,
+    projects: BTreeMap<String, PathBuf>,
+    hosts: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Fleet {
+    fn read(root: &Path, excluded: &[String], staging: Option<&Path>) -> Result<Self> {
+        ensure!(
+            root.symlink_metadata()?.is_dir(),
+            "release workspace must be a directory"
+        );
+        let root = root.canonicalize().context("open the release workspace")?;
+        let directories: BTreeMap<_, _> = workspace_skills::project_directories(&root)?
+            .into_iter()
+            .map(|dir| {
+                let code = dir
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .context("Project checkout name must be UTF-8")?
+                    .to_owned();
+                Ok((code, dir))
+            })
+            .collect::<Result<_>>()?;
+        for code in excluded {
+            ensure!(
+                directories.contains_key(code),
+                "excluded checkout {code} is not in the workspace"
+            );
+        }
+        let mut projects = BTreeMap::new();
+        let mut hosts = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut staging_projects = Vec::new();
+        for (code, dir) in directories {
+            if excluded.contains(&code) {
+                continue;
+            }
+            let (host, is_staging) = coordinates(&dir, &code)?;
+            hosts.entry(host).or_default().insert(code.clone());
+            if is_staging {
+                staging_projects.push(dir.clone());
+            }
+            projects.insert(code, dir);
+        }
+        let staging = if let Some(dir) = staging {
+            dir.canonicalize().context("open the staging Project")?
+        } else if let [one] = staging_projects.as_slice() {
+            one.clone()
+        } else {
+            anyhow::bail!("select one synthetic staging checkout with --staging-project");
+        };
+        let code = staging
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("staging checkout name must be UTF-8")?;
+        ensure!(
+            staging.parent() != Some(&root) || !excluded.iter().any(|name| name == code),
+            "the selected staging Project is excluded"
+        );
+        let (host, is_staging) = coordinates(&staging, code)?;
+        ensure!(
+            is_staging,
+            "the selected staging Project must target staging"
+        );
+        hosts.entry(host).or_default();
+        projects.retain(|_, path| *path != staging);
+        Ok(Self {
+            root,
+            staging,
+            projects,
+            hosts,
+        })
+    }
+}
+
+fn coordinates(dir: &Path, code: &str) -> Result<(String, bool)> {
+    let manifest = manifest::read(dir).with_context(|| format!("{code}: read navigator.yaml"))?;
+    ensure!(
+        manifest.project.as_deref() == Some(code),
+        "{code}: checkout name differs from project.name"
+    );
+    let host = manifest
+        .host
+        .as_deref()
+        .with_context(|| format!("{code}: project.host is missing"))?;
+    let base = credentials::base_url(host);
+    let url = url::Url::parse(&base)?;
+    ensure!(
+        url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && matches!(url.scheme(), "https" | "http")
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "{code}: invalid Project host"
+    );
+    Ok((
+        base,
+        url.host_str()
+            .is_some_and(|name| name.starts_with("staging.")),
+    ))
+}
+
+fn login_needed(entry: Option<&credentials::HostCredential>, now: i64) -> bool {
+    let budget = super::push::CHECK_TIMEOUT * 2;
+    let budget = i64::try_from(budget.as_secs()).unwrap_or(i64::MAX);
+    entry.is_none_or(|entry| entry.expires_at.saturating_sub(now) <= budget)
+}
+
+fn sessions<'a>(
+    hosts: &'a BTreeMap<String, BTreeSet<String>>,
+    credentials: &credentials::Credentials,
+    now: i64,
+) -> BTreeMap<&'a str, Value> {
+    hosts
+        .iter()
+        .map(|(host, codes)| {
+            // One staging review or one Project's required checks and deployment
+            // can wait this long. Later repositories recheck before starting.
+            let entry = credentials.get(host);
+            let expiry =
+                entry.and_then(|entry| chrono::DateTime::from_timestamp(entry.expires_at, 0));
+            let mut row = json!({"expires_at":expiry,"projects":codes.len()});
+            if login_needed(entry, now) {
+                row["login"] = json!(format!("navigator site login --host {host}"));
+            }
+            (host.as_str(), row)
+        })
+        .collect()
+}
+
+pub(crate) async fn run(
+    dir: Option<&Path>,
+    tag: &str,
+    draft: bool,
+    dry_run: bool,
+    excluded: &[String],
+    staging_project: Option<&Path>,
+) -> ExitCode {
+    match bump(dir, tag, draft, dry_run, excluded, staging_project).await {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            println!(
+                "{}",
+                json!({"release":tag,"attention":{"release":format!("{error:#}")}})
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn bump(
+    dir: Option<&Path>,
+    tag: &str,
+    draft: bool,
+    dry_run: bool,
+    excluded: &[String],
+    staging_project: Option<&Path>,
+) -> Result<bool> {
+    crate::release::parse(tag)?;
+    let fleet = Fleet::read(&workspace_root::selected(dir)?, excluded, staging_project)?;
+    let credentials = credentials::load(&credentials::default_credentials_path())?;
+    let sessions = sessions(&fleet.hosts, &credentials, chrono::Utc::now().timestamp());
+    let sign_in = sessions.values().any(|row| row.get("login").is_some());
+    if dry_run || sign_in {
+        println!(
+            "{}",
+            json!({
+                "release":tag,"sessions":sessions,"ready":!sign_in,
+                "projects":fleet.projects.keys().collect::<Vec<_>>(),"excluded":excluded,
+            })
+        );
+        return Ok(!sign_in);
+    }
+    ensure!(
+        tag == crate::cli_version(),
+        "run the bump with Navigator {tag} to generate its Project files"
+    );
+    let home = std::env::home_dir().context("cannot locate the private release ledger")?;
+    let ledger = Ledger::open(&home, tag)?;
+    let mut attention = synchronize(&fleet).await?;
+    let staging_code = fleet
+        .staging
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("missing staging Project name")?;
+    if attention.contains_key(staging_code) {
+        println!("{}", json!({"release":tag,"attention":attention}));
+        return Ok(false);
+    }
+
+    if let Some(stage) = verify_staging_delivery(&fleet, tag, draft, &ledger).await? {
+        attention.insert("staging".into(), stage);
+        println!("{}", json!({"release":tag,"attention":attention}));
+        return Ok(false);
+    }
+
+    let mut live = BTreeMap::new();
+    let mut paused = false;
+    let mut verified = 0;
+    let mut drafts = BTreeMap::new();
+    for (code, dir) in &fleet.projects {
+        if attention.contains_key(code) {
+            continue;
+        }
+        let row = if paused {
+            json!({"status":"held","reason":"delivery paused after an earlier repository needs attention"})
+        } else {
+            match release_project(dir, tag, draft, &ledger, &mut live).await {
+                Ok(row) => row,
+                Err(err) => json!({"status":"held","error":format!("{err:#}")}),
+            }
+        };
+        match row["status"].as_str() {
+            Some("already_current" | "review") if row.get("error").is_none() => verified += 1,
+            Some("draft") => {
+                drafts.insert(code, row);
+            }
+            _ => {
+                paused |= row.get("error").is_some();
+                attention.insert(code.clone(), row);
+            }
+        }
+    }
+    println!(
+        "{}",
+        json!({"release":tag,"verified":verified,"drafts":drafts,"attention":attention})
+    );
+    Ok(attention.is_empty())
+}
+
+async fn verify_staging_delivery(
+    fleet: &Fleet,
+    tag: &str,
+    draft: bool,
+    ledger: &Ledger,
+) -> Result<Option<Value>> {
+    let (_, inventory) = super::workspace::checkout_remotes(&fleet.staging).await?;
+    if draft {
+        verify_staging_review(&fleet.staging, tag, inventory).await?;
+        return Ok(None);
+    }
+    let primary = inventory
+        .origin
+        .as_deref()
+        .context("the staging Project has no recorded forge")?;
+    ensure!(
+        super::github_origin(&fleet.staging, primary)
+            .await
+            .is_none(),
+        "the staging review must run on the recorded Forgejo primary"
+    );
+    let forge = super::ForgejoForge::from_remote(primary)?;
+    let registry = forge.release_registry()?;
+    if let Err(err) = super::read_with_backoff(|| registry.verify_archive(tag)).await {
+        return Ok(Some(json!({
+            "issue":"ENG-1449","package":format!("{err:#}"),
+            "publisher":"check the standing release publisher",
+            "runner":"unverified until the staging review queues",
+        })));
+    }
+    let stage = review_checkout(
+        &fleet.staging,
+        tag,
+        false,
+        Mode::Bump { draft: false },
+        ledger,
+    )
+    .await?;
+    if stage.get("error").is_some() {
+        return Ok(Some(stage));
+    }
+    if stage.get("delivery").is_none() {
+        verify_staging_review(&fleet.staging, tag, inventory).await?;
+    }
+    Ok(None)
+}
+
+async fn synchronize(fleet: &Fleet) -> Result<BTreeMap<String, Value>> {
+    let mut attention = BTreeMap::new();
+    let mut eligible = BTreeSet::new();
+    for (host, selected) in &fleet.hosts {
+        if selected.is_empty() {
+            continue;
+        }
+        let issues = watch::sync_release_checkouts(host, &fleet.root, selected)
+            .await
+            .with_context(|| format!("synchronize participating Projects on {host}"))?;
+        for (code, error) in issues {
+            attention.insert(
+                code,
+                json!({"status":"held","reason":"checkout sync","error":error}),
+            );
+        }
+        eligible.extend(selected.iter().cloned());
+    }
+    if let Some(host) = fleet.hosts.keys().next() {
+        let report = Box::pin(workspace_skills::sync_selected(
+            &fleet.root,
+            host,
+            false,
+            Some(&eligible),
+        ))
+        .await?;
+        ensure!(
+            report.missing.is_empty(),
+            "workspace skills need attention: {}",
+            report.missing.join("; ")
+        );
+    }
+    Ok(attention)
+}
+
+async fn release_project(
+    dir: &Path,
+    tag: &str,
+    draft: bool,
+    ledger: &Ledger,
+    live: &mut BTreeMap<String, Vec<crate::projects::surfaces::VisibleProject>>,
+) -> Result<Value> {
+    let code = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("missing Project code")?;
+    let (host, _) = coordinates(dir, code)?;
+    let credentials = credentials::load(&credentials::default_credentials_path())?;
+    if login_needed(credentials.get(&host), chrono::Utc::now().timestamp()) {
+        return Ok(
+            json!({"status":"held","login":format!("navigator site login --host {host}"),
+            "error":"Navigator session needs renewal"}),
+        );
+    }
+    if let Some(reason) = skip_reason(dir, live).await? {
+        return Ok(json!({"status":"held","reason":reason}));
+    }
+    review_checkout(dir, tag, false, Mode::Bump { draft }, ledger).await
+}
+
+/// A private Git ref retains the signed object across a process interruption.
+pub(super) fn prepared_ref(tag: &str) -> String {
+    format!("refs/navigator/releases/{tag}")
+}
+
+pub(super) async fn prepare(
+    dir: &Path,
+    targets: &Targets,
+    base: &str,
+    tag: &str,
+) -> Result<String> {
+    let reference = prepared_ref(tag);
+    let saved = git(dir, &["show-ref", "--verify", "--quiet", &reference])?;
+    if saved.status.success() {
+        let head = git_text(dir, &["rev-parse", &reference])?;
+        ensure!(
+            pin_at(dir, &head)? == tag,
+            "saved proposal pins another release"
+        );
+        return Ok(head);
+    }
+    ensure!(
+        saved.status.code() == Some(1),
+        "could not read the saved proposal"
+    );
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let root_text = root.to_str().context("invalid scratch path")?;
+    git_text(
+        dir,
+        &[
+            "clone",
+            "--quiet",
+            "--no-checkout",
+            "--local",
+            "--",
+            ".",
+            root_text,
+        ],
+    )?;
+    git_text(root, &["checkout", "--quiet", "--detach", base])?;
+    release_preflight::check_snapshot_links(root)?;
+    // A symlink pointing into the snapshot could still redirect an edit to
+    // an unrelated tracked path. Release preparation does not follow links.
+    ensure!(
+        !walkdir::WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|entry| entry.file_name() != ".git")
+            .any(|entry| entry.is_ok_and(|entry| entry.file_type().is_symlink())),
+        "release preparation requires regular repository files"
+    );
+    let forge = if super::github_origin(dir, &targets.primary).await.is_some() {
+        ForgeBackend::GitHub
+    } else {
+        ForgeBackend::Forgejo
+    };
+    update_tree(root, tag, forge)?;
+    copy_signing_configuration(dir, root)?;
+    git_text(root, &["add", "-A"])?;
+    git_text(
+        root,
+        &[
+            "commit",
+            "-S",
+            "-m",
+            &format!("chore: update Navigator to {tag}"),
+        ],
+    )?;
+    let head = git_text(root, &["rev-parse", "HEAD"])?;
+    verify_prepared(root, &head).await?;
+    fetch(dir, root_text, "HEAD").await?;
+    git_text(dir, &["update-ref", &reference, &head, ""])?;
+    Ok(head)
+}
+
+fn copy_signing_configuration(from: &Path, to: &Path) -> Result<()> {
+    for name in [
+        "user.name",
+        "user.email",
+        "user.signingkey",
+        "gpg.format",
+        "gpg.program",
+        "gpg.ssh.program",
+        "gpg.ssh.allowedSignersFile",
+        "gpg.ssh.defaultKeyCommand",
+    ] {
+        let value = git(from, &["config", "--get", name])?;
+        if value.status.success() {
+            git_text(
+                to,
+                &[
+                    "config",
+                    name,
+                    std::str::from_utf8(&value.stdout)?.trim_end(),
+                ],
+            )?;
+        } else {
+            ensure!(
+                value.status.code() == Some(1),
+                "could not read signing configuration {name}"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn verify_prepared(dir: &Path, head: &str) -> Result<()> {
+    let dir = dir.to_owned();
+    let head = head.to_owned();
+    let report =
+        tokio::task::spawn_blocking(move || release_preflight::report(&dir, &head)).await??;
+    ensure!(
+        report["passed"] == true,
+        "release gate needs attention: {report}"
+    );
+    Ok(())
+}
+
+fn update_tree(root: &Path, tag: &str, forge: ForgeBackend) -> Result<()> {
+    let canonical = root.canonicalize()?;
+    let root = canonical.as_path();
+    let manifest_path = root.join(manifest::FILE);
+    let manifest = fs::read_to_string(&manifest_path)?;
+    let rewritten =
+        rules::project_manifest::with_pinned_version(&manifest, tag).map_err(anyhow::Error::msg)?;
+    fs::write(manifest_path, rewritten)?;
+    let paths = git(root, &["ls-files", "-z"])?;
+    ensure!(paths.status.success(), "could not list the release tree");
+    let paths: Vec<_> = std::str::from_utf8(&paths.stdout)?
+        .split_terminator('\0')
+        .collect();
+    let licences: BTreeSet<_> = paths
+        .iter()
+        .copied()
+        .filter(|name| repository::root_licence_file(name))
+        .collect();
+    let workflow_home = repository::DEFAULT_WORKFLOW_HOME;
+    let workflow = regex::Regex::new(&format!(
+        r"(?m)^([ 	]*uses:[ 	]+(?:{}|{}))[^\s#]+",
+        regex::escape(&repository::gate_workflow_prefix(workflow_home)),
+        regex::escape(&repository::publish_workflow_prefix(workflow_home)),
+    ))?;
+    let link = regex::Regex::new(r"\[([^\[\]\n]+)\]\(([^()\s]+)\)")?;
+    for path in paths {
+        let file = root.join(path);
+        let extension = file.extension();
+        if path.starts_with(".github/workflows/")
+            && extension.is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml")
+            })
+        {
+            let content = fs::read_to_string(&file)?;
+            let updated = workflow.replace_all(&content, |cap: &regex::Captures<'_>| {
+                format!("{}{tag}", &cap[1])
+            });
+            if updated != content {
+                fs::write(file, updated.as_bytes())?;
+            }
+        } else if !licences.is_empty()
+            && extension.is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        {
+            let content = fs::read_to_string(&file)?;
+            let updated = link.replace_all(&content, |cap: &regex::Captures<'_>| {
+                let target = cap[2].split(['#', '?']).next().unwrap_or_default();
+                let parent = file.parent().unwrap_or(root);
+                if parent.join(target).canonicalize().is_ok_and(|path| {
+                    path.parent() == Some(root)
+                        && path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| licences.contains(name))
+                }) {
+                    cap[1].to_owned()
+                } else {
+                    cap[0].to_owned()
+                }
+            });
+            if updated != content {
+                fs::write(file, updated.as_bytes())?;
+            }
+        }
+    }
+    for licence in licences {
+        fs::remove_file(root.join(licence))?;
+    }
+    repository::repair_skills_for(root, forge)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checkout(root: &Path, name: &str, host: &str) -> Result<PathBuf> {
+        let dir = root.join(name);
+        fs::create_dir(&dir)?;
+        fs::write(
+            dir.join(manifest::FILE),
+            format!("version: 26.11.25 # release pin\nproject:\n  name: {name}\n  host: {host}\n"),
+        )?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn release_selection_excludes_the_checkout_and_its_host_from_preflight() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        checkout(&root, "canary", "staging.example.test")?;
+        checkout(&root, "active-project", "firm.example.test")?;
+        let excluded = checkout(&root, "held-project", "another.example.test")?;
+        let fleet = Fleet::read(&root, &["held-project".into()], None)?;
+        assert_eq!(
+            fleet.projects.keys().collect::<Vec<_>>(),
+            ["active-project"]
+        );
+        assert_eq!(fleet.hosts.len(), 2);
+        assert!(!fleet.hosts.contains_key("https://another.example.test"));
+        assert_eq!(fleet.staging, root.join("canary"));
+        assert!(Fleet::read(&root, &["held-project".into()], Some(&excluded)).is_err());
+        assert!(Fleet::read(&root, &["mistyped".into()], None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn release_preflight_reports_each_host_and_names_only_required_logins() {
+        let hosts = BTreeMap::from([
+            ("https://expired.example.test".into(), BTreeSet::new()),
+            ("https://fresh.example.test".into(), BTreeSet::new()),
+        ]);
+        let mut credentials = credentials::Credentials::default();
+        for (host, expires_at) in [
+            ("https://expired.example.test", 9_999),
+            ("https://fresh.example.test", 18_000),
+        ] {
+            credentials.set(
+                host,
+                credentials::HostCredential {
+                    token: "synthetic".into(),
+                    person_email: None,
+                    role: None,
+                    expires_at,
+                },
+            );
+        }
+        let rows = sessions(&hosts, &credentials, 10_000);
+        assert_eq!(
+            rows["https://expired.example.test"]["login"],
+            "navigator site login --host https://expired.example.test"
+        );
+        assert!(rows["https://fresh.example.test"].get("login").is_none());
+        assert!(rows.values().all(|row| row["expires_at"].is_string()));
+    }
+
+    #[test]
+    fn preparing_a_github_only_staging_tree_adds_forgejo_workflows_and_moves_the_pins() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let dir = checkout(temp.path(), "canary", "staging.example.test")?;
+        git_text(&dir, &["init", "-q"])?;
+        fs::create_dir_all(dir.join(".github/workflows"))?;
+        let workflows = repository::cd_workflow_for(repository::DEFAULT_WORKFLOW_HOME, "26.11.25");
+        fs::write(dir.join(".github/workflows/cd.yml"), workflows)?;
+        fs::write(dir.join("LICENSE"), "fixture\n")?;
+        fs::write(
+            dir.join("README.md"),
+            "[Licence](LICENSE) and [record](notes.md).\n",
+        )?;
+        fs::write(dir.join("notes.md"), "Synthetic record.\n")?;
+        git_text(&dir, &["add", "-A"])?;
+        update_tree(&dir, "26.12.3", ForgeBackend::Forgejo)?;
+        assert!(fs::read_to_string(dir.join(manifest::FILE))?
+            .starts_with("version: 26.12.3 # release pin\n"));
+        assert_eq!(
+            fs::read_to_string(dir.join(".github/workflows/cd.yml"))?,
+            repository::cd_workflow_for(repository::DEFAULT_WORKFLOW_HOME, "26.12.3"),
+        );
+        assert!(dir.join(repository::FORGEJO_GATE_WORKFLOW).exists());
+        assert!(dir.join(repository::FORGEJO_CD_WORKFLOW).exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("README.md"))?,
+            "Licence and [record](notes.md).\n"
+        );
+        assert!(!dir.join("LICENSE").exists());
+        Ok(())
+    }
+}

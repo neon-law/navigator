@@ -294,6 +294,18 @@ impl Registry {
         Ok(())
     }
 
+    /// Verify an existing mirror before allowing runners to use it.
+    pub async fn ensure_verified(&self, version: &str) -> Result<()> {
+        match self.ensure(version).await? {
+            Mirrored::Present => drop(self.verify_archive(version).await?),
+            Mirrored::Uploaded => ensure!(
+                self.is_available(version).await?,
+                "the published archive and checksum are unavailable to runners"
+            ),
+        }
+        Ok(())
+    }
+
     /// Mirror `version` when the registry does not already serve both files.
     pub async fn ensure(&self, version: &str) -> Result<Mirrored> {
         if self.is_available(version).await? {
@@ -443,6 +455,38 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_standing_publisher_refuses_a_corrupt_archive_even_when_both_files_exist() {
+        let staging = MockServer::start().await;
+        let upstream = MockServer::start().await;
+        let (archive, checksum) = asset_names(VERSION);
+        Mock::given(method("GET"))
+            .and(path(format!("/{VERSION}/{checksum}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(digest_line()))
+            .mount(&upstream)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(package(&checksum)))
+            .respond_with(ResponseTemplate::new(200).set_body_string(digest_line()))
+            .mount(&staging)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(package(&archive)))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"corrupt".as_slice()))
+            .mount(&staging)
+            .await;
+        let registry = Registry::with_publisher(&staging.uri(), "publisher".to_owned().into())
+            .unwrap()
+            .with_source(&upstream.uri());
+        let error = registry.ensure_verified(VERSION).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("archive differs from the published checksum"),
+            "{error:#}"
+        );
     }
 
     #[tokio::test]

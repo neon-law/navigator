@@ -382,8 +382,8 @@ Generated workflows install the release `navigator.yaml` pins from Forgejo's gen
 the `.sha256` beside it. A runner therefore never reaches GitHub, whose front-end and release-asset addresses rotate.
 `navigator forgejo release mirror --url <forgejo> --version <tag>` downloads the GitHub Release once on a trusted host,
 checks the digest, creates the public `navigator` organization when it is missing, and uploads both files. It is
-idempotent. The runner controller below mirrors every version a waiting job pins before it starts the job, so an
-operator runs the verb only to pre-stage a release. A job whose release is missing fails with that exact command.
+idempotent. The deployed controller mirrors its own release as soon as it starts, including when the queue is empty. It
+also mirrors any missing release pinned by a waiting job before starting its runner.
 
 ### Runner controller
 
@@ -394,14 +394,16 @@ dedicated service account. Kubernetes projects a ten-minute token into the contr
 file on each request. The staging overlay also projects a separate ten-minute release publisher grant. A missing or
 expired credential stops the corresponding authenticated operation. Every 20 seconds the controller:
 
-1. **Recovers leftovers.** A finished runner Job that no live launch owns is removed with its registration two minutes
+1. **Prepares the deployed release.** The publisher mirrors the archive and checksum pinned by the deployment. It
+   verifies an existing mirror against the published checksum and retries a failed publication on its next tick.
+2. **Recovers leftovers.** A finished runner Job that no live launch owns is removed with its registration two minutes
    after it finished. Each Job carries its registration ID and repository as annotations for exactly this. A
    `forgejo-job-*` registration with no Job on two ticks in a row is deleted. After the controller is killed mid-job,
    the next process removes everything once that job finishes.
-2. **Reads the queue.** The controller lists waiting jobs in its selected scope.
-3. **Mirrors releases.** It mirrors the release each waiting run's `navigator.yaml` pins into the package registry, if
+3. **Reads the queue.** The controller lists waiting jobs in its selected scope.
+4. **Mirrors releases.** It mirrors the release each waiting run's `navigator.yaml` pins into the package registry, if
    it is not there yet. A mirror failure defers new launches for that repository until the next tick.
-4. **Launches.** For each repository it starts one runner per waiting job, minus its own runners that have not picked
+5. **Launches.** For each repository it starts one runner per waiting job, minus its own runners that have not picked
    a job up yet. So two ticks never start two runners for one job. `--max-runners` (default 4) caps the total.
 
 Each launch is the `runner-once` Job, unchanged: a repository-scoped ephemeral registration, a per-Job service account
