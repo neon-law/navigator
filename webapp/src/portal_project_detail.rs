@@ -1143,21 +1143,51 @@ fn portal_head(view: &ProjectDetailView) -> Element {
     }
 }
 
+/// The documents the firm has shared, by folder, with the download-all action. The Documents tab shows it alone and
+/// the overview's side column carries it as a card.
+fn shared_documents(view: &ProjectDetailView) -> Element {
+    let folder = crate::document_folder::Folder::open(
+        &view.document_folder,
+        view.documents.iter().map(|doc| (doc.path.as_str(), &doc.id)),
+    );
+    let has_documents = !view.documents.is_empty();
+    rsx! {
+        section { class: "card",
+            h2 { "Documents" }
+            p { class: "nav-muted", "Shared with you" }
+            if has_documents {
+                p { class: "portal-detail__actions",
+                    a {
+                        class: "nav-btn nav-btn--secondary",
+                        href: "/app/projects/{view.code}/documents.zip",
+                        role: "button",
+                        "Download all my documents"
+                    }
+                }
+                {folder.navigation()}
+                if !folder.files.is_empty() {
+                    ul { aria_label: "Files",
+                        for (name, id) in &folder.files {
+                            li { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}/download", "{name}" } }
+                        }
+                    }
+                }
+            } else {
+                p { class: "nav-muted", "The firm has not shared any documents with you yet." }
+            }
+        }
+    }
+}
+
 /// The pure matter-detail page. Prop-driven so SSR tests can render it without
 /// a server future.
 #[component]
 pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
-    let has_documents = !view.documents.is_empty();
-    let folder = crate::document_folder::Folder::open(
-        &view.document_folder,
-        view.documents
-            .iter()
-            .map(|doc| (doc.path.as_str(), &doc.id)),
-    );
     let has_review_docs = !view.review_docs.is_empty();
     let testimonial_selected =
         view.can_edit_testimonial && view.selected_tab == MatterTab::Testimonial;
     let testimonial_fields = testimonial_fields(&view);
+    let lawyers = view.lawyers.join(" and ");
 
     rsx! {
         document::Title { "{view.brand_name} | {view.name}" }
@@ -1172,183 +1202,9 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
             if view.selected_tab == MatterTab::Billing {
                 crate::sections::InvoiceSection { rows: view.invoices.clone() }
                 crate::sections::ProjectCostsSection { view: view.project_costs.clone() }
-            } else if view.selected_tab != MatterTab::Documents {
-            // What the client is asked to do comes first: the intake to
-            // finish, the agreements to sign, the drafts to review. What they
-            // may only read follows.
-            if let Some(notation_id) = view.pending_intake.as_ref() {
-                p { class: "portal-detail__actions",
-                    a {
-                        class: "nav-btn nav-btn--primary",
-                        href: "/app/projects/{view.code}/intake/{notation_id}",
-                        role: "button",
-                        "Continue intake"
-                    }
-                }
-            }
-
-            if !view.notations.is_empty() {
-                section { class: "portal-detail__section",
-                    h2 { "Your agreements" }
-                    div { class: "portal-agreements",
-                        for n in view.notations.iter() {
-                            div { class: "portal-agreement", key: "{n.id}",
-                                span {
-                                    "{n.title}"
-                                    span { class: "status-chip", " {n.status}" }
-                                }
-                                if let Some(href) = n.contact_href.as_ref() {
-                                    p { a { href: "{href}", "Contact the firm" } }
-                                }
-                                p { class: "nav-muted", "{n.whats_next}" }
-                                span { class: "portal-agreement__links",
-                                    if n.signable {
-                                        a {
-                                            class: "nav-btn nav-btn--primary",
-                                            href: "/app/notations/{n.id}/sign",
-                                            role: "button",
-                                            "Review and sign"
-                                        }
-                                    }
-                                    a {
-                                        class: "nav-link",
-                                        href: "{crate::notation_outline::notation_outline_href(&view.code, &n.id)}",
-                                        "Outline"
-                                    }
-                                    if n.rendered_ready {
-                                        a {
-                                            class: "nav-link",
-                                            href: "/app/notations/{n.id}/documents/retainer",
-                                            "Agreement"
-                                        }
-                                    }
-                                    if n.signed_ready {
-                                        a {
-                                            class: "nav-link",
-                                            href: "/app/notations/{n.id}/documents/signed",
-                                            "Signed copy"
-                                        }
-                                    }
-                                    if n.certificate_ready {
-                                        a {
-                                            class: "nav-link",
-                                            href: "/app/notations/{n.id}/documents/certificate",
-                                            "Certificate"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !view.meeting_summaries.is_empty() {
-                section { class: "portal-detail__section",
-                    h2 { "Meeting summaries" }
-                    for summary in &view.meeting_summaries { p { "{summary}" } }
-                }
-            }
-            if has_review_docs {
-                section { class: "portal-detail__section",
-                    h2 { "Documents to review" }
-                    div { class: "nav-table-wrap",
-                        table { class: "nav-table",
-                            thead {
-                                tr {
-                                    th { scope: "col", "Document" }
-                                    th { scope: "col", "Type" }
-                                    th { scope: "col", "Status" }
-                                    th { scope: "col", class: "nav-table__end", "Action" }
-                                }
-                            }
-                            tbody {
-                                for doc in view.review_docs.iter() {
-                                    tr {
-                                        td { "{doc.title}" }
-                                        td { span { class: "status-chip", "{doc.kind}" } }
-                                        td { span { class: "status-chip", "{doc.status}" } }
-                                        td { class: "nav-table__end",
-                                            a {
-                                                class: "nav-btn nav-btn--secondary",
-                                                href: "/app/projects/{view.code}/review/{doc.id}",
-                                                "Review"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-
-            crate::project_resources::ProjectResourcesPanel { view: view.resources.clone() }
-
-            if !view.deadlines.is_empty() || !view.past_deadlines.is_empty() {
-                crate::project_deadlines::ProjectDeadlinesPanel {
-                    section_class: "portal-detail__section".to_string(),
-                    rows: view.deadlines.clone(),
-                    past: view.past_deadlines.clone(),
-                }
-            }
-
-            if !view.invoices.is_empty() {
-                section { class: "portal-detail__section",
-                    h2 { "Invoice" }
-                    for inv in view.invoices.iter() {
-                        div { class: "portal-card portal-card--split",
-                            div {
-                                div { class: "portal-card__title", "{inv.amount}" }
-                                div { class: "portal-card__meta", "Status: {inv.status}" }
-                                div { class: "portal-card__meta", "Issued: {inv.issued_on}" }
-                            }
-                            if inv.status == "Paid" {
-                                span { class: "status-chip status-chip--paid", "Paid" }
-                            } else {
-                                span { class: "status-chip status-chip--due", "Due" }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if view.trust.any {
-                section { class: "portal-detail__section",
-                    h2 { "Funds we hold for you" }
-                    p { class: "nav-muted",
-                        "Money you pay in advance is held in the firm's client trust account \
-                         and drawn only as work is earned. Whatever is still held is yours."
-                    }
-                    div { class: "portal-card portal-card--trust",
-                        div {
-                            div { class: "portal-card__title", "{view.trust.held}" }
-                            div { class: "portal-card__meta", "Still held for you" }
-                        }
-                        div {
-                            div { class: "portal-card__meta", "Paid in: {view.trust.deposited}" }
-                            div { class: "portal-card__meta", "Earned and drawn: {view.trust.drawn}" }
-                            if view.trust.refunded != "$0.00" {
-                                div { class: "portal-card__meta", "Refunded: {view.trust.refunded}" }
-                            }
-                        }
-                    }
-                    if !view.trust.allocations.is_empty() {
-                        p { class: "nav-muted", "How your funds were applied" }
-                        ul {
-                            for line in view.trust.allocations.iter() {
-                                li {
-                                    "{line.amount} to {line.invoice_reference} on {line.occurred_on}"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            }
-            if testimonial_selected {
+            } else if view.selected_tab == MatterTab::Documents {
+                {shared_documents(&view)}
+            } else if testimonial_selected {
                 if let Some(error) = view.error.as_ref() {
                     p { class: "nav-form-error", role: "alert", "{error}" }
                 }
@@ -1361,32 +1217,194 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
                     intro: rsx! { p { "{TESTIMONIAL_CONSENT}" } },
                     fields: testimonial_fields.clone(),
                 }
-            } else if view.selected_tab != MatterTab::Billing {
-                if has_documents {
-                    p { class: "portal-detail__actions",
-                        a {
-                            class: "nav-btn nav-btn--secondary",
-                            href: "/app/projects/{view.code}/documents.zip",
-                            role: "button",
-                            "Download all my documents"
+            } else {
+            // The prototype's two columns. The main column is where things stand and what the client is asked to
+            // do (the intake to finish, the agreements to sign, the drafts to review), so those come before what
+            // the client may only read; the side column is money and records.
+            div { class: "two",
+                div { class: "stack",
+                    section { class: "card",
+                        h2 { "Where things stand" }
+                        dl { class: "facts",
+                            dt { "Service" } dd { "{view.name}" }
+                            if !view.lawyers.is_empty() {
+                                dt { if view.lawyers.len() == 1 { "Your lawyer" } else { "Your lawyers" } }
+                                dd { "{lawyers}" }
+                            }
                         }
                     }
-                }
-                section { class: "portal-detail__section",
-                    h2 { "Shared with you" }
-                    if has_documents {
-                        {folder.navigation()}
-                        if !folder.files.is_empty() {
-                            ul { aria_label: "Files",
-                                for (name, id) in &folder.files {
-                                    li { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}/download", "{name}" } }
+                    if let Some(notation_id) = view.pending_intake.as_ref() {
+                        section { class: "card",
+                            h2 { "Questionnaire" }
+                            p { "Answer a few questions so your lawyer has what they need." }
+                            p { class: "portal-detail__actions",
+                                a {
+                                    class: "nav-btn nav-btn--primary",
+                                    href: "/app/projects/{view.code}/intake/{notation_id}",
+                                    role: "button",
+                                    "Continue intake"
                                 }
                             }
                         }
-                    } else {
-                        p { class: "nav-muted", "The firm has not shared any documents with you yet." }
+                    }
+                    if !view.notations.is_empty() {
+                        section { class: "card",
+                            h2 { "Your agreements" }
+                            div { class: "portal-agreements",
+                                for n in view.notations.iter() {
+                                    div { class: "portal-agreement", key: "{n.id}",
+                                        span {
+                                            "{n.title}"
+                                            span { class: "status-chip", " {n.status}" }
+                                        }
+                                        if let Some(href) = n.contact_href.as_ref() {
+                                            p { a { href: "{href}", "Contact the firm" } }
+                                        }
+                                        p { class: "nav-muted", "{n.whats_next}" }
+                                        span { class: "portal-agreement__links",
+                                            if n.signable {
+                                                a {
+                                                    class: "nav-btn nav-btn--primary",
+                                                    href: "/app/notations/{n.id}/sign",
+                                                    role: "button",
+                                                    "Review and sign"
+                                                }
+                                            }
+                                            a {
+                                                class: "nav-link",
+                                                href: "{crate::notation_outline::notation_outline_href(&view.code, &n.id)}",
+                                                "Outline"
+                                            }
+                                            if n.rendered_ready {
+                                                a {
+                                                    class: "nav-link",
+                                                    href: "/app/notations/{n.id}/documents/retainer",
+                                                    "Agreement"
+                                                }
+                                            }
+                                            if n.signed_ready {
+                                                a {
+                                                    class: "nav-link",
+                                                    href: "/app/notations/{n.id}/documents/signed",
+                                                    "Signed copy"
+                                                }
+                                            }
+                                            if n.certificate_ready {
+                                                a {
+                                                    class: "nav-link",
+                                                    href: "/app/notations/{n.id}/documents/certificate",
+                                                    "Certificate"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if has_review_docs {
+                        section { class: "card",
+                            h2 { "Documents to review" }
+                            div { class: "nav-table-wrap",
+                                table { class: "nav-table",
+                                    thead {
+                                        tr {
+                                            th { scope: "col", "Document" }
+                                            th { scope: "col", "Type" }
+                                            th { scope: "col", "Status" }
+                                            th { scope: "col", class: "nav-table__end", "Action" }
+                                        }
+                                    }
+                                    tbody {
+                                        for doc in view.review_docs.iter() {
+                                            tr {
+                                                td { "{doc.title}" }
+                                                td { span { class: "status-chip", "{doc.kind}" } }
+                                                td { span { class: "status-chip", "{doc.status}" } }
+                                                td { class: "nav-table__end",
+                                                    a {
+                                                        class: "nav-btn nav-btn--secondary",
+                                                        href: "/app/projects/{view.code}/review/{doc.id}",
+                                                        "Review"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !view.deadlines.is_empty() || !view.past_deadlines.is_empty() {
+                        crate::project_deadlines::ProjectDeadlinesPanel {
+                            section_class: "card".to_string(),
+                            rows: view.deadlines.clone(),
+                            past: view.past_deadlines.clone(),
+                        }
                     }
                 }
+                div { class: "stack",
+                    if !view.invoices.is_empty() {
+                        section { class: "card",
+                            h2 { "Invoices" }
+                            for inv in view.invoices.iter() {
+                                div { class: "portal-card portal-card--split",
+                                    div {
+                                        div { class: "portal-card__title", "{inv.amount}" }
+                                        div { class: "portal-card__meta", "Status: {inv.status}" }
+                                        div { class: "portal-card__meta", "Issued: {inv.issued_on}" }
+                                    }
+                                    if inv.status == "Paid" {
+                                        span { class: "status-chip status-chip--paid", "Paid" }
+                                    } else {
+                                        span { class: "status-chip status-chip--due", "Due" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if view.trust.any {
+                        section { class: "card",
+                            h2 { "Funds we hold for you" }
+                            p { class: "nav-muted",
+                                "Money you pay in advance is held in the firm's client trust account \
+                                 and drawn only as work is earned. Whatever is still held is yours."
+                            }
+                            div { class: "portal-card portal-card--trust",
+                                div {
+                                    div { class: "portal-card__title", "{view.trust.held}" }
+                                    div { class: "portal-card__meta", "Still held for you" }
+                                }
+                                div {
+                                    div { class: "portal-card__meta", "Paid in: {view.trust.deposited}" }
+                                    div { class: "portal-card__meta", "Earned and drawn: {view.trust.drawn}" }
+                                    if view.trust.refunded != "$0.00" {
+                                        div { class: "portal-card__meta", "Refunded: {view.trust.refunded}" }
+                                    }
+                                }
+                            }
+                            if !view.trust.allocations.is_empty() {
+                                p { class: "nav-muted", "How your funds were applied" }
+                                ul {
+                                    for line in view.trust.allocations.iter() {
+                                        li {
+                                            "{line.amount} to {line.invoice_reference} on {line.occurred_on}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    {shared_documents(&view)}
+                    if !view.meeting_summaries.is_empty() {
+                        section { class: "card",
+                            h2 { "Meeting summaries" }
+                            for summary in &view.meeting_summaries { p { "{summary}" } }
+                        }
+                    }
+                    crate::project_resources::ProjectResourcesPanel { view: view.resources.clone() }
+                }
+            }
             }
 
         }
@@ -1677,6 +1695,30 @@ mod render_tests {
             html.contains("The firm has not shared any documents with you yet."),
             "{html}"
         );
+    }
+
+    /// The prototype's portal: a main column for where things stand and what the client is asked to do, and a side
+    /// column for money and records. Every panel is a card.
+    #[test]
+    fn the_overview_is_the_prototypes_two_columns() {
+        let html = render_page(ProjectDetailView {
+            code: "acme".into(),
+            name: "Sample Matter".into(),
+            lawyers: vec!["Nicholas Shook".into()],
+            pending_intake: Some("n1".into()),
+            invoices: vec![InvoiceView { amount: "$10.00".into(), status: "Due".into(), ..InvoiceView::default() }],
+            ..ProjectDetailView::default()
+        });
+        let two = html.find(r#"<div class="two">"#).expect("two columns");
+        let stands = html.find("<h2>Where things stand</h2>").expect("where things stand");
+        let questionnaire = html.find("<h2>Questionnaire</h2>").expect("questionnaire");
+        let side = html.rfind(r#"<div class="stack">"#).expect("side column");
+        let invoices = html.find("<h2>Invoices</h2>").expect("invoices");
+        let documents = html.find("<h2>Documents</h2>").expect("documents");
+        assert!(two < stands && stands < questionnaire && questionnaire < side, "{html}");
+        assert!(side < invoices && invoices < documents, "{html}");
+        assert!(html.contains("<dt>Your lawyer</dt><dd>Nicholas Shook</dd>"), "{html}");
+        assert!(html.contains(r#"<section class="card"#), "{html}");
     }
 
     #[test]

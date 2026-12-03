@@ -110,3 +110,11 @@
   .pm-paper { max-height: 420px; }
 }
 .pm-portal-head .brand-badge { width: 44px; height: 44px; border-radius: 10px; flex: none; display: block; }
+
+/* Client portal overview: the prototype's two columns of cards. Each panel is a plain section.card with an h2, so
+ * shared panels (deadlines, resources) take the same frame without their own card markup. */
+.portal-detail section.card { padding: 14px 16px 16px; }
+.portal-detail section.card > h2 { margin: 0 0 10px; font-size: 14.5px; font-weight: 650; letter-spacing: -0.01em; }
+.portal-detail section.card .facts { padding: 0; }
+.portal-detail section.card > p:first-of-type.nav-muted { margin-top: -6px; font-size: 12.5px; }
+.portal-detail .two .portal-agreements { border: 0; border-radius: 0; margin: 0 -16px -16px; }
