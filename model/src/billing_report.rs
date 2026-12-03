@@ -33,6 +33,27 @@ pub struct BillingReport {
     pub unverified_fees: Vec<UnverifiedFee>,
     pub contingency: Vec<ContingencyBilling>,
     pub other_claims: Vec<ClaimBilling>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_coverage: Option<PlanCoverageReport>,
+}
+
+/// Recorded hourly benefit ceilings for the authorized open Projects in this report.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct PlanCoverageReport {
+    pub projects: Vec<ProjectPlanCoverage>,
+    pub verified_ceiling_cents: i64,
+    pub verified_remaining_cents: i64,
+    pub unverified_projects: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectPlanCoverage {
+    pub project: String,
+    pub benefit: Option<String>,
+    pub ceiling_cents: Option<i64>,
+    pub recorded_cents: i64,
+    pub claimed_cents: i64,
+    pub remaining_cents: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

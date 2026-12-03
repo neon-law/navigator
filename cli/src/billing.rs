@@ -139,6 +139,27 @@ fn render(report: &BillingReport) -> Result<String, std::fmt::Error> {
             writeln!(text, "  {} · {}", fee.project, fee.basis)?;
         }
     }
+    if let Some(coverage) = &report.plan_coverage {
+        writeln!(text, "\nLegal Plan coverage")?;
+        writeln!(
+            text,
+            "  Verified hourly ceilings {} · Remaining {} · Unverified Projects {}",
+            money(Some(coverage.verified_ceiling_cents)),
+            money(Some(coverage.verified_remaining_cents)),
+            coverage.unverified_projects,
+        )?;
+        for project in &coverage.projects {
+            writeln!(
+                text,
+                "  {} · Ceiling {} · Recorded {} · Filed {} · Remaining {}",
+                project.project,
+                money(project.ceiling_cents),
+                money(Some(project.recorded_cents)),
+                money(Some(project.claimed_cents)),
+                money(project.remaining_cents),
+            )?;
+        }
+    }
     if !report.contingency.is_empty() {
         writeln!(text, "\nContingency fees")?;
         for matter in &report.contingency {

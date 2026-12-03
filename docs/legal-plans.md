@@ -140,6 +140,11 @@ time across matters. Run `navigator project billing` from the checkout for the m
 <code-or-uuid>`. The matter view shows the team's time and keeps review actions for staged time specific to the
 signed-in timekeeper. Add `--json` for structured output.
 
+Open plan matters in the report show the recorded hourly coverage ceiling when both the covered minutes and the plan
+rate are verified. Recorded and filed fees for that benefit draw from the same ceiling. Each claim applies its higher
+amount once. Matters lacking a verified hourly ceiling appear in the unverified count. The totals cover the Projects
+visible to that billing report.
+
 ### Record time from the CLI
 
 Hourly benefits are claimed from recorded time. `navigator project time` records work that has no commit, such as calls,

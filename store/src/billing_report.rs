@@ -4,13 +4,14 @@ use std::collections::HashSet;
 use chrono::NaiveDate;
 use model::billing_report::{
     BillingAction, BillingReport, BillingTime, ClaimBilling, ContingencyBilling,
-    ContingencyScenario, ContingencyTier, FeeProjection, UnverifiedFee,
+    ContingencyScenario, ContingencyTier, FeeProjection, ProjectPlanCoverage, UnverifiedFee,
 };
 use uuid::Uuid;
 
 use crate::{
     attorney_rates, billing_annotations, billing_batches,
     contingency_terms::ContingencyTerm,
+    legal_plans,
     matter_projections::{self, ContingentProjection, OddsSource},
     plan_claims,
     postgres::PostgresDb,
@@ -25,6 +26,8 @@ pub enum BillingReportError {
     Database(#[from] sqlx::Error),
     #[error(transparent)]
     Claims(#[from] plan_claims::ClaimError),
+    #[error(transparent)]
+    Plan(#[from] legal_plans::LegalPlanError),
     #[error(transparent)]
     Time(#[from] time_entries::TimeEntryError),
     #[error(transparent)]
@@ -93,11 +96,20 @@ async fn collect_time_and_claims(
     let mut claim_entries = HashSet::new();
     let mut has_plan_claims = false;
     if let Some(firm) = scope.claims_firm {
-        for (claim, entries) in plan_claims::billing_rows(&mut tx, project, firm).await? {
-            has_plan_claims = true;
-            claim_entries.extend(entries);
+        let claims = plan_claims::for_matter_billing(&mut tx, project, firm).await?;
+        has_plan_claims = !claims.is_empty();
+        if (scope.responsible || scope.project_view)
+            && project.legal_plan_id.is_some()
+            && project.plan_closed_on.is_none()
+            && !matches!(project.status.as_str(), "closed" | "archived")
+        {
+            let terms = legal_plans::project_benefit_terms_on(&mut tx, firm, project.id).await?;
+            add_plan_coverage(report, project, terms.as_ref(), &claims);
+        }
+        for claim in claims {
+            claim_entries.extend(claim.time_entry_ids);
             if scope.responsible || scope.project_view {
-                add_claim(report, claim, scope.responsible);
+                add_claim(report, claim.billing, scope.responsible);
             }
         }
     }
@@ -162,6 +174,38 @@ async fn collect_time_and_claims(
         has_plan_claims,
         has_completed_work,
     })
+}
+
+fn add_plan_coverage(
+    report: &mut BillingReport,
+    project: &Project,
+    terms: Option<&model::plan_benefit::PlanBenefitTerms>,
+    claims: &[plan_claims::MatterClaim],
+) {
+    let ceiling_cents = terms.and_then(legal_plans::verified_hourly_ceiling);
+    let (mut recorded_cents, mut claimed_cents, mut applied_cents) = (0, 0, 0);
+    for row in claims.iter().filter(|row| {
+        row.current_case && project.benefit_code.as_deref() == Some(row.billing.benefit.as_str())
+    }) {
+        let recorded = row.billing.projected_fee_cents.unwrap_or_default();
+        let claimed = i64::from(row.billing.filed_cents.unwrap_or_default());
+        recorded_cents += recorded;
+        claimed_cents += claimed;
+        applied_cents += recorded.max(claimed);
+    }
+    let remaining_cents = ceiling_cents.map(|ceiling| (ceiling - applied_cents).max(0));
+    let coverage = report.plan_coverage.get_or_insert_with(Default::default);
+    coverage.verified_ceiling_cents += ceiling_cents.unwrap_or_default();
+    coverage.verified_remaining_cents += remaining_cents.unwrap_or_default();
+    coverage.unverified_projects += usize::from(ceiling_cents.is_none());
+    coverage.projects.push(ProjectPlanCoverage {
+        project: project.code.clone(),
+        benefit: project.benefit_code.clone(),
+        ceiling_cents,
+        recorded_cents,
+        claimed_cents,
+        remaining_cents,
+    });
 }
 
 /// Staged Jujutsu time and pending Time Entry Proposals: review actions for

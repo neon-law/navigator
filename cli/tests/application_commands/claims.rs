@@ -130,6 +130,56 @@ fn worklist(site: &LiveSite) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_verified_hourly_benefit_reports_coverage_before_and_after_work() {
+    store::test_support::with_postgres(async {
+        let (site, _) = plan_matter().await;
+        site.navigator(&[
+            "legal-plan",
+            "set",
+            "--benefit-code",
+            "LELG",
+            "--cap-shape",
+            "hourly-cap",
+            "--cap-minutes",
+            "480",
+            "--plan-rate-cents-per-hour",
+            "10000",
+        ])
+        .assert()
+        .success();
+        let before = site.json(&["billing"]);
+        let before = &before["plan_coverage"];
+        assert_eq!(before["verified_ceiling_cents"], 80_000);
+        assert_eq!(before["verified_remaining_cents"], 80_000);
+        let served = (Utc::now().date_naive() - Duration::days(1)).to_string();
+        site.json(&[
+            "billing",
+            "work",
+            "--service",
+            "legal-ease-legal-guard",
+            "--benefit",
+            "LELG",
+            "--performed-on",
+            &served,
+            "--attorney-minutes",
+            "90",
+            "--authorization-reference",
+            "synthetic-authorization",
+            "--rate-cents-per-hour",
+            "10000",
+            "--covered-minutes",
+            "480",
+        ]);
+        let after = site.json(&["billing"]);
+        let coverage = &after["plan_coverage"];
+        assert_eq!(coverage["verified_ceiling_cents"], 80_000);
+        assert_eq!(coverage["projects"][0]["recorded_cents"], 15_000);
+        assert_eq!(coverage["verified_remaining_cents"], 65_000);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)] // The acceptance walk: rules, work, packet, filing, reference.
 async fn a_prepared_claim_files_its_packet_and_is_filed_by_its_sent_message() {
     store::test_support::with_postgres(async {

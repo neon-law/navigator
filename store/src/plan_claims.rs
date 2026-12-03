@@ -625,6 +625,7 @@ pub struct MatterClaim {
     /// The verified hourly rate for approval, with zero for an authorized fixed fee.
     pub annotation_rate: Option<i32>,
     pub billing: model::billing_report::ClaimBilling,
+    pub(crate) current_case: bool,
 }
 
 /// Read claim snapshots for a Project after its participation and Firm capability checks.
@@ -676,21 +677,10 @@ pub async fn for_matter_billing(
             },
             annotation_rate: current_case.then(|| state.annotation_rate()).flatten(),
             time_entry_ids: state.0.work.time_entry_ids,
+            current_case,
         });
     }
     Ok(claims)
-}
-
-pub(crate) async fn billing_rows(
-    connection: &mut sqlx::PgConnection,
-    project: &crate::projects::Project,
-    firm: Uuid,
-) -> Result<Vec<(model::billing_report::ClaimBilling, Vec<Uuid>)>, ClaimError> {
-    Ok(for_matter_billing(connection, project, firm)
-        .await?
-        .into_iter()
-        .map(|row| (row.billing, row.time_entry_ids))
-        .collect())
 }
 
 impl ClaimState {

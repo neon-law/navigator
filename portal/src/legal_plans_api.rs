@@ -178,6 +178,8 @@ struct ProjectPlan {
     code: String,
     legal_plan: Option<LegalPlan>,
     benefit_terms: Option<PlanBenefitTerms>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_hourly_ceiling_cents: Option<i64>,
     plan_case_number: Option<String>,
     plan_member_id: Option<String>,
     benefit_code: Option<String>,
@@ -223,6 +225,9 @@ async fn project_plan_view(firm: Uuid, project: Project) -> Result<ProjectPlan, 
         project_id: project.id,
         code: project.code,
         legal_plan,
+        verified_hourly_ceiling_cents: benefit_terms
+            .as_ref()
+            .and_then(legal_plans::verified_hourly_ceiling),
         benefit_terms,
         plan_case_number: project.plan_case_number,
         plan_member_id: project.plan_member_id,
