@@ -22,25 +22,29 @@ Project repository to save and file is allowed; start and finish at the workspac
 
 - **Draft-only.** Never click Send, Schedule send, or Send later. Every reply is an unsent draft. A `Discard` of an
   unsent draft needs the lawyer's yes first.
-- **Outlook goes through the browser** (Claude in Chrome, one tab you create). The Gmail connector does not read
-  Outlook. The browser `javascript_tool` is blocked on this site, so read with `find`, `read_page`, `get_page_text`.
+- **Use Outlook on the web in the in-app browser.** Reuse the signed-in Outlook tab when available. Otherwise open
+  [Outlook on the web](https://outlook.office.com/mail/) and let the lawyer take over for Microsoft sign-in if prompted.
+  Resume after the lawyer returns control. Confirm the account menu shows the owning Firm's mailbox before opening mail.
+  Use visible browser controls and the current accessibility view to read and act.
+- **The Gmail MCP connector is the only way agents touch Gmail.** Work in the owning Firm's Outlook mailbox for
+  Outlook triage, including when a copy of a message also appears in Gmail.
 - **No matter facts outside Navigator.** Never put a client name, Project code, or email address in a commit, issue,
   pull request, or this skill. Saved mail stays under each repository's git-ignored `mail/`.
 - Report outcomes faithfully. A refused filing is unfinished work, not a footnote.
 
 ## Loop, one conversation at a time (oldest first, or as the lawyer orders)
 
-1. **Open** the conversation. Use `get_page_text` to read it and decide which Project each message belongs to. Match
-   From/To/Cc to each Project's Person and Entity emails in `<workspace>/*/navigator.yaml` and `seeds/`. Case numbers in
-   subjects help. If it is unclear or two matters fit, ask the lawyer. Skip invitations and quarantine digests unless
-   they carry a date to record.
+1. **Open** the conversation. Check both Focused and Other when those inbox tabs are present. Read each message card
+   and match From/To/Cc to the Project's Person and Entity emails in `<workspace>/*/navigator.yaml` and `seeds/`. Use
+   case numbers in subjects to help match. If it is unclear or two matters fit, ask the lawyer. Skip invitations and
+   quarantine digests unless they carry a date to record.
 2. **Download each message as `.eml`, not the conversation row.**
    - The conversation row's right-click `Download as EML` returns only one message, often an old one already filed.
      Expand the conversation and download each message from its own card.
    - On a card: `...` (More items) → `Download` → `Download as EML`. A collapsed card must be expanded first (click
      the chevron in the list, or "Show message history").
-   - Menu refs change every time. Run `find` for "Download" and then "Download as EML" after each open; do not reuse
-     refs. The file lands in `~/Downloads` as `<Subject>.eml`, with `(1)`, `(2)` suffixes for repeats.
+   - Refresh the accessibility view after opening each menu. Use the downloaded file path reported by the browser
+     or check its Downloads list. If the browser cannot hand off the original file, record the filing as pending.
 3. **Verify** each download with `python3 -I`: print From, To, Date, Subject, Message-ID, attachment names, and
    sha256. Confirm it is the message you meant, not a duplicate of one already filed in that repository.
 4. **Save and file** from inside that Project's repository:
@@ -66,22 +70,22 @@ Project repository to save and file is allowed; start and finish at the workspac
      calendar scope. Either is a configuration state, not a bug: do not retry, tell the lawyer once that the deadline
      stays in Navigator only, and do not create a per-deadline ICS to work around it. The Firm's companion skill says
      which Firms are in that state. Use `navigator project deadline ics` for a one-off export when the lawyer asks.
-6. **Reply drafts.** Open the latest message in the conversation, click `Reply all`, confirm To/Cc in a screenshot,
-   click in the body above the signature, and `type` the text. Outlook autosaves. Do not add a sign-off; the signature
-   is the close. If a heading needs bold, select it and press cmd+b one heading at a time, waiting a second between
-   presses, and verify. When the lawyer gives a booking link, put it in the text. If a message went to several families
-   or clients, ask before replying to all of them on one message.
+6. **Reply drafts.** Open the latest relevant message and choose **Reply all**. Confirm To/Cc and put the draft above
+   the existing signature. Verify Outlook shows **Draft saved** or that the reply appears in Drafts. When the lawyer
+   gives a booking link, include it. If a message went to several families or clients, ask before preparing one reply
+   addressed to all of them.
 7. **Archive nothing** unless the lawyer asks, and only after every filing above reads back.
 
 ## Triaging the Drafts folder
 
-Open each draft and read it with `get_page_text`. Report subject, recipients, whether the body is empty, and whether its
-dates have passed. Recommend keep or delete; never delete without a yes. To delete, open the draft and use the trash
-icon in its toolbar, then confirm `OK` in the dialog. Do not press the adjacent Send button.
+Read each draft in the Outlook compose pane. Report its subject, recipients, whether the body is empty, and whether its
+dates have passed. Recommend keep or delete. Delete only with the lawyer's approval. Use the trash icon in the draft
+toolbar, then confirm `OK` in the dialog. Do not press the adjacent Send button.
 
 ## Gotchas
 
-- The reading pane layout shifts; screenshot before every coordinate click, and prefer `find` refs.
+- The reading pane layout shifts. Use the current accessibility view and take a fresh screenshot before clicking by
+  coordinates.
 - `navigate` away from an open compose can trigger a "Leave site?" guard. Do not force it; let the draft autosave or
   deal with the draft first.
 - A forwarded message can hold a tribunal's notice in its body. File the forward, which carries the PDF.
