@@ -85,7 +85,9 @@ impl EvidenceArgs {
     }
 }
 
-fn read_receipt_metadata(path: &str) -> Result<model::documents::ReceiptMetadata, String> {
+pub(crate) fn read_receipt_metadata(
+    path: &str,
+) -> Result<model::documents::ReceiptMetadata, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("read receipt metadata: {error}"))?;
     let receipt: model::documents::ReceiptMetadata =
         serde_yaml::from_slice(&bytes).map_err(|_| "invalid receipt metadata YAML".to_string())?;

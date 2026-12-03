@@ -261,33 +261,28 @@ navigator mail packet "documents/correspondence/2026.11.12_reply_signed.pdf" \
 `navigator mail parse <reference>` files one message as a Project-scoped Communication — the same record write `file`
 makes for a whole thread, but for a single message the lawyer points at:
 
-- **Gmail web URL.** Copy the message's URL from the browser (`https://mail.google.com/mail/u/0/#inbox/<id>`; the legacy
-  `?th=<id>` form works too). The CLI extracts the message id, reads it with `format=full`, and files it. A bare Gmail
-  message id is accepted as well.
-- **Local .eml.** A path to a saved .eml files from its own bytes: headers, Date, and body come from the message, and
-  the Message-ID header (or a content digest when the message has none) scopes the source reference so re-filing the
-  same .eml dedupes. A message from the signed-in lawyer's address files as outbound. For an export from another Firm
-  mailbox, pass its address with `--mailbox`. If the sender matches and the same source document was filed as inbound,
-  re-filing corrects that Communication in place. Each attachment files as a document of kind `letter` (`--kind`
-  overrides). In the Project checkout, parse writes the original message’s dated pointer under `blobs/mail/`. Include it
-  in the Project pull request so another checkout can sync the original into `documents/Mail (Correspondence)/`. The
-  original defaults to internal. Explicit `--visibility client` shares the full original, including embedded
-  attachments. The evidence source identifies the Gmail thread from the save receipt or the message’s `X-GM-THRID`
-  header. For an older saved copy, pass a verified `--gmail-thread-id`. Without a thread ID, the pointer records the
-  message reference.
-- **PDF or any other file.** Any other local path rides the existing `navigator document upload` lane as a document,
-  defaulting to kind `letter` (`--kind` overrides; the asset-lane kinds are accepted), visibility `internal`.
+- **Gmail web URL or message ID.** A conversation URL selects its latest message. The CLI fetches the original RFC 822
+  bytes and warns if the participants differ from the Project contact.
+- **Local .eml.** A saved message files from its own MIME bytes. A matching Firm mailbox marks the message outbound.
+  Pass `--mailbox` for an export from another Firm mailbox. On a refile, verified sender information can correct the
+  direction of the existing Communication. Use `--visibility client` to share the full original, including its embedded
+  parts. The evidence source uses the saved Gmail thread ID, the `X-GM-THRID` header, or the message reference. For an
+  older saved copy, pass a verified `--gmail-thread-id`.
+- **Other local files.** The path uploads as an internal document of kind `letter`. Use `--kind` to classify it.
 
-Like `file`, `parse` takes `--project` and `--host` (each defaulting to `navigator.yaml`). For a Gmail message it warns
-when the message's participants do not match the Project's client contact, and refuses a message that carries
-attachments before it writes anything; save it with `mail save` and parse the .eml instead. Known filing refusal codes
-include local guidance alongside the HTTP status. The CLI limits refusal parsing to 4 KiB and suppresses arbitrary
-response values; other refusals show only their HTTP status.
+Both mail inputs file an internal original, a Communication, and one document per non-inline attachment. The Message-ID
+(or content digest when absent) and dated attachment names identify each filing. In the Project checkout, `parse` writes
+the dated YAML pointers under `blobs/mail/`. Repeating the filing with a Gmail URL or its saved copy reuses the same
+documents and pointers. `--kind` classifies the attachments. `--project` and `--host` default to `navigator.yaml`.
+
+Use `--body-as receipt` to render the body as a dated Receipt Document. Chrome or Chromium prints the body with embedded
+MIME images in a private profile. Set `CHROME_BINARY` to the executable when Chrome or Chromium is installed elsewhere.
+Inline logos used by the body stay in the original and the PDF. Pass `--receipt <yaml>` to set the expense details.
 
 ## Save a message's .eml copy
 
 `navigator mail save <gmail-web-url-or-id>` fetches the message with `format=raw` — the complete RFC 822 copy — and
-writes it into the Project checkout's git-ignored `mail/` folder:
+writes it into the Project checkout's git-ignored `mail/` folder. A conversation URL selects its latest message.
 
 ```bash
 navigator mail save "https://mail.google.com/mail/u/0/#inbox/18fa3bc2d4e5f6a7"

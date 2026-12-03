@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context, Result};
 use model::document_pointers::{DocumentPointer, MatterFolder};
 use model::documents::Evidence;
+use model::mail_attachments::eml_provenance_id;
 
 use crate::remote::{DocumentClient, DocumentExecution};
 
-use super::{mail_slug_ref, ParsedEmlFile};
+use super::ParsedEmlFile;
 
 /// Gmail returns its thread ID outside of the RFC 5322 bytes. Key the local
 /// receipt by content so renaming a saved copy cannot misattribute a thread.
@@ -17,6 +18,7 @@ pub(super) fn thread_receipt(path: &Path, digest: &str) -> PathBuf {
 
 pub(super) struct SourceFile<'a> {
     pub path: &'a Path,
+    pub saved: bool,
     pub checkout: Option<&'a Path>,
     pub visibility: &'a str,
     pub thread_id: Option<&'a str>,
@@ -24,10 +26,14 @@ pub(super) struct SourceFile<'a> {
 
 impl SourceFile<'_> {
     fn evidence(&self, parsed: &ParsedEmlFile, digest: &str) -> Result<Evidence> {
-        let receipt = match std::fs::read_to_string(thread_receipt(self.path, digest)) {
-            Ok(id) => Some(id),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error).context("read the saved Gmail thread ID"),
+        let receipt = if self.thread_id.is_none() && self.saved {
+            match std::fs::read_to_string(thread_receipt(self.path, digest)) {
+                Ok(id) => Some(id),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error).context("read the saved Gmail thread ID"),
+            }
+        } else {
+            None
         };
         let thread = self
             .thread_id
@@ -70,7 +76,7 @@ impl SourceFile<'_> {
             .and_then(|name| name.to_str())
             .context("missing .eml filename")?;
         let dated = dated_filename(filename, parsed.dated_at);
-        let slug_ref = mail_slug_ref(&parsed.message_ref);
+        let slug_ref = eml_provenance_id(&parsed.message_ref);
         let stored_name = format!("{slug_ref}.eml");
         let target = self
             .source_slug(client, &slug_ref, &dated, &stored_name, &digest)
@@ -222,6 +228,7 @@ mod tests {
         let client = DocumentClient::for_check_tests(server.uri(), project);
         let source = SourceFile {
             path: Path::new("saved.eml"),
+            saved: true,
             checkout: None,
             visibility: "internal",
             thread_id: None,

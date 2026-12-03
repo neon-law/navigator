@@ -35,17 +35,35 @@ pub(super) async fn upload_all(
         ..DocumentExecution::default()
     };
     let mut pointers = Vec::with_capacity(parsed.attachments.len());
+    let received_on = parsed
+        .occurred_at
+        .parse::<chrono::DateTime<chrono::Utc>>()?
+        .date_naive();
     for (index, attachment) in parsed.attachments.iter().enumerate() {
         let filename = dated_name(&attachment.filename, parsed.dated_at, &mut used);
         let slug = format!("{directory}/{filename}");
 
         let extension = extension_or_bin(&attachment.filename);
-        let old_slug = format!("{directory}/{index}.{extension}");
+        let indexed = format!("{directory}/{index}.{extension}");
+        let raw_door = model::mail_attachments::slug(
+            &model::mail_attachments::eml_provenance_id(&parsed.message_ref),
+            index,
+            &attachment.filename,
+            received_on,
+        );
         let digest = model::documents::sha256_hex(&attachment.bytes);
-        if let Some(existing) = inventory
+        let current = inventory
             .iter()
-            .find(|row| row.slug.as_deref() == Some(old_slug.as_str()) && row.sha256_hex == digest)
-        {
+            .any(|row| row.slug.as_deref() == Some(slug.as_str()));
+        let prior = inventory.iter().find(|row| {
+            !current
+                && row.sha256_hex == digest
+                && row
+                    .slug
+                    .as_deref()
+                    .is_some_and(|held| held == indexed || held == raw_door)
+        });
+        if let Some(existing) = prior {
             if let Some(root) = checkout {
                 crate::remote::reslug_with_local(client, existing.id, &slug, root, false).await?;
             } else {

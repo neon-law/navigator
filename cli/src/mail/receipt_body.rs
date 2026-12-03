@@ -1,0 +1,250 @@
+//! Render an email body as a Receipt Document using a fresh local browser profile.
+
+use std::{borrow::Cow, collections::HashMap, path::Path, time::Duration};
+
+use anyhow::{ensure, Context, Result};
+use base64::Engine as _;
+use model::{
+    document_pointers::DocumentPointer,
+    documents::{Evidence, ReceiptMetadata},
+};
+
+use super::ParsedEmlFile;
+use crate::remote::{DocumentClient, DocumentExecution};
+
+#[derive(Default)]
+pub(super) enum Request<'a> {
+    #[default]
+    Skip,
+    File(Option<&'a ReceiptMetadata>),
+}
+
+pub(super) async fn file(
+    client: &DocumentClient,
+    parsed: &ParsedEmlFile,
+    raw: &[u8],
+    source_slug: &str,
+    metadata: Option<&ReceiptMetadata>,
+    evidence: &Evidence,
+    mut provenance: serde_json::Value,
+) -> Result<(String, DocumentPointer)> {
+    let (directory, _) = source_slug
+        .rsplit_once('/')
+        .context("missing mail directory")?;
+    let filename = format!("{}_email-body.pdf", parsed.dated_at.format("%Y.%m.%d"));
+    let slug = format!("{directory}/receipt/{filename}");
+    // The original message is immutable. Reuse its rendered bytes when updating details.
+    let bytes = match client
+        .list_documents()
+        .await?
+        .into_iter()
+        .find(|row| row.slug.as_deref() == Some(slug.as_str()))
+    {
+        Some(row) => client.download_revision(row.id).await?,
+        None => render(&print_html(raw)?).await?,
+    };
+    provenance["attachment"] = serde_json::Value::Bool(true);
+    let pointer = client
+        .upload_bytes_with_details(
+            &filename,
+            &bytes,
+            "receipt",
+            Some("internal"),
+            None,
+            Some("application/pdf"),
+            Some(&slug),
+            None,
+            None,
+            None,
+            &DocumentExecution {
+                receipt: metadata.cloned(),
+                evidence: Some(evidence.clone()),
+                ..DocumentExecution::default()
+            },
+            Some(provenance),
+        )
+        .await?;
+    println!(
+        "Filed Receipt Document {}",
+        pointer.current_version.asset_id
+    );
+    Ok((slug, pointer))
+}
+
+fn print_html(raw: &[u8]) -> Result<String> {
+    let message = mail_parser::MessageParser::default()
+        .parse(raw)
+        .context("invalid receipt email")?;
+    let body = message
+        .body_html(0)
+        .filter(|body| !body.trim().is_empty())
+        .context("the email has no receipt body to print")?;
+    let images: HashMap<_, _> = message
+        .parts()
+        .filter_map(|part| {
+            let id = part.content_id()?.to_owned();
+            let mime = part.content_type()?;
+            let image_type = mime.subtype()?;
+            (mime.ctype() == "image" && matches!(image_type, "png" | "jpeg" | "gif" | "webp")).then(
+                || {
+                    (
+                        id,
+                        format!(
+                            "data:image/{image_type};base64,{}",
+                            base64::engine::general_purpose::STANDARD.encode(part.decoded())
+                        ),
+                    )
+                },
+            )
+        })
+        .collect();
+    // Rebuild a passive document. Only raster images carried in this MIME message can load.
+    let body = ammonia::Builder::default()
+        .url_schemes(["cid", "data"].into_iter().collect())
+        .attribute_filter(move |element, attribute, value| {
+            if attribute == "src" {
+                return (element == "img")
+                    .then_some(value)
+                    .and_then(|value| value.strip_prefix("cid:"))
+                    .and_then(|id| images.get(id))
+                    .map(|image| Cow::Owned(image.clone()));
+            }
+            if attribute == "href" {
+                return None;
+            }
+            Some(Cow::Borrowed(value))
+        })
+        .clean(&body)
+        .to_string();
+    ensure!(
+        !body.trim().is_empty(),
+        "the email has no receipt body to print"
+    );
+
+    Ok(format!(
+        r#"<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<title>Email receipt</title>
+<style>
+@page {{ margin: 14mm }}
+body {{ font: 11pt sans-serif; overflow-wrap: anywhere }}
+table {{ max-width: 100%; overflow-wrap: anywhere }}
+td, th {{ padding: 2px 4px }}
+img {{ max-width: 100%; max-height: 225mm; object-fit: contain }}
+pre {{ white-space: pre-wrap }}
+</style>
+<body>{body}</body>"#
+    ))
+}
+
+async fn render(html: &str) -> Result<Vec<u8>> {
+    let profile = tempfile::tempdir().context("create a private receipt rendering directory")?;
+    let input = profile.path().join("receipt.html");
+    let output = profile.path().join("receipt.pdf");
+    std::fs::write(&input, html)?;
+    let url = url::Url::from_file_path(input)
+        .map_err(|()| anyhow::anyhow!("invalid receipt HTML path"))?;
+    let chrome = std::env::var_os("CHROME_BINARY").unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into()
+        } else {
+            "chromium".into()
+        }
+    });
+    let status = tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::process::Command::new(chrome)
+            .arg("--headless")
+            .arg("--no-first-run")
+            .arg("--disable-background-networking")
+            .arg("--disable-extensions")
+            .arg("--no-pdf-header-footer")
+            .arg(format!(
+                "--user-data-dir={}",
+                profile.path().join("chrome").display()
+            ))
+            .arg(format!("--print-to-pdf={}", output.display()))
+            .arg(url.as_str())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await
+    .context("receipt PDF rendering timed out")?
+    .context("start Chrome or Chromium to render the receipt (set CHROME_BINARY if needed)")?;
+    ensure!(status.success(), "Chrome could not render the receipt PDF");
+    normalize_pdf(&output)
+}
+
+fn normalize_pdf(path: &Path) -> Result<Vec<u8>> {
+    let mut document = lopdf::Document::load(path).context("read the rendered receipt PDF")?;
+    document.trailer.remove(b"ID");
+    if let Ok(info) = document
+        .trailer
+        .get(b"Info")
+        .and_then(lopdf::Object::as_reference)
+    {
+        let info = document.get_dictionary_mut(info)?;
+        info.remove(b"CreationDate");
+        info.remove(b"ModDate");
+    }
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HTML_RECEIPT: &[u8] = br#"From: vendor@example.test
+To: lawyer@example.test
+Date: Thu, 09 Oct 2025 00:03:00 +0100
+Subject: Synthetic receipt
+Message-ID: <receipt-1@example.test>
+Content-Type: multipart/related; boundary=receipt
+
+--receipt
+Content-Type: text/html
+
+<table><tr><td>Total <b>USD 10.00</b></td></tr></table>
+<img src="cid:logo@example.test"><img src="https://example.test/pixel"><script>alert(1)</script>
+--receipt
+Content-Type: image/gif; name=logo.gif
+Content-Disposition: inline
+Content-ID: <logo@example.test>
+Content-Transfer-Encoding: base64
+
+R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
+--receipt--
+"#;
+
+    #[tokio::test]
+    #[ignore = "requires a local Chrome or Chromium executable"]
+    async fn chrome_prints_a_readable_receipt_pdf() {
+        let html = print_html(HTML_RECEIPT).unwrap();
+        let first = render(&html).await.unwrap();
+        let second = render(&html).await.unwrap();
+        assert_eq!(
+            model::documents::sha256_hex(&first),
+            model::documents::sha256_hex(&second)
+        );
+        let pdf = lopdf::Document::load_mem(&first).unwrap();
+        assert!(pdf.extract_text(&[1]).unwrap().contains("USD 10.00"));
+    }
+
+    #[test]
+    fn the_receipt_prints_body_markup_and_embedded_logo_only() {
+        let html = print_html(HTML_RECEIPT).unwrap();
+        assert!(html.contains("<table>"));
+        assert!(html.contains("USD 10.00"));
+        assert!(html.contains("data:image/gif;base64,R0lGOD"));
+        assert!(!html.contains("https://example.test"));
+        assert!(!html.contains("alert("));
+        assert!(super::super::parse_eml_for_filing(HTML_RECEIPT)
+            .unwrap()
+            .attachments
+            .is_empty());
+    }
+}

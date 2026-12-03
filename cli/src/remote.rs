@@ -1466,6 +1466,22 @@ impl DocumentClient {
         self.project_id
     }
 
+    pub(crate) fn from_project(
+        base: String,
+        token: String,
+        project_id: Uuid,
+        project_code: String,
+    ) -> Result<Self> {
+        let client = authenticated_client_builder(&base)?.build()?;
+        Ok(Self {
+            base,
+            token,
+            client,
+            project_id,
+            project_code,
+        })
+    }
+
     /// Resolve a logged-in host and one visible Project code.
     pub async fn connect(host: Option<&str>, project_code: &str) -> Result<Self> {
         let (base, token) = resolve(host)?;
