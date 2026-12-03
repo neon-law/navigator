@@ -1230,27 +1230,45 @@ pub(crate) struct TimeEntryEditForm {
 /// did the work edits their own entries; an Owner may edit anyone's. Only an unbilled entry, and only its date, hours,
 /// description, activity and billable flag; the store and the database refuse anything else, and the entry's history
 /// keeps every version.
-/// The attorney who did the work edits their own entry; an admin of the matter's Firm (its principals, who audit
-/// every associate's and paralegal's time) and the Owner edit anyone's. A read failure answers no.
-async fn may_edit_entry(
+/// What the signed-in lawyer may do with a time entry.
+enum EntryAccess {
+    /// Not their matter: answer as if the entry did not exist.
+    Hidden,
+    /// Staffed on the matter, but the entry is someone else's.
+    NotTheirs,
+    Edit,
+}
+
+/// The attorney who did the work edits their own entry, and the Owner edits any on a matter they reach. An admin of the
+/// matter's Firm (its principals, who audit every associate's and paralegal's time) reaches and edits any entry at that
+/// Firm, staffed on the matter or not, and never another Firm's. A read failure answers no.
+async fn entry_access(
     application_store: &store::application_store::ApplicationStore,
     session: &SessionData,
     actor: Uuid,
     entry: &store::time_entries::TimeEntry,
-) -> bool {
-    if entry.attorney_id == actor || session.role == store::persons::Role::Owner {
-        return true;
-    }
-    let Ok(Some(project)) = store::projects::find_by_id(application_store, entry.project_id).await
-    else {
-        return false;
-    };
-    let Some(firm) = project.firm_id else {
-        return false;
-    };
-    store::firms::admin_firm_ids(application_store, actor)
+) -> EntryAccess {
+    let firm = store::projects::find_by_id(application_store, entry.project_id)
         .await
-        .is_ok_and(|firms| firms.contains(&firm))
+        .ok()
+        .flatten()
+        .and_then(|project| project.firm_id);
+    if let Some(firm) = firm {
+        if store::firms::admin_firm_ids(application_store, actor)
+            .await
+            .is_ok_and(|firms| firms.contains(&firm))
+        {
+            return EntryAccess::Edit;
+        }
+    }
+    if !firm_side_viewer(application_store, session, entry.project_id).await {
+        return EntryAccess::Hidden;
+    }
+    if entry.attorney_id == actor || session.role == store::persons::Role::Owner {
+        EntryAccess::Edit
+    } else {
+        EntryAccess::NotTheirs
+    }
 }
 
 pub(crate) async fn edit_time_entry(
@@ -1278,17 +1296,16 @@ pub(crate) async fn edit_time_entry(
     let Ok(entry) = store::time_entries::find_by_id(&pg, entry_id).await else {
         return not_found_response();
     };
-    if !firm_side_viewer(&application_store, &session, entry.project_id).await {
-        return not_found_response();
-    }
-    if !may_edit_entry(&application_store, &session, actor, &entry).await {
-        return back_to_page(
-            page,
-            None,
-            Some(
-                "Only the attorney who did the work, or an admin of the firm, can edit this entry.",
-            ),
-        );
+    match entry_access(&application_store, &session, actor, &entry).await {
+        EntryAccess::Hidden => return not_found_response(),
+        EntryAccess::NotTheirs => {
+            return back_to_page(
+                page,
+                None,
+                Some("Only the attorney who did the work, or an admin of the firm, can edit this entry."),
+            );
+        }
+        EntryAccess::Edit => {}
     }
     let Some(minutes) = proposal_minutes(&input.hours) else {
         return back_to_page(

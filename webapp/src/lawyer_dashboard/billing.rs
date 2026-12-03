@@ -129,9 +129,9 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
     let today = chrono::Utc::now().date_naive();
     let db = consume_context::<store::application_store::ApplicationStore>();
     let brand = crate::app_chrome::request_brand().await;
-    let mut projects = store::access::visible_lawyer_projects_for_brand(
+    let mut projects = store::access::time_review_projects_for_brand(
         &db,
-        Some(actor),
+        actor,
         super::store_role(role),
         brand.as_str(),
     )
