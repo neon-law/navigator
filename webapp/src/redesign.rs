@@ -65,6 +65,12 @@ fn icon_paths(name: &str) -> &'static str {
         "right" => r#"<path d="m9 6 6 6-6 6"/>"#,
         "arrow" => r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#,
         "play" => r#"<path d="M8 5.5v13l10.5-6.5z"/>"#,
+        "eye" => {
+            r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>"#
+        }
+        "more" => {
+            r#"<circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/>"#
+        }
         "sync" => {
             r#"<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v3h3M4 13a8 8 0 0 0 14.6 4.5M20 20v-3h-3"/>"#
         }

@@ -522,6 +522,7 @@ mod control_contract {
         ("billing_entry.rs", 36),
         ("billing_pages.rs", 13),
         ("lawyer_dashboard/billing.rs", 10),
+        ("matter_redesign.rs", 10),
     ];
 
     /// Read a page module as code: line comments are removed while line

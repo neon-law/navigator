@@ -447,7 +447,7 @@ pub(crate) fn role_label(role: crate::people::ViewerRole) -> &'static str {
 }
 
 #[cfg(feature = "server")]
-async fn shell_person(
+pub(crate) async fn shell_person(
     db: &store::application_store::ApplicationStore,
     actor: Option<Uuid>,
     role: crate::people::ViewerRole,

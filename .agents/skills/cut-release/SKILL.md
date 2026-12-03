@@ -79,7 +79,7 @@ bump's `deploy.yml` run proves the full KIND integration suite before it tags. B
    Admin-only flows sign in as the seeded Admin, on a Project in that Admin's Firm. The shared Lawyer keeps the role
    `dev grant-lawyer` set. When a shared row must change, restore it on failure and on success.
 
-   Assert the heading the route renders. Under `main[data-matter-page-root]`, the instruments title is an `h2`. An
+   Assert the heading the route renders. Under `[data-matter-page-root]`, the instruments title is an `h2`. An
    undeclared page's not-found title is an `h1`. An `h1`-only check fails a correct page.
 
 4. **Commit the repair first, then the version.** Commit any repair as its own signed commit. Write the version after

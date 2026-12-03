@@ -31,7 +31,7 @@ fn main() {
             let path = window.location().pathname().unwrap_or_default();
             let has_root = window.document().is_some_and(|document| {
                 document
-                    .query_selector("main[data-matter-page-root=\"true\"]")
+                    .query_selector("[data-matter-page-root=\"true\"]")
                     .ok()
                     .flatten()
                     .is_some()
@@ -61,7 +61,7 @@ fn main() {
             let document = window.document()?;
             if path.starts_with("/app/projects/")
                 && document
-                    .query_selector("main:is(#lawyer-project, #portal-project, #clerk-project-detail, #admin-unassigned-project, #matter-not-found)")
+                    .query_selector(":is(main, div):is(#lawyer-project, #portal-project, #clerk-project-detail, #admin-unassigned-project, #matter-not-found)")
                     .ok()
                     .flatten()
                     .is_some()

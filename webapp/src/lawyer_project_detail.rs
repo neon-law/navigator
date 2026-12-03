@@ -415,6 +415,16 @@ pub struct LawyerDetailView {
     /// its own palette rather than the firm's on a non-default host.
     #[serde(default)]
     pub tokens_href: String,
+    /// The signed-in person, for the sidebar's foot.
+    #[serde(default)]
+    pub shell_person: Option<crate::redesign::ShellPerson>,
+    /// The Firm this matter belongs to, for the sidebar's firm switcher.
+    #[serde(default)]
+    pub firm_id: Option<uuid::Uuid>,
+    /// The reader's open matters as `(code, name)`, for the Deadlines and Timeline tabs' matter switcher; empty on
+    /// other tabs.
+    #[serde(default)]
+    pub switch_matters: Vec<(String, String)>,
 }
 
 /// Resolve a side's DRI names from the designated ids, alphabetical.
@@ -1023,6 +1033,26 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         .await
         .map_err(server_error)?;
 
+    let shell_person =
+        crate::workspace_agenda::shell_person(&application_store, person_id, role).await?;
+    let firm_id = project.firm_id;
+    let switch_matters = if matches!(
+        active_tab,
+        MatterTab::Deadlines | MatterTab::Timeline | MatterTab::Docket
+    ) {
+        let mut matters: Vec<(String, String)> =
+            store::access::visible_projects_as_lawyer(&application_store, person_id, store_role)
+                .await
+                .map_err(server_error)?
+                .into_iter()
+                .filter(|p| p.status != "closed")
+                .map(|p| (p.code, p.name))
+                .collect();
+        matters.sort_by(|a, b| a.1.cmp(&b.1));
+        matters
+    } else {
+        Vec::new()
+    };
     let code_for_resources = project.code.clone();
     let page_tabs =
         crate::sections::page::stored_page_tabs(&application_store, id, &project.code, viewer)
@@ -1133,6 +1163,9 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         role,
         logo,
         tokens_href,
+        shell_person,
+        firm_id,
+        switch_matters,
     })
 }
 
@@ -1180,39 +1213,6 @@ fn not_found(
     }
 }
 
-fn project_toolbar(view: &LawyerDetailView) -> Element {
-    use crate::components::resource_mark::{ClipboardPlusGlyph, PencilGlyph, WebGraphGlyph};
-    use crate::project_resources::ProjectActionLink;
-    let mark = "project-resources__mark".to_string();
-    rsx! {
-        div { class: "project-toolbar",
-            nav { class: "project-toolbar__group", aria_label: "Project actions",
-                ProjectActionLink {
-                    href: format!("/app/projects/{}/notations/new", view.code),
-                    label: "New notation",
-                    ClipboardPlusGlyph { class: mark.clone() }
-                }
-                ProjectActionLink {
-                    href: format!("/app/projects/{}/edit", view.code),
-                    label: "Edit project",
-                    PencilGlyph { class: mark.clone() }
-                }
-                if view.role.is_lawyer_tier() {
-                    ProjectActionLink {
-                        href: format!("/app/projects/{}/graph", view.code),
-                        label: "Relationship graph",
-                        WebGraphGlyph { class: mark.clone() }
-                    }
-                }
-                crate::components::dri_view::ViewAsClient {
-                    code: view.code.clone(), csrf: view.csrf_token.clone(), new_tab: view.client_preview_new_tab, icon: true,
-                }
-            }
-            {crate::project_resources::resource_actions(&view.resources, view.repository_url.as_deref())}
-        }
-    }
-}
-
 /// The lawyer matter-detail workbench, server-side rendered.
 #[component]
 pub fn LawyerProjectDetail() -> Element {
@@ -1239,8 +1239,6 @@ pub fn LawyerProjectDetail() -> Element {
 
     let is_admin = view.role.is_admin_tier();
     let csrf = view.csrf_token.clone();
-    let lawyer_dri_disp = view.lawyer_dris.join(", ");
-    let client_dri_disp = view.client_dris.join(", ");
     let current_page = view.active_tab.href(&view.code);
     // Who may govern each side, mirroring `store::participation::authorize` so
     // the page renders exactly the controls the command would honour. An empty
@@ -1255,38 +1253,25 @@ pub fn LawyerProjectDetail() -> Element {
     let has_stage = view.stage.current.is_some()
         || !view.stage.definitions.is_empty()
         || !view.stage.history.is_empty();
-    let brand_disp = crate::brand_website::BrandWebsite::from_key(&view.brand).attached_line();
 
+    let alerts = view.deadlines.iter().filter(|d| d.overdue).count();
     rsx! {
-        document::Title { "Project | {view.name}" }
+        document::Title { "{view.name} · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            main_id: "lawyer-project",
+        document::Script { src: "/public/js/project-tooltips.js", defer: true }
+        crate::redesign::Shell {
             destinations: crate::app_chrome::app_destinations(view.role),
+            active: "Projects",
             logo: view.logo.clone(),
-        }
-        div { class: if view.active_tab.is_financial() { "billing-dashboard-shell" } else { "" },
-            if view.active_tab.is_financial() {
-                crate::billing_dashboard::BillingNavigation { matter: Some(view.name.clone()) }
-            }
-        main { id: "lawyer-project", class: "nav-theme lawyer-detail", tabindex: "-1",
-            header { class: "page-header",
-                h1 { class: "project-heading",
-                    span { "{view.name}" }
-                    span { class: "project-heading__code", "{view.code}" }
-                }
-                document::Script { src: "/public/js/project-tooltips.js", defer: true }
-            }
-            div { class: "project-workbench",
-                crate::sections::page::CaseNav { tabs: view.page_tabs.clone(), current: current_page.clone(), workbench: true }
-                div { class: "project-workbench__content",
-                    {project_toolbar(&view)}
-                // The reader's open Timer — on every tab, because time runs
-                // while you work. The table row in PostgreSQL is the truth;
-                // the header just shows it (and ticks, when the ticker script
-                // loads).
-                if let Some(timer) = view.running_timer.as_ref() {
+            person: view.shell_person.clone(),
+            firms: crate::redesign::ShellFirms { firms: Vec::new(), selected: view.firm_id, path: "/app/projects".into() },
+            alerts,
+            {crate::matter_redesign::matter_head(&view, &current_page)}
+            div { id: "lawyer-project", class: "nav-theme lawyer-detail matter-body",
+                // The reader's open Timer on this matter — on every tab, because time runs while you work. The
+                // table row in PostgreSQL is the truth; the header just shows it.
+                if let Some(timer) = view.running_timer.as_ref().filter(|t| t.on_this_matter) {
                     MatterTimer { code: view.code.clone(), csrf: csrf.clone(), timer: timer.clone() }
                 }
                 if let Some(flash) = view.flash.as_ref() {
@@ -1300,72 +1285,7 @@ pub fn LawyerProjectDetail() -> Element {
                 }
             {
                 match view.active_tab {
-                    MatterTab::Overview => rsx! {
-                        p { class: "nav-muted",
-                            "Status: {view.status}"
-                            if !view.lawyer_dris.is_empty() { " · Lawyer DRI: {lawyer_dri_disp}" }
-                            if !view.client_dris.is_empty() { " · Client DRI: {client_dri_disp}" }
-                            if view.missing_offboarding_letter {
-                                span { class: "matter-flag", "Missing offboarding letter" }
-                            }
-                        }
-                        if let Some(description) = view.description.as_deref().filter(|text| !text.trim().is_empty()) {
-                            p { style: "white-space: pre-wrap; overflow-wrap: anywhere", "{description}" }
-                        }
-                        {matter_fact_grid(&view)}
-                        details { open: view.error.is_some(),
-                            summary { "Project details" }
-                            p { class: "nav-muted",
-                                "{brand_disp}"
-                                if let Some(entity) = &view.entity_name { " · {entity}" }
-                                " · Opened " crate::components::UtcTime { at: view.opened_at.clone() }
-                                if let Some(at) = &view.last_committed_at {
-                                    " · Last commit " crate::components::UtcTime { at: at.clone() }
-                                }
-                            }
-                            if has_stage {
-                                StageSection {
-                                    code: view.code.clone(), csrf: csrf.clone(),
-                                    stage: view.stage.clone(), error: view.error.clone(),
-                                }
-                            }
-                        }
-
-                        if is_admin && !view.client_dris.is_empty() {
-                            {admin_testimonial_card(&view.code, &csrf, view.testimonial.as_ref())}
-                        }
-
-                        // Closing a matter is bespoke: it is asked for by email and opened
-                        // by the lawyer DRI, never fired from a button here. Every firm
-                        // participant reads where to ask — the accountability marker
-                        // decides who acts on the request, not who may raise it.
-                        if matches!(view.status.as_str(), "active" | "pitch") {
-                            section { class: "lawyer-detail__section project-close",
-                                p { class: "nav-muted",
-                                    "To close this project, email the lawyer DRI"
-                                    " or "
-                                    "support@neonlaw.com"
-                                    "."
-                                }
-                                // A matter always has at least one lawyer DRI — they are who
-                                // close it. An empty set is therefore a gap to fill, not a
-                                // neutral blank, so the workbench says so. Admin can add a
-                                // person and mark them; a lawyer already on the matter uses
-                                // Make DRI on a firm-side row in the ledger below.
-                                if view.lawyer_dris.is_empty() && view.role.is_lawyer_tier() {
-                                    p { class: "nav-form-error", role: "alert",
-                                        "This project has no lawyer DRI. "
-                                        if is_admin {
-                                            a { class: "nav-link", href: "/app/projects/{view.code}/people/new", "Designate the accountable lawyer" }
-                                        } else {
-                                            "Use Make DRI on a lawyer already assigned to this project"
-                                        }
-                                        "."
-                                    }
-                                }
-                            }
-                        }
-                    },
+                    MatterTab::Overview => crate::matter_redesign::overview(&view, overview_extras(&view, is_admin, has_stage)),
                     MatterTab::Onboarding => rsx! {
                         section { class: "lawyer-detail__section project-onboarding",
                             h2 { "Onboarding" }
@@ -1393,11 +1313,9 @@ pub fn LawyerProjectDetail() -> Element {
                                 project_id: view.id.clone(), project_code: view.code.clone(), csrf: csrf.clone(),
                             }
                         } else {
-                            p { class: "nav-muted", "The project docket records due dates and scheduled appearances." }
-                            p { class: "nav-muted", "Timed appearances invite eligible Firm-side participants. All-day filing dates appear on the Project Calendar without guest invitations." }
-                            a { class: "nav-link", href: "{current_page}?review=court-dates", "Review proposed court dates" }
                             if let DeadlineTabView::Timeline { sort, dir } = &view.deadline_view {
-                                a { class: "nav-link", href: "{current_page}", "View deadline details" }
+                                p { class: "nav-muted", "Timed appearances invite eligible Firm-side participants. All-day filing dates appear on the Project Calendar without guest invitations." }
+                                a { class: "nav-link", href: "{current_page}", "Back to Deadlines" }
                                 crate::project_calendar::ProjectCalendar {
                                     section_class: "lawyer-detail__section project-calendar".to_string(),
                                     heading: "Calendar timeline".to_string(),
@@ -1410,12 +1328,7 @@ pub fn LawyerProjectDetail() -> Element {
                                     events: view.calendar_events.clone(),
                                 }
                             } else {
-                                a { class: "nav-link", href: "{current_page}?sort=date&dir=asc", "View calendar timeline" }
-                                crate::project_deadlines::ProjectDeadlinesPanel {
-                                    section_class: "lawyer-detail__section".to_string(),
-                                    rows: view.deadlines.clone(),
-                                    past: view.past_deadlines.clone(),
-                                }
+                                {crate::matter_redesign::deadlines(&view)}
                             }
                         }
                     },
@@ -1433,7 +1346,8 @@ pub fn LawyerProjectDetail() -> Element {
                     },
                     MatterTab::Communications => communications_tab(&view),
                     MatterTab::Notes => notes_tab(&view),
-                    MatterTab::Calendar | MatterTab::Docket | MatterTab::Timeline => rsx! {
+                    MatterTab::Timeline => crate::matter_redesign::timeline(&view),
+                    MatterTab::Calendar | MatterTab::Docket => rsx! {
                         if view.active_tab == MatterTab::Calendar {
                             for resource in &view.resources.resources {
                                 if resource.kind == crate::project_resources::ResourceKind::ProjectCalendar {
@@ -1596,9 +1510,44 @@ pub fn LawyerProjectDetail() -> Element {
                     MatterTab::Testimonial => rsx! {},
                 }
             }
-                }
             }
         }
+    }
+}
+
+/// What Overview keeps below the redesign's cards: the stage history and its note form, the admin's testimonial
+/// card, and how to close the matter.
+fn overview_extras(view: &LawyerDetailView, is_admin: bool, has_stage: bool) -> Element {
+    let csrf = view.csrf_token.clone();
+    rsx! {
+        if has_stage {
+            details { class: "card matter-stage-detail", open: view.error.is_some(),
+                summary { class: "card-head", h2 { "Case stage" } span { class: "sub", "History, and a move with a note" } }
+                StageSection { code: view.code.clone(), csrf: csrf.clone(), stage: view.stage.clone(), error: view.error.clone() }
+            }
+        }
+        {matter_fact_grid(view)}
+        if is_admin && !view.client_dris.is_empty() {
+            {admin_testimonial_card(&view.code, &csrf, view.testimonial.as_ref())}
+        }
+        // Closing a matter is bespoke: it is asked for by email and opened by the lawyer DRI, never fired from a
+        // button here. Every firm participant reads where to ask.
+        if matches!(view.status.as_str(), "active" | "pitch") {
+            section { class: "lawyer-detail__section project-close",
+                p { class: "nav-muted", "To close this project, email the lawyer DRI or support@neonlaw.com." }
+                // A matter always has at least one lawyer DRI; an empty set is a gap to fill.
+                if view.lawyer_dris.is_empty() && view.role.is_lawyer_tier() {
+                    p { class: "nav-form-error", role: "alert",
+                        "This project has no lawyer DRI. "
+                        if is_admin {
+                            a { class: "nav-link", href: "/app/projects/{view.code}/people/new", "Designate the accountable lawyer" }
+                        } else {
+                            "Use Make DRI on a lawyer already assigned to this project"
+                        }
+                        "."
+                    }
+                }
+            }
         }
     }
 }

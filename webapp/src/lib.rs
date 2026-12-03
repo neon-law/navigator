@@ -112,6 +112,7 @@ pub mod letter_detail;
 pub mod litigation_page;
 pub mod marketing_page;
 pub mod matter_directory;
+pub mod matter_redesign;
 pub mod matter_surface;
 pub mod notations_about;
 // The Same Day Legal subscription shell. `same-day-mobile/` launches it natively;

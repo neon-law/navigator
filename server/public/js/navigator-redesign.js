@@ -74,6 +74,11 @@
     if (!code) { event.preventDefault(); return; }
     form.action = "/app/projects/" + encodeURIComponent(code) + "/timer/start";
   });
+  // The matter switcher on Deadlines and Timeline moves to the chosen matter as soon as it is picked.
+  document.addEventListener("change", (event) => {
+    const select = event.target.closest("select[data-matter-switch]");
+    if (select && select.form) select.form.submit();
+  });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeAll(); });
   addEventListener("resize", () => { if (pop) closeAll(); });
 

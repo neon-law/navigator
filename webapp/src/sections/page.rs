@@ -46,6 +46,9 @@ pub struct MatterPageView {
     pub logo: Option<crate::components::AppLogo>,
     pub tokens_href: String,
     pub viewing_as_dri: Option<crate::components::ClientDriView>,
+    /// The signed-in person, for the redesign's sidebar on the firm's view.
+    #[serde(default)]
+    pub shell_person: Option<crate::redesign::ShellPerson>,
 }
 
 impl std::fmt::Debug for MatterPageView {
@@ -75,6 +78,7 @@ impl MatterPageView {
             logo: None,
             tokens_href: String::new(),
             viewing_as_dri: None,
+            shell_person: None,
         }
     }
 }
@@ -534,6 +538,11 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         role,
         logo: crate::app_chrome::app_logo_from_context().await,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
+        shell_person: if lens == PageLens::Lawyer {
+            crate::workspace_agenda::shell_person(&application_store, person_id, role).await?
+        } else {
+            None
+        },
     })
 }
 
@@ -1206,6 +1215,9 @@ pub fn MatterPage() -> Element {
         Some(Ok(view)) => view.clone(),
         _ => MatterPageView::not_found(ViewerRole::default()),
     };
+    if view.lens == PageLens::Lawyer && !view.title.is_empty() {
+        return rsx! { crate::matter_redesign::MatterPageInShell { view } };
+    }
     rsx! { MatterPageBody { view } }
 }
 
@@ -1250,6 +1262,7 @@ mod tests {
             logo: None,
             tokens_href: String::new(),
             viewing_as_dri: None,
+            shell_person: None,
         }
     }
 

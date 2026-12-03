@@ -357,12 +357,16 @@ pub(crate) async fn complete_deadline(
             .get(header::REFERER)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<Uri>().ok());
-        // Back to the Deadlines list or to Home's agenda, whichever the deadline was checked off on.
+        // Back to the Deadlines list, Home's agenda or the matter page, whichever the deadline was checked off on.
         let home = webapp::workspace_agenda::Surface::Home.path();
         let destination = referer
             .as_ref()
             .and_then(Uri::path_and_query)
-            .filter(|value| value.path() == path || value.path() == home)
+            .filter(|value| {
+                value.path() == path
+                    || value.path() == home
+                    || value.path().starts_with("/app/projects/")
+            })
             .map_or(path, axum::http::uri::PathAndQuery::as_str);
         return Ok(Redirect::to(destination).into_response());
     }

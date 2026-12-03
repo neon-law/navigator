@@ -44,3 +44,81 @@ form.seg, form.right, form.filters { margin: 0; }
 .popover .timer-menu .nav-timer-billable { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .popover .timer-menu a.mi { font-size: 12.5px; }
 .billing-app .timer.running button { font: inherit; }
+
+/* The redesign is light-only. Pages that still render the earlier components inside the shell (the matter tabs)
+   load the brand tokens, whose dark-scheme block would paint the page dark; pin those tokens to their light values
+   wherever the shell is on the page. Generated from tokens.css. */
+html:has(#shell) {
+  color-scheme: light;
+  --nav-color-primary: var(--nav-teal-500);
+  --nav-color-primary-hover: var(--nav-teal-600);
+  --nav-color-primary-active: var(--nav-teal-700);
+  --nav-color-on-primary: #ffffff;
+  --nav-color-on-brand: #ffffff;
+  --nav-color-link: var(--nav-teal-500);
+  --nav-color-link-hover: var(--nav-teal-700);
+  --nav-color-danger: #dc3545;
+  --nav-color-success: #198754;
+  --nav-color-bg: #ffffff;
+  --nav-color-surface: #ffffff;
+  --nav-color-surface-raised: #f8fafc;
+  --nav-color-surface-subtle: var(--nav-teal-subtle);
+  --nav-color-border: #dee2e6;
+  --nav-color-text: #212529;
+  --nav-color-text-muted: #59636f;
+  --nav-color-secondary: #e2e8f0;
+  --nav-color-secondary-hover: #cbd5e1;
+  --nav-color-on-secondary: #0f172a;
+  --nav-shadow: 0 0.125rem 0.75rem rgba(0, 0, 0, 0.08);
+  --nav-shadow-xs: 0 1px 2px 0 rgba(0, 44, 52, 0.06);
+  --nav-shadow-sm: 0 1px 3px 0 rgba(0, 44, 52, 0.10), 0 1px 2px -1px rgba(0, 44, 52, 0.10);
+  --nav-shadow-md: 0 4px 6px -1px rgba(0, 44, 52, 0.10), 0 2px 4px -2px rgba(0, 44, 52, 0.10);
+  --nav-shadow-lg: 0 10px 15px -3px rgba(0, 44, 52, 0.12), 0 4px 6px -4px rgba(0, 44, 52, 0.12);
+  --nav-color-success-subtle: #ecfdf5;
+  --nav-color-success-border: #6ee7b7;
+  --nav-color-on-success-subtle: #065f46;
+  --nav-color-danger-subtle: #fef2f2;
+  --nav-color-danger-border: #fca5a5;
+  --nav-color-on-danger-subtle: #991b1b;
+  --nav-color-warning-subtle: #fffbeb;
+  --nav-color-warning-border: #fcd34d;
+  --nav-color-on-warning-subtle: #92400e;
+  --nav-color-notice-subtle: #fef3c7;
+  --nav-color-notice-border: #d97706;
+  --nav-color-on-notice-subtle: #78350f;
+  --nav-color-danger-solid: #dc2626;
+  --nav-color-danger-solid-hover: #b91c1c;
+  --nav-color-on-danger-solid: #ffffff;
+  --nav-color-scrim: rgba(2, 14, 17, 0.78);
+  --nav-color-overlay-edge: var(--nav-color-border);
+  --nav-color-selection: var(--nav-teal-200);
+  --nav-color-on-selection: var(--nav-teal-950);
+  --nav-chart-1: var(--nav-teal-600);
+  --nav-chart-2: #5b4bb8;
+  --nav-chart-3: #a3441f;
+  --nav-chart-4: #1f6b45;
+  --nav-chart-5: #2a5c8a;
+  --nav-chart-6: #8a6206;
+  --nav-chart-grid: #dceaed;
+}
+html:has(#shell), html:has(#shell) body { background: var(--canvas); color: var(--ink); font-family: var(--font); line-height: 1.45; }
+
+/* The matter page: the earlier theme colours every link inside `.nav-theme`; the redesign's cards keep ink. */
+.matter-body a.kd, .matter-body .item .what a, .matter-body .feed a { color: inherit; text-decoration: none; }
+.matter-body a.link { color: var(--accent-ink); text-decoration: none; }
+.matter-body .card-head h2, .matter-body .kd b { color: var(--ink); }
+.matter-stage-detail > summary { cursor: pointer; list-style: none; }
+.matter-stage-detail > summary::-webkit-details-marker { display: none; }
+.matter-stage-detail > section { padding: 0 16px 16px; }
+
+/* The Timeline tab's filter chips are checkboxes: hidden but focusable, each turning its kind off on the line and
+   in the list. */
+.tl-view .tl-filter { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.tl-view label.chip { cursor: pointer; }
+.tl-view .tl-filter:focus-visible + label.chip { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tl-view .tl-filter:not(:checked) + label.chip { opacity: .45; }
+.tl-view:has(#tl-f-docket:not(:checked)) .k-docket,
+.tl-view:has(#tl-f-deadline:not(:checked)) .k-deadline,
+.tl-view:has(#tl-f-hearing:not(:checked)) .k-hearing,
+.tl-view:has(#tl-f-activity:not(:checked)) .k-activity { display: none; }
+.tl-row .tl-dk { width: 10px; height: 10px; border-radius: 50%; justify-self: center; }

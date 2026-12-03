@@ -39,6 +39,12 @@ pub struct DeadlineRow {
     /// `Overdue`, `Due soon`, `Upcoming`, `Complete`, or `Cancelled`.
     pub state: String,
     pub overdue: bool,
+    /// The due day as `yyyy-mm-dd` (the civil date, or the instant's date in its own offset); empty when unknown.
+    #[serde(default)]
+    pub date: String,
+    /// The time of day, `HH:MM`, for a deadline with a cutoff or a timed appearance; empty for an all-day date.
+    #[serde(default)]
+    pub time: String,
 }
 
 /// The panel heading.
@@ -120,6 +126,14 @@ pub fn deadline_groups(
                 .due_on
                 .as_ref()
                 .map_or(due, store::project_deadlines::DueOn::display_date);
+            let (date, time) = match (&row.due_on, due_at) {
+                (Some(on), _) => (
+                    on.date.format("%Y-%m-%d").to_string(),
+                    on.cutoff.map(|t| t.format("%H:%M").to_string()).unwrap_or_default(),
+                ),
+                (None, Some(at)) => (at.format("%Y-%m-%d").to_string(), at.format("%H:%M").to_string()),
+                (None, None) => (String::new(), String::new()),
+            };
             let authority = row.authority.clone();
             let authority_kind = authority_kind_label(&row.authority_kind).to_string();
             let authority_preview = if authority.trim().is_empty() {
@@ -153,6 +167,8 @@ pub fn deadline_groups(
                     status: row.status.clone(),
                     state: state.to_string(),
                     overdue,
+                    date,
+                    time,
                 },
             )
         })
@@ -380,6 +396,7 @@ mod tests {
             status: "open".to_string(),
             state: state.to_string(),
             overdue,
+            ..Default::default()
         }
     }
 

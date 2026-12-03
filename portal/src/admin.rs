@@ -1039,6 +1039,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             post(crate::project_billing_forms::set_matter_rate),
         )
         .route(
+            &format!("{prefix}/{{project_code}}/switch"),
+            get(matter_switch),
+        )
+        .route(
             &format!("{prefix}/{{project_code}}/timer/start"),
             post(crate::project_billing_forms::start_timer),
         )
@@ -5508,6 +5512,33 @@ async fn projects_csv(
         filename: "projects.csv",
         headers: vec!["id", "code", "name", "status", "entity_name"],
         rows,
+    }
+}
+
+
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct MatterSwitchQuery {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    tab: String,
+}
+
+/// `GET /app/projects/{code}/switch?code=…&tab=…`: the Deadlines and Timeline tabs' matter switcher without
+/// JavaScript. Sends the reader to the same tab on the chosen matter, whose own page checks access.
+pub(crate) async fn matter_switch(Query(query): Query<MatterSwitchQuery>) -> Redirect {
+    let code_ok = !query.code.is_empty()
+        && query
+            .code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let tab = webapp::lawyer_project_detail::MatterTab::ROUTED
+        .into_iter()
+        .find(|tab| tab.segment() == query.tab);
+    match (code_ok, tab) {
+        (true, Some(tab)) => Redirect::to(&tab.href(&query.code)),
+        (true, None) => Redirect::to(&format!("/app/projects/{}", query.code)),
+        _ => Redirect::to("/app/projects"),
     }
 }
 
