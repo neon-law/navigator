@@ -139,6 +139,8 @@ spec:
             - --egress-host=NAVIGATOR_FORGEJO_HOST
             - --egress-host=NAVIGATOR_PUBLIC_HOST
           env:
+            - name: NAVIGATOR_RELEASE_TAG
+              value: YY.M.D
             - name: OTEL_SERVICE_NAME
               value: navigator-forgejo-runner-controller
             - name: RUST_LOG

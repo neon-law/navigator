@@ -339,6 +339,7 @@ pub(in crate::devx) struct Controller {
     repository_scope: Option<(u64, String)>,
     owner: Option<String>,
     in_flight: Arc<Mutex<InFlight>>,
+    deployed_release: Option<String>,
     mirrored: HashSet<String>,
     unowned_registrations: BTreeSet<u64>,
     observer: Observer,
@@ -615,6 +616,28 @@ impl Controller {
         idle
     }
 
+    /// Keep the deployed release ready even when the Project queue is empty.
+    fn mirror_deployed_release(&mut self) {
+        let Some(version) = self.deployed_release.as_ref() else {
+            return;
+        };
+        if self.mirrored.contains(version) {
+            return;
+        }
+        match self
+            .runtime
+            .block_on(self.registry.ensure_verified(version))
+        {
+            Ok(()) => {
+                self.mirrored.insert(version.clone());
+                tracing::info!(target: "forgejo", event = "forgejo.release.ready", %version);
+            }
+            Err(error) => {
+                tracing::warn!(target: "forgejo", event = "forgejo.release.mirror_failed", %version, error = %error);
+            }
+        }
+    }
+
     /// Mirror the release each waiting run of `repository` pins and report
     /// whether the identified releases are ready for the runners.
     fn mirror_pinned(&mut self, repository: &str) -> bool {
@@ -645,10 +668,19 @@ impl Controller {
                     continue;
                 }
             };
+            if self.deployed_release.as_deref() == Some(&version)
+                && !self.mirrored.contains(&version)
+            {
+                ready = false;
+                continue;
+            }
             if self.mirrored.contains(&version) {
                 continue;
             }
-            match self.runtime.block_on(self.registry.ensure(&version)) {
+            match self
+                .runtime
+                .block_on(self.registry.ensure_verified(&version))
+            {
                 Ok(_) => {
                     self.mirrored.insert(version);
                 }
@@ -803,6 +835,7 @@ impl Controller {
 
     /// One pass: recover, read the queue, mirror, launch.
     pub(in crate::devx) fn tick(&mut self) -> Result<TickReport> {
+        self.mirror_deployed_release();
         if let Some((id, name)) = &self.repository_scope {
             ensure!(
                 self.runtime
@@ -1012,6 +1045,7 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
         repository_scope,
         owner: options.owner.clone(),
         in_flight: Arc::default(),
+        deployed_release: std::env::var("NAVIGATOR_RELEASE_TAG").ok(),
         mirrored: HashSet::new(),
         unowned_registrations: BTreeSet::new(),
         observer,
@@ -1071,6 +1105,14 @@ mod tests {
             .iter()
             .map(|(name, count)| ((*name).to_owned(), *count))
             .collect()
+    }
+
+    #[test]
+    fn a_rendered_controller_publishes_the_deployed_release_at_startup() {
+        let manifest = include_str!(
+            "../../../../examples/deploy/k8s/gke/forgejo/runner-controller/runner-controller.yaml"
+        );
+        assert!(manifest.contains("name: NAVIGATOR_RELEASE_TAG\n              value: YY.M.D"));
     }
 
     #[test]
@@ -1347,6 +1389,7 @@ mod tests {
             repository_scope: None,
             owner: None,
             in_flight: Arc::default(),
+            deployed_release: None,
             mirrored: HashSet::new(),
             unowned_registrations: BTreeSet::new(),
             observer: Observer::new(),
@@ -1548,6 +1591,7 @@ mod tests {
             repository_scope: None,
             owner: None,
             in_flight: Arc::default(),
+            deployed_release: None,
             mirrored: HashSet::new(),
             unowned_registrations: BTreeSet::new(),
             observer,
@@ -1638,6 +1682,7 @@ mod tests {
             repository_scope: None,
             owner: None,
             in_flight: Arc::default(),
+            deployed_release: None,
             mirrored: HashSet::new(),
             unowned_registrations: BTreeSet::new(),
             observer: Observer::new(),
@@ -1668,6 +1713,7 @@ mod tests {
             repository_scope: None,
             owner: None,
             in_flight: Arc::default(),
+            deployed_release: None,
             mirrored: HashSet::new(),
             unowned_registrations: BTreeSet::new(),
             observer: Observer::new(),
