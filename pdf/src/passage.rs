@@ -206,6 +206,9 @@ pub struct TextToken {
     pub text: String,
     /// Zero-based page index of the token's first glyph.
     pub page_index: usize,
+    /// The page box dimensions in points.
+    pub page_width: f64,
+    pub page_height: f64,
     /// Its extent in points, or `None` when a font in the document
     /// declares no glyph widths, so no extent can be honest.
     pub rect: Option<PointRect>,
@@ -238,8 +241,8 @@ pub fn tokens(pdf: &[u8], prefix: &str) -> Result<Vec<TextToken>, PassageError> 
                 .map(|&idx| &doc.glyphs[idx])
                 .collect();
             let first = glyphs.first()?;
+            let b = doc.boxes[first.page];
             let rect = measurable.then(|| {
-                let b = doc.boxes[first.page];
                 let fold = |init: f64, pick: fn(&Glyph) -> f64, f: fn(f64, f64) -> f64| {
                     glyphs.iter().map(|g| pick(g)).fold(init, f)
                 };
@@ -257,6 +260,8 @@ pub fn tokens(pdf: &[u8], prefix: &str) -> Result<Vec<TextToken>, PassageError> 
             Some(TextToken {
                 text: doc.chars[start..end].iter().collect(),
                 page_index: first.page,
+                page_width: (b.x1 - b.x0).abs(),
+                page_height: (b.y1 - b.y0).abs(),
                 rect,
             })
         })

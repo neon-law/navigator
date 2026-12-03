@@ -93,6 +93,11 @@ addresses.
 If the questionnaire or lawyer approval is still pending, preparation returns HTTP 409 and tells the lawyer which step
 to complete. The rendered PDF must be ready before Navigator prepares an envelope.
 
+Run `navigator notation envelope placements <notation-id> --json` to read the signing anchors on the stored PDF. The
+report gives the PDF's SHA-256 digest, signer roles, page dimensions, and measured anchors in points from the top-left
+of each page. For a Firm DocuSign draft, it reports provider coordinates separately and flags duplicates, missing
+fields, and disagreements on signer, field type, document, or page.
+
 After preparing a draft, open the sender-view URL printed by the CLI to review the placed fields. Add `--open` to
 `navigator notation envelope prepare <notation-id>` to launch the browser. Continue back to Navigator, then run
 `navigator notation envelope send <notation-id>` to dispatch.

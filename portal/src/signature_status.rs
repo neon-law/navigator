@@ -207,6 +207,39 @@ pub(crate) async fn refresh_envelope_status(
     }
 }
 
+pub(crate) async fn draft_placements(
+    report: &EnvelopeStatusReport,
+    db: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+    provider: &dyn crate::signature::SignatureProvider,
+) -> Result<Option<store::documents::ProviderSignaturePlacements>, crate::signature::SignatureError>
+{
+    if report.state.as_deref() != Some("draft") || report.provider.as_deref() != Some("docusign") {
+        return Ok(None);
+    }
+    let Some(envelope_id) = &report.signature_request_id else {
+        return Ok(None);
+    };
+    let Some(scoped) = provider.for_project(db, project_id).await? else {
+        return Ok(None);
+    };
+    let roles = report
+        .signers
+        .iter()
+        .filter_map(|signer| Some((signer.routing_order?, signer.role.clone())))
+        .collect();
+    let fields = scoped
+        .notation_tab_placements(
+            &crate::signature::SignatureRequestId(envelope_id.clone()),
+            &roles,
+        )
+        .await?;
+    Ok(Some(store::documents::ProviderSignaturePlacements {
+        envelope_id: envelope_id.clone(),
+        fields,
+    }))
+}
+
 fn attach_signer_identities(
     report: &mut EnvelopeStatusReport,
     recipients: &[crate::signature::ExternalSigner],

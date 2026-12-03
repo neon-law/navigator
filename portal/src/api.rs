@@ -7039,6 +7039,8 @@ struct NotationSignatureStatusResponse {
     notation_id: Uuid,
     #[serde(flatten)]
     report: crate::signature_status::EnvelopeStatusReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_placements: Option<store::documents::ProviderSignaturePlacements>,
 }
 
 /// Request body for `POST /app/api/notations/{id}/signature`. An empty body
@@ -7136,6 +7138,12 @@ async fn send_notation_signature(
         .into_response())
 }
 
+#[derive(Deserialize)]
+struct NotationSignatureStatusQuery {
+    #[serde(default)]
+    placements: bool,
+}
+
 /// `GET /app/api/notations/{id}/signature` — read the notation's envelope
 /// status ([`crate::signature_status`]): the provider, the envelope-wide
 /// lifecycle state, and each declared signer's own step. Same gates as the
@@ -7149,6 +7157,7 @@ async fn status_notation_signature(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
     Path(id): Path<Uuid>,
+    Query(query): Query<NotationSignatureStatusQuery>,
 ) -> Result<Response, ApiError> {
     let notation = lawyer_scoped_notation(&state, &lawyer, id).await?;
     let mut report = crate::signature_status::status_for_notation(
@@ -7164,11 +7173,24 @@ async fn status_notation_signature(
         state.signature_provider.as_ref(),
     )
     .await;
+    let provider_placements = if query.placements {
+        crate::signature_status::draft_placements(
+            &report,
+            &state.application_store,
+            notation.project_id,
+            state.signature_provider.as_ref(),
+        )
+        .await
+        .map_err(ApiError::SignatureUnavailable)?
+    } else {
+        None
+    };
     Ok((
         StatusCode::OK,
         Json(NotationSignatureStatusResponse {
             notation_id: id,
             report,
+            provider_placements,
         }),
     )
         .into_response())

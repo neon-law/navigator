@@ -523,6 +523,8 @@ mod tests {
         pdf::TextToken {
             text: text.into(),
             page_index: 0,
+            page_width: 612.0,
+            page_height: 792.0,
             rect: Some(pdf::PointRect {
                 x: 72.0,
                 y: 300.0,

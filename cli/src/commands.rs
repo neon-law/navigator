@@ -483,6 +483,14 @@ pub enum EnvelopeCmd {
         /// The notation whose envelope status is read.
         notation_id: uuid::Uuid,
     },
+    /// Show the signing anchor positions on the exact rendered PDF.
+    Placements {
+        /// The notation whose rendered document is read.
+        notation_id: uuid::Uuid,
+        /// Print the placement report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// The site verbs a Project checkout and its CI need: the stored session,
@@ -720,6 +728,9 @@ fn run() -> ExitCode {
                 false,
                 false,
             )),
+            EnvelopeCmd::Placements { notation_id, json } => runtime().block_on(
+                remote::notation_envelope_placements(host.as_deref(), notation_id, json),
+            ),
             EnvelopeCmd::Status { notation_id } => runtime().block_on(
                 remote::notation_envelope_status(host.as_deref(), notation_id),
             ),
