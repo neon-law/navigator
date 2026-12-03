@@ -57,7 +57,7 @@ pub enum ReceiptMetadataError {
     Amount,
     #[error("receipt metadata requires a nonempty payee")]
     Payee,
-    #[error("receipt metadata requires exactly one journal entry ID or transaction ID")]
+    #[error("receipt metadata accepts at most one valid journal entry ID or transaction ID")]
     Reference,
     #[error("receipt metadata has an invalid shape")]
     Shape,
@@ -83,6 +83,7 @@ impl ReceiptMetadata {
             return Err(ReceiptMetadataError::Payee);
         }
         match (self.journal_entry_id, self.transaction_id.as_deref()) {
+            (None, None) => Ok(()),
             (Some(id), None) if !id.is_nil() => Ok(()),
             (None, Some(id))
                 if !id.trim().is_empty()

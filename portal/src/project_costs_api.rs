@@ -185,6 +185,9 @@ pub(crate) async fn create(
 pub(crate) struct ReceiptInput {
     receipt_document_id: Uuid,
     occurred_on: chrono::NaiveDate,
+    #[serde(default)]
+    preview: bool,
+    transaction_id: Option<Uuid>,
 }
 
 /// `POST /app/api/projects/{id}/costs/from-receipt`.
@@ -206,29 +209,117 @@ pub(crate) async fn create_from_receipt(
     if !viewer.is_some_and(store::access::MatterViewer::is_firm_side) {
         return Err(ApiError::NotFound);
     }
+    let receipt = match costs::receipt_metadata(
+        &state.application_store,
+        project_id,
+        input.receipt_document_id,
+    )
+    .await
+    {
+        Ok(receipt) => receipt,
+        Err(e) => return Ok(receipt_error(&e, project_id)),
+    };
+    let declared = match costs::receipt_source_reference(&receipt) {
+        Ok(source) => source,
+        Err(e) => return Ok(receipt_error(&e, project_id)),
+    };
+    let candidates = if declared.is_some() {
+        Some(Vec::new())
+    } else {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(25),
+            crate::receipt_mercury::candidates(&state, project_id, &receipt, input.occurred_on),
+        )
+        .await
+        {
+            Ok(Ok(candidates)) => candidates,
+            _ => {
+                return Ok(receipt_refused(
+                    StatusCode::BAD_GATEWAY,
+                    "Mercury charge search is unavailable",
+                ))
+            }
+        }
+    };
+    if input.preview {
+        return Ok(Json(serde_json::json!({
+            "receipt": receipt,
+            "source_reference": declared,
+            "mercury_available": candidates.is_some(),
+            "candidates": candidates.unwrap_or_default(),
+        }))
+        .into_response());
+    }
+    let source = match reviewed_source(
+        input.transaction_id,
+        declared,
+        &candidates.unwrap_or_default(),
+    ) {
+        Ok(source) => source,
+        Err(response) => return Ok(response),
+    };
     let pg = match postgres("create_from_receipt", project_id, None).await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),
     };
-    let result = Box::pin(costs::create_from_receipt(
-        &state.application_store,
+    let result = Box::pin(costs::post_receipt_cost(
         &pg,
         project_id,
         actor_id,
         input.receipt_document_id,
         input.occurred_on,
+        receipt,
+        source.as_deref(),
     ))
     .await;
     Ok(match result {
         Ok((row, true)) => (StatusCode::CREATED, Json(row)).into_response(),
         Ok((row, false)) => Json(row).into_response(),
-        Err(costs::ProjectCostError::Invalid(reason)) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({"error":"project_cost_command_refused", "reason":reason})),
-        )
-            .into_response(),
-        Err(e) => error(&e, "create_from_receipt", project_id, None),
+        Err(e) => receipt_error(&e, project_id),
     })
+}
+
+fn receipt_error(error: &costs::ProjectCostError, project: Uuid) -> Response {
+    match error {
+        costs::ProjectCostError::Invalid(reason) => {
+            receipt_refused(StatusCode::UNPROCESSABLE_ENTITY, reason)
+        }
+        e => self::error(e, "create_from_receipt", project, None),
+    }
+}
+
+fn receipt_refused(status: StatusCode, reason: &str) -> Response {
+    (
+        status,
+        Json(serde_json::json!({"error":"project_cost_command_refused", "reason":reason})),
+    )
+        .into_response()
+}
+
+fn reviewed_source(
+    selected: Option<Uuid>,
+    declared: Option<String>,
+    candidates: &[crate::receipt_mercury::Candidate],
+) -> Result<Option<String>, Response> {
+    if let Some(id) = selected {
+        let source = costs::mercury_source_reference(id);
+        if declared.as_deref() == Some(source.as_str())
+            || candidates.iter().any(|candidate| candidate.id == id)
+        {
+            return Ok(Some(source));
+        }
+        return Err(receipt_refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "The selected Mercury transaction does not match this receipt",
+        ));
+    }
+    if !candidates.is_empty() {
+        return Err(receipt_refused(
+            StatusCode::CONFLICT,
+            "Review Mercury candidates without --confirm, then pass --transaction-id",
+        ));
+    }
+    Ok(declared)
 }
 
 #[derive(Deserialize)]

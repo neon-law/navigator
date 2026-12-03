@@ -13,7 +13,7 @@ use crate::{
 
 #[derive(clap::Subcommand)]
 pub enum CostCmd {
-    /// Post the filed receipt as a confirmed, unbilled expense.
+    /// Review or post a filed receipt as an unbilled expense.
     Create {
         #[command(flatten)]
         host: HostOpt,
@@ -26,9 +26,12 @@ pub enum CostCmd {
         /// Date of the charge (YYYY-MM-DD).
         #[arg(long, value_parser = parse_calendar_date)]
         occurred_on: NaiveDate,
-        /// Confirm the receipt amount and post the cost.
-        #[arg(long, required = true)]
+        /// Post the cost after reviewing its receipt and any Mercury candidates.
+        #[arg(long)]
         confirm: bool,
+        /// Mercury transaction UUID selected from the receipt's review.
+        #[arg(long, requires = "confirm")]
+        transaction_id: Option<Uuid>,
     },
     /// File a closed month's Matter Workspace usage statement and post it as
     /// a confirmed, unbilled AI model usage cost at the provider's price.
@@ -59,15 +62,35 @@ pub async fn run(action: CostCmd) -> ExitCode {
             project,
             receipt,
             occurred_on,
-            confirm: _,
-        } => create(
-            host.host.as_deref(),
-            project.as_deref(),
-            receipt,
-            occurred_on,
-        )
-        .await
-        .map(Some),
+            confirm,
+            transaction_id,
+        } => {
+            if !confirm {
+                return match preview(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    receipt,
+                    occurred_on,
+                )
+                .await
+                {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("navigator project cost: {error:#}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            create(
+                host.host.as_deref(),
+                project.as_deref(),
+                receipt,
+                occurred_on,
+                transaction_id,
+            )
+            .await
+            .map(Some)
+        }
         CostCmd::WorkspaceUsage {
             host,
             project,
@@ -81,7 +104,7 @@ pub async fn run(action: CostCmd) -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Some((id, false))) => {
-            println!("Skipped existing Project Cost {id}");
+            println!("Recorded Project Cost {id} already exists");
             ExitCode::SUCCESS
         }
         Ok(None) => {
@@ -146,23 +169,108 @@ async fn workspace_usage(
     Ok(posted.cost.map(|cost| (cost.id, created)))
 }
 
+async fn receipt_command(
+    host: Option<&str>,
+    project: Option<&str>,
+    receipt_document_id: Uuid,
+    occurred_on: NaiveDate,
+    preview: bool,
+    transaction_id: Option<Uuid>,
+) -> Result<(String, bool)> {
+    let mut input = serde_json::json!({
+        "receipt_document_id": receipt_document_id,
+        "occurred_on": occurred_on,
+    });
+    if preview {
+        input["preview"] = serde_json::Value::Bool(true);
+    }
+    if let Some(transaction_id) = transaction_id {
+        input["transaction_id"] = serde_json::json!(transaction_id);
+    }
+    post_cost(host, project, "from-receipt", input).await
+}
+
+#[derive(serde::Deserialize)]
+struct MercuryCandidate {
+    id: Uuid,
+    occurred_on: NaiveDate,
+    status: String,
+    payee: String,
+}
+
+async fn preview(
+    host: Option<&str>,
+    project: Option<&str>,
+    receipt_document_id: Uuid,
+    occurred_on: NaiveDate,
+) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Review {
+        receipt: model::documents::ReceiptMetadata,
+        source_reference: Option<String>,
+        mercury_available: bool,
+        candidates: Vec<MercuryCandidate>,
+    }
+    let (body, _) =
+        receipt_command(host, project, receipt_document_id, occurred_on, true, None).await?;
+    let review: Review = serde_json::from_str(&body).context("parse receipt review response")?;
+    let receipt = review.receipt;
+    println!(
+        "{} {}.{:02} · {} · {} · {}",
+        receipt.currency,
+        receipt.amount_cents / 100,
+        receipt.amount_cents % 100,
+        receipt.payee,
+        receipt.category.label(),
+        occurred_on
+    );
+    if let Some(source) = review.source_reference {
+        println!("Receipt source {source}. Use --confirm to post the cost.");
+    } else if !review.mercury_available {
+        println!("Mercury search is unavailable for this Project. Use --confirm to record an unmatched cost.");
+    } else if review.candidates.is_empty() {
+        println!("No Mercury charge matches. Use --confirm to record an unmatched cost.");
+    } else {
+        for candidate in review.candidates {
+            println!(
+                "{} · {} · {} · {}",
+                candidate.id, candidate.occurred_on, candidate.status, candidate.payee
+            );
+        }
+        println!("Use --confirm --transaction-id <uuid> to accept a match.");
+    }
+    Ok(())
+}
+
 async fn create(
     host: Option<&str>,
     project: Option<&str>,
     receipt_document_id: Uuid,
     occurred_on: NaiveDate,
+    transaction_id: Option<Uuid>,
 ) -> Result<(Uuid, bool)> {
-    let (body, created) = post_cost(
+    let (body, created) = receipt_command(
         host,
         project,
-        "from-receipt",
-        serde_json::json!({
-            "receipt_document_id": receipt_document_id,
-            "occurred_on": occurred_on,
-        }),
+        receipt_document_id,
+        occurred_on,
+        false,
+        transaction_id,
     )
     .await?;
-    let cost: PostedCost = serde_json::from_str(&body).context("parse Project Cost response")?;
+    #[derive(serde::Deserialize)]
+    struct ReceiptCost {
+        id: Uuid,
+        source_reference: Option<String>,
+        #[serde(default)]
+        amount_status: String,
+    }
+    let cost: ReceiptCost = serde_json::from_str(&body).context("parse Project Cost response")?;
+    if let Some(source) = cost.source_reference {
+        println!("Cost Source Reference {source}");
+    } else if cost.amount_status == "estimated" {
+        println!("Awaiting a Mercury transaction match");
+    }
     Ok((cost.id, created))
 }
 
@@ -189,13 +297,14 @@ mod tests {
             receipt,
             occurred_on: occurred_on(),
             confirm: true,
+            transaction_id: None,
         }
     }
 
     #[tokio::test]
     async fn create_fails_before_login_without_a_project() {
         let receipt = Uuid::now_v7();
-        let error = create(None, None, receipt, occurred_on())
+        let error = create(None, None, receipt, occurred_on(), None)
             .await
             .unwrap_err();
         assert!(
@@ -234,7 +343,7 @@ mod tests {
             .mount(&server)
             .await;
         let host = server.uri();
-        let posted = create(Some(&host), Some(PROJECT), receipt, occurred_on())
+        let posted = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
             .await
             .unwrap();
         assert_eq!(posted, (cost, true));
@@ -257,13 +366,65 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": cost})))
             .mount(&server)
             .await;
-        let skipped = create(Some(&host), Some(PROJECT), receipt, occurred_on())
+        let skipped = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
             .await
             .unwrap();
         assert_eq!(skipped, (cost, false));
         assert_eq!(
             run(command(Some(&host), Some(PROJECT), receipt)).await,
             ExitCode::SUCCESS
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_and_candidate_selection_send_distinct_requests() {
+        let server = MockServer::start().await;
+        let project = Uuid::now_v7();
+        let receipt = Uuid::now_v7();
+        let transaction = Uuid::now_v7();
+        let cost = Uuid::now_v7();
+        let host = server.uri();
+        let _login = test_login::signed_in(&host).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project, "code": PROJECT}
+            ])))
+            .mount(&server)
+            .await;
+        let route = format!("/app/api/projects/{project}/costs/from-receipt");
+        Mock::given(method("POST"))
+            .and(path(&route))
+            .and(body_json(serde_json::json!({
+                "receipt_document_id": receipt, "occurred_on": occurred_on(), "preview": true,
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "receipt": {"payee": "Synthetic Mail", "amount_cents": 1000, "currency": "USD", "category": "other"},
+                "mercury_available": true,
+                "candidates": [{"id": transaction, "status": "pending", "payee":"Synthetic Mail", "occurred_on": occurred_on()}]
+            })))
+            .expect(1).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path(&route))
+            .and(body_json(serde_json::json!({
+                "receipt_document_id": receipt, "occurred_on": occurred_on(), "transaction_id": transaction,
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": cost})))
+            .expect(1).mount(&server).await;
+        preview(Some(&host), Some(PROJECT), receipt, occurred_on())
+            .await
+            .unwrap();
+        assert_eq!(
+            create(
+                Some(&host),
+                Some(PROJECT),
+                receipt,
+                occurred_on(),
+                Some(transaction)
+            )
+            .await
+            .unwrap(),
+            (cost, true)
         );
     }
 
@@ -290,7 +451,7 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let duplicate = create(Some(&host), Some(PROJECT), receipt, occurred_on())
+        let duplicate = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -308,7 +469,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
             .mount(&server)
             .await;
-        let missing = create(Some(&host), Some(PROJECT), receipt, occurred_on())
+        let missing = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
             .await
             .unwrap_err();
         assert!(
@@ -333,7 +494,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(201).set_body_string("not-json"))
             .mount(&server)
             .await;
-        let unparsed = create(Some(&host), Some(PROJECT), receipt, occurred_on())
+        let unparsed = create(Some(&host), Some(PROJECT), receipt, occurred_on(), None)
             .await
             .unwrap_err();
         assert!(

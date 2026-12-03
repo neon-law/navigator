@@ -516,6 +516,22 @@ pub(crate) async fn file_revision(
         }
         crate::assets::preserve_drive_metadata(&mut identity, head)?;
         if filing_matches_head(args, &identity, head, &sha) {
+            if let Some(receipt) = identity
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("receipt"))
+            {
+                if head
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("receipt"))
+                    != Some(receipt)
+                {
+                    sqlx::query("UPDATE asset SET metadata = COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object('receipt', $2::jsonb), updated_at = now() WHERE id = $1")
+                        .bind(head.id).bind(receipt).execute(&mut *tx).await.map_err(AssetError::from)?;
+                    tx.commit().await.map_err(AssetError::from)?;
+                }
+            }
             return Ok(Filed::Unchanged { asset_id: head.id });
         }
     }

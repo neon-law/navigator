@@ -210,6 +210,8 @@ pub struct ExpenseRow {
     /// The stored words for the two statuses, presentation-cased —
     /// `Estimated`/`Confirmed` and `Unbilled`/`Reserved`/`Invoiced`/`Resolved`.
     pub amount_status: String,
+    #[serde(default)]
+    pub unmatched: bool,
     pub billing_status: String,
 }
 
@@ -1083,7 +1085,11 @@ pub fn BillingTab(
                                         td {
                                             Badge {
                                                 tone: expense_amount_tone(&row.amount_status),
-                                                "{expense_amount_label(&row.amount_status)}"
+                                                if row.unmatched {
+                                                    "Unmatched"
+                                                } else {
+                                                    "{expense_amount_label(&row.amount_status)}"
+                                                }
                                             }
                                         }
                                         td {
@@ -1339,6 +1345,7 @@ pub(crate) async fn read_billing(
                 &row.currency,
             ),
             amount_status: row.amount_status.clone(),
+            unmatched: row.unmatched,
             billing_status: row.billing_status.clone(),
         })
         .collect();

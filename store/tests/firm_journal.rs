@@ -134,24 +134,41 @@ async fn filed_receipts_post_one_confirmed_unbilled_cost_per_transaction() {
         };
         let mut receipts = Vec::new();
         for filename in ["receipt.txt", "receipt-copy.txt"] {
-            let filed = documents::ingest_bytes_as(
-                &db,
-                &storage,
-                &documents::IngestArgs {
-                    project_id: project,
-                    source: "upload",
-                    filename,
-                    kind: "receipt",
-                    content_type: "text/plain",
-                    description: None,
-                    secondary_storage_key: None,
-                    visibility: documents::visibility::INTERNAL,
-                },
-                &identity,
-                filename.as_bytes(),
-            )
-            .await
-            .unwrap();
+            let args = documents::IngestArgs {
+                project_id: project,
+                source: "upload",
+                filename,
+                kind: "receipt",
+                content_type: "text/plain",
+                description: None,
+                secondary_storage_key: None,
+                visibility: documents::visibility::INTERNAL,
+            };
+            let identity = documents::DocumentIdentity {
+                slug: Some(filename),
+                ..identity.clone()
+            };
+            let initial = documents::DocumentIdentity {
+                metadata: Some(serde_json::json!({"other": "preserved"})),
+                ..identity.clone()
+            };
+            let filed = store::assets::file_revision(&db, &storage, &args, &initial, filename.as_bytes())
+                .await.unwrap();
+            let store::assets::Filed::Revision(filed) = filed else {
+                panic!("receipt must file a new document");
+            };
+            for _ in 0..2 {
+                assert!(matches!(
+                    store::assets::file_revision(&db, &storage, &args, &identity, filename.as_bytes())
+                        .await.unwrap(),
+                    store::assets::Filed::Unchanged { asset_id } if asset_id == filed.asset_id
+                ));
+            }
+            let revisions = store::assets::revisions(&db, project, filename).await.unwrap();
+            assert_eq!(revisions.len(), 1);
+            let metadata = revisions[0].metadata.as_ref().unwrap();
+            assert_eq!(metadata["other"], "preserved");
+            assert_eq!(metadata["receipt"]["transaction_id"], source);
             receipts.push(filed.asset_id);
         }
         assert!(costs::list_for_project(&pg, project)
@@ -160,11 +177,23 @@ async fn filed_receipts_post_one_confirmed_unbilled_cost_per_transaction() {
             .is_empty());
 
         let date = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let pending_metadata = model::documents::ReceiptMetadata::from_asset_metadata(
+            "receipt", identity.metadata.as_ref()
+        ).unwrap().unwrap();
+        let unmatched = || costs::post_receipt_cost(&pg, project, actor, receipts[0], date,
+            pending_metadata.clone(), None);
+        let (pending, created) = unmatched().await.unwrap();
+        assert!(created);
+        assert_eq!(pending.amount_status, "estimated");
+        assert!(pending.source_reference.is_none());
+        assert_eq!(unmatched().await.unwrap(), (pending.clone(), false));
+        assert!(costs::confirm_amount(&pg, pending.id, actor, pending.amount_cents).await.is_err());
+
         let post = |receipt| costs::create_from_receipt(&db, &pg, project, actor, receipt, date);
-        let (first, second) = tokio::join!(post(receipts[0]), post(receipts[1]));
-        let (first, created_first) = first.unwrap();
-        let (second, created_second) = second.unwrap();
-        assert_ne!(created_first, created_second);
+        let (first, created_first) = post(receipts[0]).await.unwrap();
+        let (second, created_second) = post(receipts[1]).await.unwrap();
+        assert!(!created_first && !created_second);
+        assert_eq!(pending.id, first.id);
         assert_eq!(first, second);
         assert_eq!(first.occurred_on, date);
         assert_eq!(first.payee, "Synthetic postal vendor");
@@ -175,7 +204,7 @@ async fn filed_receipts_post_one_confirmed_unbilled_cost_per_transaction() {
         assert_eq!(first.billing_status, "unbilled");
         assert_eq!(first.source_reference.as_deref(), Some(source.as_str()));
         assert_eq!(post(receipts[0]).await.unwrap(), (first.clone(), false));
-        assert_eq!(costs::list_events(&pg, first.id).await.unwrap().len(), 1);
+        assert_eq!(costs::list_events(&pg, first.id).await.unwrap().len(), 2);
         assert_eq!(
             costs::list_for_project(&pg, project).await.unwrap(),
             [first]

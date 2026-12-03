@@ -152,6 +152,14 @@ async fn set_audit_context(
 }
 
 fn validate(input: &NewProjectCost) -> Result<(), ProjectCostError> {
+    validate_fields(input)?;
+    if !validate_source_reference(&input.source_reference) {
+        return Err(ProjectCostError::Invalid("source reference"));
+    }
+    Ok(())
+}
+
+fn validate_fields(input: &NewProjectCost) -> Result<(), ProjectCostError> {
     if input.payee.trim().is_empty() || input.payee.trim().len() > 300 {
         return Err(ProjectCostError::Invalid("payee"));
     }
@@ -169,9 +177,6 @@ fn validate(input: &NewProjectCost) -> Result<(), ProjectCostError> {
     }
     if input.idempotency_key.trim().is_empty() || input.idempotency_key.len() > 200 {
         return Err(ProjectCostError::Invalid("idempotency key"));
-    }
-    if !validate_source_reference(&input.source_reference) {
-        return Err(ProjectCostError::Invalid("source reference"));
     }
     Ok(())
 }
@@ -277,8 +282,48 @@ async fn live_document(
     Ok(asset)
 }
 
-/// Post a confirmed cost from a filed Receipt Document. Returns the cost and
-/// whether a new row was created for its source transaction.
+/// The expense evidence on a live, same-Project Receipt Document.
+pub async fn receipt_metadata(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    receipt_document_id: Uuid,
+) -> Result<model::documents::ReceiptMetadata, ProjectCostError> {
+    let asset = live_document(application_store, project_id, receipt_document_id).await?;
+    if asset.kind.as_deref() != Some("receipt") {
+        return Err(ProjectCostError::Invalid("Document kind must be receipt"));
+    }
+    model::documents::ReceiptMetadata::from_asset_metadata("receipt", asset.metadata.as_ref())
+        .map_err(|_| ProjectCostError::Invalid("invalid receipt metadata"))?
+        .ok_or(ProjectCostError::Invalid("receipt metadata is required"))
+}
+
+/// Resolve the receipt's declared Cost Source Reference. A bare Mercury UUID
+/// has the same identity as its canonical form.
+pub fn receipt_source_reference(
+    receipt: &model::documents::ReceiptMetadata,
+) -> Result<Option<String>, ProjectCostError> {
+    if receipt.journal_entry_id.is_some() {
+        return Err(ProjectCostError::Invalid(
+            "a Project Cost requires a transaction source",
+        ));
+    }
+    match receipt.transaction_id.as_deref() {
+        None => Ok(None),
+        Some(reference) if validate_source_reference(reference) => Ok(Some(reference.to_owned())),
+        Some(reference) => reference
+            .parse::<Uuid>()
+            .map(mercury_source_reference)
+            .map(Some)
+            .map_err(|_| {
+                ProjectCostError::Invalid(
+                "receipt transaction_id must be a canonical Cost Source Reference or Mercury UUID",
+            )
+            }),
+    }
+}
+
+/// Post or reconcile a cost from a filed Receipt Document. Returns whether a
+/// new row was created. A source-free receipt creates an estimated cost.
 pub async fn create_from_receipt(
     application_store: &ApplicationStore,
     pg: &PostgresDb,
@@ -287,21 +332,31 @@ pub async fn create_from_receipt(
     receipt_document_id: Uuid,
     occurred_on: NaiveDate,
 ) -> Result<(ProjectCost, bool), ProjectCostError> {
-    use model::documents::ReceiptMetadata;
+    let receipt = receipt_metadata(application_store, project_id, receipt_document_id).await?;
+    let source = receipt_source_reference(&receipt)?;
+    post_receipt_cost(
+        pg,
+        project_id,
+        actor_id,
+        receipt_document_id,
+        occurred_on,
+        receipt,
+        source.as_deref(),
+    )
+    .await
+}
 
-    let asset = live_document(application_store, project_id, receipt_document_id).await?;
-    if asset.kind.as_deref() != Some("receipt") {
-        return Err(ProjectCostError::Invalid("Document kind must be receipt"));
-    }
-    let receipt = ReceiptMetadata::from_asset_metadata("receipt", asset.metadata.as_ref())
-        .map_err(|_| ProjectCostError::Invalid("invalid receipt metadata"))?
-        .ok_or(ProjectCostError::Invalid("receipt metadata is required"))?;
-    let source_reference = receipt
-        .transaction_id
-        .filter(|reference| validate_source_reference(reference))
-        .ok_or(ProjectCostError::Invalid(
-            "receipt transaction_id must be a canonical Cost Source Reference",
-        ))?;
+/// Finalize the reviewed receipt against the chosen source under the same
+/// project and source locks used by bulk posting.
+pub async fn post_receipt_cost(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    actor_id: Uuid,
+    receipt_document_id: Uuid,
+    occurred_on: NaiveDate,
+    receipt: model::documents::ReceiptMetadata,
+    source: Option<&str>,
+) -> Result<(ProjectCost, bool), ProjectCostError> {
     let input = NewProjectCost {
         receipt_document_id,
         occurred_on,
@@ -309,11 +364,90 @@ pub async fn create_from_receipt(
         description: receipt.category.label().into(),
         amount_cents: receipt.amount_cents,
         currency: receipt.currency,
-        amount_status: "confirmed".into(),
-        idempotency_key: format!("receipt::{source_reference}"),
-        source_reference,
+        amount_status: if source.is_some() {
+            "confirmed"
+        } else {
+            "estimated"
+        }
+        .into(),
+        idempotency_key: format!("receipt::{receipt_document_id}"),
+        source_reference: source.unwrap_or_default().to_owned(),
     };
-    create_postgres(pg, project_id, actor_id, &input, true).await
+    validate_fields(&input)?;
+    let mut tx = pg.0.begin().await?;
+    lock_project(&mut tx, project_id).await?;
+    if let Some(source) = source {
+        if !validate_source_reference(source) {
+            return Err(ProjectCostError::Invalid("source reference"));
+        }
+        lock_source(&mut tx, source).await?;
+        let already_claimed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM project_costs WHERE source_reference=$1 AND project_id<>$2)",
+        )
+        .bind(source)
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if already_claimed {
+            return Err(ProjectCostError::SourceTaken);
+        }
+        if let Some(result) =
+            reconcile_receipt(&mut tx, project_id, actor_id, &input, source).await?
+        {
+            tx.commit().await?;
+            return Ok(result);
+        }
+    }
+    let result = insert_cost(&mut tx, project_id, actor_id, &input, source, true).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+async fn reconcile_receipt(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    actor_id: Uuid,
+    input: &NewProjectCost,
+    source: &str,
+) -> Result<Option<(ProjectCost, bool)>, ProjectCostError> {
+    let prior = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM project_costs WHERE project_id=$1 AND receipt_document_id=$2 FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(input.receipt_document_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(id) = prior else { return Ok(None) };
+    let prior = fetch_on(&mut **tx, id).await?;
+    if prior.source_reference.as_deref() == Some(source) {
+        return Ok(Some((prior, false)));
+    }
+    if prior.source_reference.is_some()
+        || prior.amount_status != "estimated"
+        || prior.billing_status != "unbilled"
+        || prior.amount_cents != input.amount_cents
+        || prior.currency != input.currency
+        || prior.occurred_on != input.occurred_on
+        || prior.payee != input.payee.trim()
+        || prior.description != input.description.trim()
+    {
+        return Err(ProjectCostError::Conflict);
+    }
+    if source_settled_elsewhere(tx, project_id, source).await?
+        || find_source(&mut **tx, project_id, source).await?.is_some()
+    {
+        return Err(ProjectCostError::SourceTaken);
+    }
+    set_audit_context(
+        tx,
+        actor_id,
+        "amount_confirmed",
+        Some("Receipt matched to a transaction"),
+    )
+    .await?;
+    sqlx::query("UPDATE project_costs SET source_reference=$2, amount_status='confirmed', updated_at=now() WHERE id=$1")
+        .bind(id).bind(source).execute(&mut **tx).await?;
+    Ok(Some((fetch_on(&mut **tx, id).await?, false)))
 }
 
 async fn create_postgres(
@@ -368,15 +502,51 @@ pub(crate) async fn create_on(
     skip_existing_source: bool,
 ) -> Result<(ProjectCost, bool), ProjectCostError> {
     validate(input)?;
-    let settled_elsewhere: bool = sqlx::query_scalar(
+    insert_cost(
+        tx,
+        project_id,
+        actor_id,
+        input,
+        Some(&input.source_reference),
+        skip_existing_source,
+    )
+    .await
+}
+
+async fn source_settled_elsewhere(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    source: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM efiling_transactions WHERE fee_source_reference=$1 AND project_id<>$2)",
     )
-    .bind(&input.source_reference)
+    .bind(source)
     .bind(project_id)
     .fetch_one(&mut **tx)
-    .await?;
-    if settled_elsewhere {
-        return Err(ProjectCostError::SourceTaken);
+    .await
+}
+
+async fn insert_cost(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    actor_id: Uuid,
+    input: &NewProjectCost,
+    source: Option<&str>,
+    skip_existing_source: bool,
+) -> Result<(ProjectCost, bool), ProjectCostError> {
+    let mut source_taken = false;
+    if let Some(source) = source {
+        if source_settled_elsewhere(tx, project_id, source).await? {
+            return Err(ProjectCostError::SourceTaken);
+        }
+        // The Project lock serializes claims on one source in this Project.
+        if let Some(cost) = find_source(&mut **tx, project_id, source).await? {
+            if skip_existing_source {
+                return Ok((cost, false));
+            }
+            source_taken = true;
+        }
     }
     let id = Uuid::new_v4();
     let now = Utc::now();
@@ -386,18 +556,14 @@ pub(crate) async fn create_on(
         "amount_cents": input.amount_cents, "currency": input.currency,
         "amount_status": input.amount_status, "billing_status": "unbilled",
         "receipt_document_id": input.receipt_document_id,
-        "source_reference": input.source_reference, "matter_invoice_id": null
+        "source_reference": source, "matter_invoice_id": null
     });
-    // Every insert locks the Project before probing the source, including
-    // Mercury imports, so concurrent posting paths cannot double-charge it.
-    let source_taken = match find_source(&mut **tx, project_id, &input.source_reference).await? {
-        Some(cost) if skip_existing_source => return Ok((cost, false)),
-        Some(_) => true,
-        None => false,
-    };
     let existing = sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE project_id=$1 AND idempotency_key=$2 FOR UPDATE")
         .bind(project_id).bind(input.idempotency_key.trim()).fetch_optional(&mut **tx).await?.as_ref().map(from_row).transpose()?;
     if let Some(cost) = existing {
+        if source.is_none() && cost.source_reference.is_some() {
+            return Ok((cost, false));
+        }
         let payload: Option<(sqlx::types::Json<serde_json::Value>,)> = sqlx::query_as("SELECT after_state->'request' FROM project_cost_events WHERE project_cost_id=$1 AND event_kind='created' ORDER BY occurred_at,id LIMIT 1")
             .bind(cost.id).fetch_optional(&mut **tx).await?;
         return if payload.is_some_and(|(stored,)| stored.0 == desired) {
@@ -411,7 +577,7 @@ pub(crate) async fn create_on(
     }
     set_audit_context(tx, actor_id, "created", None).await?;
     let result = sqlx::query("INSERT INTO project_costs(id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,idempotency_key,idempotency_payload,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'unbilled',$9,$10,$11,$12,$13,$13)")
-        .bind(id).bind(project_id).bind(input.occurred_on).bind(input.payee.trim()).bind(input.description.trim()).bind(input.amount_cents).bind(&input.currency).bind(&input.amount_status).bind(input.receipt_document_id).bind(&input.source_reference).bind(input.idempotency_key.trim()).bind(sqlx::types::Json(desired.clone())).bind(now).execute(&mut **tx).await;
+        .bind(id).bind(project_id).bind(input.occurred_on).bind(input.payee.trim()).bind(input.description.trim()).bind(input.amount_cents).bind(&input.currency).bind(&input.amount_status).bind(input.receipt_document_id).bind(source).bind(input.idempotency_key.trim()).bind(sqlx::types::Json(desired.clone())).bind(now).execute(&mut **tx).await;
     if let Err(error) = result {
         if error.as_database_error().is_some_and(|e| {
             e.constraint() == Some("project_costs_project_id_receipt_document_id_key")
@@ -441,6 +607,11 @@ pub async fn confirm_amount(
     if before.amount_status != "estimated" {
         return Err(ProjectCostError::Invalid(
             "only an estimated cost can be confirmed",
+        ));
+    }
+    if before.source_reference.is_none() {
+        return Err(ProjectCostError::Invalid(
+            "match the receipt to its transaction before confirming",
         ));
     }
     // A reserved cost's amount is frozen in its billing batch's line items;
@@ -592,7 +763,7 @@ pub(crate) async fn reserve_in_tx(
     for cost in &rows {
         // Reserved (drawn by a live batch), invoiced, or resolved: the
         // caller is composing a different batch than the one that took it.
-        if cost.billing_status != "unbilled" {
+        if cost.billing_status != "unbilled" || cost.amount_status != "confirmed" {
             return Err(ProjectCostError::Conflict);
         }
     }
@@ -643,6 +814,7 @@ pub struct ExpenseReviewRow {
     pub amount_cents: i64,
     pub currency: String,
     pub amount_status: String,
+    pub unmatched: bool,
     pub billing_status: String,
     pub category: ExpenseCategory,
     pub receipt_id: Option<Uuid>,
@@ -659,6 +831,7 @@ pub async fn for_expense_review(
     let rows = sqlx::query(
         "SELECT c.id, c.project_id, c.occurred_on, c.payee, c.description, c.amount_cents,
                 c.currency, c.amount_status, c.billing_status,
+                (c.amount_status = 'estimated' AND c.source_reference IS NULL) AS unmatched,
                 CASE WHEN a.kind = 'receipt' THEN a.metadata #> '{receipt,category}' END AS category,
                 CASE WHEN a.kind IS NOT NULL AND a.deleted_at IS NULL AND a.purged_at IS NULL
                      THEN a.id END AS receipt_id
@@ -689,12 +862,37 @@ pub async fn for_expense_review(
                 amount_cents: row.try_get("amount_cents")?,
                 currency: row.try_get("currency")?,
                 amount_status: row.try_get("amount_status")?,
+                unmatched: row.try_get("unmatched")?,
                 billing_status: row.try_get("billing_status")?,
                 category,
                 receipt_id: row.try_get("receipt_id")?,
             })
         })
         .collect::<Result<_, sqlx::Error>>()
+        .map_err(Into::into)
+}
+
+/// Unmatched receipt-backed expenses eligible for bank reconciliation.
+pub async fn awaiting_receipt_match(
+    pg: &PostgresDb,
+    project_ids: &[Uuid],
+) -> Result<Vec<ProjectCost>, ProjectCostError> {
+    let rows = sqlx::query(
+        "SELECT c.id,c.project_id,c.occurred_on,c.payee,c.description,c.amount_cents,c.currency,
+                c.amount_status,c.billing_status,c.receipt_document_id,c.source_reference,
+                c.matter_invoice_id,c.inserted_at,c.updated_at
+           FROM project_costs c
+           JOIN asset a ON a.project_id=c.project_id AND a.id=c.receipt_document_id
+          WHERE c.project_id=ANY($1) AND c.amount_status='estimated' AND c.billing_status='unbilled'
+            AND c.source_reference IS NULL AND c.currency='USD'
+            AND a.kind='receipt' AND a.deleted_at IS NULL AND a.purged_at IS NULL",
+    )
+    .bind(project_ids)
+    .fetch_all(&pg.0)
+    .await?;
+    rows.iter()
+        .map(from_row)
+        .collect::<Result<_, _>>()
         .map_err(Into::into)
 }
 

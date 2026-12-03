@@ -5,9 +5,9 @@ description: A third-party charge recorded for a Project with a linked receipt D
 
 A **Project Cost** is a third-party charge recorded against a [Project](project.md), backed by a live receipt
 [Document](asset.md). Its amount may be estimated or confirmed; its billing state records whether it remains unbilled,
-was linked to a later invoice, or was resolved another way. Every cost names where its money came from through its [Cost
-Source Reference](cost-source-reference.md): a bank transaction, or a month of Matter Workspace model usage. The record
-keeps its own audit history and never changes a Matter Invoice.
+was linked to a later invoice, or was resolved another way. A confirmed cost names its [Cost Source
+Reference](cost-source-reference.md). A receipt-backed cost awaiting a Mercury match appears as Unmatched under
+**Finances > Expenses**. Confirming the match updates that cost and records an audit event.
 
 Confirmed, unbilled costs pass through to a matter invoice at their recorded amount, with quantity one. They remain
 separate from the legal-services fee, including when an agreed flat fee covers the work. The invoice review binds the
