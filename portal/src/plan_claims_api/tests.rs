@@ -316,14 +316,14 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         }
         let (status, report) = read(&collections, lawyer, Role::Lawyer).await;
         assert_eq!(status, StatusCode::OK, "{report}");
-        let plan = &report["plans"]["ARAG Group Legal"];
-        assert_eq!(plan["net_collected_per_attorney_hour_cents"], 8333);
-        assert_eq!(plan["approved_outstanding_cents"], 4000);
-        assert_eq!(plan["eligible_unsubmitted_count"], 1);
-        assert_eq!(plan["eligible_unsubmitted_cents"], 3_000);
+        let plan_totals = &report["plans"]["ARAG Group Legal"];
+        assert_eq!(plan_totals["net_collected_per_attorney_hour_cents"], 8333);
+        assert_eq!(plan_totals["approved_outstanding_cents"], 4000);
+        assert_eq!(plan_totals["eligible_unsubmitted_count"], 1);
+        assert_eq!(plan_totals["eligible_unsubmitted_cents"], 3_000);
         let filing_review = report["filing_review"].clone();
         assert_eq!(filing_review["ARAG"]["eligible_unsubmitted_cents"], 3_000);
-        assert_eq!(plan["items"].as_array().unwrap().len(), 2);
+        assert_eq!(plan_totals["items"].as_array().unwrap().len(), 2);
         let (status, report) = read(&totals_route, admin, Role::Admin).await;
         assert_eq!(status, StatusCode::OK, "{report}");
         assert_eq!(report["filing_review"], filing_review);
@@ -351,5 +351,30 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         let row = claim_row(&html, unverified);
         assert!(row.contains("Unverified"));
         assert!(!row.contains(">0<"), "unknown minutes stay unrecorded");
+
+        sqlx::query(
+            "INSERT INTO legal_plan_filing_rule
+             (legal_plan_id, benefit_code, effective_on, trigger, filing_destination, filer)
+             VALUES ($1, 'SAMPLE-CAPPED', '2026-10-01', 'hours_exhausted',
+                     'https://claims.example.com/', 'Handling lawyer')",
+        ).bind(plan.id).execute(pool).await.unwrap();
+        let accruing = Uuid::new_v4();
+        let mut work = json!({"type": "work_recorded", "work": {
+            "service": "arag_representation", "benefit": "SAMPLE-CAPPED",
+            "performed_on": "2026-11-01", "attorney_minutes": 18,
+            "authorization": {
+                "type": "capped_hours", "reference": "synthetic-capped-benefit",
+                "rate_cents_per_hour": 10_000, "covered_minutes": 60, "pending_minutes": 0
+            }
+        }});
+        assert_eq!(post(&make_event(accruing, work.clone())).await.0, StatusCode::OK);
+        let (_, html) = billing_page(&app, &project.code, lawyer, Role::Lawyer).await;
+        let row = claim_row(&html, accruing);
+        assert!(row.contains("Accruing"));
+        assert!(row.contains("42 remaining"));
+        work["work"]["attorney_minutes"] = json!(60);
+        assert_eq!(post(&make_event(accruing, work)).await.0, StatusCode::OK);
+        let (_, html) = billing_page(&app, &project.code, lawyer, Role::Lawyer).await;
+        assert!(claim_row(&html, accruing).contains("Fileable"));
     }).await;
 }

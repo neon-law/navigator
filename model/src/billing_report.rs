@@ -97,6 +97,19 @@ pub struct ClaimBilling {
     pub filing: Option<ClaimFilingInstructions>,
 }
 
+impl ClaimBilling {
+    /// The filing label to show in place of the recorded stage when it clarifies eligibility.
+    #[must_use]
+    pub fn filing_label(&self) -> Option<&'static str> {
+        match self.filing.as_ref()?.status {
+            ClaimFilingStatus::Accruing => Some("Accruing"),
+            ClaimFilingStatus::Ready if self.status == "completed" => Some("Fileable"),
+            ClaimFilingStatus::Expired => Some("Filing window expired"),
+            _ => None,
+        }
+    }
+}
+
 /// Instructions from the verified benefit rule recorded on an unfiled claim.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ClaimFilingInstructions {
