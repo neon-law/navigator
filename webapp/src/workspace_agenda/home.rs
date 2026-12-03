@@ -128,7 +128,7 @@ pub(super) fn done(entry: &Entry) -> bool {
 }
 
 /// The prototype's due tag (`dueTag`).
-pub(super) fn due_tag(today: NaiveDate, date: NaiveDate, is_done: bool) -> Element {
+pub(crate) fn due_tag(today: NaiveDate, date: NaiveDate, is_done: bool) -> Element {
     if is_done {
         return rsx! { span { class: "due later", "Done" } };
     }

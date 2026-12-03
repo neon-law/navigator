@@ -16,7 +16,7 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Badge, BadgeTone, Choice, Empty, Field, FormCard};
+use crate::components::{Choice, Field, FormCard};
 #[cfg(feature = "server")]
 use crate::people::ViewerRole;
 
@@ -286,16 +286,6 @@ fn state_label(state: &str) -> &'static str {
     }
 }
 
-/// The state chip's tone: work in motion reads as "coming up", finished work
-/// as "done", and untouched work stays neutral.
-fn state_tone(state: &str) -> BadgeTone {
-    match state {
-        "in_progress" => BadgeTone::Next,
-        "done" => BadgeTone::Ready,
-        _ => BadgeTone::Default,
-    }
-}
-
 /// The one legal forward move from a state (`store::tasks::TaskState::
 /// can_transition_to`), as the stored word the transition command speaks —
 /// `None` when the task is `done`, which is a transition, never a delete.
@@ -329,106 +319,55 @@ pub fn TasksTab(
     #[props(default)]
     error: Option<String>,
 ) -> Element {
-    let assignee_choices: Vec<Choice> =
-        std::iter::once(Choice::new(String::new(), "Unassigned".to_string()))
-            .chain(
-                assignees
-                    .iter()
-                    .map(|(id, name)| Choice::new(id.clone(), name.clone())),
-            )
-            .collect();
-
-    let error_shown = error.is_some();
+    let here = format!("/app/projects/{code}/tasks");
+    let today_date = chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap_or_default();
+    let tomorrow = today_date + chrono::Days::new(1);
+    let name_of = |row: &TaskRow| -> Option<String> {
+        row.assignee_id
+            .as_deref()
+            .and_then(|id| assignees.iter().find(|(a, _)| a == id).map(|(_, n)| n.clone()))
+            .or_else(|| row.assignee.clone())
+    };
+    let (done, open): (Vec<&TaskRow>, Vec<&TaskRow>) = tasks.iter().partition(|row| row.state == "done");
     rsx! {
         section { class: "lawyer-detail__section lawyer-detail__tasks",
-            h2 { "Tasks" }
             if let Some(error) = error {
                 p { class: "nav-form-error", role: "alert", "{error}" }
             }
-            if tasks.is_empty() {
-                Empty {
-                    title: "No tasks on this matter yet".to_string(),
-                    description: Some(
-                        "Add work with an assignee and an optional due date below. Record hearings and filing dates under Deadlines."
-                            .to_string(),
-                    ),
+            div { class: "card",
+                form { class: "filters", method: "post", action: "{here}", "aria-label": "Add a task",
+                    style: "padding:12px 16px;margin:0;border-bottom:1px solid var(--rule)",
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                    input { r#type: "hidden", name: "return_to", value: "{here}" }
+                    input { class: "nav-quick-add__title field", name: "title", placeholder: "Add a task and press Enter",
+                        "aria-label": "Task title", style: "flex:1;min-width:200px", required: true }
+                    select { class: "nav-quick-add__assignee field", name: "assignee_id", "aria-label": "Assignee", style: "width:auto",
+                        option { value: "", "Unassigned" }
+                        for (id, name) in assignees.iter() { option { value: "{id}", "{name}" } }
+                    }
+                    input { class: "nav-quick-add__due field", r#type: "date", name: "due_on", "aria-label": "Due date",
+                        value: "{tomorrow}", style: "width:auto" }
+                    button { class: "nav-btn nav-btn--primary", r#type: "submit", "Add" }
                 }
-            } else {
-                div { class: "nav-table-wrap",
-                    table { class: "nav-table",
-                        thead {
-                            tr {
-                                th { scope: "col", "Task" }
-                                th { scope: "col", "Assignee" }
-                                th { scope: "col", "Due" }
-                                th { scope: "col", "State" }
-                                th { scope: "col", "Actions" }
-                            }
-                        }
-                        tbody {
-                            for (row, overdue) in tasks.iter().map(|row| (row, row.is_overdue(&today))) {
-                                tr { id: "task-{row.id}",
-                                    td {
-                                        "{row.title}"
-                                        if let Some(body) = row.body.as_ref() {
-                                            p { "{body}" }
-                                        }
-                                    }
-                                    td { "{row.assignee.clone().unwrap_or_else(|| \"—\".to_string())}" }
-                                    td {
-                                        "{row.due_on.as_deref().unwrap_or(\"—\")}"
-                                        if overdue {
-                                            " "
-                                            Badge { tone: BadgeTone::Review, "Overdue" }
-                                        }
-                                    }
-                                    td {
-                                        Badge { tone: state_tone(&row.state), "{state_label(&row.state)}" }
-                                    }
-                                    td { class: "nav-table__end",
-                                        if let Some((next, label)) = next_state(&row.state) {
-                                            {
-                                                let emphasis = if overdue || next == "done" { "primary" } else { "secondary" };
-                                                rsx! {
-                                                    form {
-                                                        class: "lawyer-detail__inline-form",
-                                                        method: "post",
-                                                        action: "/app/projects/{code}/tasks/{row.id}/transition",
-                                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                                        input { r#type: "hidden", name: "next_state", value: "{next}" }
-                                                        button {
-                                                            class: "nav-btn nav-btn--{emphasis} matter-task-transition",
-                                                            aria_label: "{label}: {row.title}",
-                                                            r#type: "submit",
-                                                            "{label}"
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        form {
-                                            class: "lawyer-detail__inline-form",
-                                            method: "post",
-                                            action: "/app/projects/{code}/tasks/{row.id}/assign",
-                                            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                            select {
-                                                class: "nav-select matter-task-assignee",
-                                                name: "assignee_id",
-                                                "aria-label": "Assignee for {row.title}",
-                                                for choice in assignee_choices.iter() {
-                                                    option {
-                                                        value: "{choice.value}",
-                                                        selected: row.assignee_id.as_deref() == Some(choice.value.as_str()),
-                                                        "{choice.label}"
-                                                    }
-                                                }
-                                            }
-                                            button {
-                                                class: "nav-btn nav-btn--secondary matter-task-assign",
-                                                r#type: "submit",
-                                                "Assign"
-                                            }
-                                        }
+                if tasks.is_empty() {
+                    div { class: "empty", "No tasks on this matter yet. Record hearings and filing dates under Deadlines." }
+                }
+                for row in open.iter() {
+                    {open_row(row, &code, &csrf, &here, today_date, name_of(row), &assignees)}
+                }
+                if !done.is_empty() {
+                    details {
+                        summary { class: "day-label", style: "cursor:pointer", b { "Completed" } span { "{done.len()}" } }
+                        for row in done.iter() {
+                            div { class: "item done", id: "task-{row.id}", style: "grid-template-columns:22px minmax(0,1fr) auto",
+                                span { class: "check on", "aria-hidden": "true" }
+                                div { class: "what",
+                                    b { "{row.title}" }
+                                    if let Some(body) = row.body.as_ref() { p { "{body}" } }
+                                }
+                                div { class: "end",
+                                    if let Some(name) = name_of(row) {
+                                        span { class: "avatars", span { class: "avatar sm", title: "{name}", "{crate::redesign::initials(&name)}" } }
                                     }
                                 }
                             }
@@ -437,22 +376,65 @@ pub fn TasksTab(
                 }
             }
             PromoteHandoff { code: code.clone(), csrf: csrf.clone() }
-            FormCard {
-                title: "Add a task".to_string(),
-                action: "/app/projects/{code}/tasks",
-                submit_label: "Add task".to_string(),
-                disclosure: Some(error_shown || tasks.is_empty()),
-                csrf_token: Some(csrf.clone()),
-                fields: vec![
-                    Field::text("Title", "title", "")
-                        .required()
-                        .help("Required. The work in one line — \u{201c}Serve the request for production\u{201d}."),
-                    Field::textarea("Details", "body", "", 3).help("Optional."),
-                    Field::select("Assignee", "assignee_id", assignee_choices, Some(String::new()))
-                        .help("Only people assigned to this matter can hold a task."),
-                    Field::input("Due date", "due_on", "", "date")
-                        .help("Optional. A scheduling aid — a missed task is not a malpractice event; a missed deadline is."),
-                ],
+        }
+    }
+}
+
+/// One open task (`taskList`'s row): the check that finishes it in place, the title with its state and date, and
+/// at the end who holds it, the due tag and a menu with the carried-over Start and Assign.
+fn open_row(
+    row: &TaskRow,
+    code: &str,
+    csrf: &str,
+    here: &str,
+    today: chrono::NaiveDate,
+    holder: Option<String>,
+    assignees: &[AssigneeChoice],
+) -> Element {
+    let action = format!("/app/projects/{code}/tasks/{}/transition", row.id);
+    let due = row.due_on.as_deref().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    rsx! {
+        div { class: "item", id: "task-{row.id}", style: "grid-template-columns:22px minmax(0,1fr) auto",
+            {crate::workspace_agenda::check_off(&action, csrf, here, &row.title)}
+            div { class: "what",
+                b { "{row.title}" }
+                span {
+                    if row.state == "in_progress" { span { class: "tag amber", "{state_label(&row.state)}" } }
+                    match due {
+                        Some(date) => rsx! { "{date.format(\"%b %-d\")}" },
+                        None => rsx! { "No due date" },
+                    }
+                }
+                if let Some(body) = row.body.as_ref() { p { "{body}" } }
+            }
+            div { class: "end",
+                if let Some(name) = holder {
+                    span { class: "avatars", span { class: "avatar sm", title: "{name}", "{crate::redesign::initials(&name)}" } }
+                }
+                if let Some(date) = due { {crate::workspace_agenda::due_tag(today, date, false)} }
+                details { class: "row-menu",
+                    summary { class: "nav-btn nav-btn--ghost", "aria-label": "More for {row.title}", "\u{22ef}" }
+                    div { class: "row-menu__body",
+                        if let Some(("in_progress", label)) = next_state(&row.state) {
+                            form { class: "lawyer-detail__inline-form", method: "post", action: "{action}",
+                                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                input { r#type: "hidden", name: "next_state", value: "in_progress" }
+                                button { class: "nav-btn nav-btn--secondary matter-task-transition", r#type: "submit",
+                                    "aria-label": "{label}: {row.title}", "{label}" }
+                            }
+                        }
+                        form { class: "lawyer-detail__inline-form", method: "post", action: "/app/projects/{code}/tasks/{row.id}/assign",
+                            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                            select { class: "nav-select matter-task-assignee", name: "assignee_id", "aria-label": "Assignee for {row.title}",
+                                option { value: "", selected: row.assignee_id.is_none(), "Unassigned" }
+                                for (id, name) in assignees.iter() {
+                                    option { value: "{id}", selected: row.assignee_id.as_deref() == Some(id.as_str()), "{name}" }
+                                }
+                            }
+                            button { class: "nav-btn nav-btn--secondary matter-task-assign", r#type: "submit", "Assign" }
+                        }
+                    }
+                }
             }
         }
     }
@@ -580,103 +562,76 @@ mod tests {
         assert_eq!(super::next_state("done"), None);
     }
 
-    #[test]
-    fn an_empty_tab_explains_itself_and_offers_the_create_form() {
-        let html = dioxus_ssr::render_element(rsx! {
+    fn tab(tasks: Vec<TaskRow>) -> String {
+        dioxus_ssr::render_element(rsx! {
             TasksTab {
                 code: "acme".to_string(),
                 csrf: "token".to_string(),
                 today: "2026-11-16".to_string(),
-                tasks: vec![],
-                assignees: vec![],
-            }
-        });
-
-        crate::components::assert_forms_accessible(&html, "Project Tasks and handoff forms");
-        assert!(html.contains("No tasks on this matter yet"), "{html}");
-        // The next action is the form itself, carried by the same section.
-        assert!(
-            html.contains(r#"action="/app/projects/acme/tasks""#),
-            "{html}"
-        );
-        assert!(html.contains("Add task"), "{html}");
-    }
-
-    #[test]
-    fn rows_render_their_state_badge_and_row_actions() {
-        let html = dioxus_ssr::render_element(rsx! {
-            TasksTab {
-                code: "acme".to_string(),
-                csrf: "token".to_string(),
-                today: "2026-11-16".to_string(),
-                tasks: vec![
-                    a_row("todo", None),
-                    a_row("in_progress", Some("00000000-0000-0000-0000-0000000000aa")),
-                    a_row("done", None),
-                    TaskRow { due_on: Some("2026-11-16".into()), ..a_row("todo", None) },
-                    TaskRow { due_on: None, ..a_row("todo", None) },
-                ],
+                tasks,
                 assignees: vec![(
                     "00000000-0000-0000-0000-0000000000aa".to_string(),
                     "A. Rivera".to_string(),
                 )],
             }
-        });
+        })
+    }
 
-        // The stored vocabulary is the wire word (the hidden transition
-        // input carries it); the human label is what the badge shows.
-        assert!(
-            html.contains(">In progress</span>"),
-            "the badge shows the human label: {html}"
-        );
-        assert!(!html.contains(">in_progress<"), "{html}");
-        // One forward transition per open row, none for the done row.
-        assert_eq!(html.matches("matter-task-transition").count(), 4, "{html}");
-        assert!(html.contains("Mark done"), "{html}");
-        assert_eq!(html.matches(">Overdue</span>").count(), 2, "{html}");
-        assert!(
-            html.contains(r#"name="next_state" value="in_progress""#),
-            "{html}"
-        );
+    /// The prototype's `quickTask`: one line — title, who holds it, a due date (tomorrow unless changed) — posting
+    /// to the matter's own task door and coming back to this tab.
+    #[test]
+    fn the_tab_leads_with_the_one_line_quick_add() {
+        let html = tab(vec![]);
+        crate::components::assert_forms_accessible(&html, "Project Tasks and handoff forms");
+        let start = html.find(r#"aria-label="Add a task""#).expect("the quick add");
+        let form = &html[html[..start].rfind("<form").unwrap()..];
+        let form = &form[..form.find("</form>").unwrap()];
+        assert!(form.contains(r#"action="/app/projects/acme/tasks""#), "{form}");
+        assert!(form.contains(r#"name="title""#) && form.contains("Add a task and press Enter"), "{form}");
+        assert!(form.contains(r#"name="assignee_id""#) && form.contains("A. Rivera"), "{form}");
+        assert!(form.contains(r#"name="due_on""#) && form.contains(r#"value="2026-11-17""#), "{form}");
+        assert!(form.contains(r#"name="return_to" value="/app/projects/acme/tasks""#), "{form}");
+        assert!(html.contains("No tasks on this matter yet"), "{html}");
+    }
+
+    /// An open task checks off in place, with Undo, through the same form as Home and Tasks; a done task shows a
+    /// filled check and folds under Completed.
+    #[test]
+    fn open_tasks_check_off_in_place_and_done_ones_fold_away() {
+        let html = tab(vec![a_row("in_progress", None), a_row("done", None)]);
+        assert!(html.contains(r#"action="/app/projects/acme/tasks/00000000-0000-0000-0000-00000000aa00/transition""#), "{html}");
         assert!(html.contains(r#"name="next_state" value="done""#), "{html}");
-        // The assign control posts the row's own assign door, names its
-        // assignee for the screen reader, and preselects the held assignee.
-        // (The token boundary matters: `matter-task-assignee` also contains
-        // `matter-task-assign`.)
-        assert_eq!(html.matches("matter-task-assign\"").count(), 5, "{html}");
-        assert!(
-            html.contains("Assignee for Serve the request for production"),
-            "{html}"
-        );
-        assert!(
-            html.contains(r#"value="00000000-0000-0000-0000-0000000000aa" selected=true"#),
-            "{html}"
-        );
-        // The assignee picker offers exactly the matter's participants.
-        assert!(html.contains("A. Rivera"), "{html}");
-        assert!(html.contains("Unassigned"), "{html}");
-        // Every row action clears the CSRF guard.
-        assert!(html.contains(r#"name="_csrf""#), "{html}");
+        assert!(html.contains(r#"name="finish" value="1""#), "{html}");
+        assert!(html.contains(r#"data-return-here="true""#), "{html}");
+        assert!(html.contains(r#"aria-label="Mark done: Serve the request for production""#), "{html}");
+        let (open, done) = html.split_once("Completed").expect("the completed fold");
+        assert!(open.contains(">In progress</span>"), "{open}");
+        assert!(done.contains(r#"class="item done""#) && done.contains("check on"), "{done}");
+    }
+
+    /// Every carried-over row action stays: Start on a task not begun, and Assign on every open task, preselecting
+    /// who holds it. An overdue task says so.
+    #[test]
+    fn rows_keep_start_and_assign() {
+        let html = tab(vec![
+            a_row("todo", None),
+            a_row("in_progress", Some("00000000-0000-0000-0000-0000000000aa")),
+        ]);
+        assert_eq!(html.matches("matter-task-transition").count(), 1, "one Start: {html}");
+        assert!(html.contains(r#"name="next_state" value="in_progress""#), "{html}");
+        assert_eq!(html.matches("matter-task-assign\"").count(), 2, "{html}");
+        assert!(html.contains("Assignee for Serve the request for production"), "{html}");
+        assert!(html.contains(r#"value="00000000-0000-0000-0000-0000000000aa" selected=true"#), "{html}");
+        assert!(html.contains(r#"title="A. Rivera""#), "the holder's avatar: {html}");
+        assert!(html.contains("7d overdue"), "{html}");
     }
 
     #[test]
     fn task_details_are_visible_without_hover_or_focus() {
         let mut row = a_row("todo", None);
         row.body = Some("Send the signed request to counsel.".to_string());
-        let html = dioxus_ssr::render_element(rsx! {
-            TasksTab {
-                code: "acme".to_string(),
-                csrf: "token".to_string(),
-                today: "2026-11-16".to_string(),
-                tasks: vec![row],
-                assignees: vec![],
-            }
-        });
-
-        assert!(
-            html.contains(">Send the signed request to counsel.</p>"),
-            "{html}"
-        );
+        let html = tab(vec![row]);
+        assert!(html.contains(">Send the signed request to counsel.</p>"), "{html}");
         assert!(!html.contains("title=\"Send the signed request"), "{html}");
     }
 

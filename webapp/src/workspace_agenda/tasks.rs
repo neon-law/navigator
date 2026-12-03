@@ -121,13 +121,7 @@ fn task_row(entry: &Entry, today: NaiveDate, csrf: &str, here: &str) -> Element 
             if is_done {
                 span { class: "check on", "aria-hidden": "true" }
             } else if let Some(action) = &entry.done_href {
-                form { method: "post", action: "{action}", style: "display:contents",
-                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                    input { r#type: "hidden", name: "next_state", value: "done" }
-                    input { r#type: "hidden", name: "finish", value: "1" }
-                    input { r#type: "hidden", name: "return_to", value: "{here}", "data-return-here": "true" }
-                    button { class: "check", r#type: "submit", "aria-label": "Mark done: {entry.title}", title: "Mark done" }
-                }
+                {check_off(action, csrf, here, &entry.title)}
             }
             div { class: "what",
                 a { href: "{entry.href}", b { "{entry.title}" } }
@@ -146,6 +140,20 @@ fn task_row(entry: &Entry, today: NaiveDate, csrf: &str, here: &str) -> Element 
                 }
                 if !is_done { if let Some(date) = entry.date { {due_tag(today, date, false)} } }
             }
+        }
+    }
+}
+
+/// The check that finishes a task where it is shown (Tasks, a matter's Tasks tab): it posts the task's transition
+/// door, which records each step to done, and `navigator-redesign.js` completes it in place with Undo.
+pub(crate) fn check_off(action: &str, csrf: &str, here: &str, title: &str) -> Element {
+    rsx! {
+        form { method: "post", action: "{action}", style: "display:contents",
+            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+            input { r#type: "hidden", name: "next_state", value: "done" }
+            input { r#type: "hidden", name: "finish", value: "1" }
+            input { r#type: "hidden", name: "return_to", value: "{here}", "data-return-here": "true" }
+            button { class: "check", r#type: "submit", "aria-label": "Mark done: {title}", title: "Mark done" }
         }
     }
 }

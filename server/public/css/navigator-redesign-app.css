@@ -389,3 +389,12 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 #shell .nav-card { box-shadow: var(--shadow-1); margin-bottom: 16px; }
 #shell .nav-card :is(h2, h3) { margin: 0 0 8px; }
 #shell .nav-theme { background: transparent; }
+
+/* A matter task's row menu: Start and Assign, folded behind a ⋯ so the row reads like the prototype's list. */
+#shell .row-menu { position: relative; }
+#shell .row-menu > summary { list-style: none; cursor: pointer; }
+#shell .row-menu > summary::-webkit-details-marker { display: none; }
+#shell .row-menu__body { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; display: grid; gap: 8px;
+  min-width: 240px; padding: 10px; background: var(--card, #fff); border: 1px solid var(--rule); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+#shell .row-menu__body form { display: flex; gap: 6px; align-items: center; margin: 0; }
