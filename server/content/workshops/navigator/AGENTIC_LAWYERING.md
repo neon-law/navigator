@@ -55,10 +55,12 @@ shared knowledge, and years of use under load.
 
 ### PostgreSQL is the foundation
 
-- A widely used database with decades of development.
-- Transactions and constraints protect Projects, People, and Deadlines.
+![PostgreSQL elephant logo](/public/workshops/navigator/agentic-lawyering/postgresql-logo.svg)
 
 ---
+
+- A widely used database with decades of development.
+- Transactions and constraints protect Projects, People, and Deadlines.
 
 A transaction commits related changes together. A foreign key can keep a Deadline tied to a valid Project. DBOS also
 stores workflow checkpoints in PostgreSQL, so a workflow can resume from completed steps after a restart.
@@ -67,10 +69,15 @@ stores workflow checkpoints in PostgreSQL, so a workflow can resume from complet
 
 ### PostgreSQL follows relationships
 
-- Apache AGE adds graph queries inside PostgreSQL.
 - Follow relationships across the firm for a conflicts check.
 
+![A relationship path links a prospective client to an existing client through an organization.][conflicts-graph]
+
+[conflicts-graph]: /public/workshops/navigator/agentic-lawyering/conflicts-graph.svg
+
 ---
+
+Apache AGE adds graph queries inside PostgreSQL.
 
 Start with a prospective client. Follow a stored connection to an organization, then look for a connection to an
 existing client. A match gives the lawyer a relationship to review. The graph lives alongside the relational records.
@@ -713,6 +720,8 @@ The technology is the means. A grieving family deserves a lawyer who has time to
 - The agent drafts; the lawyer listens.
 - Plain language, clear next steps, no surprises.
 
+![Littlefoot holds his late father's cap.](img/agentic-lawyering/littlefoot-grieving-father.png)
+
 ---
 
 Nothing on the earlier slides matters if the client feels processed. We automate the paperwork so the conversation can
@@ -816,19 +825,19 @@ through at cost.
 Today we pass through vendor expenses we pay on the client's behalf. We plan to let clients pay discovery providers
 directly with an authorized card on file.
 
-### How one model helps across practices
+### Tell the client's story
 
-- Probate: turn an intake interview into a family tree and a list of missing facts.
-- Contracts: compare two drafts and show which obligations changed.
-- Litigation: build a chronology and link each event to the record.
+- Start with what's at stake for the client.
+- Put events in an order the reader can follow.
+- Tie each important fact to the record.
 
 ---
 
-LLMs let us start almost any kind of knowledge work with the material a person already has. We can give the same model
-an interview, two contracts, or a stack of exhibits. What changes is the question we ask and what counts as a good
-answer. In Littlefoot’s matter, we ask which relationships the interview actually establishes. In a contract, we read
-the changed clause. In litigation, we open the exhibit behind each date. The lawyer verifies the result and decides what
-to do with it.
+Littlefoot cared for his father and now worries about what his siblings will inherit. That tells us where to start. An
+agent can put the interview and documents in order and point to the source for each event. The lawyer checks what the
+record supports and asks about the gaps. In probate, a gap might be a family relationship. In a contract dispute, it
+might be when an obligation changed. In litigation, it might be a date no exhibit supports. The story gives the reader a
+way to follow what happened and understand why it matters.
 
 ## Share it
 
@@ -959,14 +968,3 @@ Contact Nick at [nick@guiebshook.com](mailto:nick@guiebshook.com). Attorney adve
 
 Back to Littlefoot: the point was never the workflow engine. It was a grieving son getting a lawyer who had time for
 him. If you or someone you know needs that lawyer, Guieb & Shook is our new firm.
-
-## Appendix
-
-### Private Slack updates
-
-![A private sample Project channel with routine and urgent updates](img/agentic-lawyering/private-project-slack.png)
-
----
-
-The nightly post lists open Deadlines and assigned Tasks due that day. It mentions assigned firm-side participants when
-a Task is due today or a Deadline is due within 24 hours. Each channel member can choose Just mentions in Slack.
