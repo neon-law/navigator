@@ -1916,26 +1916,36 @@ test_anonymous_denied_the_retention_purge if {
 	not authz.allow with input as {"path": ["app", "api", "documents", "purge"], "method": "POST", "session": null}
 }
 
-# ---------- POST /app/api/projects/{id}/mail/file (lawyer tier only) ----------
+# ---------- POST /app/api/projects/{id}/mail/file and /mail/eml (lawyer tier only) ----------
 
 test_lawyer_can_file_mail_attachments if {
-	authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", "file"], "method": "POST", "session": lawyer_session}
+	every door in {"file", "eml"} {
+		authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", door], "method": "POST", "session": lawyer_session}
+	}
 }
 
 test_admin_can_file_mail_attachments if {
-	authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", "file"], "method": "POST", "session": admin_session}
+	every door in {"file", "eml"} {
+		authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", door], "method": "POST", "session": admin_session}
+	}
 }
 
 test_client_denied_file_mail_attachments if {
-	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", "file"], "method": "POST", "session": client_session}
+	every door in {"file", "eml"} {
+		not authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", door], "method": "POST", "session": client_session}
+	}
 }
 
 test_clerk_denied_file_mail_attachments if {
-	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", "file"], "method": "POST", "session": clerk_session}
+	every door in {"file", "eml"} {
+		not authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", door], "method": "POST", "session": clerk_session}
+	}
 }
 
 test_anonymous_denied_file_mail_attachments if {
-	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", "file"], "method": "POST", "session": null}
+	every door in {"file", "eml"} {
+		not authz.allow with input as {"path": ["app", "api", "projects", "p1", "mail", door], "method": "POST", "session": null}
+	}
 }
 
 # ---------- GET /app/api/projects/{id}/documents/revisions?slug= (any authenticated tier) ----------

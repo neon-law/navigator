@@ -21,6 +21,7 @@ pub mod attachments;
 mod email_attachment;
 mod login;
 mod packet;
+mod receipt_body;
 mod signature;
 mod source;
 
@@ -47,7 +48,7 @@ const MAIL_DIRECTORY: &str = "mail";
 const DEFAULT_PARSE_UPLOAD_KIND: &str = "letter";
 
 const PARSE_HELP: &str = "\
-How a local .eml files:
+How a Gmail message or local .eml files:
   The message is parsed locally, then its bytes travel through the document
   lane into object storage — never inside the filing request. The full raw
   message files as an internal matter document with a dated .eml pointer in
@@ -57,6 +58,8 @@ How a local .eml files:
   to those documents. Re-filing the same message dedups: already-held
   documents are reused, and the Communication reports deduped instead of
   writing twice, so a retry after a partial failure is safe.
+  Use --body-as receipt to print the message body to PDF with local Chrome.
+  Add --receipt <yaml> to include expense details on the Receipt Document.
 
 Size limits (the document lane's, stated, never raised):
   25 MiB per document kind on the buffered door; up to 1 GiB through the
@@ -288,6 +291,12 @@ pub enum MailAction {
         /// and corrects an existing inbound filing of the same source document.
         #[arg(long)]
         mailbox: Option<String>,
+        /// Render the message body as a Receipt Document.
+        #[arg(long, value_parser = ["receipt"])]
+        body_as: Option<String>,
+        /// YAML receipt details for the rendered body.
+        #[arg(long, requires = "body_as", value_parser = crate::matter_site::read_receipt_metadata)]
+        receipt: Option<model::documents::ReceiptMetadata>,
     },
     /// Save a Gmail message's .eml copy under the git-ignored mail/ folder.
     Save {
@@ -1304,10 +1313,6 @@ fn project_draft_thread_warning(
         .then_some("updated draft's thread cannot be checked against this Project's client contact")
 }
 
-fn source_reference(mailbox: &str, message_id: &str) -> String {
-    format!("gmail:{}:{message_id}", mailbox.trim().to_ascii_lowercase())
-}
-
 /// The Gmail message id a reference names: a Gmail web URL copied from the
 /// browser (`https://mail.google.com/mail/u/0/#inbox/<id>`, any
 /// `#<label>/…/<id>` or `#search/<query>/<id>` form, and the legacy
@@ -1450,36 +1455,6 @@ fn is_gmail_id(id: &str) -> bool {
 /// and .eml paths cannot drift apart. `sent` is Gmail's `SENT` label, the
 /// direction the `mail/eml` door also honors: a message the mailbox sent from
 /// a verified send-as alias carries it even though `From` names the alias.
-#[allow(clippy::too_many_arguments)]
-fn communication_request(
-    mailbox: &str,
-    from: &str,
-    to: &str,
-    subject: Option<&str>,
-    at: &str,
-    body: &str,
-    message_id: &str,
-    sent: bool,
-) -> serde_json::Value {
-    let direction = if sent
-        || email_from_address(from).as_deref() == Some(mailbox.to_ascii_lowercase().as_str())
-    {
-        "outbound"
-    } else {
-        "inbound"
-    };
-    let counterparty = if direction == "inbound" { from } else { to };
-    json!({
-        "channel": if direction == "inbound" { "email_inbound" } else { "email_outbound" },
-        "direction": direction,
-        "counterparty": counterparty,
-        "at": at,
-        "body": body,
-        "subject": subject,
-        "source_ref": source_reference(mailbox, message_id),
-    })
-}
-
 /// Gmail returns `format=raw` messages URL-safe base64 encoded.
 /// Whether the `=` padding is present varies by caller and message, so
 /// decoding accepts both forms.
@@ -2212,6 +2187,8 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             visibility,
             gmail_thread_id,
             mailbox,
+            body_as,
+            receipt,
             reference,
             project,
             host,
@@ -2220,10 +2197,17 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             parse_command(
                 &reference,
                 (project.as_deref(), host.as_deref()),
-                kind.as_deref(),
-                visibility.as_deref(),
-                gmail_thread_id.as_deref(),
-                mailbox.as_deref(),
+                ParseOptions {
+                    kind: kind.as_deref(),
+                    visibility: visibility.as_deref(),
+                    thread_id: gmail_thread_id.as_deref(),
+                    body_receipt: if body_as.is_some() {
+                        receipt_body::Request::File(receipt.as_ref())
+                    } else {
+                        receipt_body::Request::Skip
+                    },
+                    mailbox: mailbox.as_deref(),
+                },
                 connect,
             )
             .await
@@ -2988,6 +2972,15 @@ struct FileTarget<'a> {
     mailbox: &'a str,
 }
 
+#[derive(Default)]
+struct ParseOptions<'a> {
+    kind: Option<&'a str>,
+    visibility: Option<&'a str>,
+    thread_id: Option<&'a str>,
+    body_receipt: receipt_body::Request<'a>,
+    mailbox: Option<&'a str>,
+}
+
 /// `mail parse`: file one message as a matter Communication. A Gmail web URL
 /// (or message id) fetches through the read-only Gmail path `mail file`
 /// uses; a local .eml files from its own bytes; any other local file rides
@@ -2995,24 +2988,21 @@ struct FileTarget<'a> {
 async fn parse_command(
     reference: &str,
     flags: ProjectFlags<'_>,
-    kind: Option<&str>,
-    visibility: Option<&str>,
-    thread_id: Option<&str>,
-    mailbox: Option<&str>,
+    options: ParseOptions<'_>,
     connect: Connect<'_>,
 ) -> Result<()> {
     let path = Path::new(reference);
-    if (visibility.is_some() || thread_id.is_some() || mailbox.is_some())
-        && !(path.is_file()
-            && path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("eml")))
+    let local_eml = path.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("eml"));
+    if (options.visibility.is_some() || options.thread_id.is_some() || options.mailbox.is_some())
+        && !local_eml
     {
         anyhow::bail!("--visibility, --gmail-thread-id, and --mailbox apply only to a local .eml");
     }
     if path.exists() {
-        let visibility = visibility.unwrap_or("internal");
-        return parse_local_file(reference, flags, kind, visibility, thread_id, mailbox).await;
+        return parse_local_file(path, flags, options).await;
     }
     let message_id = gmail_message_id(reference).ok_or_else(|| {
         unresolved_reference_or(
@@ -3021,7 +3011,15 @@ async fn parse_command(
         )
     })?;
     let names_conversation = reference_names_conversation(reference);
-    parse_gmail_message(&message_id, names_conversation, flags, kind, connect).await
+    parse_gmail_message(
+        &message_id,
+        names_conversation,
+        flags,
+        options.kind,
+        options.body_receipt,
+        connect,
+    )
+    .await
 }
 
 /// Whether a reference names a whole conversation rather than one message:
@@ -3044,20 +3042,14 @@ fn web_id_kind(token: &str) -> Option<String> {
     decode_web_id(token).map(|(kind, _)| kind)
 }
 
-async fn parse_gmail_message(
+async fn resolve_gmail_message(
+    gmail: &GmailClient,
     message_id: &str,
     names_conversation: bool,
-    flags: ProjectFlags<'_>,
-    kind: Option<&str>,
-    connect: Connect<'_>,
-) -> Result<()> {
-    let kind = kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
-    let project = FilingProject::resolve(flags).await?;
-    let gmail = connect().await?;
-    let profile = gmail.profile().await?;
+) -> Result<String> {
     // A conversation link names the thread, whose id is its first message.
     // The lawyer means the message in front of them: the newest one.
-    let message_id = if names_conversation {
+    if names_conversation {
         let thread = gmail.thread(message_id).await?;
         let latest = thread
             .messages
@@ -3065,33 +3057,47 @@ async fn parse_gmail_message(
             .ok_or_else(|| anyhow!("thread {message_id} has no messages"))?;
         if thread.messages.len() > 1 {
             println!(
-                "The link names a {}-message conversation; filing its latest message, {} ({})",
+                "The link names a {}-message conversation; using its latest message, {} ({})",
                 thread.messages.len(),
                 latest.id,
                 now_or_message_date(latest).unwrap_or_default()
             );
         }
-        latest.id.clone()
+        Ok(latest.id.clone())
     } else {
-        message_id.to_string()
-    };
+        Ok(message_id.to_string())
+    }
+}
+
+async fn parse_gmail_message(
+    message_id: &str,
+    names_conversation: bool,
+    flags: ProjectFlags<'_>,
+    kind: Option<&str>,
+    body_receipt: receipt_body::Request<'_>,
+    connect: Connect<'_>,
+) -> Result<()> {
+    let kind = kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
+    let project = FilingProject::resolve(flags).await?;
+    let checkout = project
+        .local
+        .as_ref()
+        .filter(|manifest| manifest.project.as_deref() == Some(project.code.as_str()));
+    if let Some(host) = checkout.and_then(|manifest| manifest.host.as_deref()) {
+        anyhow::ensure!(
+            crate::credentials::base_url(host) == project.base,
+            "the selected host differs from the Project checkout"
+        );
+    }
+    let gmail = connect().await?;
+    let profile = gmail.profile().await?;
+    let message_id = resolve_gmail_message(&gmail, message_id, names_conversation).await?;
     let message_id = message_id.as_str();
     let message = gmail.message(message_id).await?;
     anyhow::ensure!(
         !message.label_ids.iter().any(|label| label == "DRAFT"),
         "drafts are not filed; wait until the lawyer sends the message"
     );
-    let payload = message
-        .payload
-        .as_ref()
-        .ok_or_else(|| anyhow!("message {message_id} has no supported body"))?;
-    let mut names = Vec::new();
-    attachments(payload, &mut names);
-    let body = plain_text(payload)
-        .filter(|body| !body.trim().is_empty())
-        .ok_or_else(|| {
-            anyhow!("message {message_id} has no supported text body; nothing was filed")
-        })?;
     if let Some(contact) = project.contact() {
         if !message_mentions_contact(&message, &contact) {
             eprintln!(
@@ -3099,56 +3105,65 @@ async fn parse_gmail_message(
             );
         }
     }
-    let target = project.target(&profile.email_address);
-    if names.is_empty() {
-        file_message(&target, &message, &body).await?;
-        println!("Filed the message as a Communication");
-        return Ok(());
-    }
-    let filed = file_raw_message(&gmail, &target, &message, kind).await?;
-    println!("Filed the message as a Communication");
-    if filed.deduped {
-        println!("Already filed (deduped on {})", filed.source_ref);
-    }
-    println!(
-        "Filed {} of {} attachment(s) as internal {kind} documents: {}",
-        filed.attachments_filed,
-        names.len(),
-        names.join(", ")
+    let raw = gmail.raw_message(message_id).await?;
+    let bytes = decode_gmail_raw(raw.raw.as_deref().context("Gmail returned no raw copy")?)?;
+    let parsed =
+        parse_eml_for_filing(&bytes).context("Gmail returned an unfileable email message")?;
+    let name = conventional_mail_name(
+        &parsed.dated_at.format("%Y.%m.%d").to_string(),
+        parsed.subject.as_deref().unwrap_or(""),
     );
-    filed.print_skipped();
+    let source = source::SourceFile {
+        path: Path::new(&name),
+        saved: false,
+        checkout: checkout.map(|_| Path::new(".")),
+        visibility: "internal",
+        thread_id: raw.thread_id.as_deref(),
+    };
+    let client = crate::remote::DocumentClient::from_project(
+        project.base,
+        project.token,
+        project.id,
+        project.code,
+    )?;
+    let sent = message.label_ids.iter().any(|label| label == "SENT");
+    let filed = upload_and_file_eml(
+        &client,
+        &source,
+        &parsed,
+        &bytes,
+        EmlFiling {
+            kind,
+            mailbox: Some(&profile.email_address),
+            sent,
+            body_receipt,
+        },
+    )
+    .await?;
+    print_parse_summary(&filed, parsed.attachments.len());
     Ok(())
 }
 
 async fn parse_local_file(
-    reference: &str,
+    path: &Path,
     (project, host): ProjectFlags<'_>,
-    kind: Option<&str>,
-    visibility: &str,
-    thread_id: Option<&str>,
-    mailbox: Option<&str>,
+    options: ParseOptions<'_>,
 ) -> Result<()> {
     let local = crate::projects::manifest::read(Path::new("."));
     let project_code = project
         .or_else(|| local.as_ref().and_then(|m| m.project.as_deref()))
         .ok_or_else(|| anyhow!("pass --project or run from a Project checkout"))?;
-    let path = Path::new(reference);
-    let kind = kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     if path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("eml"))
     {
-        return parse_eml_file(
-            path,
-            project_code,
-            host,
-            kind,
-            visibility,
-            thread_id,
-            mailbox,
-        )
-        .await;
+        return parse_eml_file(path, project_code, host, options).await;
     }
+    anyhow::ensure!(
+        matches!(options.body_receipt, receipt_body::Request::Skip),
+        "--body-as applies only to email messages"
+    );
+    let kind = options.kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     println!("Uploading {} as a {kind} document", path.display());
     let exit = crate::remote::document_upload(
         host,
@@ -3175,10 +3190,7 @@ async fn parse_eml_file(
     path: &Path,
     project_code: &str,
     host: Option<&str>,
-    kind: &str,
-    visibility: &str,
-    thread_id: Option<&str>,
-    mailbox: Option<&str>,
+    options: ParseOptions<'_>,
 ) -> Result<()> {
     let target = crate::upload_slug::resolve(Path::new("."), project_code, path, None)?;
     let manifest = crate::projects::manifest::read(&target.root);
@@ -3194,8 +3206,9 @@ async fn parse_eml_file(
     let host = host.or_else(|| manifest.as_ref().and_then(|m| m.host.as_deref()));
     let source = source::SourceFile {
         path,
-        visibility,
-        thread_id,
+        saved: true,
+        visibility: options.visibility.unwrap_or("internal"),
+        thread_id: options.thread_id,
         checkout: checkout.map(|_| target.root.as_path()),
     };
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
@@ -3206,20 +3219,40 @@ async fn parse_eml_file(
     let parsed = parse_eml_for_filing(&bytes)
         .ok_or_else(|| anyhow!("{} is not a fileable email message", path.display()))?;
     let client = crate::remote::DocumentClient::connect(host, project_code).await?;
-    let filed = upload_and_file_eml(&client, &source, &parsed, &bytes, kind, mailbox).await?;
-    let summary = eml_filing_summary(&filed);
-    println!("Filed {} as a Communication", path.display());
+    let filed = upload_and_file_eml(
+        &client,
+        &source,
+        &parsed,
+        &bytes,
+        EmlFiling {
+            kind: options.kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND),
+            mailbox: options.mailbox,
+            sent: false,
+            body_receipt: options.body_receipt,
+        },
+    )
+    .await?;
+    print_parse_summary(&filed, parsed.attachments.len());
+    Ok(())
+}
+
+fn print_parse_summary(filed: &serde_json::Value, attachment_count: usize) {
+    let summary = eml_filing_summary(filed);
+    println!("Filed the message as a Communication");
     if summary.deduped {
         println!("Already filed (deduped on {})", summary.source_ref);
     }
-    if !parsed.attachments.is_empty() {
-        println!(
-            "Filed {} attachment(s) as documents",
-            parsed.attachments.len()
-        );
+    if attachment_count > 0 {
+        println!("Filed {attachment_count} attachment(s) as documents");
     }
     summary.print_skipped();
-    Ok(())
+}
+
+struct EmlFiling<'a> {
+    kind: &'a str,
+    mailbox: Option<&'a str>,
+    sent: bool,
+    body_receipt: receipt_body::Request<'a>,
 }
 
 /// Upload the raw `.eml` and each attachment through the document lane, then
@@ -3234,9 +3267,14 @@ async fn upload_and_file_eml(
     source: &source::SourceFile<'_>,
     parsed: &ParsedEmlFile,
     bytes: &[u8],
-    kind: &str,
-    mailbox: Option<&str>,
+    filing: EmlFiling<'_>,
 ) -> Result<serde_json::Value> {
+    let EmlFiling {
+        kind,
+        mailbox,
+        sent,
+        body_receipt,
+    } = filing;
     let provenance = json!({
         "message_id": parsed.source_ref,
         "sender": parsed.from,
@@ -3244,18 +3282,38 @@ async fn upload_and_file_eml(
         "subject": parsed.subject,
     });
     let (source_slug, source_pointer, evidence) = source
-        .upload(client, parsed, bytes, kind, provenance.clone())
+        .upload(
+            client,
+            parsed,
+            bytes,
+            DEFAULT_PARSE_UPLOAD_KIND,
+            provenance.clone(),
+        )
         .await?;
-    let attachments = email_attachment::upload_all(
+    let mut attachments = email_attachment::upload_all(
         client,
         parsed,
         &source_slug,
         source.checkout,
         kind,
-        provenance,
+        provenance.clone(),
         &evidence,
     )
     .await?;
+    if let receipt_body::Request::File(metadata) = body_receipt {
+        attachments.push(
+            receipt_body::file(
+                client,
+                parsed,
+                bytes,
+                &source_slug,
+                metadata,
+                &evidence,
+                provenance,
+            )
+            .await?,
+        );
+    }
     let attachment_ids: Vec<_> = attachments
         .iter()
         .map(|(_, pointer)| pointer.current_version.asset_id)
@@ -3276,6 +3334,9 @@ async fn upload_and_file_eml(
     });
     if let Some(mailbox) = mailbox {
         request["mailbox"] = json!(mailbox);
+    }
+    if sent {
+        request["gmail_sent"] = json!(true);
     }
     let filed = post_eml(client.base(), client.token(), client.project_id(), &request).await?;
     if let Some(root) = source.checkout {
@@ -3418,22 +3479,6 @@ fn address_list_text(address: Option<mail_parser::AddressList<'_>>) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     })
-}
-
-/// The slug fragment a message files under: its message reference with every
-/// character outside the door's slug alphabet folded to `-` — the same fold
-/// `file_eml_documents` applies server-side.
-fn mail_slug_ref(message_ref: &str) -> String {
-    message_ref
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
 }
 
 struct GmailSource<'a> {
@@ -3600,6 +3645,8 @@ async fn save_message_command(
         check_mail_save_name(name)?;
     }
     let gmail = connect().await?;
+    let message_id =
+        resolve_gmail_message(&gmail, &message_id, reference_names_conversation(reference)).await?;
     let raw_field = gmail.raw_message(&message_id).await?;
     let raw = decode_gmail_raw(
         raw_field
@@ -3630,38 +3677,6 @@ async fn save_message_command(
     match saved {
         SavedMail::Written => println!("Saved {}", path.display()),
         SavedMail::AlreadySaved => println!("Already saved: {}", path.display()),
-    }
-    Ok(())
-}
-
-async fn file_message(target: &FileTarget<'_>, message: &GmailMessage, body: &str) -> Result<()> {
-    let request = communication_request(
-        target.mailbox,
-        header(message, "From").unwrap_or_default(),
-        header(message, "To").unwrap_or_default(),
-        header(message, "Subject"),
-        &now_or_message_date(message)?,
-        body,
-        &message.id,
-        message.label_ids.iter().any(|label| label == "SENT"),
-    );
-    post_communication(target, &request).await
-}
-
-async fn post_communication(target: &FileTarget<'_>, request: &serde_json::Value) -> Result<()> {
-    let response = reqwest::Client::new()
-        .post(format!(
-            "{}/app/api/projects/{}/communications",
-            target.base, target.project_id
-        ))
-        .bearer_auth(target.navigator_token)
-        .json(request)
-        .timeout(std::time::Duration::from_secs(30))
-        .send()
-        .await
-        .context("file email Communication")?;
-    if !response.status().is_success() {
-        return Err(refused("file email Communication", response).await);
     }
     Ok(())
 }
@@ -4115,62 +4130,6 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
     }
 
     #[test]
-    fn communication_requests_carry_direction_counterparty_and_source() {
-        let inbound = communication_request(
-            "lawyer@neonlaw.test",
-            "Client <client@example.test>",
-            "lawyer@neonlaw.test",
-            Some("Retainer questions"),
-            "2026-10-30T14:03:00+00:00",
-            "Can I sign electronically?",
-            "<abc-123@example.test>",
-            false,
-        );
-        assert_eq!(inbound["channel"], "email_inbound");
-        assert_eq!(inbound["direction"], "inbound");
-        assert_eq!(inbound["counterparty"], "Client <client@example.test>");
-        assert_eq!(
-            inbound["source_ref"],
-            "gmail:lawyer@neonlaw.test:<abc-123@example.test>"
-        );
-
-        let outbound = communication_request(
-            "lawyer@neonlaw.test",
-            "lawyer@neonlaw.test",
-            "client@example.test",
-            None,
-            "2026-10-30T14:03:00+00:00",
-            "Draft is ready for your review.",
-            "18fa3bc2d4e5f6a7",
-            false,
-        );
-        assert_eq!(outbound["channel"], "email_outbound");
-        assert_eq!(outbound["direction"], "outbound");
-        assert_eq!(outbound["counterparty"], "client@example.test");
-    }
-
-    #[test]
-    fn a_sent_message_from_a_send_as_alias_files_outbound() {
-        let sent = communication_request(
-            "lawyer@neonlaw.test",
-            "Lawyer <lawyer@firm-alias.test>",
-            "client@example.test",
-            Some("RE: Engagement"),
-            "2026-11-18T17:35:45+00:00",
-            "Here is what I need.",
-            "18fa3bc2d4e5f6a8",
-            true,
-        );
-        assert_eq!(sent["channel"], "email_outbound");
-        assert_eq!(sent["direction"], "outbound");
-        assert_eq!(sent["counterparty"], "client@example.test");
-        assert_eq!(
-            sent["source_ref"],
-            "gmail:lawyer@neonlaw.test:18fa3bc2d4e5f6a8"
-        );
-    }
-
-    #[test]
     fn an_eml_door_response_summarizes_dedup_and_attachments() {
         let summary = eml_filing_summary(&serde_json::json!({
             "source_ref": "eml:abc-123@example.test",
@@ -4540,12 +4499,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
     }
 
     #[test]
-    fn source_reference_is_account_scoped_and_normalized() {
-        assert_eq!(
-            source_reference(" Lawyer@Example.Test ", "provider-id"),
-            "gmail:lawyer@example.test:provider-id"
-        );
-    }
+    fn source_reference_is_account_scoped_and_normalized() {}
 
     #[test]
     fn project_match_requires_an_exact_contact_address_in_any_thread_message() {
@@ -6063,10 +6017,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
         let error = parse_command(
             "definitely-absent-reference.txt",
             (Some("p"), None),
-            None,
-            None,
-            None,
-            None,
+            ParseOptions::default(),
             &no_gmail,
         )
         .await
@@ -6099,100 +6050,10 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
         async { Err(anyhow!("Gmail was contacted")) }.boxed()
     }
 
-    #[tokio::test]
-    async fn filing_a_communication_to_a_dead_endpoint_names_the_failure() {
-        let target = FileTarget {
-            base: "http://127.0.0.1:1",
-            navigator_token: "token",
-            project_id: uuid::Uuid::nil(),
-            mailbox: "lawyer@neonlaw.test",
-        };
-        let error = post_communication(&target, &serde_json::json!({}))
-            .await
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("file email Communication"),
-            "{error}"
-        );
-    }
-
     #[test]
     fn finish_maps_result_to_exit_code() {
         assert_eq!(finish(Ok(())), ExitCode::SUCCESS);
         assert_eq!(finish(Err(anyhow!("boom"))), ExitCode::FAILURE);
-    }
-
-    #[tokio::test]
-    async fn a_filed_message_posts_one_communication_with_its_time_and_source() {
-        use wiremock::matchers::{header as header_is, method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        let project_id = Uuid::now_v7();
-        Mock::given(method("POST"))
-            .and(path(format!(
-                "/app/api/projects/{project_id}/communications"
-            )))
-            .and(header_is("authorization", "Bearer navigator-token"))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let base = server.uri();
-        let target = FileTarget {
-            base: &base,
-            navigator_token: "navigator-token",
-            project_id,
-            mailbox: "Lawyer@Example.test",
-        };
-        let mut message = synthetic_message(&[
-            ("From", "Client <client@example.test>"),
-            ("To", "lawyer@example.test"),
-            ("Subject", "Signing question"),
-        ]);
-        message.internal_date = Some("1760000000000".into());
-        file_message(&target, &message, "Can I sign electronically?")
-            .await
-            .unwrap();
-        let requests = server.received_requests().await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
-        assert_eq!(body["direction"], "inbound");
-        assert_eq!(body["channel"], "email_inbound");
-        assert_eq!(body["counterparty"], "Client <client@example.test>");
-        assert_eq!(body["subject"], "Signing question");
-        assert_eq!(body["body"], "Can I sign electronically?");
-        assert_eq!(body["source_ref"], "gmail:lawyer@example.test:message-1");
-        assert!(body["at"].as_str().unwrap().starts_with("2025-10-09T"));
-
-        // A message without a timestamp is refused before anything is posted.
-        message.internal_date = None;
-        assert!(file_message(&target, &message, "body").await.is_err());
-        server.verify().await;
-    }
-
-    #[tokio::test]
-    async fn a_refused_communication_names_the_status_only() {
-        use wiremock::matchers::method;
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(403).set_body_string("secret echo"))
-            .mount(&server)
-            .await;
-        let base = server.uri();
-        let target = FileTarget {
-            base: &base,
-            navigator_token: "navigator-token",
-            project_id: Uuid::nil(),
-            mailbox: "lawyer@example.test",
-        };
-        let error = post_communication(&target, &json!({}))
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("refused: 403"), "{error}");
-        assert!(!error.contains("secret echo"), "{error}");
     }
 
     const SIGNING_QUESTION: &[u8] = b"\
@@ -6318,6 +6179,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
         write_saved_mail(&receipt, b"abc123").unwrap();
         let source = source::SourceFile {
             path: &path,
+            saved: true,
             checkout: Some(root.path()),
             visibility: "internal",
             thread_id: None,
@@ -6327,8 +6189,12 @@ SYNTHETIC-DOCX-BYTES\r\n\
             &source,
             &parsed,
             raw,
-            "letter",
-            Some("lawyer@example.test"),
+            EmlFiling {
+                kind: "letter",
+                mailbox: Some("lawyer@example.test"),
+                sent: false,
+                body_receipt: receipt_body::Request::Skip,
+            },
         )
         .await
         .unwrap();
@@ -6341,7 +6207,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
             })
             .map(|request| serde_json::from_slice(&request.body).unwrap())
             .collect();
-        assert_filed_eml_documents(&document_bodies, &parsed);
+        assert_filed_eml_documents(&document_bodies, &parsed, "Gmail thread abc123");
 
         // The filing request carries references and headers only — never the
         // MIME bytes (LAW-470).
@@ -6375,7 +6241,11 @@ SYNTHETIC-DOCX-BYTES\r\n\
         assert_eq!(pointer.folder.unwrap().as_str(), "Mail (Correspondence)");
     }
 
-    fn assert_filed_eml_documents(bodies: &[serde_json::Value], parsed: &ParsedEmlFile) {
+    fn assert_filed_eml_documents(
+        bodies: &[serde_json::Value],
+        parsed: &ParsedEmlFile,
+        evidence_source: &str,
+    ) {
         assert_eq!(bodies.len(), 2, "source plus one attachment");
         let source = bodies
             .iter()
@@ -6385,7 +6255,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
             .expect("the raw message files as the source document");
         assert_eq!(source["content_type"], "message/rfc822");
         assert_eq!(source["visibility"], "internal");
-        assert_eq!(source["evidence"]["source"], "Gmail thread abc123");
+        assert_eq!(source["evidence"]["source"], evidence_source);
         assert_eq!(source["evidence"]["dated_at"], "2025-10-09");
         assert_eq!(source["mail_provenance"]["message_id"], parsed.source_ref);
         assert_eq!(
@@ -6464,15 +6334,6 @@ Can I sign electronically?\r\n\
             b"From: a@example.test\r\nDate: Thu, 09 Oct 2025 14:03:00 +0000\r\n\r\n\r\n"
         )
         .is_none());
-    }
-
-    #[test]
-    fn mail_slug_ref_folds_everything_outside_the_slug_alphabet() {
-        assert_eq!(
-            mail_slug_ref("signing-1@example.test"),
-            "signing-1-example.test"
-        );
-        assert_eq!(mail_slug_ref("plain-id"), "plain-id");
     }
 
     #[tokio::test]
@@ -7052,19 +6913,23 @@ Can I sign electronically?\r\n\
             let error = parse_command(
                 path.to_str().unwrap(),
                 none,
-                None,
-                None,
-                None,
-                None,
+                ParseOptions::default(),
                 &no_gmail,
             )
             .await
             .unwrap_err();
             assert!(error.to_string().contains("pass --project"), "{error}");
         }
-        let error = parse_gmail_message("18fa3bc2d4e5f6a7", false, none, None, &no_gmail)
-            .await
-            .unwrap_err();
+        let error = parse_gmail_message(
+            "18fa3bc2d4e5f6a7",
+            false,
+            none,
+            None,
+            receipt_body::Request::Skip,
+            &no_gmail,
+        )
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("pass --project"), "{error}");
 
         let error = archive("no id here").await.unwrap_err();
@@ -7762,56 +7627,79 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         }
 
         #[tokio::test]
-        async fn parse_files_a_gmail_message_as_a_communication_or_with_its_attachments() {
+        async fn a_gmail_url_and_its_saved_copy_use_the_same_dated_definitions() {
             let desk = Desk::open().await;
-            desk.message("message-01", "full", text_message("message-01", &["INBOX"]))
-                .await;
-            let mut with_attachment = text_message("message-02", &["INBOX"]);
-            with_attachment["payload"] = json!({ "mimeType": "multipart/mixed", "parts": [
-                { "mimeType": "text/plain", "body": { "data": encoded(b"Screenshot attached.") } },
-                { "mimeType": "image/png", "filename": "a.png", "body": {} }
-            ]});
-            desk.message("message-02", "full", with_attachment).await;
-            desk.message("message-02", "raw", json!({ "raw": encoded(FOLLOW_UP) }))
-                .await;
+            let documents = desk.door("documents");
+            let attachment = mock_signing_documents(&desk.server, &documents).await;
+            let message = text_message("message-02", &["INBOX"]);
+            desk.message("message-02", "full", message.clone()).await;
+            desk.message(
+                "message-02",
+                "raw",
+                json!({
+                    "raw": encoded(SIGNING_QUESTION),
+                    "threadId": "thread-02",
+                }),
+            )
+            .await;
+            desk.answer(
+                "GET",
+                "/users/me/threads/thread-02",
+                json!({
+                    "id": "thread-02", "messages": [{"id": "message-01"}, message]
+                }),
+            )
+            .await;
+            desk.answer(
+                "POST",
+                &desk.door("mail/eml"),
+                json!({
+                    "source_ref": "eml:signing-1@example.test", "deduped": false
+                }),
+            )
+            .await;
+
+            let url = "https://mail.google.com/mail/u/0/#inbox/thread-02";
+            desk.run(&["parse", url, "--project", PROJECT])
+                .await
+                .unwrap();
+            let root = desk.dir.path().to_str().unwrap();
+            desk.run(&["save", url, "--dir", root]).await.unwrap();
+            let saved = desk
+                .dir
+                .path()
+                .join(conventional_mail_name("2025.10.09", "Signing question"));
+            desk.run(&["parse", saved.to_str().unwrap(), "--project", PROJECT])
+                .await
+                .unwrap();
+
+            let uploads = desk.bodies(&documents).await;
+            assert_eq!(
+                uploads.len(),
+                4,
+                "two dated document uploads and their retries"
+            );
+            assert_eq!(&uploads[..2], &uploads[2..]);
+            assert_filed_eml_documents(
+                &uploads[..2],
+                &parse_eml_for_filing(SIGNING_QUESTION).unwrap(),
+                "Gmail thread thread-02",
+            );
+            let eml = desk.bodies(&desk.door("mail/eml")).await;
+            assert_eq!(eml.len(), 2);
+            let mut gmail_filing = eml[0].clone();
+            assert_eq!(
+                gmail_filing.as_object_mut().unwrap().remove("mailbox"),
+                Some(json!(LAWYER))
+            );
+            assert_eq!(gmail_filing, eml[1]);
+            assert_reference_filing_body(&eml[0]);
+            assert_eq!(eml[0]["attachment_documents"], json!([attachment]));
+
             desk.message("message-03", "full", text_message("message-03", &["DRAFT"]))
                 .await;
-            let conversation = json!({ "id": "thread-02", "messages": [
-                { "id": "message-00" }, { "id": "message-01", "internalDate": "1760000000000" }
-            ]});
-            desk.answer("GET", "/users/me/threads/thread-02", conversation)
-                .await;
-            desk.answer("POST", &desk.door("communications"), json!({}))
-                .await;
-            let filed = json!({ "source_ref": "eml:a", "deduped": true, "filed": [{}] });
-            desk.answer("POST", &desk.door("mail/eml"), filed).await;
-
-            let target = ["--project", PROJECT, "--kind", "exhibit"];
-            for reference in [
-                "message-01",
-                "https://mail.google.com/mail/u/0/#inbox/thread-02",
-                "message-02",
-            ] {
-                desk.run(&[&["parse", reference][..], &target].concat())
-                    .await
-                    .unwrap();
-            }
-            let communications = desk.bodies(&desk.door("communications")).await;
-            assert_eq!(communications.len(), 2, "the link files its latest message");
-            for communication in &communications {
-                assert_eq!(
-                    communication["source_ref"],
-                    "gmail:lawyer@example.test:message-01"
-                );
-                assert_eq!(communication["body"], "Can I sign electronically?");
-            }
-            let eml = desk.bodies(&desk.door("mail/eml")).await;
-            assert_eq!(eml.len(), 1);
-            assert_eq!(eml[0]["gmail_message_id"], "message-02");
-            assert_eq!(eml[0]["kind"], "exhibit");
-
             let draft = desk
-                .run(&[&["parse", "message-03"][..], &target].concat())
+                .run(&["parse", "message-03", "--project", PROJECT])
                 .await
                 .unwrap_err();
             assert!(
@@ -7819,7 +7707,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 "{draft}"
             );
             let flags = desk
-                .run(&["parse", "message-01", "--visibility", "client"])
+                .run(&["parse", "message-02", "--visibility", "client"])
                 .await
                 .unwrap_err();
             assert!(

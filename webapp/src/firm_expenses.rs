@@ -211,6 +211,7 @@ mod tests {
                 amount_cents,
                 currency: currency.into(),
                 amount_status: "confirmed".into(),
+                unmatched: false,
                 billing_status: "unbilled".into(),
                 category,
                 receipt_id,

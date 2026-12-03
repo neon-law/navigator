@@ -3338,17 +3338,17 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/costs/from-receipt": {
           "post": {
-            "summary": "Post a confirmed Project cost from a filed Receipt Document",
-            "description": "Copies expense details from the live Receipt Document on the same Project and uses its canonical Mercury transaction ID as the Cost Source Reference. An existing cost for that transaction is returned without a new row or audit event. Authorization requires the lawyer tier and firm-side Project participation.",
+            "summary": "Review or post a Project Cost from a filed Receipt Document",
+            "description": "Previews receipt details and pending or posted Mercury candidates when preview is true. Posting uses the receipt source or the selected matching transaction. A receipt without a match creates an estimated cost. Accepting a match later confirms the same cost. Requires lawyer tier and firm-side Project participation.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["receipt_document_id", "occurred_on"], "properties": { "receipt_document_id": { "type": "string", "format": "uuid" }, "occurred_on": { "type": "string", "format": "date" } }, "additionalProperties": false } } } },
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["receipt_document_id", "occurred_on"], "properties": { "receipt_document_id": { "type": "string", "format": "uuid" }, "occurred_on": { "type": "string", "format": "date" }, "preview": { "type": "boolean", "default": false }, "transaction_id": { "type": "string", "format": "uuid" } }, "additionalProperties": false } } } },
             "responses": {
-              "200": { "description": "Existing cost for the source transaction", "content": { "application/json": { "schema": { "type": "object" } } } },
-              "201": { "description": "New confirmed, unbilled cost", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "200": { "description": "Receipt review, existing cost, or confirmed match", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "201": { "description": "New unbilled cost", "content": { "application/json": { "schema": { "type": "object" } } } },
               "401": { "description": "Authenticated session required" },
               "403": { "description": "Lawyer tier required" },
               "404": { "description": "No such Project or no firm-side participation" },
-              "409": { "description": "Receipt already recorded for a different source transaction" },
+              "409": { "description": "Source or receipt conflict, or a Mercury candidate needs selection" },
               "422": { "description": "Invalid charge date, receipt, or Mercury transaction ID" },
               "503": { "description": "PostgreSQL is unavailable" }
             }

@@ -28,6 +28,8 @@ pub struct Transaction {
     pub status: String,
     pub posted_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
@@ -54,6 +56,18 @@ pub struct TransactionPage {
     #[serde(default)]
     pub transactions: Vec<Transaction>,
 }
+#[derive(Deserialize)]
+struct SearchPage {
+    transactions: Vec<Transaction>,
+    page: SearchCursor,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchCursor {
+    next_page: Option<Uuid>,
+}
+
 /// Credential formatting is deliberately absent. HTTP errors contain neither
 /// the bearer token nor provider response bodies.
 pub struct Mercury {
@@ -138,6 +152,54 @@ impl Mercury {
             return Err(MercuryError::Invalid);
         }
         Ok(url)
+    }
+
+    /// Search a bounded creation-date window across the credential's accounts.
+    /// Creation dates include pending card transactions.
+    pub async fn search_receipt_charges(
+        &self,
+        start: chrono::NaiveDate,
+        end: chrono::NaiveDate,
+        payee: &str,
+    ) -> Result<Vec<Transaction>, MercuryError> {
+        let url = self.endpoint("/api/v1/transactions")?;
+        let mut transactions = Vec::new();
+        let mut cursor = None;
+        for _ in 0..5 {
+            let mut request = self
+                .client
+                .get(url.clone())
+                .bearer_auth(&self.token)
+                .query(&[
+                    ("start", start.to_string()),
+                    ("end", end.to_string()),
+                    ("limit", PAGE_SIZE.to_string()),
+                    ("search", payee.to_owned()),
+                    ("order", "asc".to_owned()),
+                ]);
+            if let Some(after) = cursor {
+                request = request.query(&[("start_after", after)]);
+            }
+            let response = request.send().await.map_err(|_| MercuryError::Transport)?;
+            if !response.status().is_success() {
+                return Err(MercuryError::Http(response.status()));
+            }
+            let body = bounded(response, 1_048_576).await?;
+            let page: SearchPage =
+                serde_json::from_slice(&body).map_err(|_| MercuryError::Invalid)?;
+            if page.transactions.len() > PAGE_SIZE {
+                return Err(MercuryError::Invalid);
+            }
+            transactions.extend(page.transactions);
+            let Some(next) = page.page.next_page else {
+                return Ok(transactions);
+            };
+            if cursor == Some(next) {
+                return Err(MercuryError::Invalid);
+            }
+            cursor = Some(next);
+        }
+        Err(MercuryError::Overflow)
     }
 
     /// List a closed posted-date window for one account with a fixed page
@@ -284,6 +346,59 @@ mod tests {
             .map(|_| listed_transaction(account, Uuid::now_v7()))
             .collect();
         serde_json::json!({ "transactions": transactions }).to_string()
+    }
+
+    #[tokio::test]
+    async fn receipt_charge_search_keeps_pending_records_and_follows_the_cursor() {
+        use wiremock::matchers::{query_param, query_param_is_missing};
+
+        let server = MockServer::start().await;
+        let endpoint = "/api/v1/transactions";
+        let account = Uuid::now_v7();
+        let first = Uuid::now_v7();
+        let second = Uuid::now_v7();
+        for (cursor, id, next, status) in [
+            (None, first, Some(first), "pending"),
+            (Some(first), second, None, "sent"),
+        ] {
+            let matcher = Mock::given(method("GET"))
+                .and(path(endpoint))
+                .and(header("Authorization", "Bearer synthetic-read-token"))
+                .and(query_param("search", "Example Mail"))
+                .and(query_param("start", "2026-10-01"))
+                .and(query_param("end", "2026-10-07"));
+            let matcher = match cursor {
+                Some(id) => matcher.and(query_param("start_after", id.to_string())),
+                None => matcher.and(query_param_is_missing("start_after")),
+            };
+            matcher
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "transactions": [{"id": id, "accountId": account, "amount": -10,
+                        "status": status, "createdAt": "2026-10-03T00:00:00Z"}],
+                    "page": {"nextPage": next},
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let mut client = Mercury::new("synthetic-read-token").unwrap();
+        client.base = server.uri();
+        let results = client
+            .search_receipt_charges(
+                "2026-10-01".parse().unwrap(),
+                "2026-10-07".parse().unwrap(),
+                "Example Mail",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            results
+                .iter()
+                .map(|transaction| transaction.id)
+                .collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert_eq!(results[0].status, "pending");
     }
 
     #[tokio::test]

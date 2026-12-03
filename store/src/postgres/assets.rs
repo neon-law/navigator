@@ -452,6 +452,33 @@ fn filing_matches_head(
             || verified_onboarding_envelope(head.metadata.as_ref()) == evidence)
 }
 
+async fn refresh_receipt_on_retry(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    head: &Asset,
+    metadata: Option<&serde_json::Value>,
+) -> Result<bool, AssetError> {
+    let Some(receipt) = metadata.and_then(|value| value.get("receipt")) else {
+        return Ok(false);
+    };
+    if head
+        .metadata
+        .as_ref()
+        .and_then(|value| value.get("receipt"))
+        == Some(receipt)
+    {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE asset SET metadata = COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb)
+            || jsonb_build_object('receipt', $2::jsonb), updated_at = now() WHERE id = $1",
+    )
+    .bind(head.id)
+    .bind(receipt)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
 pub(crate) async fn file_revision(
     pg: &PostgresDb,
     storage: &Arc<dyn StorageService>,
@@ -516,6 +543,9 @@ pub(crate) async fn file_revision(
         }
         crate::assets::preserve_drive_metadata(&mut identity, head)?;
         if filing_matches_head(args, &identity, head, &sha) {
+            if refresh_receipt_on_retry(&mut tx, head, identity.metadata.as_ref()).await? {
+                tx.commit().await.map_err(AssetError::from)?;
+            }
             return Ok(Filed::Unchanged { asset_id: head.id });
         }
     }

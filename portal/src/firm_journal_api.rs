@@ -511,10 +511,7 @@ pub(super) async fn mercury_import(
         actor_id: session.person_id.ok_or(ApiError::Forbidden)?,
         dry_run: request.dry_run,
     };
-    let mut outcomes = Vec::with_capacity(window.len());
-    for transaction in &window {
-        outcomes.push(Box::pin(import_one(&context, transaction)).await);
-    }
+    let outcomes = import_transactions(&context, &window).await?;
     let imported = outcomes
         .iter()
         .filter(|outcome| outcome.disposition == "imported")
@@ -534,6 +531,86 @@ pub(super) async fn mercury_import(
         "outcomes": outcomes,
     }))
     .into_response())
+}
+
+async fn import_transactions(
+    context: &MercuryImportContext<'_>,
+    window: &[cloud::mercury::Transaction],
+) -> Result<Vec<MercuryImportOutcome>, ApiError> {
+    let project_ids: Vec<_> = context.projects.iter().map(|(_, id)| *id).collect();
+    let pending = store::project_costs::awaiting_receipt_match(context.pg, &project_ids)
+        .await
+        .map_err(|_| ApiError::Db("unmatched Project Cost lookup failed".into()))?;
+    let matches = crate::receipt_mercury::import_matches(window, &pending, context.projects);
+    let mut outcomes = Vec::with_capacity(window.len());
+    for transaction in window {
+        let outcome = match matches.get(&transaction.id) {
+            Some(receipt) => reconcile_imported_receipt(context, transaction, receipt).await,
+            None => Box::pin(import_one(context, transaction)).await,
+        };
+        outcomes.push(outcome);
+    }
+    Ok(outcomes)
+}
+
+async fn reconcile_imported_receipt(
+    context: &MercuryImportContext<'_>,
+    transaction: &cloud::mercury::Transaction,
+    matched: &crate::receipt_mercury::ImportMatch<'_>,
+) -> MercuryImportOutcome {
+    use crate::receipt_mercury::ImportMatch;
+    use store::project_costs as costs;
+
+    let mut outcome = MercuryImportOutcome {
+        transaction_id: transaction.id,
+        project_code: None,
+        cost_id: None,
+        disposition: "skipped".into(),
+        reason: Some("ambiguous_receipt_match".into()),
+    };
+    let ImportMatch::Unique(cost) = matched else {
+        return outcome;
+    };
+    outcome.project_code = context
+        .projects
+        .iter()
+        .find(|(_, id)| *id == cost.project_id)
+        .map(|(code, _)| code.clone());
+    outcome.cost_id = Some(cost.id);
+    if context.dry_run {
+        outcome.disposition = "planned".into();
+        outcome.reason = Some("receipt_match".into());
+        return outcome;
+    }
+    let receipt = costs::receipt_metadata(
+        context.application_store,
+        cost.project_id,
+        cost.receipt_document_id,
+    )
+    .await;
+    if let Ok(receipt) = receipt {
+        let source = costs::mercury_source_reference(transaction.id);
+        if costs::receipt_source_reference(&receipt)
+            .is_ok_and(|declared| declared.as_ref().is_none_or(|id| id == &source))
+            && costs::post_receipt_cost(
+                context.pg,
+                cost.project_id,
+                context.actor_id,
+                cost.receipt_document_id,
+                cost.occurred_on,
+                receipt,
+                Some(source.as_str()),
+            )
+            .await
+            .is_ok()
+        {
+            outcome.disposition = "imported".into();
+            outcome.reason = Some("receipt_matched".into());
+            return outcome;
+        }
+    }
+    outcome.reason = Some("receipt_match_refused".into());
+    outcome
 }
 
 /// Allocate, evidence, and create the cost for one listed transaction.
