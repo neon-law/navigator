@@ -502,11 +502,6 @@ pub(super) async fn mercury_import(
     let pg = store::postgres::PostgresDb::from_env()
         .await
         .map_err(|_| ApiError::Db("PostgreSQL cost store unavailable".to_string()))?;
-    let project_ids: Vec<_> = projects.iter().map(|(_, id)| *id).collect();
-    let pending = store::project_costs::awaiting_receipt_match(&pg, &project_ids)
-        .await
-        .map_err(|_| ApiError::Db("unmatched Project Cost lookup failed".into()))?;
-    let matches = crate::receipt_mercury::import_matches(&window, &pending, &projects);
     let context = MercuryImportContext {
         application_store: &state.application_store,
         storage: &state.storage,
@@ -516,14 +511,7 @@ pub(super) async fn mercury_import(
         actor_id: session.person_id.ok_or(ApiError::Forbidden)?,
         dry_run: request.dry_run,
     };
-    let mut outcomes = Vec::with_capacity(window.len());
-    for transaction in &window {
-        let outcome = match matches.get(&transaction.id) {
-            Some(receipt) => reconcile_imported_receipt(&context, transaction, receipt).await,
-            None => Box::pin(import_one(&context, transaction)).await,
-        };
-        outcomes.push(outcome);
-    }
+    let outcomes = import_transactions(&context, &window).await?;
     let imported = outcomes
         .iter()
         .filter(|outcome| outcome.disposition == "imported")
@@ -543,6 +531,26 @@ pub(super) async fn mercury_import(
         "outcomes": outcomes,
     }))
     .into_response())
+}
+
+async fn import_transactions(
+    context: &MercuryImportContext<'_>,
+    window: &[cloud::mercury::Transaction],
+) -> Result<Vec<MercuryImportOutcome>, ApiError> {
+    let project_ids: Vec<_> = context.projects.iter().map(|(_, id)| *id).collect();
+    let pending = store::project_costs::awaiting_receipt_match(context.pg, &project_ids)
+        .await
+        .map_err(|_| ApiError::Db("unmatched Project Cost lookup failed".into()))?;
+    let matches = crate::receipt_mercury::import_matches(window, &pending, context.projects);
+    let mut outcomes = Vec::with_capacity(window.len());
+    for transaction in window {
+        let outcome = match matches.get(&transaction.id) {
+            Some(receipt) => reconcile_imported_receipt(context, transaction, receipt).await,
+            None => Box::pin(import_one(context, transaction)).await,
+        };
+        outcomes.push(outcome);
+    }
+    Ok(outcomes)
 }
 
 async fn reconcile_imported_receipt(
