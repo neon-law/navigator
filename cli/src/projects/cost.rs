@@ -249,6 +249,13 @@ async fn create(
     occurred_on: NaiveDate,
     transaction_id: Option<Uuid>,
 ) -> Result<(Uuid, bool)> {
+    #[derive(serde::Deserialize)]
+    struct ReceiptCost {
+        id: Uuid,
+        source_reference: Option<String>,
+        #[serde(default)]
+        amount_status: String,
+    }
     let (body, created) = receipt_command(
         host,
         project,
@@ -258,13 +265,6 @@ async fn create(
         transaction_id,
     )
     .await?;
-    #[derive(serde::Deserialize)]
-    struct ReceiptCost {
-        id: Uuid,
-        source_reference: Option<String>,
-        #[serde(default)]
-        amount_status: String,
-    }
     let cost: ReceiptCost = serde_json::from_str(&body).context("parse Project Cost response")?;
     if let Some(source) = cost.source_reference {
         println!("Cost Source Reference {source}");

@@ -2991,34 +2991,18 @@ async fn parse_command(
     options: ParseOptions<'_>,
     connect: Connect<'_>,
 ) -> Result<()> {
-    let ParseOptions {
-        kind,
-        visibility,
-        thread_id,
-        body_receipt,
-        mailbox,
-    } = options;
     let path = Path::new(reference);
-    if (visibility.is_some() || thread_id.is_some() || mailbox.is_some())
-        && !(path.is_file()
-            && path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("eml")))
+    let local_eml = path.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("eml"));
+    if (options.visibility.is_some() || options.thread_id.is_some() || options.mailbox.is_some())
+        && !local_eml
     {
         anyhow::bail!("--visibility, --gmail-thread-id, and --mailbox apply only to a local .eml");
     }
     if path.exists() {
-        let visibility = visibility.unwrap_or("internal");
-        return parse_local_file(
-            reference,
-            flags,
-            kind,
-            visibility,
-            thread_id,
-            mailbox,
-            body_receipt,
-        )
-        .await;
+        return parse_local_file(path, flags, options).await;
     }
     let message_id = gmail_message_id(reference).ok_or_else(|| {
         unresolved_reference_or(
@@ -3031,8 +3015,8 @@ async fn parse_command(
         &message_id,
         names_conversation,
         flags,
-        kind,
-        body_receipt,
+        options.kind,
+        options.body_receipt,
         connect,
     )
     .await
@@ -3161,40 +3145,25 @@ async fn parse_gmail_message(
 }
 
 async fn parse_local_file(
-    reference: &str,
+    path: &Path,
     (project, host): ProjectFlags<'_>,
-    kind: Option<&str>,
-    visibility: &str,
-    thread_id: Option<&str>,
-    mailbox: Option<&str>,
-    body_receipt: receipt_body::Request<'_>,
+    options: ParseOptions<'_>,
 ) -> Result<()> {
     let local = crate::projects::manifest::read(Path::new("."));
     let project_code = project
         .or_else(|| local.as_ref().and_then(|m| m.project.as_deref()))
         .ok_or_else(|| anyhow!("pass --project or run from a Project checkout"))?;
-    let path = Path::new(reference);
-    let kind = kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     if path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("eml"))
     {
-        return parse_eml_file(
-            path,
-            project_code,
-            host,
-            kind,
-            visibility,
-            thread_id,
-            mailbox,
-            body_receipt,
-        )
-        .await;
+        return parse_eml_file(path, project_code, host, options).await;
     }
     anyhow::ensure!(
-        matches!(body_receipt, receipt_body::Request::Skip),
+        matches!(options.body_receipt, receipt_body::Request::Skip),
         "--body-as applies only to email messages"
     );
+    let kind = options.kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     println!("Uploading {} as a {kind} document", path.display());
     let exit = crate::remote::document_upload(
         host,
@@ -3221,11 +3190,7 @@ async fn parse_eml_file(
     path: &Path,
     project_code: &str,
     host: Option<&str>,
-    kind: &str,
-    visibility: &str,
-    thread_id: Option<&str>,
-    mailbox: Option<&str>,
-    body_receipt: receipt_body::Request<'_>,
+    options: ParseOptions<'_>,
 ) -> Result<()> {
     let target = crate::upload_slug::resolve(Path::new("."), project_code, path, None)?;
     let manifest = crate::projects::manifest::read(&target.root);
@@ -3242,8 +3207,8 @@ async fn parse_eml_file(
     let source = source::SourceFile {
         path,
         saved: true,
-        visibility,
-        thread_id,
+        visibility: options.visibility.unwrap_or("internal"),
+        thread_id: options.thread_id,
         checkout: checkout.map(|_| target.root.as_path()),
     };
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
@@ -3260,10 +3225,10 @@ async fn parse_eml_file(
         &parsed,
         &bytes,
         EmlFiling {
-            kind,
-            mailbox,
+            kind: options.kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND),
+            mailbox: options.mailbox,
             sent: false,
-            body_receipt,
+            body_receipt: options.body_receipt,
         },
     )
     .await?;
