@@ -6583,7 +6583,7 @@ fn canonical_document(base: &str) -> Value {
                   "required": ["raw_base64"],
                   "properties": {
                     "raw_base64": { "type": "string", "description": "The raw .eml message, base64-encoded" },
-                    "gmail_message_id": { "type": "string", "description": "Optional Gmail message ID, deduplicated within the source mailbox" },
+                    "gmail_message_id": { "type": "string", "description": "Optional Gmail message ID. For reference filing, records the mailbox-scoped identifier alongside the RFC 822 source reference." },
                     "gmail_sent": { "type": "boolean", "description": "The Gmail SENT label, used for direction even when the sender uses an alias" },
                     "mailbox": { "type": "string", "description": "The firm mailbox filing the message; matching From marks it outbound" },
                     "kind": {

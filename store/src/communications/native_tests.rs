@@ -35,23 +35,25 @@ async fn a_filed_eml_corrects_direction_without_creating_another_row() {
             asset_id: Some(asset_id),
             occurred_at: "2026-10-09T15:00:00-07:00",
         };
-        let (original, _) = ingest_filed_eml(&db, &inbound, None).await.unwrap();
+        let (original, _) = ingest_filed_eml(&db, &inbound, None, None).await.unwrap();
         let outbound = IngestArgs {
             channel: channel::EMAIL_OUTBOUND,
             direction: direction::OUTBOUND,
             counterparty: Some("client@example.test"),
             ..inbound
         };
-        assert!(ingest_filed_eml(&db, &outbound, Some("other@example.test"))
+        assert!(ingest_filed_eml(&db, &outbound, Some("other@example.test"), None)
             .await
             .is_err());
-        let (corrected, stored_direction) = ingest_filed_eml(&db, &outbound, Some(sender))
-            .await
-            .unwrap();
+        let gmail_source = "gmail:lawyer@example.test:message-09";
+        let (corrected, stored_direction) =
+            ingest_filed_eml(&db, &outbound, Some(sender), Some(gmail_source))
+                .await
+                .unwrap();
         assert_eq!(corrected.communication_id, original.communication_id);
         assert_eq!(stored_direction, direction::OUTBOUND);
 
-        let (replayed, stored_direction) = ingest_filed_eml(&db, &inbound, None).await.unwrap();
+        let (replayed, stored_direction) = ingest_filed_eml(&db, &inbound, None, None).await.unwrap();
         assert_eq!(replayed.communication_id, original.communication_id);
         assert_eq!(stored_direction, direction::OUTBOUND);
         let rows = for_project(&db, project_id).await.unwrap();
@@ -60,6 +62,7 @@ async fn a_filed_eml_corrects_direction_without_creating_another_row() {
         assert_eq!(rows[0].direction, direction::OUTBOUND);
         assert_eq!(rows[0].counterparty.as_deref(), Some("client@example.test"));
         assert_eq!(rows[0].asset_id, Some(asset_id));
+        assert_eq!(rows[0].gmail_source_ref.as_deref(), Some(gmail_source));
     })
     .await;
 }

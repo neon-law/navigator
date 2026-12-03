@@ -7271,3 +7271,8 @@ CREATE TABLE person_birth_details (
     city TEXT NOT NULL CHECK (char_length(city) BETWEEN 1 AND 128),
     country TEXT NOT NULL CHECK (char_length(country) BETWEEN 1 AND 128)
 );
+
+-- Migration: 20261203142900_communication_gmail_reference.sql
+ALTER TABLE communication ADD COLUMN gmail_source_ref TEXT;
+CREATE UNIQUE INDEX communication_project_gmail_source_ref
+    ON communication (project_id, gmail_source_ref) WHERE gmail_source_ref IS NOT NULL;

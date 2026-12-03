@@ -165,6 +165,9 @@ pub struct Communication {
     /// External id for idempotent ingest: email `Message-ID`, the comment
     /// id, the SMS provider id.
     pub source_ref: Option<String>,
+    /// The mailbox-scoped Gmail message identifier, when supplied during filing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gmail_source_ref: Option<String>,
     /// The email counterparty's role, when recorded.
     pub counterparty_role: Option<String>,
     /// Outbound email whose receipt this inbound email acknowledges.
@@ -206,6 +209,7 @@ macro_rules! pg_communication {
 
 /// The `(channel, source_ref)` unique index, named alike in both stores.
 const SOURCE_REF_INDEX: &str = "communication_channel_source_ref";
+const GMAIL_SOURCE_REF_INDEX: &str = "communication_project_gmail_source_ref";
 
 /// What can go wrong reading or writing the conversation log.
 #[derive(Debug, thiserror::Error)]
@@ -551,6 +555,7 @@ fn validate_replayed_details(
 pub struct EmailDetails<'a> {
     pub counterparty_role: Option<&'a str>,
     pub acknowledges: Option<Uuid>,
+    pub gmail_source_ref: Option<&'a str>,
 }
 
 /// Ingest an email with its counterparty role and receipt relation.
@@ -624,7 +629,7 @@ pub async fn ingest_sms(
         args,
         EmailDetails {
             counterparty_role,
-            acknowledges: None,
+            ..EmailDetails::default()
         },
     )
     .await
@@ -663,6 +668,7 @@ pub async fn ingest_filed_eml(
     db: &ApplicationStore,
     args: &IngestArgs<'_>,
     outbound_sender: Option<&str>,
+    gmail_source_ref: Option<&str>,
 ) -> Result<(Ingested, &'static str), CommunicationError> {
     if let (Some(source_ref), Some(asset_id)) = (
         args.source_ref.filter(|value| value.starts_with("eml:")),
@@ -711,6 +717,7 @@ pub async fn ingest_filed_eml(
                     ));
                 }
             }
+            record_gmail_reference(&previous, gmail_source_ref).await?;
             return Ok((
                 Ingested {
                     communication_id: previous.id,
@@ -720,7 +727,15 @@ pub async fn ingest_filed_eml(
             ));
         }
     }
-    let ingested = ingest_email(db, args, EmailDetails::default()).await?;
+    let ingested = ingest_email(
+        db,
+        args,
+        EmailDetails {
+            gmail_source_ref,
+            ..EmailDetails::default()
+        },
+    )
+    .await?;
     let direction = if args.channel == channel::EMAIL_OUTBOUND {
         direction::OUTBOUND
     } else {
@@ -748,10 +763,46 @@ async fn replayed(
         ));
     }
     validate_replayed_details(&row, details)?;
+    record_gmail_reference(&row, details.gmail_source_ref).await?;
     Ok(Some(Ingested {
         communication_id: row.id,
         deduped: true,
     }))
+}
+
+async fn record_gmail_reference(
+    row: &Communication,
+    reference: Option<&str>,
+) -> Result<(), CommunicationError> {
+    let Some(reference) = reference else {
+        return Ok(());
+    };
+    match row.gmail_source_ref.as_deref() {
+        Some(existing) if existing == reference => return Ok(()),
+        Some(_) => return Err(gmail_reference_conflict()),
+        None => {}
+    }
+    let pg = authority::authority().await?;
+    let query = sqlx::query(
+        "UPDATE communication SET gmail_source_ref=$1, updated_at=now()
+         WHERE id=$2 AND project_id=$3
+           AND (gmail_source_ref IS NULL OR gmail_source_ref=$1)",
+    )
+    .bind(reference.to_owned())
+    .bind(row.id)
+    .bind(row.project_id);
+    match authority::execute(&pg, query).await {
+        Ok(1) => Ok(()),
+        Ok(_) => Err(gmail_reference_conflict()),
+        Err(error) if error.violates(GMAIL_SOURCE_REF_INDEX) => Err(gmail_reference_conflict()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn gmail_reference_conflict() -> CommunicationError {
+    CommunicationError::Invalid(
+        "the Gmail identifier already belongs to a different source record on this Project".into(),
+    )
 }
 
 async fn ingest_with_details(
@@ -768,9 +819,9 @@ async fn ingest_with_details(
     let query = sqlx::query(
         "INSERT INTO communication (id, project_id, channel, direction, author_person_id, \
          counterparty, subject, body, source_ref, asset_id, counterparty_role, acknowledges, \
-         occurred_at, inserted_at, updated_at) \
+         occurred_at, inserted_at, updated_at, gmail_source_ref) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::timestamptz, \
-         now(), now())",
+         now(), now(), $14)",
     )
     .bind(id)
     .bind(args.project_id)
@@ -784,7 +835,8 @@ async fn ingest_with_details(
     .bind(args.asset_id)
     .bind(details.counterparty_role.map(str::to_owned))
     .bind(details.acknowledges)
-    .bind(args.occurred_at.to_owned());
+    .bind(args.occurred_at.to_owned())
+    .bind(details.gmail_source_ref.map(str::to_owned));
     match authority::execute(&pg, query).await {
         Ok(_) => Ok(Ingested {
             communication_id: id,
@@ -794,6 +846,9 @@ async fn ingest_with_details(
         Err(error) if error.violates(SOURCE_REF_INDEX) => replayed(db, args, details)
             .await?
             .ok_or_else(|| error.into()),
+        Err(error) if error.violates(GMAIL_SOURCE_REF_INDEX) => replayed(db, args, details)
+            .await?
+            .ok_or_else(gmail_reference_conflict),
         Err(error) => Err(error.into()),
     }
 }

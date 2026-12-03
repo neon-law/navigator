@@ -593,6 +593,7 @@ async fn create_email(
         store::communications::EmailDetails {
             counterparty_role: input.role.as_deref().map(str::trim),
             acknowledges: input.acknowledges,
+            ..store::communications::EmailDetails::default()
         },
     )
     .await

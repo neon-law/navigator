@@ -261,8 +261,9 @@ navigator mail packet "documents/correspondence/2026.11.12_reply_signed.pdf" \
 `navigator mail parse <reference>` files one message as a Project-scoped Communication — the same record write `file`
 makes for a whole thread, but for a single message the lawyer points at:
 
-- **Gmail web URL or message ID.** A conversation URL selects its latest message. The CLI fetches the original RFC 822
-  bytes and warns if the participants differ from the Project contact.
+- **Gmail reference.** Use a message ID, a one-message thread ID, or its Gmail web URL. For a thread with several
+  messages, select one message ID. The CLI fetches its RFC 822 bytes and warns if participants differ from the Project
+  contact.
 - **Local .eml.** A saved message files from its own MIME bytes. A matching Firm mailbox marks the message outbound.
   Pass `--mailbox` for an export from another Firm mailbox. On a refile, verified sender information can correct the
   direction of the existing Communication. Use `--visibility client` to share the full original, including its embedded
@@ -282,12 +283,18 @@ Inline logos used by the body stay in the original and the PDF. Pass `--receipt 
 ## Save a message's .eml copy
 
 `navigator mail save <gmail-web-url-or-id>` fetches the message with `format=raw` — the complete RFC 822 copy — and
-writes it into the Project checkout's git-ignored `mail/` folder. A conversation URL selects its latest message.
+writes it into the Project checkout's git-ignored `mail/` folder.
 
 ```bash
 navigator mail save "https://mail.google.com/mail/u/0/#inbox/18fa3bc2d4e5f6a7"
 # Saved mail/2026.10.30_Retainer_questions.eml (message 18fa3bc2d4e5f6a7)
 ```
+
+Both `mail save` and `mail parse` accept a Gmail message ID or a one-message Gmail thread ID, as a bare ID or a web URL.
+For a thread with several messages, choose a message ID before saving or filing. A saved Gmail copy carries the SENT
+classification beside its original bytes. Parsing a Gmail message and parsing the saved copy use the same RFC 822
+identifier, or the message digest when there is no Message-ID, to file the Communication exactly once. URL filing also
+records the Gmail message ID under the source mailbox.
 
 - **Default path.** `mail/` in the current directory; `--dir` moves it.
 - **Filename convention.** The default name is `YYYY.MM.DD_<subject>.eml`, the send date first, the subject as a

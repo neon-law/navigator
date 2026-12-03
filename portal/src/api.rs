@@ -9354,12 +9354,13 @@ async fn eml_upload_door(
                 "Send either raw_base64 or source_document, never both.",
             ));
         }
-        if input.gmail_message_id.is_some() {
-            return Ok(bad_request(
-                "invalid_message_id",
-                "Gmail filing uses raw_base64; a reference filing has no Gmail source.",
-            ));
-        }
+        let gmail_source = match input.gmail_message_id.as_deref() {
+            Some(message) => match gmail_source_ref(message, input.mailbox.as_deref()) {
+                Ok(source) => Some(source),
+                Err((code, message)) => return Ok(bad_request(code, message)),
+            },
+            None => None,
+        };
         return Box::pin(file_eml_reference(
             &state,
             id,
@@ -9375,6 +9376,7 @@ async fn eml_upload_door(
             input.dry_run,
             input.mailbox,
             input.gmail_sent.unwrap_or_default(),
+            gmail_source.as_deref(),
         ))
         .await;
     }
@@ -9659,6 +9661,7 @@ async fn file_eml_reference(
     dry_run: bool,
     mailbox: Option<String>,
     gmail_sent: bool,
+    gmail_source: Option<&str>,
 ) -> Result<Response, ApiError> {
     let Some(source_ref) = source_ref.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(bad_request(
@@ -9726,6 +9729,7 @@ async fn file_eml_reference(
         text_body,
         occurred_at,
         outbound,
+        gmail_source,
     )
     .await
 }
@@ -9744,6 +9748,7 @@ async fn file_validated_eml_reference(
     text_body: &str,
     occurred_at: &str,
     outbound: bool,
+    gmail_source: Option<&str>,
 ) -> Result<Response, ApiError> {
     let source = store::assets::find_by_id(&state.application_store, source_document)
         .await
@@ -9804,6 +9809,7 @@ async fn file_validated_eml_reference(
             occurred_at,
         },
         outbound.then_some(from),
+        gmail_source,
     )
     .await
     .map_err(crate::communications_api::map_communication)?;
