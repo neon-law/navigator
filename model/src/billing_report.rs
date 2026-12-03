@@ -70,6 +70,16 @@ pub struct ClaimBilling {
     pub filed_cents: Option<i32>,
     pub approved_outstanding_cents: Option<i64>,
     pub net_cash_received_cents: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filing: Option<ClaimFilingInstructions>,
+}
+
+/// Instructions from the verified benefit rule recorded on an unfiled claim.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ClaimFilingInstructions {
+    pub destination: String,
+    pub filer: String,
+    pub due_on: Option<NaiveDate>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

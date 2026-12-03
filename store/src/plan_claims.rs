@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
-use model::billing_report::{FilingReview, FilingReviewTotal};
+use model::billing_report::{ClaimFilingInstructions, FilingReview, FilingReviewTotal};
 use model::plan_filing::{FilingRule, FilingTrigger};
 use serde::{Deserialize, Serialize};
 use sqlx::{types::Json, Postgres, Transaction};
@@ -375,6 +375,17 @@ impl ClaimState {
             .filing(self.filing_rule.as_ref().or(current_rule), closed_on, as_of)
     }
 
+    async fn resolve_filing_rule(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        plan: Uuid,
+    ) -> Result<Option<FilingRule>, sqlx::Error> {
+        if let Some(rule) = &self.filing_rule {
+            return Ok(Some(rule.clone()));
+        }
+        filing_rule(connection, plan, &self.work.benefit, self.work.performed_on).await
+    }
+
     fn outstanding(&self) -> Option<i64> {
         self.approved_cents
             .map(|cents| (i64::from(cents) - self.net_cents).max(0))
@@ -631,15 +642,18 @@ pub async fn for_matter_billing(
             && project.plan_case_number.as_deref() == Some(plan_case_number.as_str());
         let mut billing = state.billing(id, &project.code)?;
         if matches!(state.stage, Stage::Completed | Stage::Prepared) {
-            let work = &state.work;
-            let rule = filing_rule(connection, plan_id, &work.benefit, work.performed_on).await?;
-            if rule.is_some() || state.filing_rule.is_some() {
+            if let Some(rule) = state.resolve_filing_rule(connection, plan_id).await? {
                 let closed_on = project
                     .plan_closed_on
                     .as_deref()
                     .filter(|_| current_case)
                     .and_then(|date| date.parse().ok());
-                let filing = state.filing(rule.as_ref(), closed_on, today)?;
+                let filing = state.filing(Some(&rule), closed_on, today)?;
+                billing.filing = Some(ClaimFilingInstructions {
+                    destination: rule.filing_destination,
+                    filer: rule.filer,
+                    due_on: filing.due_on,
+                });
                 billing.next_action = match filing.status {
                     FilingStatus::Accruing => {
                         Some("Wait for the configured filing milestone".to_owned())
@@ -737,6 +751,7 @@ impl ClaimState {
             filed_cents: self.claimed_cents,
             approved_outstanding_cents: self.outstanding(),
             net_cash_received_cents: self.net_cents,
+            filing: None,
         })
     }
 }
@@ -1131,6 +1146,7 @@ pub struct PacketClaim {
     pub stage: &'static str,
     pub covered_cents: Option<i64>,
     pub claimed_cents: Option<i32>,
+    pub(crate) filing_rule: Option<FilingRule>,
 }
 
 /// Read one claim on `project` for its packet.
@@ -1158,6 +1174,7 @@ pub async fn for_packet(
         plan_case_number,
         covered_cents: state.work.estimate()?,
         claimed_cents: state.claimed_cents,
+        filing_rule: state.resolve_filing_rule(&mut connection, plan_id).await?,
         stage: match state.stage {
             Stage::Completed => "completed",
             Stage::Prepared => "prepared",

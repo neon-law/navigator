@@ -170,7 +170,20 @@ async fn a_prepared_claim_files_its_packet_and_is_filed_by_its_sent_message() {
             serde_json::json!(["engagement_letter"])
         );
 
-        let served = (Utc::now().date_naive() - Duration::days(3)).to_string();
+        let served = Utc::now().date_naive() - Duration::days(3);
+        let due_on = served + Duration::days(30);
+        sqlx::query(
+            "INSERT INTO legal_plan_filing_rule (legal_plan_id,benefit_code,effective_on,trigger,
+             filing_window_days,filing_destination,filer)
+             SELECT legal_plan_id,'Document review',$2,'service_completed',30,
+             'https://claims.example.com/upload','Firm' FROM project WHERE id=$1",
+        )
+        .bind(site.project.id)
+        .bind(served.pred_opt().unwrap())
+        .execute(site.pg.pool())
+        .await
+        .unwrap();
+        let served = served.to_string();
         let work = site.json(&[
             "billing",
             "work",
@@ -192,18 +205,26 @@ async fn a_prepared_claim_files_its_packet_and_is_filed_by_its_sent_message() {
         let claim = work["id"].as_str().unwrap().to_owned();
         site.json(&["billing", "prepare", "--claim", &claim, "--on", &served]);
 
-        // The benefit's filing rule in effect on the service date decides
-        // where the claim is filed, over the plan-wide claim filing.
+        // Existing claims keep the rule recorded with their work when a more
+        // recent configuration also applies on the service date.
         sqlx::query(
             "INSERT INTO legal_plan_filing_rule (legal_plan_id,benefit_code,effective_on,trigger,
-             filing_destination,filer) SELECT legal_plan_id,'Document review',$2::date,
-             'service_completed','https://claims.example.com/upload','Firm' FROM project WHERE id=$1",
+             filing_window_days,filing_destination,filer)
+             SELECT legal_plan_id,'Document review',$2::date,'service_completed',60,
+             'https://claims.example.com/revised','Plan' FROM project WHERE id=$1",
         )
         .bind(site.project.id)
         .bind(&served)
         .execute(site.pg.pool())
         .await
         .unwrap();
+        let billing = worklist(&site);
+        assert!(
+            billing.contains(&format!("File by {due_on}")),
+            "billing output is missing the pinned filing due date"
+        );
+        assert!(billing.contains("https://claims.example.com/upload"));
+        assert!(billing.contains("Filer Firm"));
         let out = site.root.path().join("packet.pdf");
         let out_arg = out.display().to_string();
         let filed = site.json(&["billing", "packet", "--claim", &claim, "--out", &out_arg]);

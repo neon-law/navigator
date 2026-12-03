@@ -80,9 +80,9 @@ navigator legal-plans --firm <firm> configure --file <private-yaml>
 Use one benefit rule per exact code and effective date. The service date selects the latest applicable version when a
 claim first records its rule. A version accepts identical retries. For revised terms, enter a new effective date. Use
 `hours_exhausted`, `matter_closed`, or `hours_exhausted_or_matter_closed` when the verified agreement uses those
-milestones. Omit `filing_window_days` if the agreement supplies no verified calendar-day window. The configured filer
-and destination guide manual handling. Store member identifiers, claim evidence and credentials in the authorized matter
-and provider systems. Keep negotiated plan terms private.
+milestones. Omit `filing_window_days` if the agreement supplies no verified calendar-day window. The billing views show
+the filer, destination and any due date for unfiled claims. The claim packet uses the same recorded rule. Store member
+identifiers, claim evidence and credentials in approved matter and provider systems. Keep negotiated terms private.
 
 ## A plan matter, from referral to payment
 

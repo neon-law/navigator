@@ -214,7 +214,19 @@ fn write_claim(text: &mut String, claim: &ClaimBilling) -> std::fmt::Result {
         money(claim.filed_cents.map(i64::from)),
         money(claim.approved_outstanding_cents),
         money(Some(claim.net_cash_received_cents))
-    )
+    )?;
+    if let Some(filing) = &claim.filing {
+        write!(text, "    ")?;
+        if let Some(due_on) = filing.due_on {
+            write!(text, "File by {due_on} · ")?;
+        }
+        writeln!(
+            text,
+            "File with {} · Filer {}",
+            filing.destination, filing.filer
+        )?;
+    }
+    Ok(())
 }
 
 fn percent(basis_points: i32) -> String {

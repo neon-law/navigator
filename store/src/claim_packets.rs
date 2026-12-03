@@ -41,8 +41,7 @@ pub struct ClaimPacket {
     pub plan_name: String,
     pub form_title: String,
     pub filing: Option<ClaimFiling>,
-    /// Where the claim is filed: the benefit's dated filing rule when one is
-    /// in effect on the service date, else the plan's claim filing.
+    /// Where the claim is filed, from its benefit rule or plan instructions.
     pub file_with: Option<String>,
     /// Who files it, from the benefit's filing rule.
     pub filer: Option<String>,
@@ -199,26 +198,6 @@ async fn invoice_lines(
         .collect()
 }
 
-/// Where the claim is filed and by whom: the benefit's dated filing rule in
-/// effect on the service date, else the plan's claim filing.
-async fn destination(
-    pg: &PostgresDb,
-    claim: &plan_claims::PacketClaim,
-    filing: Option<&ClaimFiling>,
-) -> Result<(Option<String>, Option<String>), sqlx::Error> {
-    let rule = crate::legal_plans::filing_rule(
-        &mut *pg.0.acquire().await?,
-        claim.plan_id,
-        &claim.work.benefit,
-        claim.work.performed_on,
-    )
-    .await?;
-    Ok(match rule {
-        Some(rule) => (Some(rule.filing_destination), Some(rule.filer)),
-        None => (filing.map(|filing| filing.file_with.clone()), None),
-    })
-}
-
 /// The first and last service dates the invoice covers.
 fn service_span(lines: &[InvoiceLine], performed_on: NaiveDate) -> (NaiveDate, NaiveDate) {
     let dates = lines.iter().map(|line| line.performed_on);
@@ -286,7 +265,15 @@ pub async fn read(
         |filing| filing.proof.clone(),
     );
     let (proofs, missing_proof) = proofs(pg, project, wanted).await?;
-    let (file_with, filer) = destination(pg, &claim, plan.claim_filing.as_ref()).await?;
+    let (file_with, filer) = match claim.filing_rule {
+        Some(rule) => (Some(rule.filing_destination), Some(rule.filer)),
+        None => (
+            plan.claim_filing
+                .as_ref()
+                .map(|filing| filing.file_with.clone()),
+            None,
+        ),
+    };
     let (first, last) = service_span(&lines, claim.work.performed_on);
     Ok(ClaimPacket {
         claim_id: claim.id,
