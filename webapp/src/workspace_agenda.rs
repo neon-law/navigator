@@ -193,7 +193,7 @@ pub struct Agenda {
     matter_rows: Vec<MatterRow>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Counts {
     overdue: usize,
     open_tasks: usize,
@@ -201,6 +201,11 @@ pub(crate) struct Counts {
 }
 
 impl Counts {
+    /// Open deadlines already past due, the sidebar's alert count.
+    pub(crate) fn overdue(&self) -> usize {
+        self.overdue
+    }
+
     pub(crate) fn destinations(
         &self,
         role: crate::people::ViewerRole,
@@ -1373,12 +1378,15 @@ pub fn WorkspaceTasks() -> Element {
     rsx! { AgendaPage { surface: Surface::Tasks } }
 }
 
-/// What an agenda row calls a deadline: its title, else the first line of its description (rows saved before titles
-/// existed), else the bare word.
-#[cfg(feature = "server")]
+/// The prototype's due tag ("3 days", "Tomorrow", "2d overdue") for a page outside the agenda.
+pub(crate) fn due_tag_for(today: NaiveDate, date: NaiveDate) -> Element {
+    home::due_tag(today, date, false)
+}
+
 /// The name a deadline shows: its title, else the first line of its description, else of its authority (which reads
 /// as a name, "Defendant's pre-hearing memorandum due"), else one drawn from its category. Cut to 80 characters.
-fn deadline_title(
+#[cfg(feature = "server")]
+pub(crate) fn deadline_title(
     title: Option<&str>,
     description: Option<&str>,
     authority: &str,

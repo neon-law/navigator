@@ -59,6 +59,9 @@ fn icon_paths(name: &str) -> &'static str {
         "layers" => r#"<path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/>"#,
         "search" => r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>"#,
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "star" => {
+            r#"<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" fill="currentColor"/>"#
+        }
         "bell" => r#"<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0"/>"#,
         "menu" => r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#,
         "left" => r#"<path d="m15 6-6 6 6 6"/>"#,

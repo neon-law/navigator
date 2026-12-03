@@ -46,7 +46,7 @@ fn back(code: &str, return_to: &str, flash: Option<&str>) -> Response {
 
 /// The matter's id and the acting person, when the session is a Firm-side
 /// viewer of it; `None` answers with the non-disclosing 404.
-async fn admit(
+pub(crate) async fn admit(
     application_store: &store::application_store::ApplicationStore,
     session: Option<Extension<SessionData>>,
     code: &str,

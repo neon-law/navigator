@@ -1015,6 +1015,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             &format!("{prefix}/{{project_code}}/tabs/unpin"),
             post(crate::project_tab_forms::unpin),
         )
+        .route(
+            &format!("{prefix}/{{project_code}}/star"),
+            post(crate::project_star_forms::star),
+        )
         // The matter dashboard's Billing tab — native-form doors for the
         // same commands the time-tracking and invoice-generation JSON APIs
         // serve. The handlers redirect (303) back to the Billing tab's path

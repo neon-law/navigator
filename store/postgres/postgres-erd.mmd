@@ -2148,6 +2148,11 @@ erDiagram
         string state
         string tree_sha256
     }
+    project_stars {
+        uuid person_id
+        uuid project_id
+        datetime starred_at
+    }
     project_status_transition {
         uuid attesting_person_id
         string closed_at
@@ -2800,6 +2805,8 @@ erDiagram
     person }o--|| project_slack_delivery_reconciliation : references
     durable_object_handover }o--|| project_slack_handover : references
     project }o--|| project_slack_handover : references
+    person }o--|| project_stars : references
+    project }o--|| project_stars : references
     project }o--|| project_status_transition : references
     person }o--|| project_task : references
     person_project_role }o--|| project_task : references

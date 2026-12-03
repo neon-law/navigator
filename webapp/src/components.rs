@@ -519,6 +519,7 @@ mod control_contract {
         ("workspace_agenda/home.rs", 7),
         ("workspace_agenda/calendar.rs", 3),
         ("workspace_agenda/deadlines.rs", 6),
+        ("project_list.rs", 4),
         ("redesign.rs", 6),
         ("billing_dashboard.rs", 14),
         ("billing_entry.rs", 36),

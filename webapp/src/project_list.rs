@@ -22,7 +22,6 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Column, DataTable, SortState};
 use crate::people::ViewerRole;
 #[cfg(feature = "server")]
 use crate::portal_project_list::PersonId;
@@ -71,6 +70,21 @@ pub struct ProjectRow {
     /// `store::projects::MatterLifecycle::title()` — the hover and assistive
     /// text stating what the pill did and did not verify.
     pub lifecycle_title: String,
+    /// The first lawyer DRI's name: the matter's lead.
+    #[serde(default)]
+    pub lead: Option<String>,
+    /// Whether the viewer works on this matter (holds a participation row).
+    #[serde(default)]
+    pub mine: bool,
+    /// Whether the viewer has starred it.
+    #[serde(default)]
+    pub starred: bool,
+    /// The earliest open deadline: its name and day.
+    #[serde(default)]
+    pub next_deadline: Option<(String, chrono::NaiveDate)>,
+    /// Tasks not yet done.
+    #[serde(default)]
+    pub open_tasks: usize,
 }
 
 /// The rendered projects list.
@@ -107,6 +121,21 @@ pub struct ProjectListView {
     /// The deploy's firm name, for the document title.
     #[serde(default)]
     pub firm_name: String,
+    /// The saved view: `mine`, `active`, `pitch`, `closed`, `starred`, or `custom` for a `?status=` link.
+    #[serde(default)]
+    pub view: String,
+    /// The search box.
+    #[serde(default)]
+    pub term: String,
+    #[serde(default)]
+    pub csrf: String,
+    /// The sidebar's counts over every matter the viewer can see, before this page's filters.
+    #[serde(default)]
+    pub(crate) counts: crate::workspace_agenda::Counts,
+    #[serde(default)]
+    pub today: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub shell_person: Option<crate::redesign::ShellPerson>,
 }
 
 /// The projects list query.
@@ -123,6 +152,43 @@ pub struct ProjectListQuery {
     pub label: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub view: Option<String>,
+    #[serde(default)]
+    pub term: Option<String>,
+}
+
+/// The saved views the Matters page offers, as the prototype names them.
+pub const MATTER_VIEWS: [(&str, &str); 5] = [
+    ("mine", "My matters"),
+    ("active", "All active"),
+    ("pitch", "Pitches"),
+    ("closed", "Closed"),
+    ("starred", "Starred"),
+];
+
+/// Whether a row belongs in `view`; `custom` keeps the `?status=` selection.
+#[cfg(feature = "server")]
+fn in_view(row: &ProjectRow, view: &str, statuses: &[String]) -> bool {
+    let status = row.lifecycle_label.as_str();
+    match view {
+        "mine" => row.mine && status != "closed",
+        "active" => matches!(status, "open" | "active"),
+        "pitch" | "closed" => status == view,
+        "starred" => row.starred,
+        _ => statuses.iter().any(|s| s == status),
+    }
+}
+
+/// Whether a row matches the search box: code, name, brand or any label.
+#[cfg(feature = "server")]
+fn matches_term(row: &ProjectRow, term: &str) -> bool {
+    let term = term.trim().to_lowercase();
+    term.is_empty()
+        || std::iter::once(row.code.as_str())
+            .chain([row.name.as_str(), row.brand_name.as_str()])
+            .chain(row.labels.iter().map(|l| l.name.as_str()))
+            .any(|text| text.to_lowercase().contains(&term))
 }
 
 /// The statuses a `?status=` value selects, in [`PROJECT_STATUSES`] order.
@@ -138,15 +204,6 @@ pub fn selected_statuses(raw: Option<&str>) -> Vec<String> {
                 .any(|value| value.trim().eq_ignore_ascii_case(status))
         })
         .map(|status| (*status).to_string())
-        .collect()
-}
-
-/// `selected` with `status` added or removed, in [`PROJECT_STATUSES`] order.
-fn toggle_status(selected: &[String], status: &str) -> Vec<String> {
-    PROJECT_STATUSES
-        .iter()
-        .filter(|candidate| (**candidate == status) != selected.iter().any(|s| s == *candidate))
-        .map(|candidate| (*candidate).to_string())
         .collect()
 }
 
@@ -233,6 +290,14 @@ fn loader_error(e: impl std::fmt::Display) -> ServerFnError {
     ServerFnError::new(e.to_string())
 }
 
+/// A matter's next deadline date for sorting; a matter with none sorts last.
+#[cfg(feature = "server")]
+fn next_due(row: &ProjectRow) -> chrono::NaiveDate {
+    row.next_deadline
+        .as_ref()
+        .map_or(chrono::NaiveDate::MAX, |d| d.1)
+}
+
 /// Parse a JSON:API `sort` value into `(key, descending)` pairs.
 #[cfg(feature = "server")]
 fn parse_sort(raw: &str) -> Vec<(String, bool)> {
@@ -260,6 +325,10 @@ fn sort_rows(rows: &mut [ProjectRow], parsed: &[(String, bool)]) {
                         "name" => a.name.cmp(&b.name),
                         "status" => a.lifecycle_label.cmp(&b.lifecycle_label),
                         "brand" => a.brand_name.cmp(&b.brand_name),
+                        // Soonest next deadline first; a matter with none goes last.
+                        "next" => next_due(a)
+                            .cmp(&next_due(b))
+                            .then_with(|| a.name.cmp(&b.name)),
                         _ => std::cmp::Ordering::Equal,
                     };
                     if *descending {
@@ -303,6 +372,11 @@ fn project_row(
         lifecycle_class: lifecycle.class().to_string(),
         lifecycle_label: lifecycle.label().to_string(),
         lifecycle_title: lifecycle.title().to_string(),
+        lead: None,
+        mine: false,
+        starred: false,
+        next_deadline: None,
+        open_tasks: 0,
     }
 }
 
@@ -352,10 +426,10 @@ fn brand_facets_from(
     facets
 }
 
-/// Fetch the projects list for the current request. A non-firm caller gets a
-/// `404`: the directory is hidden from them, not merely refused.
-#[server]
-pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
+/// The caller's role and person, or a `404` for anyone below the firm tier: the directory is hidden from them, not
+/// merely refused.
+#[cfg(feature = "server")]
+async fn firm_caller() -> Result<(ViewerRole, Option<uuid::Uuid>), ServerFnError> {
     let role = dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<ViewerRole>, _>()
         .await
         .map(|axum::Extension(role)| role)
@@ -372,13 +446,40 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
             .await
             .map(|axum::Extension(id)| id)
             .unwrap_or_default();
-    let person_id = person_id.and_then(|raw| raw.parse::<uuid::Uuid>().ok());
+    Ok((
+        role,
+        person_id.and_then(|raw| raw.parse::<uuid::Uuid>().ok()),
+    ))
+}
+
+/// The request's CSRF token for the star forms, empty when the route injects none.
+#[cfg(feature = "server")]
+async fn page_csrf() -> String {
+    dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>()
+        .await
+        .map(|axum::Extension(token)| token.0)
+        .unwrap_or_default()
+}
+
+/// Fetch the projects list for the current request.
+#[server]
+pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
+    let (role, person_id) = firm_caller().await?;
     let axum::extract::Query(query) = dioxus_fullstack_core::FullstackContext::extract::<
         axum::extract::Query<ProjectListQuery>,
         _,
     >()
     .await?;
-    let sort = query.sort.unwrap_or_default();
+    let sort = query
+        .sort
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "next".into());
+    let view_key = match query.view.as_deref() {
+        Some(v) if MATTER_VIEWS.iter().any(|(k, _)| *k == v) => v.to_string(),
+        _ if query.status.is_some() => "custom".into(),
+        _ => "mine".into(),
+    };
+    let term = query.term.unwrap_or_default();
     let statuses = selected_statuses(query.status.as_deref());
     let brand_keys = selected_filter_keys(query.brand.as_deref());
     let label_ids = selected_filter_keys(query.label.as_deref());
@@ -390,6 +491,7 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
     )
     .await?;
     store::access::filter_workspace_projects(&mut matters, query.firm);
+    let counts = crate::workspace_agenda::workspace_counts(&matters).await?;
     let brands = directory_brands(&application_store).await?;
     // A failed lifecycle lookup propagates rather than badging every matter
     // as a pitch.
@@ -410,6 +512,7 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
         .filter(|label| label_ids.contains(&label.id))
         .collect();
 
+    let extras = MatterExtras::load(&application_store, &matters, person_id).await?;
     let mut rows: Vec<ProjectRow> = matters
         .into_iter()
         // The brand filter matches the raw registry key, before the row's
@@ -429,10 +532,15 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
             let has_eng = has_engagement.contains(&m.id);
             let has_close = has_closing.contains(&m.id);
             let labels = project_labels.remove(&m.id).unwrap_or_default();
-            project_row(brand_name, m, has_eng, has_close, labels)
+            let id = m.id;
+            let mut row = project_row(brand_name, m, has_eng, has_close, labels);
+            extras.fill(id, &mut row);
+            row
         })
         .filter(|row| {
-            statuses.contains(&row.lifecycle_label) && labels_match(&row.labels, &selected_labels)
+            in_view(row, &view_key, &statuses)
+                && matches_term(row, &term)
+                && labels_match(&row.labels, &selected_labels)
         })
         .collect();
     sort_rows(&mut rows, &parse_sort(&sort));
@@ -455,7 +563,124 @@ pub async fn get_project_list() -> Result<ProjectListView, ServerFnError> {
         logo: crate::app_chrome::app_logo_from_context().await,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         error: query.error.filter(|message| !message.is_empty()),
+        view: view_key,
+        term,
+        csrf: page_csrf().await,
+        today: Some(chrono::Utc::now().date_naive()),
+        shell_person: crate::workspace_agenda::shell_person(&application_store, person_id, role)
+            .await?,
+        counts,
     })
+}
+
+/// What the Matters list shows beside each matter, read once for every visible matter: its lead, whether the viewer
+/// works on it or starred it, its next open deadline and its open tasks.
+#[cfg(feature = "server")]
+struct MatterExtras {
+    leads: std::collections::HashMap<uuid::Uuid, String>,
+    mine: std::collections::HashSet<uuid::Uuid>,
+    starred: std::collections::HashSet<uuid::Uuid>,
+    next: std::collections::HashMap<uuid::Uuid, (String, chrono::NaiveDate)>,
+    open_tasks: std::collections::HashMap<uuid::Uuid, usize>,
+}
+
+#[cfg(feature = "server")]
+impl MatterExtras {
+    async fn load(
+        db: &store::application_store::ApplicationStore,
+        matters: &[store::projects::Project],
+        person_id: Option<uuid::Uuid>,
+    ) -> Result<Self, ServerFnError> {
+        use std::collections::{HashMap, HashSet};
+        let ids: Vec<uuid::Uuid> = matters.iter().map(|m| m.id).collect();
+        let wanted: HashSet<uuid::Uuid> = ids.iter().copied().collect();
+        let roles: Vec<_> = store::projects::all_participations(db)
+            .await
+            .map_err(loader_error)?
+            .into_iter()
+            .filter(|r| wanted.contains(&r.project_id))
+            .collect();
+        let mine = roles
+            .iter()
+            .filter(|r| Some(r.person_id) == person_id)
+            .map(|r| r.project_id)
+            .collect();
+        let dri_ids: Vec<uuid::Uuid> = roles
+            .iter()
+            .filter(|r| r.is_lawyer_dri)
+            .map(|r| r.person_id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let names: HashMap<uuid::Uuid, String> = store::persons::find_by_ids(db, &dri_ids)
+            .await
+            .map_err(loader_error)?
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect();
+        let mut leads = HashMap::new();
+        for r in roles.iter().filter(|r| r.is_lawyer_dri) {
+            if let Some(name) = names.get(&r.person_id) {
+                leads.entry(r.project_id).or_insert_with(|| name.clone());
+            }
+        }
+        let mut next: HashMap<uuid::Uuid, (String, chrono::NaiveDate)> = HashMap::new();
+        for d in store::project_deadlines::list_for_projects(&ids)
+            .await
+            .map_err(loader_error)?
+            .into_iter()
+            .filter(|d| d.status == store::project_deadlines::STATUS_OPEN)
+        {
+            let day = d.due_on.as_ref().map(|on| on.date).or_else(|| {
+                chrono::DateTime::parse_from_rfc3339(&d.due_at)
+                    .ok()
+                    .map(|at| at.date_naive())
+            });
+            let Some(day) = day else { continue };
+            if next.get(&d.project_id).is_none_or(|(_, held)| day < *held) {
+                let title = crate::workspace_agenda::deadline_title(
+                    d.title.as_deref(),
+                    d.description.as_deref(),
+                    &d.authority,
+                    d.category.as_deref(),
+                );
+                next.insert(d.project_id, (title, day));
+            }
+        }
+        let pg = store::postgres::PostgresDb::application()
+            .await
+            .map_err(loader_error)?;
+        let mut open_tasks = HashMap::new();
+        for t in store::tasks::list_for_projects(&pg, &ids)
+            .await
+            .map_err(loader_error)?
+            .into_iter()
+            .filter(|t| t.state != store::tasks::TaskState::Done)
+        {
+            *open_tasks.entry(t.project_id).or_insert(0) += 1;
+        }
+        let starred = match person_id {
+            Some(id) => store::project_stars::starred(&pg, id)
+                .await
+                .map_err(loader_error)?,
+            None => HashSet::new(),
+        };
+        Ok(Self {
+            leads,
+            mine,
+            starred,
+            next,
+            open_tasks,
+        })
+    }
+
+    fn fill(&self, id: uuid::Uuid, row: &mut ProjectRow) {
+        row.lead = self.leads.get(&id).cloned();
+        row.mine = self.mine.contains(&id);
+        row.starred = self.starred.contains(&id);
+        row.next_deadline = self.next.get(&id).cloned();
+        row.open_tasks = self.open_tasks.get(&id).copied().unwrap_or(0);
+    }
 }
 
 #[cfg(feature = "server")]
@@ -523,7 +748,6 @@ fn labels_match(labels: &[LabelFacet], selected: &[&LabelFacet]) -> bool {
 
 /// One toggle chip in a labelled filter row.
 struct FilterChip {
-    key: String,
     label: String,
     selected: bool,
     href: String,
@@ -537,59 +761,6 @@ fn view_href(view: &ProjectListView, sort: &str, filters: &[(String, String)]) -
     list_href(sort, &pairs)
 }
 
-/// The Status filter row: one chip per lifecycle status, the list's standing
-/// facets.
-fn status_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
-    PROJECT_STATUSES
-        .iter()
-        .map(|status| {
-            let selected = view.statuses.iter().any(|s| s == status);
-            FilterChip {
-                key: (*status).to_string(),
-                label: (*status).to_string(),
-                selected,
-                href: view_href(
-                    view,
-                    &view.sort,
-                    &filters_query(
-                        &toggle_status(&view.statuses, status),
-                        &view.brands,
-                        &view.labels,
-                    ),
-                ),
-            }
-        })
-        .collect()
-}
-
-/// The Brand filter row: one chip per brand among the viewer's matters,
-/// labelled with the brand's resolved display name.
-fn brand_chip_row(view: &ProjectListView) -> Vec<FilterChip> {
-    view.brand_facets
-        .iter()
-        .map(|facet| {
-            let selected = view
-                .brands
-                .iter()
-                .any(|key| facet.key.eq_ignore_ascii_case(key));
-            FilterChip {
-                key: facet.key.clone(),
-                label: facet.name.clone(),
-                selected,
-                href: view_href(
-                    view,
-                    &view.sort,
-                    &filters_query(
-                        &view.statuses,
-                        &toggle_key(&view.brands, &facet.key),
-                        &view.labels,
-                    ),
-                ),
-            }
-        })
-        .collect()
-}
-
 fn label_groups(view: &ProjectListView) -> Vec<(&str, Vec<FilterChip>)> {
     view.label_facets
         .chunk_by(|left, right| left.category == right.category)
@@ -597,7 +768,6 @@ fn label_groups(view: &ProjectListView) -> Vec<(&str, Vec<FilterChip>)> {
             let chips = group
                 .iter()
                 .map(|label| FilterChip {
-                    key: label.id.clone(),
                     label: label.name.clone(),
                     selected: view.labels.contains(&label.id),
                     href: view_href(
@@ -616,49 +786,13 @@ fn label_groups(view: &ProjectListView) -> Vec<(&str, Vec<FilterChip>)> {
         .collect()
 }
 
-/// A labelled multi-select filter row: every chip is a link toggling its one
-/// value in or out of the query string, so selection needs no client JS.
-fn filter_row(label: &str, chips: &[FilterChip]) -> Element {
-    rsx! {
-        div { class: "nav-tabs", role: "group", "aria-label": "{label}",
-            for chip in chips.iter() {
-                a { key: "{chip.key}",
-                    class: if chip.selected { "nav-tab is-active" } else { "nav-tab" },
-                    href: "{chip.href}",
-                    "aria-label": if chip.selected { format!("{}, remove filter", chip.label) } else { format!("{}, apply filter", chip.label) },
-                    "{chip.label}"
-                }
-            }
-        }
-    }
-}
-
-/// The empty list's paragraph. A filtered-empty view recovers through a
-/// Clear-filters link; a firm with no matters points at Add project.
-fn empty_message(sort: &str, filters_active: bool) -> Element {
-    if filters_active {
-        rsx! {
-            p { class: "projects-empty",
-                "No projects match these filters. "
-                a { href: "{list_href(sort, &[])}", "Clear filters" }
-            }
-        }
-    } else {
-        rsx! {
-            p { class: "projects-empty",
-                "No projects match. "
-                a { href: "/app/projects/new", "Add a project." }
-            }
-        }
-    }
-}
-
-/// The firm-side projects list: server-rendered rows, sort headers and status
-/// toggles as real anchors, each row linking to the matter's show page.
+/// The Matters page in the prototype's layout (`mattersView` in `guieb-shook/navigator/v1/app.js`): the saved views,
+/// search, brand and sort, label chips, and one row per matter with its lead, next deadline and open tasks. The star
+/// is the viewer's own bookmark. Navigator's status, brand and label filters and its sorts carry over; the board view
+/// and the stage column wait on stage lists per matter type.
 #[component]
 pub fn LawyerProjects() -> Element {
     let resource = use_server_future(get_project_list)?;
-
     let view = match &*resource.read() {
         Some(Ok(view)) => view.clone(),
         Some(Err(_)) => {
@@ -672,92 +806,222 @@ pub fn LawyerProjects() -> Element {
             }
         }
     };
-
-    let sort = SortState::parse(Some(&view.sort));
-    let mut extra_query = filters_query(&view.statuses, &view.brands, &view.labels);
-    if let Some(id) = view.firm {
-        extra_query.push(("firm".into(), id.to_string()));
-    }
-    let status_chips = status_chip_row(&view);
-    let brand_chips = brand_chip_row(&view);
-    let filters_active = !extra_query.is_empty();
-    let mut columns = vec![
-        Column::sortable("code", "Code"),
-        Column::sortable("name", "Name"),
-        Column::sortable("brand", "Brand"),
-        Column::sortable("status", "Status"),
-    ];
-    let show_labels = !view.label_facets.is_empty();
-    if show_labels {
-        columns.push(Column::fixed("labels", "Labels"));
-    }
-    let label_groups = label_groups(&view);
-    let error = view.error.clone();
-    let is_empty = view.rows.is_empty();
-
     rsx! {
-        document::Title { "{view.firm_name} | Lawyer | Projects" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            main_id: "projects",
-            destinations: crate::app_chrome::workspace_destinations(view.role,view.firm),
+        document::Title { "Matters · Navigator" }
+        crate::redesign::Shell {
+            destinations: view.counts.destinations(view.role, view.firm, false),
+            active: "Projects",
             logo: view.logo.clone(),
+            person: view.shell_person.clone(),
+            firms: crate::redesign::ShellFirms { firms: Vec::new(), selected: view.firm, path: "/app/projects".into() },
+            alerts: view.counts.overdue(),
+            {matters_body(&view)}
         }
-        main { id: "projects", "data-workspace-projects": "true", tabindex: "-1", class: "nav-theme",
-            header { class: "page-header",
-                h1 { "Projects" }
-                p { a { class: "nav-btn nav-btn--primary", href: "/app/projects/new", "Add project" } }
+    }
+}
+
+/// The page's address with one query value changed and every other kept.
+fn matters_href(view: &ProjectListView, key: &str, value: &str) -> String {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let view_key = if key == "view" {
+        value
+    } else {
+        view.view.as_str()
+    };
+    if view_key == "custom" {
+        pairs.extend(status_query(&view.statuses));
+    } else if view_key != "mine" {
+        pairs.push(("view".into(), view_key.into()));
+    }
+    let term = if key == "term" {
+        value
+    } else {
+        view.term.as_str()
+    };
+    if !term.is_empty() {
+        pairs.push(("term".into(), term.into()));
+    }
+    pairs.extend(brand_query(&view.brands));
+    if !view.labels.is_empty() {
+        pairs.push(("label".into(), view.labels.join(",")));
+    }
+    if let Some(id) = view.firm {
+        pairs.push(("firm".into(), id.to_string()));
+    }
+    let sort = if key == "sort" {
+        value
+    } else {
+        view.sort.as_str()
+    };
+    let href = list_href(if sort == "next" { "" } else { sort }, &pairs);
+    // The default sort has no value, so it leaves no empty `sort=` behind.
+    href.strip_suffix("&sort=")
+        .or_else(|| href.strip_suffix("?sort="))
+        .map_or_else(|| href.clone(), str::to_string)
+}
+
+/// The sorts the select offers: the prototype's two, then Navigator's columns.
+const SORTS: [(&str, &str); 5] = [
+    ("next", "Sort: next deadline"),
+    ("name", "Sort: name"),
+    ("code", "Sort: code"),
+    ("brand", "Sort: brand"),
+    ("status", "Sort: status"),
+];
+
+fn matters_body(view: &ProjectListView) -> Element {
+    let active = view
+        .rows
+        .iter()
+        .filter(|r| r.lifecycle_label == "active")
+        .count();
+    let pitches = view
+        .rows
+        .iter()
+        .filter(|r| r.lifecycle_label == "pitch")
+        .count();
+    let label_groups = label_groups(view);
+    let today = view.today.unwrap_or_default();
+    let here = matters_href(view, "", "");
+    rsx! {
+        div { class: "page-head",
+            div {
+                h1 { "Matters" }
+                p { "{active} active · {pitches} pitches shown · each one is a Navigator Project" }
             }
-            { filter_row("Project status", &status_chips) }
-            if !brand_chips.is_empty() {
-                { filter_row("Project brand", &brand_chips) }
+            div { class: "actions",
+                a { class: "btn primary", href: "/app/projects/new", {crate::redesign::ic("plus")} "New matter" }
             }
-            for (category, chips) in label_groups.iter() {
-                div { key: "{category}",
-                    span { "{category}" }
-                    { filter_row(category, chips) }
+        }
+        form { class: "filters", method: "get", action: "/app/projects", id: "matter-filters",
+            if view.view == "custom" {
+                for (k, v) in status_query(&view.statuses) { input { r#type: "hidden", name: "{k}", value: "{v}" } }
+            } else if view.view != "mine" {
+                input { r#type: "hidden", name: "view", value: "{view.view}" }
+            }
+            if !view.brands.is_empty() { input { r#type: "hidden", name: "brand", value: "{view.brands.join(\",\")}" } }
+            if !view.labels.is_empty() { input { r#type: "hidden", name: "label", value: "{view.labels.join(\",\")}" } }
+            if let Some(id) = view.firm { input { r#type: "hidden", name: "firm", value: "{id}" } }
+            div { class: "seg",
+                for (k, label) in MATTER_VIEWS {
+                    a { class: if view.view == k { "on" } else { "" }, href: "{matters_href(view, \"view\", k)}", "{label}" }
                 }
             }
-            if let Some(error) = error.as_ref() {
-                p { class: "nav-form-error", role: "alert", "{error}" }
-            }
-            if is_empty {
-                { empty_message(&view.sort, filters_active) }
-            } else {
-                DataTable {
-                    columns,
-                    sort,
-                    base_path: "/app/projects".to_string(),
-                    extra_query,
-                    for row in view.rows.iter() {
-                        tr { class: "project-row",
-                            td { class: "project-code",
-                                a {
-                                    class: "nav-link",
-                                    href: "/app/projects/{row.code}",
-                                    "data-action": "view",
-                                    "aria-label": "{row.code}, view details for {row.name}",
-                                    "{row.code}"
-                                }
-                            }
-                            td { class: "project-name", "{row.name}" }
-                            td { class: "project-brand", "{row.brand_name}" }
-                            td { class: "project-status",
-                                span {
-                                    class: "{row.lifecycle_class}",
-                                    title: "{row.lifecycle_title}",
-                                    "{row.lifecycle_label}"
-                                }
-                            }
-                            if show_labels {
-                                td { class: "project-labels",
-                                    { row.labels.iter().map(|label| label.name.as_str()).collect::<Vec<_>>().join(", ") }
-                                }
-                            }
-                        }
+            span { class: "grow" }
+            input { class: "field search-in", name: "term", placeholder: "Search matters", "aria-label": "Search matters", value: "{view.term}" }
+            if view.brand_facets.len() > 1 {
+                select { class: "field", name: "brand", "data-matter-switch": "true", "aria-label": "Brand",
+                    option { value: "", "All brands" }
+                    for b in &view.brand_facets {
+                        option { value: "{b.key}", selected: view.brands.len() == 1 && view.brands[0].eq_ignore_ascii_case(&b.key), "{b.name}" }
                     }
                 }
+            }
+            select { class: "field hide-sm", name: "sort", "data-matter-switch": "true", "aria-label": "Sort",
+                for (k, label) in SORTS { option { value: "{k}", selected: view.sort == k, "{label}" } }
+            }
+        }
+        for (category, chips) in label_groups.iter() {
+            div { class: "filters", role: "group", "aria-label": "{category}", style: "margin-top:-6px",
+                span { class: "small muted", "{category}" }
+                for chip in chips.iter() {
+                    a { class: if chip.selected { "chip on" } else { "chip" }, href: "{chip.href}",
+                        "aria-label": if chip.selected { format!("{}, remove filter", chip.label) } else { format!("{}, apply filter", chip.label) },
+                        "{chip.label}"
+                    }
+                }
+            }
+        }
+        if let Some(error) = view.error.as_ref() {
+            div { class: "callout warn", role: "alert", style: "margin-bottom:12px", "{error}" }
+        }
+        div { class: "card table-wrap",
+            table { class: "table",
+                thead { tr {
+                    th { style: "width:34px" }
+                    th { "Matter" } th { class: "hide-sm", "Practice area" } th { "Lead" }
+                    th { "Next deadline" } th { class: "hide-xs r", "Open tasks" }
+                } }
+                tbody {
+                    for row in view.rows.iter() { {matter_row(row, today, &view.csrf, &here)} }
+                    if view.rows.is_empty() {
+                        tr { td { colspan: "6", class: "empty",
+                            "No matters match. "
+                            if view.view == "mine" && view.term.is_empty() {
+                                a { href: "{matters_href(view, \"view\", \"active\")}", "See all active matters" }
+                            } else {
+                                a { href: "/app/projects/new", "Add a matter." }
+                            }
+                        } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One matter row: star, name with code and status, practice area, lead, next deadline and open tasks. The row opens
+/// the matter.
+fn matter_row(row: &ProjectRow, today: chrono::NaiveDate, csrf: &str, here: &str) -> Element {
+    let area = row
+        .labels
+        .iter()
+        .map(|l| l.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    rsx! {
+        tr { "data-href": "/app/projects/{row.code}",
+            td {
+                form { method: "post", action: "/app/projects/{row.code}/star", style: "display:contents", "data-star": "true",
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                    input { r#type: "hidden", name: "on", value: if row.starred { "0" } else { "1" } }
+                    input { r#type: "hidden", name: "return_to", value: "{here}" }
+                    button { class: if row.starred { "star on" } else { "star" }, r#type: "submit",
+                        "aria-label": if row.starred { format!("Unstar {}", row.name) } else { format!("Star {}", row.name) },
+                        "aria-pressed": if row.starred { "true" } else { "false" },
+                        {crate::redesign::ic("star")}
+                    }
+                }
+            }
+            td { class: "m-name",
+                a { href: "/app/projects/{row.code}", "data-action": "view", "aria-label": "{row.code}, view details for {row.name}",
+                    b { "{row.name}" }
+                }
+                span { class: "code", "{row.code}" }
+                " "
+                match row.lifecycle_label.as_str() {
+                    "pitch" => rsx! { span { class: "tag amber", title: "{row.lifecycle_title}", "Pitch" } },
+                    "closed" => rsx! { span { class: "tag grey", title: "{row.lifecycle_title}", "Closed" } },
+                    "open" => rsx! { span { class: "tag grey", title: "{row.lifecycle_title}", "Open" } },
+                    _ => rsx! {},
+                }
+            }
+            td { class: "hide-sm",
+                if area.is_empty() {
+                    "{row.brand_name}"
+                } else {
+                    "{area}"
+                    div { class: "small muted", "{row.brand_name}" }
+                }
+            }
+            td {
+                if let Some(lead) = &row.lead {
+                    span { class: "avatars", span { class: "avatar sm", title: "{lead}", "{crate::redesign::initials(lead)}" } }
+                } else {
+                    span { class: "small muted", "—" }
+                }
+            }
+            td { class: "small",
+                if let Some((title, date)) = &row.next_deadline {
+                    div { style: "max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis", title: "{title}", "{title}" }
+                    {crate::workspace_agenda::due_tag_for(today, *date)}
+                    " " span { class: "muted", {date.format("%b %-d").to_string()} }
+                } else {
+                    span { class: "muted", "—" }
+                }
+            }
+            td { class: "hide-xs r",
+                if row.open_tasks > 0 { "{row.open_tasks}" } else { span { class: "muted", "0" } }
             }
         }
     }
@@ -814,20 +1078,6 @@ mod tests {
     }
 
     #[test]
-    fn toggling_round_trips_through_the_query() {
-        let default = selected_statuses(None);
-        let with_closed = toggle_status(&default, "closed");
-        assert_eq!(with_closed, owned(&["open", "pitch", "active", "closed"]));
-        assert_eq!(
-            status_query(&with_closed),
-            vec![("status".to_string(), "open,pitch,active,closed".to_string())]
-        );
-        assert!(status_query(&toggle_status(&with_closed, "closed")).is_empty());
-        let none = toggle_status(&owned(&["active"]), "active");
-        assert_eq!(selected_statuses(Some(&status_query(&none)[0].1)), none);
-    }
-
-    #[test]
     fn brand_filter_is_case_insensitive_deduplicated_and_absent_means_all() {
         assert!(selected_filter_keys(None).is_empty());
         assert!(selected_filter_keys(Some("")).is_empty());
@@ -862,51 +1112,66 @@ mod tests {
         assert_eq!(list_href("", &[]), "/app/projects");
     }
 
+    fn row(status: &str, mine: bool, starred: bool) -> ProjectRow {
+        ProjectRow {
+            code: "acme-v-roe".into(),
+            name: "Acme v. Roe".into(),
+            brand_name: "Neon".into(),
+            labels: vec![LabelFacet {
+                category: "Project type".into(),
+                name: "Divorce".into(),
+                id: "a".into(),
+            }],
+            lifecycle_class: String::new(),
+            lifecycle_label: status.into(),
+            lifecycle_title: String::new(),
+            lead: None,
+            mine,
+            starred,
+            next_deadline: None,
+            open_tasks: 0,
+        }
+    }
+
+    #[cfg(feature = "server")]
     #[test]
-    fn filter_rows_name_each_available_action_and_its_group() {
-        let chips = vec![
-            // The selected chip's href drops its own value; the other chip's
-            // adds it — both keep the sort.
-            FilterChip {
-                key: "neon".into(),
-                label: "Neon".into(),
-                selected: true,
-                href: "/app/projects?sort=name".into(),
-            },
-            FilterChip {
-                key: "vesta".into(),
-                label: "Vesta".into(),
-                selected: false,
-                href: "/app/projects?brand=vesta&sort=name".into(),
-            },
-        ];
-        let html = dioxus_ssr::render_element(filter_row("Project brand", &chips));
-        assert!(html.contains(r#"role="group""#), "{html}");
-        assert!(html.contains(r#"aria-label="Project brand""#), "{html}");
-        assert!(
-            html.contains(r#"aria-label="Neon, remove filter""#),
-            "{html}"
-        );
-        assert!(
-            html.contains(r#"aria-label="Vesta, apply filter""#),
-            "{html}"
-        );
-        assert!(html.contains(r#"href="/app/projects?sort=name""#), "{html}");
-        assert!(
-            html.contains(r#"href="/app/projects?brand=vesta&#38;sort=name""#),
-            "{html}"
-        );
+    fn each_saved_view_selects_its_matters() {
+        let custom = owned(&["pitch"]);
+        assert!(in_view(&row("active", true, false), "mine", &custom));
+        assert!(!in_view(&row("closed", true, false), "mine", &custom));
+        assert!(!in_view(&row("active", false, false), "mine", &custom));
+        assert!(in_view(&row("open", false, false), "active", &custom));
+        assert!(!in_view(&row("pitch", false, false), "active", &custom));
+        assert!(in_view(&row("closed", false, true), "starred", &custom));
+        assert!(in_view(&row("pitch", false, false), "custom", &custom));
+        assert!(!in_view(&row("active", false, false), "custom", &custom));
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn search_reads_code_name_brand_and_labels() {
+        let r = row("active", true, false);
+        for term in ["acme", "ROE", "neon", "divorce", ""] {
+            assert!(matches_term(&r, term), "{term}");
+        }
+        assert!(!matches_term(&r, "probate"));
     }
 
     #[test]
-    fn a_filtered_empty_list_offers_clear_filters() {
-        let html = dioxus_ssr::render_element(empty_message("name", true));
-        assert!(html.contains("No projects match these filters."), "{html}");
-        assert!(html.contains("Clear filters"), "{html}");
-        assert!(html.contains(r#"href="/app/projects?sort=name""#), "{html}");
-        let unfiltered = dioxus_ssr::render_element(empty_message("", false));
-        assert!(unfiltered.contains("No projects match. "), "{unfiltered}");
-        assert!(unfiltered.contains("/app/projects/new"), "{unfiltered}");
-        assert!(!unfiltered.contains("Clear filters"), "{unfiltered}");
+    fn view_links_keep_the_search_and_drop_the_default_sort() {
+        let view = ProjectListView {
+            view: "mine".into(),
+            sort: "next".into(),
+            term: "acme".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            matters_href(&view, "view", "starred"),
+            "/app/projects?term=acme&view=starred"
+        );
+        assert_eq!(
+            matters_href(&view, "sort", "name"),
+            "/app/projects?term=acme&sort=name"
+        );
     }
 }

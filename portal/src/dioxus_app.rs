@@ -1305,7 +1305,7 @@ fn viewer_role(role: store::persons::Role) -> webapp::people::ViewerRole {
 pub const PROJECTS_PATH: &str = "/app/projects";
 
 /// Reject a `?sort=` targeting a field the projects list does not advertise (it
-/// advertises `code` / `name` / `status` / `brand`),
+/// advertises `code` / `name` / `status` / `brand` / `next`),
 /// returning `400` before the render runs — the JSON:API `SortSpec::validated`
 /// contract.
 async fn reject_unadvertised_projects_sort(request: Request, next: Next) -> Response {
@@ -1315,7 +1315,9 @@ async fn reject_unadvertised_projects_sort(request: Request, next: Next) -> Resp
     else {
         return (StatusCode::BAD_REQUEST, "malformed query string").into_response();
     };
-    let allowed: HashSet<&str> = ["code", "name", "status", "brand"].into_iter().collect();
+    let allowed: HashSet<&str> = ["code", "name", "status", "brand", "next"]
+        .into_iter()
+        .collect();
     match views::components::SortSpec::parse(params.get("sort").map(String::as_str))
         .validated(&allowed)
     {
@@ -1355,6 +1357,8 @@ pub fn projects_router(
             .layer(from_fn(inject_app_brand_mark))
             .layer(from_fn(inject_person_id))
             .layer(from_fn(inject_dri_view))
+            // The firm list posts stars and the top bar starts timers, both CSRF-guarded.
+            .layer(from_fn(inject_csrf_token))
             .layer(from_fn(dioxus_document_head))
             .layer(from_fn(reject_unadvertised_projects_sort))
     };

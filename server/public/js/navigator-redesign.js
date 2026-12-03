@@ -175,6 +175,23 @@
     if (isTask) toast(name ? "Task done · " + name : "Task done", undo);
     else toast(name ? "Completed · " + name : "Completed", undo);
   });
+  // The Matters page's star: the viewer's own bookmark, toggled in place.
+  document.addEventListener("submit", async (event) => {
+    const form = event.target.closest("form[data-star]");
+    if (!form || event.defaultPrevented) return;
+    event.preventDefault();
+    const button = form.querySelector("button.star");
+    const on = form.querySelector("[name=on]");
+    const starring = on.value === "1";
+    let ok = false;
+    try { ok = await post(form.action, form); } catch (_) { ok = false; }
+    if (!ok) { toast("That star couldn’t be saved. Try again."); return; }
+    button.classList.toggle("on", starring);
+    button.setAttribute("aria-pressed", String(starring));
+    const name = (button.getAttribute("aria-label") || "").replace(/^(Unstar|Star) /, "");
+    button.setAttribute("aria-label", (starring ? "Unstar " : "Star ") + name);
+    on.value = starring ? "0" : "1";
+  });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeAll(); });
   addEventListener("resize", () => { if (pop) closeAll(); });
 
