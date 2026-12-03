@@ -19,8 +19,11 @@ Check the installed command's help before choosing flags.
   `navigator project deadline brief --due-by <YYYY-MM-DD> --timezone <zone> --host <host> --json`.
 - For a workspace-wide brief on older releases, use `navigator calendar events` with `--host`, `--start` and `--end`
   when supported. Pass consecutive local midnights in RFC 3339 for the bounds.
-- Check open Tasks due today or overdue in the agenda. If the agenda does not cover Tasks, use the Project's Tasks
-  tab or the workspace Tasks page at `/app/tasks` on the selected host.
+- Read Tasks separately: the dated agenda carries Deadlines and calendar events, not Tasks. For each in-scope Project,
+  run `navigator project task list --project <code> --host <host>`. Take the codes from the agenda's
+  `coverage.deadlines.projects.project_codes_read`, or from the Project manifests when the agenda is unavailable. Keep
+  Tasks whose `state` is not `done` and whose `due_on` is today or earlier, and count open Tasks with no `due_on`. Use
+  the workspace Tasks page at `/app/tasks` only when the CLI read fails, and report which Projects it covered.
 - Keep successful results when another read fails. A nonzero exit can come with useful JSON and incomplete coverage.
   Report unreadable hosts, Projects, and calendars. Say a category is empty only for the scope that was read.
 - Deduplicate Deadline IDs across hosts and preserve the original Project, Deadline and source links. Distinct rows
