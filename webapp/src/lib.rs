@@ -172,7 +172,7 @@ pub mod walker_step;
 pub mod whatsapp_export;
 pub mod workspace_agenda;
 pub mod workspace_contacts;
-pub mod workspace_directory;
+pub mod workspace_documents;
 pub mod world_page;
 
 /// The root component `web` renders on the server and the wasm client

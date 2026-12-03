@@ -120,7 +120,7 @@ fn fallback_root(path: &str) -> Option<fn() -> dioxus::prelude::Element> {
 /// Resume the same Dioxus component that rendered the authenticated workspace.
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
 fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude::Element> {
-    use webapp::{billing_dashboard, workspace_agenda, workspace_directory};
+    use webapp::{billing_dashboard, workspace_agenda, workspace_documents};
     if !rendered {
         return None;
     }
@@ -130,7 +130,7 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         "/app/calendar" => workspace_agenda::WorkspaceCalendar,
         "/app/deadlines" => workspace_agenda::WorkspaceDeadlines,
         "/app/tasks" => workspace_agenda::WorkspaceTasks,
-        workspace_directory::DOCUMENTS => workspace_directory::Documents,
+        workspace_documents::DOCUMENTS => workspace_documents::Documents,
         webapp::workspace_contacts::CONTACTS => webapp::workspace_contacts::Contacts,
         path if path
             .strip_prefix("/app/contacts/")

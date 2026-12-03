@@ -1956,8 +1956,8 @@ pub fn bootstrap_with_forgejo_oidc(
         state.auth.clone(),
     );
     let workspace_documents = dioxus_app::csrf_page_router(
-        webapp::workspace_directory::DOCUMENTS,
-        webapp::workspace_directory::Documents,
+        webapp::workspace_documents::DOCUMENTS,
+        webapp::workspace_documents::Documents,
         state.application_store.clone(),
         state.sessions.clone(),
         state.policy.clone(),
