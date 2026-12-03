@@ -522,6 +522,7 @@ mod control_contract {
         ("workspace_agenda/tasks.rs", 6),
         ("workspace_contacts.rs", 8),
         ("workspace_documents.rs", 7),
+        ("lawyer_dashboard/reports.rs", 1),
         ("inbox.rs", 1),
         ("project_list.rs", 4),
         ("redesign.rs", 6),

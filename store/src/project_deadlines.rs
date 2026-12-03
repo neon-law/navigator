@@ -1380,6 +1380,26 @@ pub async fn completion_weeks(
     .await
 }
 
+/// Of the deadlines completed since `since`, how many were completed by their due time, and how many in all.
+///
+/// # Errors
+///
+/// Returns the query's error.
+pub async fn completed_on_time(
+    pg: &crate::postgres::PostgresDb,
+    projects: &[Uuid],
+    since: chrono::DateTime<chrono::Utc>,
+) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT COUNT(*) FILTER (WHERE completed_at <= due_at), COUNT(*)
+         FROM project_deadlines WHERE status='complete' AND project_id=ANY($1) AND completed_at >= $2",
+    )
+    .bind(projects)
+    .bind(since)
+    .fetch_one(pg.pool())
+    .await
+}
+
 pub async fn complete(
     application_store: &ApplicationStore,
     project_id: Uuid,
