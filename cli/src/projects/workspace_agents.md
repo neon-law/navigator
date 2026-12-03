@@ -84,12 +84,12 @@ date and the consultation itself go on the docket.
 
 From the Projects folder, run `/today`, or run `navigator calendar --date today` with the attorney's own Navigator
 session. Run it for each relevant production host with `--host` and use `--timezone` for the attorney's local IANA time
-zone. Review due and overdue Deadlines and calendar coverage. The agenda does not carry Tasks, so read them per Project
-with `navigator project task list --project <code> --host <host>` and review open Tasks due today, overdue, or missing a
-due date. Use `/app/tasks` when the CLI read fails. Use the signed-in Project list to check coverage across every case
-where the attorney has firm-side participation, regardless of who owns the Task or Deadline. Open the Tasks and
-Deadlines tabs for participating Projects outside the agenda's open-Project inventory or workspace Tasks view. Use those
-views to check upcoming work and report coverage gaps.
+zone. Review calendar events and due or overdue Deadlines and Tasks. Check the three coverage blocks and read
+`undated_tasks` for open Tasks with no due date. Use `navigator project task list --open --host <host>` for a separate
+Task read, or `/app/tasks` if the CLI read fails. Use the signed-in Project list to check coverage for every case where
+the attorney has firm-side participation, regardless of who owns the Task or Deadline. Open the Tasks and Deadlines tabs
+for participating Projects outside the agenda's open-Project inventory or workspace Tasks view. Use those views to check
+upcoming work and report coverage gaps.
 
 Review again when new information changes the plan. Recalculate work targets from the verified schedule and record
 changes in Navigator. If a Deadline's trigger is unknown, create a Task to confirm it and bring the proposed date to the

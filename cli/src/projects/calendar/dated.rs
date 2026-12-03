@@ -2,11 +2,14 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
-use std::process::ExitCode;
+use std::{collections::BTreeMap, process::ExitCode};
 
 use crate::remote;
 
-use super::{super::deadline_brief, Instant};
+use super::{
+    super::{deadline_brief, task},
+    Instant,
+};
 
 pub(super) async fn run(
     host: Option<&str>,
@@ -19,7 +22,7 @@ pub(super) async fn run(
         let zone = deadline_brief::local_zone(zone)?;
         let (day, start, end, now) = dates(date, zone, Utc::now())?;
         let (base, token) = remote::resolve(host)?;
-        let (deadlines, calendar) = tokio::join!(
+        let (deadlines, calendar, tasks) = tokio::join!(
             deadline_brief::agenda_rows(&base, &token, day, now, zone, horizon),
             super::post(
                 &base,
@@ -27,8 +30,10 @@ pub(super) async fn run(
                 "/app/api/calendars/events",
                 json!({"start": start, "end": end})
             ),
+            task::read_host(&base, &token, None),
         );
         let mut report = assemble(day, start, end, now, deadlines, calendar);
+        append_tasks(&mut report, &base, day, tasks);
         report["timezone"] = json!(zone.name());
         Ok(report)
     }
@@ -166,6 +171,47 @@ fn assemble(
     })
 }
 
+fn append_tasks(report: &mut Value, base: &str, day: NaiveDate, tasks: Result<task::HostTasks>) {
+    let mut undated = BTreeMap::new();
+    let coverage = match tasks {
+        Err(error) => json!({"complete": false, "error": format!("{error:#}")}),
+        Ok(tasks) => {
+            let coverage = tasks.coverage();
+            for mut row in tasks.rows.into_iter().filter(task::is_open) {
+                let Some(code) = row["project_code"].as_str() else {
+                    continue;
+                };
+                let Some(date) = task::due_date(&row) else {
+                    if let Some(id) = row["project_id"].as_str() {
+                        *undated.entry((code.to_owned(), id.to_owned())).or_insert(0) += 1;
+                    }
+                    continue;
+                };
+                if date > day {
+                    continue;
+                }
+                row["url"] = json!(format!("{base}/app/projects/{code}/tasks"));
+                row["kind"] = json!("task");
+                row["at"] = json!(date);
+                row["all_day"] = json!(true);
+                let field = if date < day { "overdue" } else { "entries" };
+                if let Some(rows) = report[field].as_array_mut() {
+                    rows.push(row);
+                }
+            }
+            coverage
+        }
+    };
+    report["complete"] = json!(report["complete"] == true && coverage["complete"] == true);
+    report["coverage"]["tasks"] = coverage;
+    report["undated_tasks"] = json!(undated
+        .into_iter()
+        .map(|((code, id), count)| {
+            json!({"project_code": code, "project_id": id, "count": count})
+        })
+        .collect::<Vec<_>>());
+}
+
 fn print(report: &Value) {
     println!(
         "Agenda for {} ({})",
@@ -176,12 +222,22 @@ fn print(report: &Value) {
     if !schedule.is_empty() {
         println!("{schedule}");
     }
-    for (field, label) in [
-        ("entries", "Scheduled and due"),
-        ("overdue", "Overdue deadlines"),
+    for (field, label, task) in [
+        ("entries", "Scheduled and due", false),
+        ("entries", "Tasks due", true),
+        ("overdue", "Overdue deadlines", false),
+        ("overdue", "Overdue Tasks", true),
     ] {
+        let rows = report[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| (row["kind"] == "task") == task);
+        if task && rows.clone().next().is_none() {
+            continue;
+        }
         println!("{label}");
-        for row in report[field].as_array().into_iter().flatten() {
+        for row in rows {
             let when = row["due_local"].as_str().unwrap_or_else(|| {
                 if row["all_day"] == true {
                     "All day"
@@ -210,6 +266,19 @@ fn print(report: &Value) {
             ) {
                 println!("    Busy {start} – {end}");
             }
+        }
+    }
+    if let Some(undated) = report["undated_tasks"]
+        .as_array()
+        .filter(|counts| !counts.is_empty())
+    {
+        println!("Open Tasks without a due date");
+        for project in undated {
+            println!(
+                "  {} • {}",
+                project["project_code"].as_str().unwrap_or_default(),
+                project["count"]
+            );
         }
     }
     if report["complete"] != true {
