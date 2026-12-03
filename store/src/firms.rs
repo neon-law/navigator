@@ -783,6 +783,20 @@ pub async fn memberships_for_person(
     Ok(Box::pin(crate::postgres::tenancy::memberships_for_person(person_id)).await?)
 }
 
+/// The Firms where this person holds the `admin` membership: a firm's admins run its practice, including reviewing
+/// and correcting any of its attorneys' and paralegals' time before invoices go out.
+pub async fn admin_firm_ids(
+    application_store: &ApplicationStore,
+    person_id: Uuid,
+) -> Result<std::collections::HashSet<Uuid>, FirmError> {
+    Ok(memberships_for_person(application_store, person_id)
+        .await?
+        .into_iter()
+        .filter(|row| row.membership == FirmMembership::Admin)
+        .map(|row| row.firm_id)
+        .collect())
+}
+
 /// Every membership row on this Firm — the inverse of
 /// [`memberships_for_person`], for a Firm detail view listing who belongs to
 /// it rather than which Firms one person belongs to.

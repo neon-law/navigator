@@ -985,7 +985,7 @@ fn settings_body(view: &SettingsView) -> Element {
                         dt { "Invoice date" } dd { {invoice_day.format("%A, %B %-d").to_string()} }
                     }
                     p { class: "help", style: "margin-top:10px", "A matter without a cycle of its own bills on this default. Set a matter’s own cycle, monthly or every two weeks from the day its engagement starts, under Billing cycles above: a matter that starts on the 3rd bills the 3rd to the 2nd." }
-                    p { class: "help", style: "margin-top:14px", "Each attorney can edit their own entries on Time entries (an Owner can edit anyone’s) until they go on an invoice; then they are locked, and every edit stays in the entry’s history. Time increments are tenths of an hour (6 minutes), rounded up." }
+                    p { class: "help", style: "margin-top:14px", "Each attorney can edit their own entries on Time entries, and the firm’s admins can edit anyone’s at the firm, until they go on an invoice; then they are locked, and every edit stays in the entry’s history. Time increments are tenths of an hour (6 minutes), rounded up." }
                 }
             }
             div { class: "card", div { class: "card-head", h2 { "Hourly rates" } span { class: "sub", "firm-wide defaults" } }

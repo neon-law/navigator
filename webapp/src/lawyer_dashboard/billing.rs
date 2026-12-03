@@ -142,6 +142,9 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
         .await
         .map_err(server_error)?;
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
+    let admin_firms = store::firms::admin_firm_ids(&db, actor)
+        .await
+        .map_err(server_error)?;
     let attorneys = store::time_entries::project_timekeepers(&pg, &ids, actor)
         .await
         .map_err(server_error)?;
@@ -183,7 +186,11 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
             Some(Row {
                 id: e.id,
                 editable: status_key == "unbilled"
-                    && (e.attorney_id == actor || role == ViewerRole::Owner),
+                    && (e.attorney_id == actor
+                        || role == ViewerRole::Owner
+                        || project
+                            .firm_id
+                            .is_some_and(|firm| admin_firms.contains(&firm))),
                 day: e.performed_on,
                 attorney: names
                     .get(&e.attorney_id)
@@ -415,7 +422,7 @@ fn time_body(view: &TimeEntriesView) -> Element {
                     div { class: "page-head",
                         div {
                             h1 { "Time entries" }
-                            p { "Your own entries stay editable until their invoice goes out." }
+                            p { "Entries stay editable until their invoice goes out." }
                         }
                         div { class: "actions",
                             button { class: "btn", r#type: "button", "data-export-csv": "true", "Export CSV" }

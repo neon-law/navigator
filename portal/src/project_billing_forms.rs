@@ -1230,6 +1230,29 @@ pub(crate) struct TimeEntryEditForm {
 /// did the work edits their own entries; an Owner may edit anyone's. Only an unbilled entry, and only its date, hours,
 /// description, activity and billable flag; the store and the database refuse anything else, and the entry's history
 /// keeps every version.
+/// The attorney who did the work edits their own entry; an admin of the matter's Firm (its principals, who audit
+/// every associate's and paralegal's time) and the Owner edit anyone's. A read failure answers no.
+async fn may_edit_entry(
+    application_store: &store::application_store::ApplicationStore,
+    session: &SessionData,
+    actor: Uuid,
+    entry: &store::time_entries::TimeEntry,
+) -> bool {
+    if entry.attorney_id == actor || session.role == store::persons::Role::Owner {
+        return true;
+    }
+    let Ok(Some(project)) = store::projects::find_by_id(application_store, entry.project_id).await
+    else {
+        return false;
+    };
+    let Some(firm) = project.firm_id else {
+        return false;
+    };
+    store::firms::admin_firm_ids(application_store, actor)
+        .await
+        .is_ok_and(|firms| firms.contains(&firm))
+}
+
 pub(crate) async fn edit_time_entry(
     State(application_store): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
@@ -1258,11 +1281,13 @@ pub(crate) async fn edit_time_entry(
     if !firm_side_viewer(&application_store, &session, entry.project_id).await {
         return not_found_response();
     }
-    if entry.attorney_id != actor && session.role != store::persons::Role::Owner {
+    if !may_edit_entry(&application_store, &session, actor, &entry).await {
         return back_to_page(
             page,
             None,
-            Some("Only the attorney who did the work, or an Owner, can edit this entry."),
+            Some(
+                "Only the attorney who did the work, or an admin of the firm, can edit this entry.",
+            ),
         );
     }
     let Some(minutes) = proposal_minutes(&input.hours) else {
