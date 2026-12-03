@@ -101,7 +101,15 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
             crate::lawyer_dashboard::reports::PATH,
         ));
     }
-    destinations.push(AppNavLink::new("Notations", "/notations"));
+    // A lawyer's Notations are the firm's Forms page; a client reads the public catalog.
+    destinations.push(AppNavLink::new(
+        "Notations",
+        if role.is_lawyer_tier() {
+            crate::gov_forms::PATH
+        } else {
+            "/notations"
+        },
+    ));
     if role.is_admin_tier() {
         destinations.push(AppNavLink::new(
             "Content",
@@ -433,9 +441,14 @@ mod tests {
             let catalog = app_destinations(role)
                 .into_iter()
                 .find(|link| link.label == "Notations");
+            let expected = if role.is_lawyer_tier() {
+                "/app/forms"
+            } else {
+                "/notations"
+            };
             assert_eq!(
                 catalog.as_ref().map(|link| link.href.as_str()),
-                Some("/notations")
+                Some(expected)
             );
         }
         assert_eq!(

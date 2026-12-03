@@ -198,21 +198,21 @@ pub fn LeadSourcesSection() -> Element {
 
 fn lead_sources_body(view: &LeadSourcesView) -> Element {
     rsx! {
-        section { id: "lead-sources", "aria-labelledby": "lead-sources-heading",
-            h2 { id: "lead-sources-heading", "Leads by platform" }
+        section { id: "lead-sources", class: "card table-wrap", "aria-labelledby": "lead-sources-heading",
+            div { class: "card-head", h2 { id: "lead-sources-heading", "Leads by platform" } span { class: "sub", "Last 30 days" } }
             if !view.configured {
-                p { "Set {STATS_API_KEY_ENV} to a Plausible Stats API key to see which platforms bring in leads." }
+                div { class: "card-body small muted", "Set {STATS_API_KEY_ENV} to a Plausible Stats API key to see which platforms bring in leads." }
             } else if view.rows.is_empty() {
-                p { "No leads from social platforms in the last 30 days." }
+                div { class: "empty", "No leads from social platforms in the last 30 days." }
             } else {
-                p { "Contact forms submitted and intakes started in the last 30 days, by the platform the visit came from." }
-                table {
-                    thead { tr { th { "Brand" } th { "Platform" } th { "Contact forms" } th { "Intakes started" } } }
+                div { class: "card-body small muted", style: "padding-bottom:0", "Contact forms submitted and intakes started in the last 30 days, by the platform the visit came from." }
+                table { class: "table",
+                    thead { tr { th { "Brand" } th { "Platform" } th { class: "r", "Contact forms" } th { class: "r", "Intakes started" } } }
                     tbody {
                         for row in &view.rows {
-                            tr { key: "{row.brand}-{row.platform}",
+                            tr { key: "{row.brand}-{row.platform}", style: "cursor:default",
                                 td { "{row.brand}" } td { "{row.platform}" }
-                                td { "{row.contacts}" } td { "{row.intakes}" }
+                                td { class: "r", "{row.contacts}" } td { class: "r", "{row.intakes}" }
                             }
                         }
                     }
@@ -306,6 +306,6 @@ mod tests {
             }],
         });
         assert!(html.contains("<td>LinkedIn</td>"), "{html}");
-        assert!(html.contains("<td>5</td>"), "{html}");
+        assert!(html.contains(r#"<td class="r">5</td>"#), "{html}");
     }
 }

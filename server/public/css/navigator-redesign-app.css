@@ -315,3 +315,35 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
   #shell .dt-head, #shell .dt-row { grid-template-columns: minmax(0, 1fr) auto 32px; }
   #shell .dt-matter .code { display: none; }
 }
+
+/* Content: each Post folds open under its list row; the composer, upload and schedule fold away below. */
+#shell .ct-post > summary, #shell .ct-more > summary { list-style: none; cursor: pointer; }
+#shell .ct-post > summary::-webkit-details-marker, #shell .ct-more > summary::-webkit-details-marker { display: none; }
+#shell .ct-post__body { padding: 4px 16px 14px; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--rule); }
+#shell .ct-more { margin-top: 12px; }
+#shell .ct-more:not([open]) > summary { border-bottom: 0; }
+#shell .ct-month .cell a.n:hover { background: var(--hover); }
+#shell .ct-month .cell .ev { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#shell .filters .small.muted svg { width: 14px; height: 14px; vertical-align: -2px; }
+/* A switch with many options (Content's Brands) stays on one line and scrolls. */
+#shell .filters .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+#shell .filters .seg a { white-space: nowrap; }
+
+/* Content's Calendar and Publishing: sections headed like the prototype's, posts as folding cards. */
+#shell .ct-section { margin-top: 18px; }
+#shell .ct-section__head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 0 2px 10px; }
+#shell .ct-section__head h2 { font-size: 15px; font-weight: 650; margin: 0; }
+#shell .ct-card > summary { list-style: none; cursor: pointer; }
+#shell .ct-card > summary::-webkit-details-marker { display: none; }
+#shell .ct-card .card-head { gap: 12px; }
+#shell .ct-card__title { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+#shell .ct-card__title h2 { margin: 0; }
+#shell .ct-card__title .sub { margin: 0; flex: none; }
+#shell .ct-card__body { display: flex; flex-direction: column; gap: 8px; }
+#shell .ct-card .card-head form { margin: 0; }
+#shell .ct-media { display: flex; flex-direction: column; gap: 6px; }
+#shell .ct-video { max-width: 320px; width: 100%; border-radius: 8px; background: #000; }
+#shell .ct-elig, #shell .ct-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+#shell .ct-elig .tag { white-space: normal; }
+#shell .ct-list { flex-direction: column; gap: 2px; }
+#shell .ct-month .ev { display: block; }

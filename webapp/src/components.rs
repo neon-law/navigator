@@ -523,6 +523,8 @@ mod control_contract {
         ("workspace_contacts.rs", 8),
         ("workspace_documents.rs", 7),
         ("lawyer_dashboard/reports.rs", 1),
+        ("gov_forms.rs", 1),
+        ("brand_blog_posts.rs", 1),
         ("inbox.rs", 1),
         ("project_list.rs", 4),
         ("redesign.rs", 6),
@@ -709,7 +711,6 @@ mod control_contract {
     const GLYPH_ICON_DEBT: &[(&str, usize)] = &[
         ("admin_people_new.rs", 1),
         ("blog_post.rs", 1),
-        ("brand_blog_posts.rs", 2),
         ("brands_edit.rs", 2),
         ("brands_new.rs", 2),
         ("catalog_certificate_sent.rs", 1),

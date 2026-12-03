@@ -1546,6 +1546,7 @@ pub fn app_forms_router(
             APP_FORMS_PATH,
             get(render_handler)
                 .layer(from_fn(inject_viewer_role))
+                .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_dri_view))
                 .layer(from_fn(dioxus_document_head)),
