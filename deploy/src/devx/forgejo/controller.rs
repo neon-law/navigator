@@ -677,10 +677,7 @@ impl Controller {
             if self.mirrored.contains(&version) {
                 continue;
             }
-            match self
-                .runtime
-                .block_on(self.registry.ensure_verified(&version))
-            {
+            match self.runtime.block_on(self.registry.ensure(&version)) {
                 Ok(_) => {
                     self.mirrored.insert(version);
                 }

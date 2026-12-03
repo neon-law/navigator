@@ -383,7 +383,7 @@ the `.sha256` beside it. A runner therefore never reaches GitHub, whose front-en
 `navigator forgejo release mirror --url <forgejo> --version <tag>` downloads the GitHub Release once on a trusted host,
 checks the digest, creates the public `navigator` organization when it is missing, and uploads both files. It is
 idempotent. The deployed controller mirrors its own release as soon as it starts, including when the queue is empty. It
-also verifies releases pinned by waiting jobs before it starts them.
+also mirrors any missing release pinned by a waiting job before starting its runner.
 
 ### Runner controller
 
