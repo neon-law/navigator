@@ -1188,7 +1188,13 @@ fn title_for_path_with_firm(path: &str, firm_name: &str) -> String {
     } else {
         vec![firm_name.to_string(), title_segment(first)]
     };
-    parts.extend(segments.map(title_segment));
+    // A record's ID names nothing a reader recognises; the tab keeps the
+    // collection it belongs to instead.
+    parts.extend(
+        segments
+            .filter(|segment| segment.parse::<uuid::Uuid>().is_err())
+            .map(title_segment),
+    );
     parts.join(" | ")
 }
 
@@ -6695,6 +6701,10 @@ mod tests {
                 "Navigator | Projects | Sample Litigation",
             ),
             ("/app/admin", "Navigator | Admin"),
+            (
+                "/app/projects/sample-litigation/documents/01a23ed1-aa25-756f-9f19-d69a53f05799",
+                "Navigator | Projects | Sample Litigation | Documents",
+            ),
             ("/app/admin/people", "Navigator | Admin | People"),
             (
                 "/app/admin/jurisdictions",

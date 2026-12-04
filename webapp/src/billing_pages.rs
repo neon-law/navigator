@@ -365,7 +365,7 @@ fn expenses_body(view: &ExpensesView) -> Element {
             }
             table { class: "mtable expense-table",
                 thead { tr {
-                    th { "Date" } th { "Matter" } th { "Paid to" } th { class: "hide-sm", "Description" } th { class: "hide-sm", "Category" }
+                    th { "Date" } th { "Matter" } th { class: "hide-sm", "Paid to" } th { class: "hide-sm", "Description" } th { class: "hide-sm", "Category" }
                     th { class: "r", "Amount" } th { class: "r hide-sm", "Status" } th { class: "r", "Receipt" }
                 } }
                 tbody {
@@ -378,7 +378,7 @@ fn expenses_body(view: &ExpensesView) -> Element {
                         tr { "data-href": "/app/projects/{r.code}/finances",
                             td { class: "nowrap", "{r.day.format(\"%b %-d, %Y\")}" }
                             td { class: "mname", a { href: "/app/projects/{r.code}/finances", b { "{r.matter}" } span { "{r.code}" } } }
-                            td { "{r.payee}" }
+                            td { class: "hide-sm", "{r.payee}" }
                             td { class: "hide-sm", "{r.description}" }
                             td { class: "hide-sm muted", "{r.category}" }
                             td { class: "r num", "{dollars_cents(r.cents)}" }

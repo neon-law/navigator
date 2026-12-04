@@ -181,6 +181,11 @@ a.ev, a.more { text-decoration: none; }
 /* ---------- Navigator's own form components inside the redesigned shell ----------
    Pages not yet rewritten in the prototype's markup still use the component library (`nav-btn`, `nav-input`, …).
    Inside the shell they take the prototype's look, so a ported page can keep a library form. */
+/* A table's scroll frame holds its hidden labels too: an absolutely placed label would otherwise escape the frame and
+   widen the page on a phone. */
+#shell .nav-table-wrap { position: relative; }
+/* A document's SHA-256 is one unbroken word; let it wrap on a phone. */
+#shell .document-integrity { overflow-wrap: anywhere; }
 #shell .nav-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #shell .nav-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 13px;
@@ -508,4 +513,6 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 .billing-app .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .billing-app nav.seg a { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border-radius: 7px; font-size: 13px; font-weight: 500; color: var(--ink-2); text-decoration: none; }
 .billing-app td.nowrap { white-space: nowrap; }
+/* On a phone a wide billing table scrolls inside its card instead of widening the page. */
+@media (max-width: 640px) { .billing-app .card { overflow-x: auto; } }
 .billing-app nav.seg a.on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-1); }

@@ -159,6 +159,7 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
                             target: if view.client_preview_new_tab { "_blank" },
                             input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                             button { class: "btn", r#type: "submit", disabled: preview_out_of_reach.is_some(),
+                                "aria-label": "View as client",
                                 "aria-description": preview_out_of_reach.clone(),
                                 {ic("eye")} span { class: "hide-sm", "View as client" }
                             }
@@ -1071,6 +1072,11 @@ mod tests {
         ));
         assert!(
             reachable.contains(r#"action="/app/projects/m/view-as-client""#),
+            "{reachable}"
+        );
+        // On a phone the words are hidden; the eye still has a name.
+        assert!(
+            reachable.contains(r#"aria-label="View as client""#),
             "{reachable}"
         );
     }
