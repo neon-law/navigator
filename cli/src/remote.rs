@@ -5149,10 +5149,11 @@ impl ProjectNotationRow {
     /// Display the reason this row has no Notation UUID.
     #[must_use]
     pub fn unopened_label(&self) -> &'static str {
-        if self.current_state.as_deref() == Some("creation_failed") {
-            "creation failed"
-        } else {
-            "never started"
+        match self.current_state.as_deref() {
+            Some("creation_failed") => "creation failed",
+            Some("published_draft_invalid") => "published Draft failed validation",
+            Some("published_draft_unsupported_kind") => "published Draft has an unsupported kind",
+            _ => "never started",
         }
     }
 }

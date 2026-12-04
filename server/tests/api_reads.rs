@@ -1829,7 +1829,7 @@ async fn notation_inventory_flags_a_run_without_a_pinned_digest_through_the_temp
 }
 
 #[tokio::test]
-async fn notation_inventory_refuses_an_unreadable_repository_instead_of_showing_an_empty_board() {
+async fn notation_inventory_distinguishes_unreadable_repository_and_invalid_draft() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;
         std::fs::write(
@@ -1850,11 +1850,16 @@ async fn notation_inventory_refuses_an_unreadable_repository_instead_of_showing_
                 b"---\nkind: memo\nworkflow: invalid\n---\n\nSynthetic draft.\n",
             )],
         );
-        assert_eq!(
-            get(&fx, &path, Some(&fx.lawyer)).await.status(),
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "a malformed workflow must not appear as an empty workflow"
-        );
+        let inventory = inventory_json(&fx).await;
+        let broken = inventory
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["template_code"] == "broken")
+            .unwrap();
+        assert!(broken["notation_id"].is_null());
+        assert_eq!(broken["current_state"], "published_draft_invalid");
+        assert_eq!(broken["workflow_states"], serde_json::json!([]));
     })
     .await;
 }
