@@ -6109,8 +6109,6 @@ pub async fn notation_adopt_envelope(
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
             })
             .context("expected a Draft path such as drafts/onboarding__letter.md")?;
-        crate::projects::lifecycle::git_text(root, &["fetch", "origin", "main"])
-            .context("refresh the published Draft")?;
         let published = crate::projects::lifecycle::published_draft(root, draft)?;
         let (base, token) = resolve(host)?;
         let project_id =

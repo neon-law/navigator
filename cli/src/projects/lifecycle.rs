@@ -525,12 +525,10 @@ fn retyped_kind(contents: &str, new_kind: &str) -> Option<String> {
     ))
 }
 
-/// Refuse unless `kind`'s Draft is published unchanged on origin/main, and
+/// Refuse unless `kind`'s Draft is published unchanged on the primary forge, and
 /// return it as published: the server opens this letter, never the shared
 /// catalog's template of the same code.
 fn require_template_matches_main(root: &Path, kind: &str) -> Result<remote::PublishedDraft> {
-    git(root, &["fetch", "origin", "main"])
-        .context("fetch origin/main before opening the notation")?;
     let relative = template_relative(root, kind)?;
     published_draft(root, &relative)
 }
@@ -566,32 +564,39 @@ pub(crate) fn checkout_draft(
     if !root.join(&relative).is_file() {
         return Ok(None);
     }
-    git_text(root, &["fetch", "origin", "main"]).context("refresh the published Project Draft")?;
     published_draft(root, &relative).map(Some)
 }
 
 pub(crate) fn published_draft(root: &Path, relative: &str) -> Result<remote::PublishedDraft> {
-    let exists = git(
-        root,
-        &["cat-file", "-e", &format!("origin/main:{relative}")],
-    )?;
-    if !exists.status.success() {
-        return Err(anyhow!(
-            "origin/main has no {relative}; publish the template before opening its notation"
-        ));
-    }
-    let diff = git(root, &["diff", "--quiet", "origin/main", "--", relative])?;
-    if !diff.status.success() {
-        return Err(anyhow!(
-            "local {relative} differs from origin/main; publish the template before opening its notation"
-        ));
-    }
-    let shown = git(root, &["show", &format!("origin/main:{relative}")])?;
-    Ok(remote::PublishedDraft {
-        source: String::from_utf8(shown.stdout)
-            .with_context(|| format!("{relative} on origin/main is not UTF-8"))?,
-        commit_sha: git_text(root, &["rev-parse", "origin/main"])?,
-    })
+    // A Forgejo-primary scaffold may coexist with a legacy GitHub `origin`.
+    // A GitHub-primary scaffold may also have a `forgejo` remote for its mirror.
+    let remotes = git_text(root, &["remote"])?;
+    let remote = if root.join(".forgejo/workflows").is_dir()
+        && remotes.lines().any(|remote| remote == "forgejo")
+    {
+        "forgejo"
+    } else {
+        "origin"
+    };
+    let main = format!("{remote}/main");
+    git_text(root, &["fetch", "--no-tags", remote, "main"])
+        .with_context(|| format!("refresh published Project Draft from {main}"))?;
+    let commit_sha = git_text(root, &["rev-parse", "FETCH_HEAD"])?;
+    let object = format!("{commit_sha}:{relative}");
+    let shown = git(root, &["show", &object])?;
+    anyhow::ensure!(
+        shown.status.success(),
+        "{main} has no {relative}; publish the Draft before opening its Notation"
+    );
+    let source = String::from_utf8(shown.stdout)
+        .with_context(|| format!("{relative} on {main} is not UTF-8"))?;
+    let local = std::fs::read(root.join(relative))
+        .with_context(|| format!("read local Project Draft {relative}"))?;
+    anyhow::ensure!(
+        local == source.as_bytes(),
+        "local {relative} differs from {main}; publish the Draft before opening its Notation"
+    );
+    Ok(remote::PublishedDraft { source, commit_sha })
 }
 
 fn has_signed_pointer(root: &Path, kind: &str) -> Result<bool> {
@@ -1093,6 +1098,44 @@ mod tests {
         .unwrap();
         let changed = require_template_matches_main(root.path(), ONBOARDING).unwrap_err();
         assert!(changed.to_string().contains("differs from origin/main"));
+    }
+
+    #[test]
+    fn forgejo_primary_draft_is_opened_when_github_origin_is_stale() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        init_project_repository(path, ONBOARDING);
+        let previous = super::git_text(path, &["rev-parse", "origin/main"]).unwrap();
+        git_ok(
+            path,
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "--initial-branch=main",
+                ".forge.git",
+            ],
+        );
+        git_ok(path, &["remote", "add", "forgejo", ".forge.git"]);
+        let draft = template_path(path, ONBOARDING).unwrap();
+        let published_body = "---\nkind: onboarding\ntitle: Published on Forgejo\n---\n";
+        std::fs::write(&draft, published_body).unwrap();
+        git_ok(path, &["add", "drafts"]);
+        git_ok(path, &["commit", "--quiet", "-m", "Updated Draft"]);
+        git_ok(path, &["push", "--quiet", "forgejo", "main"]);
+
+        let github_primary = require_template_matches_main(path, ONBOARDING).unwrap_err();
+        assert!(github_primary
+            .to_string()
+            .contains("differs from origin/main"));
+        std::fs::create_dir_all(path.join(".forgejo/workflows")).unwrap();
+        let forgejo_primary = require_template_matches_main(path, ONBOARDING).unwrap();
+        assert_eq!(forgejo_primary.source, published_body);
+        assert_eq!(
+            forgejo_primary.commit_sha,
+            super::git_text(path, &["rev-parse", "HEAD"]).unwrap()
+        );
+        assert_ne!(forgejo_primary.commit_sha, previous);
     }
 
     #[test]

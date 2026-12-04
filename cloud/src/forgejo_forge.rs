@@ -313,6 +313,50 @@ impl ForgejoForge {
             .map_err(|source| ForgeError::Response { action, source })
     }
 
+    /// List the immediate entries in a repository directory at a pinned revision.
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn directory_entries_at(
+        &self,
+        project_code: &str,
+        directory: &str,
+        revision: &str,
+    ) -> Result<Vec<(String, bool)>, ForgeError> {
+        #[derive(Deserialize)]
+        struct Entry {
+            name: String,
+            #[serde(rename = "type")]
+            kind: String,
+        }
+        if directory.is_empty()
+            || !directory
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            || revision.len() != 40
+            || !revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(ForgeError::InvalidConfig("Project directory or commit SHA"));
+        }
+        let action = "listing a repository directory";
+        let url = format!("{}/contents/{directory}", self.repo_url(project_code)?);
+        let response = self
+            .request(self.http.get(url).query(&[("ref", revision)]))
+            .await?
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) if response.status().as_u16() == 404 => return Ok(Vec::new()),
+            other => Self::checked(other, action)?,
+        };
+        let entries = response
+            .json::<Vec<Entry>>()
+            .await
+            .map_err(|source| ForgeError::Response { action, source })?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| (entry.name, entry.kind == "file"))
+            .collect())
+    }
+
     /// Checks that the verified repository's public URL uses this forge's
     /// configured root, including its path prefix, and this Project's path.
     #[must_use]

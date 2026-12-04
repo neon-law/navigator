@@ -77,6 +77,7 @@ fn the_lean_navigator_names_only_its_own_verbs() {
         command_names(&help(&["relationship", "--help"])),
         ["add", "help"].map(String::from)
     );
+    assert!(help(&["notation", "--help"]).contains("navigator site notation create"));
     assert_eq!(
         command_names(&help(&["notation", "envelope", "--help"])),
         ["placements", "prepare", "send", "status", "help"].map(String::from)
