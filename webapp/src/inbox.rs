@@ -232,7 +232,10 @@ pub(crate) struct InboxShell {
 /// inbox.
 #[cfg(feature = "server")]
 pub(crate) async fn inbox_shell(role: ViewerRole) -> InboxShell {
-    let db = consume_context::<store::application_store::ApplicationStore>();
+    // A render with no application store (the hudson Project preview) has no shell to load.
+    let Some(db) = try_consume_context::<store::application_store::ApplicationStore>() else {
+        return InboxShell::default();
+    };
     let person = crate::workspace_agenda::shell_person(&db, person_id().await, role)
         .await
         .ok()

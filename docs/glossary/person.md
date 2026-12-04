@@ -34,8 +34,8 @@ names the dropped Person. See [storage models](../storage-models.md#people).
   [`store::persons`](../../store/src/persons.rs)
 
 A firm admin deactivates a Person who has left the firm, such as a former employee, from their Admin → People page. They
-can no longer sign in, staff lists and pickers leave them out, and they come off their matters; their record and history
-stay, and reactivating undoes it. Each change is a [Person Deactivation Event](person-deactivation-event.md).
+can no longer sign in, people lists and pickers leave them out, and they come off their matters; their record and
+history stay, and reactivating undoes it. Each change is a [Person Deactivation Event](person-deactivation-event.md).
 
 The table is `person`.
 

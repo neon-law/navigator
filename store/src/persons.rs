@@ -530,7 +530,7 @@ pub async fn default_firm_dri(_db: &ApplicationStore) -> Result<Option<Uuid>, Pe
 ///
 /// [`PersonError::Db`] if the lookup fails.
 ///
-/// Leaves out deactivated people (former staff): this list feeds the person pickers.
+/// Leaves out deactivated people (former employees): this list feeds the person pickers.
 pub async fn list_directory(_db: &ApplicationStore) -> Result<Vec<Person>, PersonError> {
     let pg = postgres_authority().await?;
     Box::pin(crate::postgres::people::directory(&pg, false)).await
@@ -574,7 +574,7 @@ pub async fn deactivation(
     Ok(row.and_then(|(at, by_name)| at.map(|at| Deactivation { at, by_name })))
 }
 
-/// Of `ids`, the people who are deactivated, so a list of staff can leave them out.
+/// Of `ids`, the people who are deactivated, so a list of people can leave them out.
 ///
 /// # Errors
 /// Returns an error when PostgreSQL cannot be read.

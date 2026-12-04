@@ -1252,19 +1252,19 @@ pub(crate) struct TimeEntryEditForm {
 enum EntryAccess {
     /// Not their matter: answer as if the entry did not exist.
     Hidden,
-    /// Staffed on the matter, but the entry is someone else's.
+    /// On the matter, but the entry is someone else's.
     NotTheirs,
     Edit,
 }
 
 /// The attorney who did the work edits their own entry, and the Owner edits any on a matter they reach. An admin of the
 /// matter's Firm (its principals, who audit every associate's and paralegal's time) edits any entry at that Firm from
-/// the Firm's own host, staffed on the matter or not, as time review shows it (`store::access::reviews_as_firm_admin`);
+/// the Firm's own host, on the matter or not, as time review shows it (`store::access::reviews_as_firm_admin`);
 /// never another Firm's, and never from another Brand's host. A read failure answers no.
-fn entry_decision(firm_admin_here: bool, staffed: bool, own_or_owner: bool) -> EntryAccess {
+fn entry_decision(firm_admin_here: bool, on_matter: bool, own_or_owner: bool) -> EntryAccess {
     if firm_admin_here {
         EntryAccess::Edit
-    } else if !staffed {
+    } else if !on_matter {
         EntryAccess::Hidden
     } else if own_or_owner {
         EntryAccess::Edit
@@ -1296,10 +1296,10 @@ async fn entry_access(
         firm_admin_here =
             store::access::reviews_as_firm_admin(project, &admin_firms, host_firm, brand.as_str());
     }
-    let staffed = firm_side_viewer(application_store, session, entry.project_id).await;
+    let on_matter = firm_side_viewer(application_store, session, entry.project_id).await;
     entry_decision(
         firm_admin_here,
-        staffed,
+        on_matter,
         entry.attorney_id == actor || session.role == store::persons::Role::Owner,
     )
 }
@@ -2041,18 +2041,18 @@ fn flash_for_timer(error: &store::timers::TimerError) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// Who edits a time entry: its attorney or the Owner on a matter they are staffed on, and a Firm admin from that
-    /// Firm's own host; anyone else staffed is told it is not theirs, and anyone else sees nothing.
+    /// Who edits a time entry: its attorney or the Owner on a matter they are on, and a Firm admin from that
+    /// Firm's own host; anyone else on the matter is told it is not theirs, and anyone else sees nothing.
     #[test]
     fn a_time_entry_is_edited_by_its_attorney_the_owner_or_a_firm_admin_at_home() {
         use super::{entry_decision, EntryAccess};
         let decide =
-            |admin, staffed, own_or_owner| match entry_decision(admin, staffed, own_or_owner) {
+            |admin, on_matter, own_or_owner| match entry_decision(admin, on_matter, own_or_owner) {
                 EntryAccess::Edit => "edit",
                 EntryAccess::NotTheirs => "not theirs",
                 EntryAccess::Hidden => "hidden",
             };
-        // (Firm admin at this host, staffed on the matter, their own entry or the Owner)
+        // (Firm admin at this host, on the matter, their own entry or the Owner)
         assert_eq!(decide(false, true, true), "edit", "own entry, or the Owner");
         assert_eq!(
             decide(false, true, false),
@@ -2062,18 +2062,18 @@ mod tests {
         assert_eq!(
             decide(true, false, false),
             "edit",
-            "a Firm admin at home, not staffed"
+            "a Firm admin at home, not on the matter"
         );
         assert_eq!(
             decide(true, true, false),
             "edit",
-            "a Firm admin at home, staffed"
+            "a Firm admin at home, on the matter"
         );
         assert_eq!(decide(false, false, false), "hidden", "not their matter");
         assert_eq!(
             decide(false, false, true),
             "hidden",
-            "unstaffed, even their own or the Owner"
+            "not on the matter, even their own or the Owner"
         );
     }
 

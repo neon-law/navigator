@@ -1559,7 +1559,7 @@ async fn admin_person_delete(
     }
 }
 
-/// `POST /app/admin/people/{id}/deactivate` — a person has left the firm: they can no longer sign in, staff lists and
+/// `POST /app/admin/people/{id}/deactivate` — a person has left the firm: they can no longer sign in, people lists and
 /// pickers leave them out, and they come off their matters (`store::people_commands::set_person_active`).
 async fn admin_person_deactivate(
     State(s): State<AdminState>,

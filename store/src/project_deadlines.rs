@@ -1420,7 +1420,15 @@ pub async fn complete(
     project_id: Uuid,
     id: Uuid,
 ) -> Result<Deadline, DeadlineError> {
-    transition(application_store, project_id, id, STATUS_COMPLETE, false, None).await
+    transition(
+        application_store,
+        project_id,
+        id,
+        STATUS_COMPLETE,
+        false,
+        None,
+    )
+    .await
 }
 
 pub async fn cancel(
@@ -1428,7 +1436,15 @@ pub async fn cancel(
     project_id: Uuid,
     id: Uuid,
 ) -> Result<Deadline, DeadlineError> {
-    transition(application_store, project_id, id, STATUS_CANCELLED, false, None).await
+    transition(
+        application_store,
+        project_id,
+        id,
+        STATUS_CANCELLED,
+        false,
+        None,
+    )
+    .await
 }
 
 /// Complete or cancel an overdue Deadline with the report's confirmation guard.
@@ -1444,7 +1460,15 @@ pub async fn triage_overdue(
     } else {
         STATUS_COMPLETE
     };
-    transition(application_store, project_id, id, next, false, Some(confirmed)).await
+    transition(
+        application_store,
+        project_id,
+        id,
+        next,
+        false,
+        Some(confirmed),
+    )
+    .await
 }
 
 /// Restore the same cancelled row to open. Open rows are unchanged; complete
@@ -1478,7 +1502,9 @@ pub async fn undo_complete(
     .map_err(crate::postgres::matter::MatterAuthorityError::Query)?;
     // A completion with no recorded instant predates the window and is final too.
     match recent {
-        Some(Some(true)) => transition(application_store, project_id, id, STATUS_OPEN, true, None).await,
+        Some(Some(true)) => {
+            transition(application_store, project_id, id, STATUS_OPEN, true, None).await
+        }
         Some(_) => Err(DeadlineError::Invalid(
             "a check-off can be undone only in the first five minutes".into(),
         )),

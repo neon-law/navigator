@@ -391,7 +391,7 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
     let rows = store::firms::memberships_for_firm(&application_store, firm.id)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
-    // Former staff (deactivated people) leave the member list; their record stays under Admin → People → Former staff.
+    // Former members (deactivated people) leave the member list; their record stays under Admin → People → Former members.
     let ids: Vec<_> = rows.iter().map(|row| row.person_id).collect();
     let former = store::persons::deactivated_among(&application_store, &ids)
         .await

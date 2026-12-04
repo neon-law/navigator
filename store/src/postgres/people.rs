@@ -216,7 +216,7 @@ pub(crate) async fn directory_page(
             clauses.push(format!("{column} ILIKE ${}", texts.len()));
         }
     }
-    // Former staff (deactivated people) are listed only when asked for, under `status=former`.
+    // Former members (deactivated people) are listed only when asked for, under `status=former`.
     clauses.push(if params.filter("status") == "former" {
         "id IN (SELECT id FROM person WHERE deactivated_at IS NOT NULL)".to_owned()
     } else {

@@ -663,7 +663,7 @@ pub struct DeactivationOutcome {
 }
 
 /// Deactivate (`active = false`) or reactivate (`active = true`) a person who has left the firm, such as a former
-/// employee. Their record and history stay; they cannot sign in, their sessions end, and staff lists and pickers leave
+/// employee. Their record and history stay; they cannot sign in, their sessions end, and people lists and pickers leave
 /// them out. Deactivating also takes them off each matter they are on, keeping their time and done tasks there and
 /// handing back their open tasks; a matter where they are the only lead attorney keeps them until another is named.
 ///
@@ -826,8 +826,8 @@ mod tests {
             member(admin.id, firm, FirmMembership::Admin).await;
             let outsider = person("outsider", Role::Admin).await;
             member(outsider.id, other_firm, FirmMembership::Admin).await;
-            let staff = person("staff", Role::Lawyer).await;
-            member(staff.id, firm, FirmMembership::Lawyer).await;
+            let associate = person("associate", Role::Lawyer).await;
+            member(associate.id, firm, FirmMembership::Lawyer).await;
             let owner = person("owner", Role::Owner).await;
 
             let blocked = |result: Result<DeactivationOutcome, PeopleCommandError>| {
@@ -835,30 +835,30 @@ mod tests {
             };
             assert!(blocked(set_person_active(&db, admin.id, false, admin.id, Role::Admin, None).await), "self");
             assert!(
-                blocked(set_person_active(&db, staff.id, false, admin.id, Role::Admin, Some(&staff.email)).await),
+                blocked(set_person_active(&db, associate.id, false, admin.id, Role::Admin, Some(&associate.email)).await),
                 "the bootstrap Owner"
             );
             assert!(blocked(set_person_active(&db, owner.id, false, admin.id, Role::Admin, None).await), "ranked above");
             assert!(
-                blocked(set_person_active(&db, staff.id, false, outsider.id, Role::Admin, None).await),
+                blocked(set_person_active(&db, associate.id, false, outsider.id, Role::Admin, None).await),
                 "an admin of another firm"
             );
 
             let led = crate::test_support::seed_project_id(&db, "deactivate-led").await;
-            let staffed = crate::test_support::seed_project_id(&db, "deactivate-staffed").await;
+            let joined = crate::test_support::seed_project_id(&db, "deactivate-joined").await;
             for (project_id, dri) in [
                 (led, DriRequest::Designate(crate::projects::DriSide::Lawyer)),
-                (staffed, DriRequest::Unchanged),
+                (joined, DriRequest::Unchanged),
             ] {
                 add_participant(
                     &db,
-                    &AddParticipantCommand { project_id, person_id: staff.id, dri, actor: DriActor::System },
+                    &AddParticipantCommand { project_id, person_id: associate.id, dri, actor: DriActor::System },
                 )
                 .await
                 .unwrap();
             }
             let led_name = crate::projects::find_by_id(&db, led).await.unwrap().unwrap().name;
-            let outcome = set_person_active(&db, staff.id, false, owner.id, Role::Owner, None)
+            let outcome = set_person_active(&db, associate.id, false, owner.id, Role::Owner, None)
                 .await
                 .unwrap();
             assert_eq!(
@@ -871,7 +871,7 @@ mod tests {
                           WHERE e.person_id = p.id AND e.event_kind = 'deactivated' AND e.actor_person_id = $2)
                    FROM person p WHERE p.id = $1",
             )
-            .bind(staff.id)
+            .bind(associate.id)
             .bind(owner.id)
             .fetch_one(pg.pool())
             .await
@@ -880,9 +880,9 @@ mod tests {
             assert_eq!(events, 1);
 
             // The firm's admin passes the same gate to bring them back.
-            set_person_active(&db, staff.id, true, admin.id, Role::Admin, None).await.unwrap();
+            set_person_active(&db, associate.id, true, admin.id, Role::Admin, None).await.unwrap();
             let still: bool = sqlx::query_scalar("SELECT deactivated_at IS NULL FROM person WHERE id = $1")
-                .bind(staff.id)
+                .bind(associate.id)
                 .fetch_one(pg.pool())
                 .await
                 .unwrap();

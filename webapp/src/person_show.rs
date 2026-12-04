@@ -178,7 +178,7 @@ fn flash_notice(query: &PersonShowQuery, email: &str) -> Option<PersonNotice> {
         (_, Some("deactivated")) => Some(PersonNotice {
             success: true,
             message: match query.removed.unwrap_or(0) {
-                0 => "Deactivated. They can no longer sign in, and staff lists leave them out."
+                0 => "Deactivated. They can no longer sign in, and people lists leave them out."
                     .to_string(),
                 1 => "Deactivated and taken off 1 matter. They can no longer sign in.".to_string(),
                 n => format!("Deactivated and taken off {n} matters. They can no longer sign in."),
@@ -551,7 +551,7 @@ fn deactivation_panel(view: &PersonShowView) -> Element {
     rsx! {
         div { id: "person-deactivation", class: "action-row",
             if let Some(status) = view.deactivated.clone() {
-                p { class: "nav-flash nav-flash--danger", "{status} They cannot sign in, and staff lists and pickers leave them out. Their record and history are kept." }
+                p { class: "nav-flash nav-flash--danger", "{status} They cannot sign in, and people lists and pickers leave them out. Their record and history are kept." }
                 if !view.still_on.is_empty() {
                     p { "Still on these matters, as the only lead attorney. Make another lawyer the lead there, then remove them:" }
                     ul {
@@ -570,7 +570,7 @@ fn deactivation_panel(view: &PersonShowView) -> Element {
                     form { method: "post", action: deactivate_action,
                         "aria-label": "Confirm deactivating this person",
                         input { r#type: "hidden", name: "_csrf", value: "{csrf_token}" }
-                        p { "They will no longer be able to sign in, and they come off the staff lists, the person pickers and their matters. Their time, documents and history stay. You can reactivate them later." }
+                        p { "They will no longer be able to sign in, and they come off the people lists, the person pickers and their matters. Their time, documents and history stay. You can reactivate them later." }
                         button { class: "nav-btn nav-btn--danger", r#type: "submit", "Confirm deactivation" }
                     }
                 }

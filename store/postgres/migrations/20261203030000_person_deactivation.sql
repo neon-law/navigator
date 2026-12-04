@@ -1,6 +1,6 @@
 -- A firm deactivates a person who has left it, such as a former employee (Waleed, 2026-12-02). The record and all of
 -- its history stay: time, documents, tasks, events and audit rows keep naming the person. Deactivation only stops the
--- person from acting or being chosen: they cannot sign in, every session they hold ends at once, and the staff lists
+-- person from acting or being chosen: they cannot sign in, every session they hold ends at once, and the people lists
 -- and person pickers leave them out. It can be undone; each deactivation and reactivation is journaled.
 ALTER TABLE person ADD COLUMN deactivated_at TIMESTAMPTZ;
 ALTER TABLE person ADD COLUMN deactivated_by UUID REFERENCES person(id);

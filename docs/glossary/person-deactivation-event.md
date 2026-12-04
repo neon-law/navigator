@@ -4,9 +4,9 @@ description: "An immutable record that a firm deactivated a Person who left it, 
 ---
 
 Each event names the [Person](person.md), the actor, whether the Person was deactivated or reactivated, and when. A
-deactivated Person, such as a former employee, cannot sign in, and every session they hold ends at once. Staff lists and
-person pickers leave them out, and they come off their matters. Their record and history stay, and Admin → People →
-Former staff lists them for reactivation.
+deactivated Person, such as a former employee, cannot sign in, and every session they hold ends at once. People lists
+and person pickers leave them out, and they come off their matters. Their record and history stay, and Admin → People →
+Former members lists them for reactivation.
 
 The table is `person_deactivation_events`.
 

@@ -359,7 +359,7 @@ pub async fn visible_lawyer_projects_for_brand(
 
 /// The matters whose time a person reviews on the current host's Brand and Firm: those they participate in, plus every
 /// matter of a Firm where they hold the `admin` membership. A firm's principals audit all of its associates' and
-/// paralegals' time, so a Firm admin sees that Firm's entries on matters they are not staffed on; never another Firm's.
+/// paralegals' time, so a Firm admin sees that Firm's entries on matters they are not on; never another Firm's.
 pub async fn time_review_projects_for_brand(
     db: &ApplicationStore,
     person_id: Uuid,
@@ -729,13 +729,13 @@ mod tests {
             p.firm_id = firm;
             p
         };
-        let staffed = matter(Some(ours), "neon");
-        let unstaffed = matter(Some(ours), "neon");
+        let participating = matter(Some(ours), "neon");
+        let outside = matter(Some(ours), "neon");
         let other_firm = matter(Some(theirs), "neon");
         let no_firm = matter(None, "neon");
         let all = vec![
-            staffed.clone(),
-            unstaffed.clone(),
+            participating.clone(),
+            outside.clone(),
             other_firm.clone(),
             no_firm,
         ];
@@ -743,14 +743,14 @@ mod tests {
 
         let reviewed = firm_admin_matters(
             all.clone(),
-            std::slice::from_ref(&staffed),
+            std::slice::from_ref(&participating),
             &admin_of(&[ours]),
             Some(ours),
             "neon",
         );
         assert_eq!(
             reviewed.iter().map(|p| p.id).collect::<Vec<_>>(),
-            vec![unstaffed.id]
+            vec![outside.id]
         );
 
         assert!(

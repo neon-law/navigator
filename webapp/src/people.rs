@@ -127,7 +127,7 @@ pub struct PeopleView {
     pub sort: String,
     pub filter_name: String,
     pub filter_email: String,
-    /// Listing former staff (deactivated people) instead of current ones: `filter[status]=former`.
+    /// Listing former members (deactivated people) instead of current ones: `filter[status]=former`.
     #[serde(default)]
     pub former: bool,
     pub role: ViewerRole,
@@ -418,14 +418,14 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
                     document::Stylesheet { href: "{view.tokens_href}" }
                     crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
                     div { id: "admin-people", tabindex: "-1",
-                        h1 { if view.former { "Former staff" } else { "People" } }
+                        h1 { if view.former { "Former members" } else { "People" } }
                         p {
                             a { class: "nav-btn nav-btn--primary people-new", href: "{NEW_HREF}", "Add person" }
                             " "
                             if view.former {
                                 a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}", "Back to current people" }
                             } else {
-                                a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}?filter%5Bstatus%5D=former", "Former staff" }
+                                a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}?filter%5Bstatus%5D=former", "Former members" }
                             }
                         }
                         if let Some(error) = error.as_ref() {

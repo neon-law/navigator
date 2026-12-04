@@ -180,7 +180,7 @@ async fn postgres_people_helpers_read_filter_write_and_guard_columns() {
         );
         assert!(!super::is_admitted(&pg, Uuid::new_v4()).await.unwrap());
 
-        // A deactivated person (former staff) cannot sign in, every session they hold ends, and the person pickers
+        // A deactivated person (former employee) cannot sign in, every session they hold ends, and the person pickers
         // leave them out; reactivating restores all of it.
         assert!(super::is_admitted(&pg, lawyer.id).await.unwrap());
         sqlx::query("UPDATE person SET deactivated_at=now(), deactivated_by=$2 WHERE id=$1")
