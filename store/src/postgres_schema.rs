@@ -1578,6 +1578,7 @@ mod tests {
             ("20261204163300_docket_entry_number_pending.sql", include_str!("../postgres/migrations/20261204163300_docket_entry_number_pending.sql")),
             ("20261204170000_social_publication_attempt_time.sql", include_str!("../postgres/migrations/20261204170000_social_publication_attempt_time.sql")),
             ("20261204170500_post_provider_captions.sql", include_str!("../postgres/migrations/20261204170500_post_provider_captions.sql")),
+            ("20261204171000_brand_social_publication_defaults.sql", include_str!("../postgres/migrations/20261204171000_brand_social_publication_defaults.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

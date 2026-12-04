@@ -179,6 +179,8 @@ erDiagram
         string logo_object_key
         string name
         string primary_color
+        string publication_default_time
+        string publication_default_zone
         string typeface
         datetime updated_at
         string website_url
@@ -1844,6 +1846,7 @@ erDiagram
         uuid id
         datetime inserted_at
         string instagram_caption
+        string linkedin_caption
         datetime publish_at
         string selected_social_accounts
         string slug
@@ -1852,11 +1855,13 @@ erDiagram
         string status
         string threads_caption
         boolean tiktok_ai_generated
+        string tiktok_caption
         string title
         datetime updated_at
         boolean vertical_video
         string video_asset
         string video_orientation
+        string x_caption
         string youtube_caption
     }
     product {
@@ -2410,6 +2415,7 @@ erDiagram
         int attempt_count
         uuid id
         datetime inserted_at
+        datetime last_attempt_at
         string last_error
         string permalink
         uuid post_id

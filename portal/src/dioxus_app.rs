@@ -5089,6 +5089,9 @@ pub const APP_BRAND_ATTACH_PATH: &str = "/app/admin/brands/{key}/attach";
 
 /// Save the Brand's Letterhead (`store::brand_letterheads::save_for_actor`).
 pub const APP_BRAND_LETTERHEAD_PATH: &str = "/app/admin/brands/{key}/letterhead";
+/// Save the Brand defaults used to suggest publication time in its Post composer.
+pub const APP_BRAND_PUBLICATION_DEFAULTS_PATH: &str =
+    "/app/admin/brands/{key}/publication-defaults";
 
 /// Native POST twin of `PATCH /app/api/brands/{key}` so the edit form stays
 /// a classic navigation, plus the website and attach forms on the same page.
@@ -5114,6 +5117,10 @@ pub fn app_brands_edit_post_router(
         .route(
             APP_BRAND_LETTERHEAD_PATH,
             axum::routing::post(crate::brand_edit::post_brand_letterhead),
+        )
+        .route(
+            APP_BRAND_PUBLICATION_DEFAULTS_PATH,
+            axum::routing::post(crate::brand_edit::post_brand_publication_defaults),
         )
         .with_state(application_store)
         .layer(from_fn_with_state(

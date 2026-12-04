@@ -151,6 +151,9 @@ pub struct BlogCatalogPage {
     pub firm_name: String,
     #[serde(default)]
     pub calendar: CalendarMonth,
+    /// A saved Brand default can yield no valid instant on the selected date.
+    #[serde(default)]
+    publication_suggestions: std::collections::BTreeMap<String, Option<String>>,
     /// The redesigned shell's person menu, firm switcher and sidebar counts.
     #[serde(default)]
     pub(crate) shell: crate::inbox::InboxShell,
@@ -168,6 +171,8 @@ pub struct CalendarMonth {
     today: String,
     days: Vec<Option<String>>,
     compose_at: String,
+    #[serde(default)]
+    selected_day: Option<chrono::NaiveDate>,
 }
 
 #[cfg(any(feature = "server", test))]
@@ -198,10 +203,10 @@ fn calendar_month(month: Option<&str>, day: Option<&str>, today: NaiveDate) -> C
     while !days.len().is_multiple_of(7) {
         days.push(None);
     }
-    let compose_at = day
+    let selected_day = day
         .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
-        .filter(|date| *date >= first && *date < next)
-        .map_or_else(String::new, |date| format!("{date}T09:00:00+00:00"));
+        .filter(|date| *date >= first && *date < next);
+    let compose_at = selected_day.map_or_else(String::new, |date| format!("{date}T09:00:00+00:00"));
     CalendarMonth {
         label: first.format("%B %Y").to_string(),
         month: first.format("%Y-%m").to_string(),
@@ -210,6 +215,7 @@ fn calendar_month(month: Option<&str>, day: Option<&str>, today: NaiveDate) -> C
         today: today.to_string(),
         days,
         compose_at,
+        selected_day,
     }
 }
 
@@ -348,11 +354,25 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
     .await
     .map(|axum::Extension(token)| token.0)
     .unwrap_or_default();
+    let now = Utc::now();
     let calendar = calendar_month(
         query.month.as_deref(),
         query.day.as_deref(),
-        Utc::now().date_naive(),
+        now.date_naive(),
     );
+    let publication_suggestions = store::brands::publication_defaults(&application_store, &brands)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?
+        .into_iter()
+        .map(|(brand, settings)| {
+            (
+                brand,
+                settings
+                    .suggest(calendar.selected_day, now)
+                    .map(|at| at.to_rfc3339()),
+            )
+        })
+        .collect();
     Ok(BlogCatalogPage {
         role,
         brands,
@@ -417,6 +437,7 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         calendar,
+        publication_suggestions,
         // The shell's person and counts read the application database, which this route reaches only through the
         // request's own store.
         shell: crate::server_store::with_request_store(async {
@@ -868,6 +889,13 @@ fn schedule_post_form(page: &BlogCatalogPage) -> Element {
             for brand in brands {
                 p { a { href: "/app/admin/brands/{brand}/edit", "Connect or review {brand} social accounts" } }
                 {
+                    let suggestion = page.publication_suggestions.get(brand);
+                    let publish_at = suggestion.map_or(page.calendar.compose_at.as_str(), |time| time.as_deref().unwrap_or_default());
+                    let time_help = if suggestion.is_some_and(Option::is_none) {
+                        "No future default time on this date. Enter a time with its UTC offset."
+                    } else {
+                        "Review the suggested time and UTC offset. Leave blank to publish now."
+                    };
                     let mut fields = vec![
                         Field::select("Brand", "brand", vec![Choice::new(brand, brand)], Some(brand.clone())).required(),
                         Field::text("Slug", "slug", "").required(),
@@ -881,7 +909,7 @@ fn schedule_post_form(page: &BlogCatalogPage) -> Element {
                         Field::textarea("LinkedIn caption", "linkedin_caption", "", 4),
                         Field::textarea("X caption", "x_caption", "", 4),
                         Field::textarea("Website Post", "body_markdown", "", 5).required(),
-                        Field::text("Publication time (with UTC offset)", "publish_at", &page.calendar.compose_at).help("For example: 2026-10-19T09:00:00-05:00. Leave blank to publish now."),
+                        Field::text("Publication time (with UTC offset)", "publish_at", publish_at).help(time_help),
                         Field::text("Uploaded video asset", "video_asset", page.uploaded_video.as_ref().filter(|video| video.key.starts_with(&format!("img/{brand}/"))).map_or("", |video| video.key.as_str())),
                         Field::select("AI-generated video", "tiktok_ai_generated", vec![Choice::new("", "Choose for TikTok"), Choice::new("false", "No"), Choice::new("true", "Yes")], None),
                     ];
@@ -1312,6 +1340,7 @@ mod tests {
                 orientation: "vertical".into(),
             }),
             brand_filter: Some("neon".into()),
+            publication_suggestions: std::collections::BTreeMap::new(),
             tokens_href: "/assets/brand.css".into(),
             firm_name: "Neon Law".into(),
             calendar: calendar_month(
@@ -1322,6 +1351,25 @@ mod tests {
             shell: crate::inbox::InboxShell::default(),
             logo: None,
         }
+    }
+
+    #[test]
+    fn compose_prefills_only_its_brands_explicit_default_instant() {
+        let mut calendar = page();
+        calendar
+            .publication_suggestions
+            .insert("neon".into(), Some("2030-01-02T13:11:00+00:00".into()));
+        calendar
+            .publication_suggestions
+            .insert("vesta".into(), Some("2030-01-02T19:45:00-08:00".into()));
+        let html = dioxus_ssr::render_element(schedule_post_form(&calendar));
+        assert!(html.contains("2030-01-02T13:11:00+00:00"));
+        assert!(!html.contains("2030-01-02T19:45:00-08:00"));
+
+        calendar.publication_suggestions.insert("neon".into(), None);
+        let html = dioxus_ssr::render_element(schedule_post_form(&calendar));
+        assert!(html.contains("No future default time on this date"));
+        assert!(!html.contains("2030-01-02T13:11:00+00:00"));
     }
 
     #[test]

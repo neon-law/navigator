@@ -6621,6 +6621,90 @@ async fn admin_hub_links_to_social_and_calendar_without_owner_keys() {
     c.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn brand_publication_defaults_prefill_the_post_composer() {
+    async fn read(c: &Client, selector: &str) -> String {
+        c.find(Locator::Css(selector))
+            .await
+            .unwrap()
+            .prop("value")
+            .await
+            .unwrap()
+            .unwrap_or_default()
+    }
+
+    async fn capture(c: &Client, selector: &str, frame: &str) {
+        let Some(directory) = env::var_os("NAV_BRAND_POSTS_CAPTURE") else {
+            return;
+        };
+        c.execute(
+            "document.querySelector(arguments[0]).scrollIntoView({ block: 'center' })",
+            vec![serde_json::json!(selector)],
+        )
+        .await
+        .unwrap();
+        let path = std::path::PathBuf::from(directory).join(frame);
+        std::fs::write(path, c.screenshot().await.unwrap()).unwrap();
+    }
+
+    // The suite's normal runner allows a missing local fixture. The browser
+    // gate sets NAV_REQUIRE_HARNESS to fail if there is no real session.
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_owner(&c).await;
+    let edit = format!("{}/app/admin/brands/neon/edit", base_url());
+    c.goto(&edit).await.unwrap();
+    let time = "#publication-default-time";
+    let zone = "#publication-default-zone";
+    let submit = "form[action$='/publication-defaults'] button[type='submit']";
+    assert_form_csrf(&c, "form[action$='/publication-defaults']").await;
+    let prior_time = read(&c, time).await;
+    let prior_zone = read(&c, zone).await;
+    fill_text_field(&c, time, "13:11").await;
+    fill_text_field(&c, zone, "UTC").await;
+    capture(&c, time, "01-brand-defaults.png").await;
+    scroll_and_js_click(&c, submit).await;
+    wait_for_text(
+        &c,
+        "The publication defaults are saved.",
+        Duration::from_secs(10),
+    )
+    .await;
+    c.refresh().await.unwrap();
+    assert_eq!(read(&c, time).await, "13:11");
+    assert_eq!(read(&c, zone).await, "UTC");
+
+    let date = chrono::Utc::now().date_naive().succ_opt().unwrap();
+    c.goto(&format!(
+        "{}/app/social/calendar?brand_key=neon&month={}&day={date}",
+        base_url(),
+        date.format("%Y-%m"),
+    ))
+    .await
+    .unwrap();
+    wait_for_text(&c, "Schedule for neon", Duration::from_secs(10)).await;
+    let publish_at = "form[action='/app/api/blog/schedule'] input[name='publish_at']";
+    assert_eq!(read(&c, publish_at).await, format!("{date}T13:11:00+00:00"));
+    capture(&c, publish_at, "02-compose-time.png").await;
+    let tiktok = "form[action='/app/api/blog/schedule'] textarea[name='tiktok_caption']";
+    // Enter draft text only. Never submit the schedule or call a provider.
+    fill_text_field(&c, tiktok, &"Approved synthetic TikTok caption. ".repeat(8)).await;
+    capture(&c, tiktok, "03-compose-caption.png").await;
+
+    c.goto(&edit).await.unwrap();
+    fill_text_field(&c, time, &prior_time).await;
+    fill_text_field(&c, zone, &prior_zone).await;
+    scroll_and_js_click(&c, submit).await;
+    wait_for_text(
+        &c,
+        "The publication defaults are saved.",
+        Duration::from_secs(10),
+    )
+    .await;
+    c.close().await.unwrap();
+}
+
 /// Fill one Brand social destination and POST its selection in a single script.
 ///
 /// `send_keys` and a native WebDriver click drop the value on this Dioxus form.

@@ -25,6 +25,10 @@ pub struct BrandsEditView {
     pub social_accounts: Vec<SocialAccountView>,
     #[serde(default)]
     pub social_selections: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub publication_time: String,
+    #[serde(default)]
+    pub publication_zone: String,
     /// The Owner-approved website, `https://<host>`; its host is the Brand's
     /// approved email domain.
     #[serde(default)]
@@ -186,6 +190,8 @@ pub async fn get_brands_edit() -> Result<BrandsEditView, ServerFnError> {
         firm_href: None,
         social_accounts: Vec::new(),
         social_selections: std::collections::BTreeMap::default(),
+        publication_time: String::new(),
+        publication_zone: String::new(),
         website_url: None,
         worn_by_firm: false,
         letterhead: None,
@@ -193,6 +199,8 @@ pub async fn get_brands_edit() -> Result<BrandsEditView, ServerFnError> {
         error: query.error.clone(),
         notice: if query.saved.as_deref() == Some("letterhead") {
             Some("The letterhead is saved.".to_string())
+        } else if query.saved.as_deref() == Some("publication-defaults") {
+            Some("The publication defaults are saved.".to_string())
         } else if query.website_saved {
             Some("The website is saved.".to_string())
         } else if query.attached {
@@ -308,9 +316,19 @@ pub async fn get_brands_edit() -> Result<BrandsEditView, ServerFnError> {
         }
         Err(_) => None,
     };
+    let defaults =
+        store::brands::publication_defaults(&application_store, std::slice::from_ref(&key))
+            .await
+            .map_err(|error| ServerFnError::new(error.to_string()))?;
 
     Ok(BrandsEditView {
         letterhead,
+        publication_time: defaults.get(&key).map_or_else(String::new, |settings| {
+            settings.local_time.format("%H:%M").to_string()
+        }),
+        publication_zone: defaults.get(&key).map_or_else(String::new, |settings| {
+            settings.time_zone.name().to_string()
+        }),
         fields: Some(BrandPresentationFields {
             name: brand.name,
             typeface: brand.typeface.unwrap_or_default(),
@@ -802,6 +820,7 @@ pub fn brands_edit_body(view: &BrandsEditView) -> Element {
                         p { a { href: "{href}", "Firm settings and people" } }
                     }
                     {social_accounts(view)}
+                    {publication_defaults_form(view)}
                     {presentation_form(view, fields)}
                     {website_section(view)}
                     {letterhead_section(view)}
@@ -817,6 +836,26 @@ pub fn brands_edit_body(view: &BrandsEditView) -> Element {
                 },
             }
         }
+        }
+    }
+}
+
+fn publication_defaults_form(view: &BrandsEditView) -> Element {
+    rsx! {
+        FormCard {
+            title: "Post publication defaults".to_string(),
+            action: format!("/app/admin/brands/{}/publication-defaults", view.key),
+            submit_label: "Save publication defaults".to_string(),
+            heading: Heading::H2,
+            csrf_token: Some(view.csrf_token.clone()),
+            fields: vec![
+                Field::text("Local publication time", "local_time", &view.publication_time)
+                    .id("publication-default-time")
+                    .help("Use HH:MM. Clear both fields to remove the default."),
+                Field::text("Publication time zone", "time_zone", &view.publication_zone)
+                    .id("publication-default-zone")
+                    .help("Use an IANA zone such as America/Los_Angeles or UTC."),
+            ],
         }
     }
 }
@@ -838,6 +877,8 @@ mod tests {
             csrf_token: "TOK".to_string(),
             social_accounts: Vec::new(),
             social_selections: std::collections::BTreeMap::default(),
+            publication_time: String::new(),
+            publication_zone: String::new(),
             website_url: None,
             worn_by_firm: false,
             letterhead: None,

@@ -34,6 +34,10 @@ restyling a signed engagement. New drafts use the current resolved identity; the
 
 ## Stored presentation and administration
 
+The Brand editor holds an optional default local publication time and IANA time zone. Owner or the owning Firm's Admin
+DRI can save or clear the pair. The [Post](post.md) composer uses it to suggest a future time with that date's explicit
+UTC offset. Existing Post schedules keep their own timestamps.
+
 A row may carry a canonical **website URL**, `https://<host>`. Its host is the Brand's approved email domain, and the
 set of those domains across every Brand is the only allowlist for account admission
 ([`store::brand_domains`](../../store/src/brand_domains.rs)); no second list exists. Only Owner sets or clears it, in

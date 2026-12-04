@@ -38,6 +38,7 @@ pub mod projects;
 pub mod question_registry;
 pub mod seed;
 pub mod social;
+pub mod social_schedule;
 pub mod trademark;
 pub mod workspace;
 

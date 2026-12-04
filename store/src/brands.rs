@@ -208,6 +208,8 @@ pub struct BrandEdit {
     pub font_family: Option<Option<String>>,
 }
 
+pub use model::social_schedule::PublicationDefaults;
+
 /// Errors from the brand command seam.
 #[derive(Debug, thiserror::Error)]
 pub enum BrandError {
@@ -256,6 +258,8 @@ pub enum BrandError {
     /// The proposed website URL breaks a [`crate::brand_domains`] rule.
     #[error(transparent)]
     InvalidWebsiteUrl(#[from] crate::brand_domains::WebsiteUrlError),
+    #[error("the Brand has an invalid stored publication time zone")]
+    InvalidPublicationDefaults,
     /// [`delete`] is refused while a `firm_brand` or `project.brand` row
     /// still names this brand's key — deleting it would leave those rows
     /// pointing at nothing.
@@ -280,6 +284,9 @@ impl BrandError {
                 "{hex} is {ratio:.1}:1 against {against}; it must be at least {required:.1}:1."
             ),
             Self::InvalidWebsiteUrl(error) => format!("{}.", capitalized(&error.to_string())),
+            Self::InvalidPublicationDefaults => {
+                "The Brand's publication time zone is invalid.".into()
+            }
             Self::InvalidFontLicence(_) => {
                 format!("Pick a font licence: {}.", FONT_LICENCES.join(", "))
             }
@@ -443,6 +450,62 @@ pub async fn update(
     .await
 }
 
+/// Read the private publication defaults for Brand keys the caller already authorized.
+///
+/// # Errors
+/// The stored settings could not be read or decoded.
+pub async fn publication_defaults(
+    _application_store: &ApplicationStore,
+    brand_keys: &[String],
+) -> Result<std::collections::BTreeMap<String, PublicationDefaults>, BrandError> {
+    if brand_keys.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let pg = crate::postgres::tenancy::db().await?;
+    let rows: Vec<(String, chrono::NaiveTime, String)> = sqlx::query_as(
+        "SELECT brand_key, publication_default_time, publication_default_zone \
+         FROM brand WHERE brand_key = ANY($1) AND publication_default_time IS NOT NULL",
+    )
+    .bind(brand_keys)
+    .fetch_all(pg.pool())
+    .await?;
+    rows.into_iter()
+        .map(|(key, local_time, zone)| {
+            let time_zone = zone
+                .parse()
+                .map_err(|_| BrandError::InvalidPublicationDefaults)?;
+            Ok((
+                key,
+                PublicationDefaults {
+                    local_time,
+                    time_zone,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// Save or clear defaults with the Brand edit gate. The setting is a compose hint
+/// and never changes a Post that already has a schedule.
+///
+/// # Errors
+/// The actor cannot edit this Brand, or the settings could not be saved.
+pub async fn set_publication_defaults(
+    _application_store: &ApplicationStore,
+    actor_role: Role,
+    actor_person_id: Option<Uuid>,
+    brand_id: Uuid,
+    defaults: Option<PublicationDefaults>,
+) -> Result<(), BrandError> {
+    crate::postgres::tenancy::set_brand_publication_defaults(
+        actor_role,
+        actor_person_id,
+        brand_id,
+        defaults,
+    )
+    .await
+}
+
 /// Attach an uploaded logo. Authorized exactly as [`update`]. `object_key` is
 /// the public assets-bucket key the caller already wrote the validated bytes
 /// to; `content_type` is `image/png` or `image/svg+xml`. Overwrites any prior
@@ -538,4 +601,106 @@ pub async fn delete(
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+    use crate::test_support;
+
+    #[tokio::test]
+    async fn brand_publication_defaults_stay_private_to_the_brand_edit_scope() {
+        use crate::posts::{self, SourceCaptions, SourcePost};
+        use chrono::NaiveDate;
+
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (_, own_admin) =
+                test_support::seed_firm_with_new_brand(&db, "publish-defaults-own").await;
+            let (_, other_admin) =
+                test_support::seed_firm_with_new_brand(&db, "publish-defaults-other").await;
+            let brand = find_by_key(&db, "publish-defaults-own")
+                .await
+                .unwrap()
+                .unwrap();
+            let keys = [brand.key.clone()];
+            let noon = PublicationDefaults::from_input("13:11", "UTC").unwrap();
+            let evening = PublicationDefaults::from_input("19:45", "America/Los_Angeles").unwrap();
+
+            set_publication_defaults(&db, Role::Admin, Some(own_admin), brand.id, noon)
+                .await
+                .unwrap();
+            assert_eq!(
+                publication_defaults(&db, &keys)
+                    .await
+                    .unwrap()
+                    .get(&brand.key),
+                noon.as_ref()
+            );
+            assert!(matches!(
+                set_publication_defaults(&db, Role::Admin, Some(other_admin), brand.id, evening)
+                    .await,
+                Err(BrandError::NotAuthorized),
+            ));
+            assert_eq!(
+                publication_defaults(&db, &keys)
+                    .await
+                    .unwrap()
+                    .get(&brand.key),
+                noon.as_ref()
+            );
+
+            let saved_defaults = publication_defaults(&db, &keys).await.unwrap()[&brand.key];
+            let now = "2030-01-01T12:00:00Z".parse().unwrap();
+            let mut scheduled = Vec::new();
+            for day in 2..=5 {
+                let date = NaiveDate::from_ymd_opt(2030, 1, day).unwrap();
+                let suggested = saved_defaults.suggest(Some(date), now).unwrap();
+                assert_eq!(suggested.to_rfc3339(), format!("{date}T13:11:00+00:00"));
+                let slug = format!("synthetic-scheduled-post-{day}");
+                let post_id = posts::import_source(
+                    &db,
+                    &SourcePost {
+                        brand_key: &brand.key,
+                        slug: &slug,
+                        title: "Synthetic scheduled Post",
+                        description: "Synthetic website description.",
+                        body_html: "<p>Synthetic Post</p>",
+                        body_markdown: None,
+                        status: "scheduled",
+                        publish_at: suggested.to_utc(),
+                        video_asset: None,
+                        vertical_video: None,
+                        tiktok_ai_generated: None,
+                        captions: SourceCaptions::default(),
+                        accounts: &[],
+                        social_links: &[],
+                    },
+                    now,
+                )
+                .await
+                .unwrap()
+                .post_id;
+                scheduled.push((post_id, suggested.to_utc()));
+            }
+
+            set_publication_defaults(&db, Role::Admin, Some(own_admin), brand.id, evening)
+                .await
+                .unwrap();
+            assert_eq!(
+                publication_defaults(&db, &keys)
+                    .await
+                    .unwrap()
+                    .get(&brand.key),
+                evening.as_ref()
+            );
+            for (post_id, expected_time) in scheduled {
+                let post = posts::find_by_id(&db, post_id).await.unwrap().unwrap();
+                assert_eq!(post.status, "scheduled");
+                assert_eq!(post.publish_at, Some(expected_time));
+            }
+            set_publication_defaults(&db, Role::Admin, Some(own_admin), brand.id, None)
+                .await
+                .unwrap();
+            assert!(publication_defaults(&db, &keys).await.unwrap().is_empty());
+        })
+        .await;
+    }
+}

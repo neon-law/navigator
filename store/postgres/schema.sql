@@ -7516,3 +7516,8 @@ ALTER TABLE social_publication ADD COLUMN last_attempt_at TIMESTAMPTZ;
 ALTER TABLE post ADD COLUMN tiktok_caption TEXT;
 ALTER TABLE post ADD COLUMN linkedin_caption TEXT;
 ALTER TABLE post ADD COLUMN x_caption TEXT;
+
+-- Migration: 20261204171000_brand_social_publication_defaults.sql
+ALTER TABLE brand ADD COLUMN publication_default_time TIME;
+ALTER TABLE brand ADD COLUMN publication_default_zone TEXT;
+ALTER TABLE brand ADD CONSTRAINT brand_publication_defaults_pair CHECK ((publication_default_time IS NULL) = (publication_default_zone IS NULL));
