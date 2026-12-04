@@ -144,6 +144,29 @@ impl ForgejoForge {
         Ok(path.trim_end_matches(".git").to_owned())
     }
 
+    pub(super) fn repository_name(&self) -> &str {
+        self.repository
+            .rsplit_once('/')
+            .map_or(&self.repository, |(_, name)| name)
+    }
+
+    pub(super) async fn archive_state(&self) -> Result<super::archive::ForgeState> {
+        let source = super::release_review::ReleaseForge::source(self).await?;
+        let archived = source.archive_state(&self.repository)?;
+        let branch: super::archive::MainBranch = self.get("branches/main").await?;
+        branch.state(archived)
+    }
+
+    pub(super) async fn set_archived(&self) -> Result<()> {
+        self.request::<serde_json::Value>(
+            Method::PATCH,
+            &format!("repos/{}", self.repository),
+            Some(&json!({"archived":true})),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn review_page(&self, page: usize) -> Result<Vec<super::reviews::Review>> {
         self.get(&format!("pulls?state=open&limit=50&page={page}"))
             .await

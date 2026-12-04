@@ -2624,11 +2624,25 @@ async fn repository_remotes(
 ) -> Result<serde_json::Value, ApiError> {
     let origin = project.repository_url.as_deref();
     if !origin.is_some_and(github_project_origin) {
-        return Ok(serde_json::json!({
+        let mut remotes = serde_json::json!({
             "origin": origin,
             "forgejo": null,
             "forgejo_status": "not_configured"
-        }));
+        });
+        if let Some(github) = configured_github_mirrors().get(&project.id) {
+            let allowed = match project.firm_id {
+                Some(firm_id) if viewer.scope.is_none() => {
+                    may_use_mirror(state, viewer, firm_id).await?
+                }
+                _ => false,
+            };
+            if allowed {
+                remotes["github"] = serde_json::json!(github);
+            } else {
+                remotes["github_unavailable"] = serde_json::json!(true);
+            }
+        }
+        return Ok(remotes);
     }
     let mirror = match project.firm_id {
         Some(firm_id) if may_use_mirror(state, viewer, firm_id).await? => {
@@ -2704,12 +2718,7 @@ async fn firm_forgejo_parity_door(
         return Ok(Json(serde_json::json!({"projects": rows, "next": next})).into_response());
     }
     let github = cloud::forge::GitHubForge::from_env().ok();
-    let enrolled = std::env::var("NAVIGATOR_MAINTENANCE_GITHUB_MIRRORS")
-        .ok()
-        .and_then(|value| {
-            serde_json::from_str::<std::collections::HashMap<Uuid, String>>(&value).ok()
-        })
-        .unwrap_or_default();
+    let enrolled = configured_github_mirrors();
     let rows = stream::iter(projects)
         .map(|project| {
             let forgejo = &forgejo;
@@ -2732,6 +2741,13 @@ async fn firm_forgejo_parity_door(
         .collect::<Vec<_>>()
         .await;
     Ok(Json(serde_json::json!({"projects": rows, "next": next})).into_response())
+}
+
+fn configured_github_mirrors() -> std::collections::HashMap<Uuid, String> {
+    std::env::var("NAVIGATOR_MAINTENANCE_GITHUB_MIRRORS")
+        .ok()
+        .and_then(|value| serde_json::from_str(&value).ok())
+        .unwrap_or_default()
 }
 
 async fn forgejo_backup_disposition(

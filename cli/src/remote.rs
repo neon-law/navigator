@@ -3732,43 +3732,52 @@ pub async fn document_hold(
 pub async fn archive_repository(host: Option<&str>, project_code: &str, dir: &Path) -> ExitCode {
     run(async {
         let commit_sha = git_head_commit_sha(dir)?;
-        let zip_bytes = git_archive_zip(dir)?;
         let client = DocumentClient::connect(host, project_code).await?;
-        let kind = rules::kind::Kind::ClosedRepository.as_str();
-        let slug = format!("{kind}.zip");
-        let pointer = client
-            .upload_bytes(
-                &format!("{project_code}-closed-repository.zip"),
-                &zip_bytes,
-                kind,
-                None,
-                Some(&format!(
-                    "Repository archive for {project_code} at commit {commit_sha}"
-                )),
-                Some("application/zip"),
-                Some(&slug),
-                Some(serde_json::json!({ "commit_sha": commit_sha })),
-            )
-            .await?;
-        println!(
-            "{} {}",
-            palette::dim("archived repository for"),
-            palette::highlight(project_code)
-        );
-        println!("{}  {commit_sha}", palette::dim("commit:"));
-        println!(
-            "{}  {}",
-            palette::dim("content sha256:"),
-            pointer.current_version.sha256
-        );
-        println!(
-            "{}  {}",
-            palette::dim("asset id:"),
-            pointer.current_version.asset_id
-        );
-        Ok(())
+        file_archive_at(&client, project_code, dir, &commit_sha).await
     })
     .await
+}
+
+pub(crate) async fn file_archive_at(
+    client: &DocumentClient,
+    project_code: &str,
+    dir: &Path,
+    commit_sha: &str,
+) -> Result<()> {
+    let zip_bytes = git_archive_zip(dir, commit_sha)?;
+    let kind = rules::kind::Kind::ClosedRepository.as_str();
+    let slug = format!("{kind}.zip");
+    let pointer = client
+        .upload_bytes(
+            &format!("{project_code}-closed-repository.zip"),
+            &zip_bytes,
+            kind,
+            None,
+            Some(&format!(
+                "Repository archive for {project_code} at commit {commit_sha}"
+            )),
+            Some("application/zip"),
+            Some(&slug),
+            Some(serde_json::json!({ "commit_sha": commit_sha })),
+        )
+        .await?;
+    println!(
+        "{} {}",
+        palette::dim("archived repository for"),
+        palette::highlight(project_code)
+    );
+    println!("{}  {commit_sha}", palette::dim("commit:"));
+    println!(
+        "{}  {}",
+        palette::dim("content sha256:"),
+        pointer.current_version.sha256
+    );
+    println!(
+        "{}  {}",
+        palette::dim("asset id:"),
+        pointer.current_version.asset_id
+    );
+    Ok(())
 }
 
 /// `navigator site mail file --message <id> --project <code> --kind …`
@@ -3854,16 +3863,21 @@ fn git_head_commit_sha(dir: &Path) -> Result<String> {
     Ok(sha)
 }
 
-/// `git archive --format=zip HEAD` in `dir` — the working tree at HEAD, with
+/// `git archive --format=zip` in `dir` — the tree at the verified commit, with
 /// no `.git` history, exactly as `git archive` always produces: a snapshot,
 /// never a clone.
-fn git_archive_zip(dir: &Path) -> Result<Vec<u8>> {
+fn git_archive_zip(dir: &Path, commit_sha: &str) -> Result<Vec<u8>> {
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["archive", "--format=zip", "HEAD"])
+        .args(["archive", "--format=zip", commit_sha])
         .output()
-        .with_context(|| format!("run git archive --format=zip HEAD in {}", dir.display()))?;
+        .with_context(|| {
+            format!(
+                "run git archive --format=zip {commit_sha} in {}",
+                dir.display()
+            )
+        })?;
     if !output.status.success() {
         return Err(anyhow!(
             "git archive failed in {}: {}",

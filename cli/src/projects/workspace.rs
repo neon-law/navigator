@@ -13,17 +13,20 @@ use super::{manifest, mirror_repair, repository, set, surfaces, watch};
 const MAIN: &str = "refs/heads/main";
 
 #[derive(Deserialize)]
-struct Project {
-    code: String,
-    status: String,
+pub(super) struct Project {
+    pub(super) code: String,
+    pub(super) status: String,
     firm_id: Option<Uuid>,
     brand: String,
-    repository_remotes: Remotes,
+    pub(super) repository_remotes: Remotes,
 }
 
 #[derive(Deserialize)]
 pub(super) struct Remotes {
     pub(super) origin: Option<String>,
+    pub(super) github: Option<String>,
+    #[serde(default)]
+    pub(super) github_unavailable: bool,
     pub(super) forgejo: Option<String>,
     pub(super) forgejo_status: String,
     #[serde(default)]
@@ -56,8 +59,20 @@ pub(super) async fn verify_checkout_binding(dir: &Path, origin: &str) -> Result<
 }
 
 pub(super) async fn checkout_remotes(dir: &Path) -> Result<(String, Remotes)> {
+    let project = checkout_project(dir, None).await?;
+    Ok((project.code, project.repository_remotes))
+}
+
+pub(super) async fn checkout_project(dir: &Path, host: Option<&str>) -> Result<Project> {
     let manifest = manifest::read(dir).context("this command needs a Project manifest")?;
-    let host = manifest.host.as_deref().context("manifest needs a host")?;
+    let manifest_host = manifest.host.as_deref().context("manifest needs a host")?;
+    if let Some(host) = host {
+        ensure!(
+            crate::credentials::base_url(host) == crate::credentials::base_url(manifest_host),
+            "selected host differs from the Project manifest"
+        );
+    }
+    let host = manifest_host;
     let code = manifest
         .project
         .as_deref()
@@ -72,7 +87,7 @@ pub(super) async fn checkout_remotes(dir: &Path) -> Result<(String, Remotes)> {
         project.code == code,
         "checkout must match the recorded Project code"
     );
-    Ok((project.code, project.repository_remotes))
+    Ok(project)
 }
 
 /// A finished setup has an initialized main, the repository's normal forge

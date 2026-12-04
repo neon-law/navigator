@@ -29,6 +29,27 @@ fn help(args: &[&str]) -> String {
 }
 
 #[test]
+fn the_repository_archive_has_a_read_only_preview_and_close_has_an_opt_out() {
+    assert_eq!(
+        command_names(&help(&["project", "repository", "--help"])),
+        [
+            "archive",
+            "migrate-documents",
+            "migrate-folders",
+            "push",
+            "reconcile",
+            "repair-mirror",
+            "sync-skills",
+            "help"
+        ]
+        .map(String::from)
+    );
+    let close = help(&["project", "close", "--help"]);
+    assert!(close.contains("--dry-run") && close.contains("--no-archive"));
+    assert!(help(&["project", "repository", "archive", "--help"]).contains("--dry-run"));
+}
+
+#[test]
 fn the_lean_navigator_names_only_its_own_verbs() {
     assert_eq!(
         command_names(&help(&["--help"])),

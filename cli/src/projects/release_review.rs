@@ -39,6 +39,16 @@ impl Source {
         Ok(())
     }
 
+    pub(super) fn archive_state(&self, expected: &str) -> Result<bool> {
+        self.verify(expected)?;
+        ensure!(self.private, "Project source must be private");
+        ensure!(
+            self.default_branch == "main",
+            "repository default branch differs from main"
+        );
+        Ok(self.archived)
+    }
+
     fn writable(&self) -> Result<()> {
         ensure!(self.private, "Project source must be private");
         ensure!(
