@@ -14,7 +14,7 @@ pub enum PersonCmd {
         /// Firm name or UUID. Requires Admin for that Firm, or Owner.
         #[arg(long, conflicts_with = "project")]
         firm: Option<String>,
-        /// Optional Project context; creation does not grant Project access.
+        /// Optional Project context. Grant access separately with project participant add.
         #[arg(long, conflicts_with = "firm")]
         project: Option<String>,
         #[arg(long, default_value = "client", value_parser = ["client", "clerk", "lawyer", "admin", "owner"])]
@@ -107,5 +107,10 @@ async fn create_contact(
         .as_str()
         .ok_or_else(|| anyhow!("Person response omitted its id"))?;
     println!("{id}");
+    if code.is_some() {
+        eprintln!(
+            "Project access is assigned separately with `navigator project participant add {id}`."
+        );
+    }
     Ok(())
 }

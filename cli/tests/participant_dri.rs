@@ -2,7 +2,7 @@
 use assert_cmd::Command;
 use tempfile::TempDir;
 use uuid::Uuid;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
@@ -168,6 +168,78 @@ async fn participant_remove_targets_one_row_and_names_the_required_successor() {
             result.success().stdout(predicates::str::contains(expected));
         } else {
             result.failure().stderr(predicates::str::contains(expected));
+        }
+    }
+}
+
+#[tokio::test]
+async fn participant_add_sends_only_the_person_and_surfaces_a_refusal() {
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let project = Uuid::now_v7();
+    let person = Uuid::now_v7();
+    let row = Uuid::now_v7();
+    let credentials = root.path().join("credentials.json");
+    std::fs::write(
+        &credentials,
+        serde_json::json!({"hosts":{host.clone():{
+            "token":"test-token", "person_email":"lawyer@example.com", "role":"lawyer",
+            "expires_at":i64::MAX
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/app/api/projects"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {"id":project,"code":"sample"}
+        ])))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for (status, response) in [
+        (
+            201,
+            serde_json::json!({"id":row,"person_id":person,"participation":"clerk"}),
+        ),
+        (
+            404,
+            serde_json::json!({"error":"not_found","message":"Project is not available"}),
+        ),
+    ] {
+        let _mock = Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{project}/participants")))
+            .and(header("authorization", "Bearer test-token"))
+            .and(body_json(serde_json::json!({"person_id":person})))
+            .respond_with(ResponseTemplate::new(status).set_body_json(&response))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let result = Command::cargo_bin("navigator")
+            .unwrap()
+            .current_dir(root.path())
+            .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+            .args([
+                "project",
+                "participant",
+                "add",
+                &person.to_string(),
+                "--project",
+                "sample",
+                "--host",
+                &host,
+            ])
+            .assert();
+        if status == 201 {
+            let result = result.success();
+            let got: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            assert_eq!(got, response);
+        } else {
+            result
+                .failure()
+                .stderr(predicates::str::contains("HTTP 404"));
         }
     }
 }

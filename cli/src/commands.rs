@@ -1063,7 +1063,7 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: EfilingCmd,
     },
-    /// List participants or change their DRI accountability markers.
+    /// Manage Project participation and DRI designations.
     Participant {
         #[command(subcommand)]
         action: ParticipantCmd,
@@ -2798,6 +2798,16 @@ impl EfilingDetails {
 
 #[derive(Subcommand)]
 pub enum ParticipantCmd {
+    /// Add an existing Person to the Project using their existing role.
+    Add {
+        /// Person id returned by site person create.
+        person_id: uuid::Uuid,
+        /// Project code. Defaults to the current Project checkout.
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List participation rows, including their identifiers and DRI flags.
     List {
         /// Show only this Person's assignments on the Project.
@@ -3799,6 +3809,14 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         },
         ProjectsCmd::Participant { action } => match action {
+            ParticipantCmd::Add {
+                person_id,
+                project,
+                host,
+            } => {
+                projects::participant::add(host.host.as_deref(), project.as_deref(), person_id)
+                    .await
+            }
             ParticipantCmd::List {
                 host,
                 project,
