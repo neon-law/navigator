@@ -1704,6 +1704,20 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: projects::jj_commands::JjCommand,
     },
+    /// List readable Projects with their lifecycle, opening date, and local checkout presence.
+    List {
+        /// Filter the Project code or summary without regard to case.
+        #[arg(long)]
+        query: Option<String>,
+        /// Filter by lifecycle, such as pitch, open, or closed.
+        #[arg(long)]
+        status: Option<String>,
+        /// Emit results as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Find a Project by a misspelled or partial client name, code word, or
     /// name word, across the site's visible Projects and local checkouts.
     Find {
@@ -4297,6 +4311,20 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 json,
             ),
         },
+        ProjectsCmd::List {
+            query,
+            status,
+            json,
+            host,
+        } => {
+            projects::find::list(
+                host.host.as_deref(),
+                query.as_deref(),
+                status.as_deref(),
+                json,
+            )
+            .await
+        }
         ProjectsCmd::Find {
             query,
             host,

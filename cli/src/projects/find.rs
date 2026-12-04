@@ -176,6 +176,102 @@ pub async fn run(query: &str, host: Option<&str>, dir: Option<&Path>, json: bool
     ExitCode::SUCCESS
 }
 
+#[derive(serde::Deserialize)]
+struct ListedProject {
+    code: String,
+    status: String,
+    inserted_at: Option<String>,
+    description: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ListRow {
+    code: String,
+    status: String,
+    opened_on: Option<chrono::NaiveDate>,
+    summary: String,
+    local_checkout: bool,
+}
+
+/// List site-authorized Projects, adding checkout presence without admitting local-only rows.
+pub async fn list(
+    host: Option<&str>,
+    query: Option<&str>,
+    status: Option<&str>,
+    json: bool,
+) -> ExitCode {
+    let result: anyhow::Result<()> = async {
+        let projects = crate::remote::visible_project_rows(host).await?;
+        let root = super::workspace_root::selected(None)?;
+        let checkouts: std::collections::HashSet<_> = local_checkouts(&root)
+            .into_iter()
+            .map(|row| row.code)
+            .collect();
+        let query = query.unwrap_or_default().trim().to_lowercase();
+        let mut rows = Vec::new();
+        for project in projects {
+            let project: ListedProject = serde_json::from_value(project)?;
+            if status.is_some_and(|wanted| !project.status.eq_ignore_ascii_case(wanted)) {
+                continue;
+            }
+            let summary = project
+                .description
+                .as_deref()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !project.code.to_lowercase().contains(&query)
+                && !summary.to_lowercase().contains(&query)
+            {
+                continue;
+            }
+            rows.push(ListRow {
+                local_checkout: checkouts.contains(&project.code),
+                code: project.code,
+                status: project.status,
+                opened_on: project
+                    .inserted_at
+                    .as_deref()
+                    .and_then(|date| chrono::DateTime::parse_from_rfc3339(date).ok())
+                    .map(|date| date.date_naive()),
+                summary: if summary.is_empty() {
+                    "No summary".into()
+                } else {
+                    summary
+                },
+            });
+        }
+        rows.sort_by(|left, right| left.code.cmp(&right.code));
+        if json {
+            println!("{}", serde_json::to_string(&rows)?);
+        } else {
+            let mut table = comfy_table::Table::new();
+            table.set_header(["Project", "Status", "Opened", "Summary", "Checkout"]);
+            for row in rows {
+                table.add_row([
+                    row.code,
+                    row.status,
+                    row.opened_on
+                        .map_or_else(|| "Unknown".into(), |day| day.to_string()),
+                    row.summary,
+                    if row.local_checkout { "Yes" } else { "No" }.into(),
+                ]);
+            }
+            println!("{table}");
+        }
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator project list: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
