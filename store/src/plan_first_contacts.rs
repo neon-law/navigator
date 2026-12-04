@@ -449,14 +449,7 @@ pub async fn record_booking(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn direct_contact_with_a_match_never_reserves_a_draft_and_a_retry_reuses_the_receipt() {
-        let (options, _) = crate::postgres::fixtures::test_postgres();
-        let fixture = crate::test_support::PostgresFixture::create(options)
-            .await
-            .unwrap();
-        let pg = fixture.postgres();
-        let db = ApplicationStore::from(pg.clone());
+    async fn seed_first_contact(pg: &PostgresDb) -> (Uuid, Uuid, UnprocessedRow) {
         let firm: Uuid = sqlx::query_scalar(
             "INSERT INTO firm (name, slug, status) VALUES ('Cerulean Firm', 'cerulean-firm', 'active') RETURNING id",
         ).fetch_one(pg.pool()).await.unwrap();
@@ -520,6 +513,18 @@ mod tests {
             occurred_at: inserted.to_rfc3339(),
             inserted_at: inserted,
         };
+        (actor, people[1], row)
+    }
+
+    #[tokio::test]
+    async fn direct_contact_with_a_match_never_reserves_a_draft_and_a_retry_reuses_the_receipt() {
+        let (options, _) = crate::postgres::fixtures::test_postgres();
+        let fixture = crate::test_support::PostgresFixture::create(options)
+            .await
+            .unwrap();
+        let pg = fixture.postgres();
+        let db = ApplicationStore::from(pg.clone());
+        let (actor, other_party, row) = seed_first_contact(pg).await;
         PostgresDb::with_application_db(pg.clone(), async {
             let url = "https://example.test/consultation";
             let blocked = prepare(&db, Role::Owner, actor, &row, url).await.unwrap();
@@ -538,7 +543,7 @@ mod tests {
 
             // The Firm corrected a mistaken directory attribution.
             sqlx::query("UPDATE person SET originating_firm_id = NULL WHERE id = $1")
-                .bind(people[1])
+                .bind(other_party)
                 .execute(pg.pool())
                 .await
                 .unwrap();
