@@ -280,6 +280,10 @@ pub fn matter_label(matter_type: PlanMatterType) -> &'static str {
         PlanMatterType::ContestedDivorce => "contested divorce",
         PlanMatterType::Custody => "custody",
         PlanMatterType::Probate => "probate",
+        PlanMatterType::PostDivorce => "post-divorce",
+        PlanMatterType::Adoption => "adoption",
+        PlanMatterType::Conservatorship => "conservatorship",
+        PlanMatterType::SchoolProceedings => "school proceedings",
     }
 }
 

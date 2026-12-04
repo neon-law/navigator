@@ -26,6 +26,8 @@ pub struct FilingReview {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct BillingReport {
     pub needs_my_action: Vec<BillingAction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accruing_claims: Vec<ClaimBilling>,
     pub my_time: Vec<BillingTime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_time: Option<Vec<BillingTime>>,
@@ -33,6 +35,27 @@ pub struct BillingReport {
     pub unverified_fees: Vec<UnverifiedFee>,
     pub contingency: Vec<ContingencyBilling>,
     pub other_claims: Vec<ClaimBilling>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_coverage: Option<PlanCoverageReport>,
+}
+
+/// Recorded hourly benefit ceilings for the authorized open Projects in this report.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct PlanCoverageReport {
+    pub projects: Vec<ProjectPlanCoverage>,
+    pub verified_ceiling_cents: i64,
+    pub verified_remaining_cents: i64,
+    pub unverified_projects: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectPlanCoverage {
+    pub project: String,
+    pub benefit: Option<String>,
+    pub ceiling_cents: Option<i64>,
+    pub recorded_cents: i64,
+    pub claimed_cents: i64,
+    pub remaining_cents: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -70,6 +93,42 @@ pub struct ClaimBilling {
     pub filed_cents: Option<i32>,
     pub approved_outstanding_cents: Option<i64>,
     pub net_cash_received_cents: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filing: Option<ClaimFilingInstructions>,
+}
+
+impl ClaimBilling {
+    /// The filing label to show in place of the recorded stage when it clarifies eligibility.
+    #[must_use]
+    pub fn filing_label(&self) -> Option<&'static str> {
+        match self.filing.as_ref()?.status {
+            ClaimFilingStatus::Accruing => Some("Accruing"),
+            ClaimFilingStatus::Ready if self.status == "completed" => Some("Fileable"),
+            ClaimFilingStatus::Expired => Some("Filing window expired"),
+            _ => None,
+        }
+    }
+}
+
+/// Instructions from the verified benefit rule recorded on an unfiled claim.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ClaimFilingInstructions {
+    pub status: ClaimFilingStatus,
+    pub destination: String,
+    pub filer: String,
+    pub due_on: Option<NaiveDate>,
+    pub fileable_on: Option<NaiveDate>,
+    pub covered_minutes_used: Option<i32>,
+    pub covered_minutes_remaining: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimFilingStatus {
+    VerifyTerms,
+    Accruing,
+    Ready,
+    Expired,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

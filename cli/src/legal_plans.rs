@@ -138,7 +138,8 @@ pub struct PlanFields {
     #[arg(long, requires = "cap_shape")]
     pub member_rate_cents_per_hour: Option<i32>,
     /// `document_review`, `letter`, `uncontested_divorce`, `court_appearance`,
-    /// `contested_divorce`, `custody`, or `probate`.
+    /// `contested_divorce`, `custody`, `probate`, `post_divorce`, `adoption`,
+    /// `conservatorship`, or `school_proceedings`.
     #[arg(long)]
     pub matter_type: Option<String>,
     /// Lowercase jurisdiction code, for example `nv`.
@@ -470,7 +471,13 @@ pub enum ClaimCmd {
         terms: ClaimTerms,
     },
     /// Prepare covered work for the lawyer's manual filing.
-    Prepare(ExistingClaim),
+    Prepare {
+        #[command(flatten)]
+        claim: ExistingClaim,
+        /// Provider evidence that this capped-hours claim can be filed before its ordinary milestone.
+        #[arg(long)]
+        interim_authorization: Option<String>,
+    },
     /// Write the claim form, itemized invoice, and proof as one PDF, and file
     /// it on the Project linked to the claim.
     Packet {
@@ -724,7 +731,19 @@ impl ClaimCmd {
                     &json!({"type": "authorization_confirmed", "authorization": authorization}),
                 )
             }
-            Self::Prepare(claim) => claim.event(&json!({"type": "prepared"})),
+            Self::Prepare {
+                claim,
+                interim_authorization,
+            } => {
+                let event = match interim_authorization {
+                    Some(reference) => json!({
+                        "type": "prepared_with_interim_authorization",
+                        "authorization_reference": reference,
+                    }),
+                    None => json!({"type": "prepared"}),
+                };
+                claim.event(&event)
+            }
             Self::Submit(submission) => submission.event(),
             Self::Reference {
                 claim,

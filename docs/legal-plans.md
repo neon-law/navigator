@@ -80,9 +80,9 @@ navigator legal-plans --firm <firm> configure --file <private-yaml>
 Use one benefit rule per exact code and effective date. The service date selects the latest applicable version when a
 claim first records its rule. A version accepts identical retries. For revised terms, enter a new effective date. Use
 `hours_exhausted`, `matter_closed`, or `hours_exhausted_or_matter_closed` when the verified agreement uses those
-milestones. Omit `filing_window_days` if the agreement supplies no verified calendar-day window. The configured filer
-and destination guide manual handling. Store member identifiers, claim evidence and credentials in the authorized matter
-and provider systems. Keep negotiated plan terms private.
+milestones. Omit `filing_window_days` if the agreement supplies no verified calendar-day window. The billing views show
+the filer, destination and any due date for unfiled claims. The claim packet uses the same recorded rule. Store member
+identifiers, claim evidence and credentials in approved matter and provider systems. Keep negotiated terms private.
 
 ## A plan matter, from referral to payment
 
@@ -139,6 +139,16 @@ the responsible lawyer. Review it with `navigator project time` or on the Projec
 time across matters. Run `navigator project billing` from the checkout for the matter view, or pass `--project
 <code-or-uuid>`. The matter view shows the team's time and keeps review actions for staged time specific to the
 signed-in timekeeper. Add `--json` for structured output.
+
+The **Accruing** section shows configured claims still waiting for a filing milestone. For a capped-hours benefit, it
+shows the minutes used and remaining. Once eligible, the claim moves to **Needs my action** for its responsible lawyer.
+When the provider explicitly permits an interim filing, use `billing prepare --interim-authorization <reference>` to
+preserve that evidence on the claim.
+
+Open plan matters in the report show the recorded hourly coverage ceiling when both the covered minutes and the plan
+rate are verified. Recorded and filed fees for that benefit draw from the same ceiling. Each claim applies its higher
+amount once. Matters lacking a verified hourly ceiling appear in the unverified count. The totals cover the Projects
+visible to that billing report.
 
 ### Record time from the CLI
 

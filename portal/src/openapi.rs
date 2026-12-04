@@ -1700,7 +1700,8 @@ fn canonical_document(base: &str) -> Value {
                 "event_id": { "type": "string", "format": "uuid" },
                 "occurred_on": { "type": "string", "format": "date" },
                 "event": { "type": "object", "required": ["type"], "properties": {
-                  "type": { "type": "string", "enum": ["work_recorded", "authorization_confirmed", "prepared", "submission", "provider_reference", "approval", "denial", "correction", "payment", "reversal"] },
+                  "type": { "type": "string", "enum": ["work_recorded", "authorization_confirmed", "prepared", "prepared_with_interim_authorization", "submission", "provider_reference", "approval", "denial", "correction", "payment", "reversal"] },
+                  "authorization_reference": { "type": "string", "description": "Provider evidence for verified interim filing of a capped-hours claim" },
                   "provider_reference": { "type": "string" },
                   "sent_message_id": { "type": "string", "description": "A submission filed by email: the sent message's id, in place of a provider reference" }
                 } }
@@ -1772,7 +1773,7 @@ fn canonical_document(base: &str) -> Value {
                 "plan_case_number": { "type": ["string", "null"], "description": "The plan's own number for this referral (ARAG CaseAssist, LegalEASE member case), verbatim." },
                 "plan_member_id": { "type": ["string", "null"] },
                 "benefit_code": { "type": ["string", "null"] },
-                "plan_matter_type": { "type": ["string", "null"], "enum": ["document_review", "letter", "uncontested_divorce", "court_appearance", "contested_divorce", "custody", "probate", null] },
+                "plan_matter_type": { "type": ["string", "null"], "enum": ["document_review", "letter", "uncontested_divorce", "court_appearance", "contested_divorce", "custody", "probate", "post_divorce", "adoption", "conservatorship", "school_proceedings", null] },
                 "plan_state": { "type": ["string", "null"], "description": "Lowercase jurisdiction code." },
                 "plan_assigned_on": { "type": ["string", "null"], "format": "date" },
                 "plan_accepted_on": { "type": ["string", "null"], "format": "date" },
@@ -1805,7 +1806,7 @@ fn canonical_document(base: &str) -> Value {
                 "plan_case_number": { "type": "string", "description": "The plan's own number for this referral (ARAG CaseAssist, LegalEASE member case), verbatim." },
                 "plan_member_id": { "type": "string" },
                 "benefit_code": { "type": "string" },
-                "plan_matter_type": { "type": "string", "enum": ["document_review", "letter", "uncontested_divorce", "court_appearance", "contested_divorce", "custody", "probate"] },
+                "plan_matter_type": { "type": "string", "enum": ["document_review", "letter", "uncontested_divorce", "court_appearance", "contested_divorce", "custody", "probate", "post_divorce", "adoption", "conservatorship", "school_proceedings"] },
                 "plan_state": { "type": "string", "description": "Lowercase jurisdiction code." },
                 "plan_assigned_on": { "type": "string", "format": "date" },
                 "plan_accepted_on": { "type": "string", "format": "date" },
@@ -1831,7 +1832,7 @@ fn canonical_document(base: &str) -> Value {
                 "plan_case_number": { "type": ["string", "null"], "description": "The plan's own number for this referral (ARAG CaseAssist, LegalEASE member case), verbatim." },
                 "plan_member_id": { "type": ["string", "null"] },
                 "benefit_code": { "type": ["string", "null"] },
-                "plan_matter_type": { "type": ["string", "null"], "enum": ["document_review", "letter", "uncontested_divorce", "court_appearance", "contested_divorce", "custody", "probate", null] },
+                "plan_matter_type": { "type": ["string", "null"], "enum": ["document_review", "letter", "uncontested_divorce", "court_appearance", "contested_divorce", "custody", "probate", "post_divorce", "adoption", "conservatorship", "school_proceedings", null] },
                 "plan_state": { "type": ["string", "null"], "description": "Lowercase jurisdiction code." },
                 "plan_assigned_on": { "type": ["string", "null"], "format": "date" },
                 "plan_accepted_on": { "type": ["string", "null"], "format": "date" },

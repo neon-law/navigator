@@ -268,6 +268,10 @@ fn matter_type_choices() -> Vec<Choice> {
         Choice::new("contested_divorce", "Contested divorce"),
         Choice::new("custody", "Custody"),
         Choice::new("probate", "Probate"),
+        Choice::new("post_divorce", "Post-divorce"),
+        Choice::new("adoption", "Adoption"),
+        Choice::new("conservatorship", "Conservatorship"),
+        Choice::new("school_proceedings", "School proceedings"),
     ]
 }
 

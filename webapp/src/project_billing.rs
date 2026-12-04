@@ -53,6 +53,10 @@ pub(crate) async fn read_claims(
             .into_iter()
             .map(|claim| {
                 let billing = claim.billing;
+                let status = billing.filing_label().map_or_else(
+                    || crate::sections::instruments::words(&billing.status),
+                    str::to_owned,
+                );
                 PlanClaimRow {
                     id: billing.id,
                     plan: claim.plan_name,
@@ -68,7 +72,7 @@ pub(crate) async fn read_claims(
                             format!("{} per hour", format_usd(i64::from(rate)))
                         }
                     }),
-                    status: crate::sections::instruments::words(&billing.status),
+                    status,
                     projected: billing.projected_fee_cents.map(format_usd),
                     filed: billing
                         .filed_cents
