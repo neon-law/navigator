@@ -521,7 +521,7 @@ pub enum SiteCmd {
         #[command(subcommand)]
         action: crate::firm_admin::SiteBrandCmd,
     },
-    /// Create or merge People through the existing Navigator session.
+    /// Manage People and their email addresses.
     Person {
         #[command(subcommand)]
         action: crate::person::PersonCmd,

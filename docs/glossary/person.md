@@ -37,6 +37,10 @@ A firm admin deactivates a Person who has left the firm, such as a former employ
 can no longer sign in, people lists and pickers leave them out, and they come off their matters; their record and
 history stay, and reactivating undoes it. Each change is a [Person Deactivation Event](person-deactivation-event.md).
 
+A lawyer can use `navigator site person add-email <person-id> --email <address>` to assert a secondary address on a
+Person visible in the Firm directory. `navigator site person show --email <address>` resolves either address to the same
+Person. The primary email stays in place for invitations and signature requests.
+
 The table is `person`.
 
 Schema: [`person`](../../store/postgres/schema.sql).

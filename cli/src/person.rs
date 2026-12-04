@@ -22,6 +22,21 @@ pub enum PersonCmd {
         #[command(flatten)]
         host: crate::HostOpt,
     },
+    /// Find a Person by email.
+    Show {
+        #[arg(long)]
+        email: String,
+        #[command(flatten)]
+        host: crate::HostOpt,
+    },
+    /// Add a secondary email address.
+    AddEmail {
+        person_id: uuid::Uuid,
+        #[arg(long)]
+        email: String,
+        #[command(flatten)]
+        host: crate::HostOpt,
+    },
     /// Merge a duplicate client Person through the authorized site boundary.
     Merge {
         keep: String,
@@ -66,6 +81,21 @@ pub async fn run(action: PersonCmd) -> ExitCode {
         PersonCmd::Create { .. } => {
             eprintln!("navigator: --firm and --project cannot be combined");
             ExitCode::FAILURE
+        }
+        PersonCmd::Show { email, host } => {
+            person_email(host.host.as_deref(), "/app/api/people/resolve", &email).await
+        }
+        PersonCmd::AddEmail {
+            person_id,
+            email,
+            host,
+        } => {
+            person_email(
+                host.host.as_deref(),
+                &format!("/app/api/people/{person_id}/emails"),
+                &email,
+            )
+            .await
         }
         PersonCmd::Merge { keep, drop, host } => {
             crate::remote::merge_people(host.host, &keep, &drop).await
@@ -113,4 +143,36 @@ async fn create_contact(
         );
     }
     Ok(())
+}
+
+async fn person_email(host: Option<&str>, endpoint: &str, email: &str) -> ExitCode {
+    let result: Result<serde_json::Value> = async {
+        let (base, token) = crate::remote::resolve(host)?;
+        let response = reqwest::Client::new()
+            .post(format!("{base}{endpoint}"))
+            .timeout(std::time::Duration::from_secs(30))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"email": email}))
+            .send()
+            .await
+            .context("request Person email action")?;
+        let status = response.status();
+        let json: serde_json::Value = response.json().await.context("read Person response")?;
+        if !status.is_success() {
+            let message = json["message"].as_str().unwrap_or("Person request refused");
+            anyhow::bail!("{message} (HTTP {status})");
+        }
+        Ok(json)
+    }
+    .await;
+    match result {
+        Ok(person) => {
+            println!("{person}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("navigator site person: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
 }

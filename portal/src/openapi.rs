@@ -80,6 +80,7 @@ pub fn document_with_base(base: &str) -> Value {
     add_graph_operations(&mut document);
     add_relationship_log_operation(&mut document);
     add_project_reference_operations(&mut document);
+    add_person_mailbox_operations(&mut document);
     add_upload_session_operations(&mut document);
     add_inbox_import_operation(&mut document);
     add_cli_operations(&mut document);
@@ -427,6 +428,38 @@ fn add_graph_operations(document: &mut Value) {
             }
         });
     }
+}
+
+fn add_person_mailbox_operations(document: &mut Value) {
+    let body = json!({"required": true, "content":{"application/json":{"schema":{
+        "type": "object", "additionalProperties": false, "required": ["email"],
+        "properties": {"email": {"type": "string", "format": "email"}}
+    }}}});
+    let responses = json!({
+        "200": {"description": "The Person's directory row with primary email and secondary_emails"},
+        "400": {"description": "Invalid email address"},
+        "401": {"description": "Unauthenticated"},
+        "403": {"description": "Caller cannot reach or manage this directory surface"},
+        "404": {"description": "Person unavailable"}
+    });
+    document["paths"]["/app/api/people/resolve"] = json!({
+        "post": {
+            "summary": "Resolve a Person by primary or secondary email",
+            "requestBody": body.clone(),
+            "responses": responses.clone()
+        }
+    });
+    let mut responses = responses;
+    responses["409"] = json!({"description": "The email is already claimed by another Person"});
+    document["paths"]["/app/api/people/{id}/emails"] = json!({
+        "post": {
+            "summary": "Assert a Person's secondary email without replacing their primary",
+            "parameters": [{"name": "id", "in": "path", "required": true,
+                "schema": {"type": "string", "format": "uuid"}}],
+            "requestBody": body,
+            "responses": responses
+        }
+    });
 }
 
 fn add_project_reference_operations(document: &mut Value) {

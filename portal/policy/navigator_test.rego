@@ -39,6 +39,15 @@ test_project_references_allow_only_lawyer_tier if {
 
 # The bypass rule grants admin every path no other rule allows — pin it
 # with a path that has no explicit allow rule of its own.
+test_person_mailbox_actions_require_the_directory_tier if {
+    resolve := ["app", "api", "people", "resolve"]
+    emails := ["app", "api", "people", "p", "emails"]
+    authz.allow with input as {"path": resolve, "method": "POST", "session": lawyer_session}
+    authz.allow with input as {"path": emails, "method": "POST", "session": lawyer_session}
+    not authz.allow with input as {"path": resolve, "method": "POST", "session": client_session}
+    not authz.allow with input as {"path": emails, "method": "POST", "session": clerk_session}
+}
+
 test_admin_bypass_reaches_unrouted_path if {
 	authz.allow with input as {"path": ["not-a-mounted-surface"], "method": "GET", "session": admin_session}
 }
