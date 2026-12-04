@@ -437,7 +437,10 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
   background: var(--surface); color: var(--ink); border-radius: 14px; box-shadow: var(--shadow-2);
   font-family: var(--font); font-size: 14px; font-feature-settings: "cv11", "ss01";
 }
-:is(.nav-palette-dialog, .nav-shortcuts-dialog)[open] { display: flex; animation: rise .16s ease-out; }
+/* The dialogs rise without fading in: a fade leaves the text at low contrast for its first frames, which is what an
+   accessibility audit (and a quick reader) catches. */
+@keyframes dialog-rise { from { transform: translateY(6px); } }
+:is(.nav-palette-dialog, .nav-shortcuts-dialog)[open] { display: flex; animation: dialog-rise .16s ease-out; }
 :is(.nav-palette-dialog, .nav-shortcuts-dialog)::backdrop { background: rgba(15, 23, 42, 0.32); }
 .nav-palette-dialog .palette-in { flex: none; }
 .nav-palette-dialog .palette-in input { font-family: var(--font); color: var(--ink); min-width: 0; }

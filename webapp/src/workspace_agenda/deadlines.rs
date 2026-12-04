@@ -216,7 +216,12 @@ pub(super) fn deadlines(view: &Agenda) -> Element {
         .iter()
         .map(|(k, _)| all.iter().filter(|e| in_tab(e, k, today)).count())
         .collect();
-    let owners: BTreeSet<&str> = all.iter().filter_map(|e| owner_name(e)).collect();
+    let mut owners: BTreeSet<&str> = all.iter().filter_map(|e| owner_name(e)).collect();
+    // The person the page is filtered to is always offered, even before they own a deadline; otherwise the select
+    // would read Everyone while the list shows only theirs.
+    if !q.owner.is_empty() {
+        owners.insert(q.owner.as_str());
+    }
     let categories: BTreeSet<&str> = all
         .iter()
         .filter_map(|e| e.category.as_deref())

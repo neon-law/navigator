@@ -2200,7 +2200,7 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
         .execute(
             "const grid = document.querySelector('.project-notations table');
              const column = [...grid.tHead.rows[0].cells].findIndex(
-                 cell => cell.textContent.trim() === 'lawyer_review');
+                 cell => cell.textContent.trim() === 'Lawyer review');
              const row = [...grid.tBodies[0].rows].find(
                  row => [...row.cells].some(cell => cell.textContent.trim() === arguments[0]));
              return column >= 0 && !!row && row.cells[column].textContent.trim().startsWith('●');",
@@ -4687,9 +4687,11 @@ async fn project_inbox_opens_a_full_email_thread_with_application_chrome() {
         "Synthetic inquiry for the browser walkthrough."
     );
     assert_eq!(c.current_url().await.unwrap().path(), thread);
-    c.find(Locator::Css("nav[aria-label='Application']"))
-        .await
-        .expect("application navigation renders");
+    c.find(Locator::Css(
+        "aside[aria-label='Application'] nav[aria-label='Workspace']",
+    ))
+    .await
+    .expect("application navigation renders");
     c.find(Locator::Css("footer.app-footer"))
         .await
         .expect("firm footer renders");
@@ -4777,15 +4779,19 @@ async fn the_blog_merges_its_listings_and_the_catalog_explains_video_eligibility
     c.goto(&format!("{}/app/admin/blog", base_url()))
         .await
         .unwrap();
+    // Each Post's media and eligibility sit inside its fold, so read the catalog's whole text, not only what shows.
     let catalog = c
-        .find(Locator::Css("#brand-blog-catalog"))
+        .execute(
+            "return document.querySelector('#brand-blog-catalog').textContent",
+            vec![],
+        )
         .await
         .unwrap()
-        .text()
-        .await
-        .unwrap();
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert!(
-        catalog.contains("Posts for the Brands you manage, as stored in the database."),
+        catalog.contains("Blog and social posts for the firm’s Brands"),
         "{catalog}"
     );
     assert!(

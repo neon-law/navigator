@@ -1395,6 +1395,22 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn my_deadlines_select_me_even_when_i_own_none_yet() {
+        let mut view = sample_agenda();
+        view.shell_person = Some(crate::redesign::ShellPerson {
+            name: "Lena Lawyer".into(),
+            role: "Lawyer".into(),
+            photo: false,
+        });
+        view.filters.assignee = Some("mine".into());
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        assert!(
+            html.contains(r#"<option value="Lena Lawyer" selected"#),
+            "the Owner filter names me rather than falling back to Everyone: {html}"
+        );
+    }
+
+    #[test]
     fn tasks_quick_add_posts_to_the_chosen_matters_own_form_and_returns_here() {
         let mut view = sample_agenda();
         view.matters.clear();
