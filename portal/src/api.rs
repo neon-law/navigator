@@ -4030,6 +4030,8 @@ struct MainPushEvent {
     /// The commit's subject line. Absent from callers on an older release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pull_request_number: Option<u64>,
 }
 
 /// The longest subject the door accepts. Git itself has no limit, but the
@@ -4037,8 +4039,7 @@ struct MainPushEvent {
 const MAIN_PUSH_SUBJECT_LIMIT: usize = 512;
 
 impl MainPushEvent {
-    /// Refuse anything that is not a short SHA, an `https` run URL, a GitHub
-    /// login, and a positive attempt number, naming the first bad field.
+    /// Check the CI event's SHA, run URL, forge login, attempt, and optional metadata.
     fn validate(&self) -> Result<(), &'static str> {
         let sha_ok = (7..=40).contains(&self.short_sha.len())
             && self
@@ -4062,6 +4063,9 @@ impl MainPushEvent {
         }
         if self.run_attempt == 0 {
             return Err("run_attempt must be at least 1");
+        }
+        if self.pull_request_number == Some(0) {
+            return Err("pull_request_number must be positive");
         }
         if let Some(subject) = &self.subject {
             if subject.chars().count() > MAIN_PUSH_SUBJECT_LIMIT
@@ -13630,6 +13634,7 @@ mod tests {
             publish: None,
             run_attempt: 1,
             subject: None,
+            pull_request_number: None,
         };
         event.validate().expect("a well-formed event");
         super::queue_main_push_dbos(&server.uri(), "tok", project_id, &event)
@@ -13647,6 +13652,7 @@ mod tests {
             publish: Some(super::CiOutcome::Skipped),
             run_attempt: 2,
             subject: Some("feat: a commit subject".into()),
+            pull_request_number: None,
         };
         assert!(good.validate().is_ok());
         let two_lines = super::MainPushEvent {
@@ -13674,6 +13680,20 @@ mod tests {
             ..good.clone()
         };
         assert!(bad_login.validate().is_err());
+        let mut forgejo_login = super::MainPushEvent {
+            run_url: "https://forge.example.test/firm/sample/actions/runs/1".into(),
+            author_login: format!("{}_a.b", "a".repeat(36)),
+            ..good.clone()
+        };
+        assert!(
+            forgejo_login.validate().is_ok(),
+            "a 40-character Forgejo login"
+        );
+        forgejo_login.author_login.push('a');
+        assert!(
+            forgejo_login.validate().is_err(),
+            "a login over 40 characters"
+        );
         let bad_attempt = super::MainPushEvent {
             run_attempt: 0,
             ..good

@@ -208,6 +208,39 @@ impl Forgejo {
         request.send().await.context("Forgejo request failed")
     }
 
+    /// Read the pull request that introduced the exact commit to the repository's main branch.
+    pub async fn merged_pull_for_commit(&self, repository: &str, sha: &str) -> Result<Option<u64>> {
+        let repository = repository_target(repository)?;
+        ensure!(
+            matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "Forgejo commit lookup needs a full SHA"
+        );
+        let response = self
+            .request(
+                Method::GET,
+                &format!("repos/{repository}/commits/{sha}/pull"),
+                None,
+            )
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let pull: Value = response.error_for_status()?.json().await?;
+        let matches = pull["merged"].as_bool() == Some(true)
+            && pull["merge_commit_sha"]
+                .as_str()
+                .is_some_and(|commit| commit.eq_ignore_ascii_case(sha))
+            && pull["base"]["ref"].as_str() == Some(DEFAULT_BRANCH)
+            && pull["base"]["repo"]["full_name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(repository));
+        if matches {
+            Ok(pull["number"].as_u64().filter(|number| *number > 0))
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn read(&self, path: &str) -> Result<Value> {
         self.request(Method::GET, path, None)
             .await?

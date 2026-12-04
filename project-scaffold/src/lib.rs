@@ -353,6 +353,7 @@ jobs:
         continue-on-error: true
         env:
           GATE: ${{{{ (needs.documents.result == 'success' && needs.seeds.result == 'success') && 'pass' || 'fail' }}}}
+          NAVIGATOR_FORGEJO_ACTIONS_TOKEN: ${{{{ forgejo.token }}}}
         run: navigator project notify-main-push --ci --gate "${{GATE}}"
 "#,
         checkout = forgejo_checkout_step("check out main"),

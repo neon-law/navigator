@@ -5,7 +5,7 @@
 //! feeds both engines, so a failure means the same thing wherever the lane
 //! runs.
 
-use std::sync::Arc;
+use std::{fmt::Write, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +109,8 @@ pub struct MainPushRequest {
     pub run_attempt: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request_number: Option<u64>,
 }
 
 /// The longest subject the portal door accepts; the lane refuses the same.
@@ -143,19 +145,24 @@ impl MainPushRequest {
                 "run_url must be an https URL of at most 2048 characters".to_string(),
             ));
         }
-        let login_wellformed = (1..=39).contains(&self.author_login.len())
+        let login_wellformed = (1..=40).contains(&self.author_login.len())
             && self
                 .author_login
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
         if !login_wellformed {
             return Err(LaneError::InvalidEvent(
-                "author_login must be a GitHub login".to_string(),
+                "author_login must be a GitHub or Forgejo login".to_string(),
             ));
         }
         if self.run_attempt == 0 {
             return Err(LaneError::InvalidEvent(
                 "run_attempt must be at least 1".to_string(),
+            ));
+        }
+        if self.pull_request_number == Some(0) {
+            return Err(LaneError::InvalidEvent(
+                "pull_request_number must be positive".into(),
             ));
         }
         if let Some(subject) = &self.subject {
@@ -468,15 +475,59 @@ fn subject_line(subject: &str) -> Option<String> {
     )
 }
 
-/// The main-push notice. Short SHA (linked to the commit when a repository
-/// URL is recorded), the pusher's login, the gate and publish outcomes, and
-/// the run link, then the commit subject as escaped plain text on its own
-/// line (ENG-1285). The notice adds no client name, matter name, or Project
-/// code of its own: the private channel is already the Project-specific
-/// destination, and the subject is the matter's own log line.
+/// Extract the repository and pull-request path for a GitHub or Forgejo run.
+fn run_repository(run_url: &str) -> Option<(&str, &'static str)> {
+    let (repository, run_id) = run_url.rsplit_once("/actions/runs/")?;
+    let run_id = if let Some((run_id, attempt)) = run_id.split_once("/attempts/") {
+        if attempt.parse::<u32>().ok()? == 0 {
+            return None;
+        }
+        run_id
+    } else {
+        run_id
+    };
+    let url = url::Url::parse(repository).ok()?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url
+            .path()
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .count()
+            < 2
+        || repository.contains(['<', '>', '|', '\\'])
+        || run_id.parse::<u64>().ok()? == 0
+    {
+        return None;
+    }
+    let pulls = if url.host_str() == Some("github.com") {
+        "pull"
+    } else {
+        "pulls"
+    };
+    Some((repository, pulls))
+}
+
+fn squash_review_number(subject: &str) -> Option<u64> {
+    let (_, number) = subject.trim().strip_suffix(')')?.rsplit_once(" (#")?;
+    let number = number.parse::<u64>().ok()?;
+    (number > 0).then_some(number)
+}
+
+/// Link to the commit and known review on the forge where CI ran. The subject
+/// remains escaped plain text. A numbered squash subject and the recorded
+/// repository support callers with the earlier event format.
 #[must_use]
 pub fn render_main_push(event: &MainPushRequest, repository_url: Option<&str>) -> String {
-    let sha = repository_url.map_or_else(
+    let run_repo = run_repository(&event.run_url);
+    let repository = run_repo
+        .map(|(repository, _)| repository)
+        .or(repository_url);
+    let sha = repository.map_or_else(
         || format!("`{}`", event.short_sha),
         |url| {
             format!(
@@ -497,6 +548,12 @@ pub fn render_main_push(event: &MainPushRequest, repository_url: Option<&str>) -
         event.run_url,
         event.run_attempt
     );
+    let review = event
+        .pull_request_number
+        .or_else(|| event.subject.as_deref().and_then(squash_review_number));
+    if let Some(((repository, pulls), number)) = run_repo.zip(review) {
+        let _ = write!(notice, " · <{repository}/{pulls}/{number}|PR #{number}>");
+    }
     if let Some(subject) = event.subject.as_deref().and_then(subject_line) {
         notice.push('\n');
         notice.push_str(&subject);
@@ -618,6 +675,7 @@ mod tests {
             publish: Some(CiOutcome::Skipped),
             run_attempt,
             subject: None,
+            pull_request_number: None,
         }
     }
 
@@ -732,10 +790,38 @@ mod tests {
             "the subject is the only free-text field, and it is omitted when absent"
         );
         let bare = render_main_push(&push("abc1234", 1), None);
-        assert!(
-            bare.starts_with("Push to main: `abc1234` by octocat — gate pass"),
-            "{bare}"
-        );
+        assert_eq!(bare, message.replace("CI run #2", "CI run #1"));
+    }
+
+    #[test]
+    fn main_push_links_the_reporting_forge_and_replay_adds_no_notice() {
+        for (repository, pulls) in [
+            ("https://github.com/acme/repo", "pull"),
+            ("https://forge.example.test/forge/firm/repo", "pulls"),
+        ] {
+            let mut event = push("abc1234", 1);
+            event.run_url = if pulls == "pull" {
+                format!("{repository}/actions/runs/1/attempts/2")
+            } else {
+                format!("{repository}/actions/runs/1")
+            };
+            event.subject = Some("Use current workflow".into());
+            event.pull_request_number = Some(123);
+            let mut seen = Vec::new();
+            let notices = (0..2)
+                .filter(|_| admit_main_push(&mut seen, &event) == MainPushOutcome::Posted)
+                .map(|_| render_main_push(&event, Some("https://forge.example.test/firm/mirror")))
+                .collect::<Vec<_>>();
+            assert_eq!(notices.len(), 1);
+            assert!(notices[0].contains(&format!("<{repository}/commit/abc1234|")));
+            assert!(notices[0].contains(&format!("<{repository}/{pulls}/123|PR #123>")));
+            assert!(notices[0].ends_with("Use current workflow"));
+            event.pull_request_number = None;
+            event.subject = Some("Earlier caller (#123)".into());
+            assert!(render_main_push(&event, None).contains("|PR #123>"));
+            event.subject = Some("Direct commit (no review)".into());
+            assert!(!render_main_push(&event, None).contains("|PR #"));
+        }
     }
 
     /// ENG-1285: the subject renders under the SHA line, cannot ping or link
@@ -747,7 +833,7 @@ mod tests {
         let message = render_main_push(&event, None);
         assert_eq!(
             message,
-            "Push to main: `abc1234` by octocat — gate pass, publish skipped. <https://github.com/an-organization/sample-push/actions/runs/1|CI run #1>\nfeat(will): add the residuary clause"
+            "Push to main: <https://github.com/an-organization/sample-push/commit/abc1234|`abc1234`> by octocat — gate pass, publish skipped. <https://github.com/an-organization/sample-push/actions/runs/1|CI run #1>\nfeat(will): add the residuary clause"
         );
 
         event.subject =
@@ -1147,12 +1233,18 @@ mod tests {
         assert!(run_url.validate().is_err(), "over 2048 characters");
 
         let mut author_login = push("abc1234", 1);
+        author_login.run_url = "https://forge.example.test/firm/sample/actions/runs/1".into();
         author_login.author_login = "octo cat".into();
         assert!(author_login.validate().is_err(), "a login with a space");
-        author_login.author_login = "a".repeat(40);
+        author_login.author_login = format!("{}_a.b", "a".repeat(36));
+        assert!(
+            author_login.validate().is_ok(),
+            "a 40-character Forgejo login can contain underscores and periods"
+        );
+        author_login.author_login.push('a');
         assert!(
             author_login.validate().is_err(),
-            "a login over 39 characters"
+            "a login over 40 characters"
         );
 
         let run_attempt = push("abc1234", 0);
