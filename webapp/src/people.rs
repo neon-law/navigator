@@ -355,7 +355,7 @@ fn role_label(role: &str) -> &'static str {
 
 /// Minimal percent-encoding for query-parameter values — enough for names and
 /// emails, dependency-free so it compiles for the wasm client too.
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     value
         .bytes()
         .map(|b| match b {

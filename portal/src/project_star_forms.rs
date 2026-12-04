@@ -24,8 +24,7 @@ pub(crate) struct StarForm {
 /// Back to the Matters page, filters kept; anything else falls back to the plain list.
 fn back(return_to: &str) -> Response {
     let safe = (return_to == "/app/projects" || return_to.starts_with("/app/projects?"))
-        && !return_to.contains("//")
-        && !return_to.contains(['#', '\\']);
+        && webapp::local_path::is_local(return_to);
     Redirect::to(if safe { return_to } else { "/app/projects" }).into_response()
 }
 

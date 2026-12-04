@@ -7,13 +7,13 @@
 //! flash when the pin is refused.
 use axum::{
     extract::{Form, Path, State},
-    response::{IntoResponse, Redirect, Response},
+    response::Response,
     Extension,
 };
 use serde::Deserialize;
 use store::pinned_tabs::{self, PinnedTabError};
 
-use crate::admin::{encode_query_value, not_found_response};
+use crate::admin::not_found_response;
 use crate::session::SessionData;
 
 #[derive(Deserialize)]
@@ -28,20 +28,16 @@ pub(crate) struct TabForm {
 /// matter, so the field cannot send the browser anywhere else.
 fn back(code: &str, return_to: &str, flash: Option<&str>) -> Response {
     let base = format!("/app/projects/{code}");
-    let mut url = if return_to == base
+    let url = if return_to == base
         || (return_to.starts_with(&format!("{base}/"))
-            && !return_to.contains("//")
-            && !return_to.contains(['?', '#', '\\']))
+            && webapp::local_path::is_local(return_to)
+            && !return_to.contains('?'))
     {
         return_to.to_string()
     } else {
         webapp::sections::page::MatterTab::Overview.href(code)
     };
-    if let Some(flash) = flash {
-        url.push_str("?error=");
-        url.push_str(&encode_query_value(flash));
-    }
-    Redirect::to(&url).into_response()
+    crate::project_billing_forms::back_to_page(&url, None, flash)
 }
 
 /// The matter's id and the acting person, when the session is a Firm-side

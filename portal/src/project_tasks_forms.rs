@@ -68,13 +68,7 @@ fn back_from_create(code: &str, return_to: &str, flash: Option<&str>) -> Respons
     else {
         return back_to_tasks(code, flash);
     };
-    let mut url = page.to_string();
-    if let Some(flash) = flash {
-        url.push(if url.contains('?') { '&' } else { '?' });
-        url.push_str("error=");
-        url.push_str(&encode_query_value(flash));
-    }
-    Redirect::to(&url).into_response()
+    crate::project_billing_forms::back_to_page(page, None, flash)
 }
 
 /// `POST /app/projects/{code}/tasks` — create a task from the tab's form.

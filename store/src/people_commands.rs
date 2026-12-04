@@ -784,6 +784,113 @@ pub async fn update_person_contact(
 mod tests {
     use super::UpdatePersonCommand;
 
+    /// Deactivating a person who left: nobody deactivates themselves, the bootstrap Owner, someone ranked above
+    /// them, or a person outside the firms they administer. When it goes through, the person comes off each matter
+    /// except one where they are the only lead, the deactivation is journaled, and a firm admin may reactivate them.
+    #[tokio::test]
+    async fn deactivation_refuses_each_protected_person_and_takes_the_rest_off_their_matters() {
+        use super::{set_person_active, DeactivationOutcome, PeopleCommandError};
+        use crate::firms::{FirmMembership, NewPersonFirmRole};
+        use crate::participation::{add_participant, AddParticipantCommand, DriActor, DriRequest};
+        use crate::persons::{NewPerson, Role};
+        use uuid::Uuid;
+
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
+            let person = |name: &str, role| {
+                let db = db.clone();
+                let email = format!("{name}-{}@deactivate.test", Uuid::now_v7());
+                let name = name.to_owned();
+                async move {
+                    crate::persons::create(&db, &NewPerson::with_role(name, email, role))
+                        .await
+                        .unwrap()
+                }
+            };
+            let member = |person_id, firm_id, membership| {
+                let db = db.clone();
+                async move {
+                    crate::firms::add_membership(
+                        &db,
+                        &NewPersonFirmRole { person_id, firm_id, membership, is_dri: false },
+                    )
+                    .await
+                    .unwrap();
+                }
+            };
+            let brand = format!("deact{}", &Uuid::now_v7().simple().to_string()[..8]);
+            let (firm, _) = crate::test_support::seed_firm_with_new_brand(&db, &brand).await;
+            let other_brand = format!("other{}", &Uuid::now_v7().simple().to_string()[..8]);
+            let (other_firm, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, &other_brand).await;
+            let admin = person("admin", Role::Admin).await;
+            member(admin.id, firm, FirmMembership::Admin).await;
+            let outsider = person("outsider", Role::Admin).await;
+            member(outsider.id, other_firm, FirmMembership::Admin).await;
+            let staff = person("staff", Role::Lawyer).await;
+            member(staff.id, firm, FirmMembership::Lawyer).await;
+            let owner = person("owner", Role::Owner).await;
+
+            let blocked = |result: Result<DeactivationOutcome, PeopleCommandError>| {
+                matches!(result, Err(PeopleCommandError::Blocked(_)))
+            };
+            assert!(blocked(set_person_active(&db, admin.id, false, admin.id, Role::Admin, None).await), "self");
+            assert!(
+                blocked(set_person_active(&db, staff.id, false, admin.id, Role::Admin, Some(&staff.email)).await),
+                "the bootstrap Owner"
+            );
+            assert!(blocked(set_person_active(&db, owner.id, false, admin.id, Role::Admin, None).await), "ranked above");
+            assert!(
+                blocked(set_person_active(&db, staff.id, false, outsider.id, Role::Admin, None).await),
+                "an admin of another firm"
+            );
+
+            let led = crate::test_support::seed_project_id(&db, "deactivate-led").await;
+            let staffed = crate::test_support::seed_project_id(&db, "deactivate-staffed").await;
+            for (project_id, dri) in [
+                (led, DriRequest::Designate(crate::projects::DriSide::Lawyer)),
+                (staffed, DriRequest::Unchanged),
+            ] {
+                add_participant(
+                    &db,
+                    &AddParticipantCommand { project_id, person_id: staff.id, dri, actor: DriActor::System },
+                )
+                .await
+                .unwrap();
+            }
+            let led_name = crate::projects::find_by_id(&db, led).await.unwrap().unwrap().name;
+            let outcome = set_person_active(&db, staff.id, false, owner.id, Role::Owner, None)
+                .await
+                .unwrap();
+            assert_eq!(
+                outcome,
+                DeactivationOutcome { removed_from: 1, still_lead_on: vec![led_name] }
+            );
+            let (deactivated, events): (bool, i64) = sqlx::query_as(
+                "SELECT p.deactivated_at IS NOT NULL,
+                        (SELECT count(*) FROM person_deactivation_events e
+                          WHERE e.person_id = p.id AND e.event_kind = 'deactivated' AND e.actor_person_id = $2)
+                   FROM person p WHERE p.id = $1",
+            )
+            .bind(staff.id)
+            .bind(owner.id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert!(deactivated);
+            assert_eq!(events, 1);
+
+            // The firm's admin passes the same gate to bring them back.
+            set_person_active(&db, staff.id, true, admin.id, Role::Admin, None).await.unwrap();
+            let still: bool = sqlx::query_scalar("SELECT deactivated_at IS NULL FROM person WHERE id = $1")
+                .bind(staff.id)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert!(still, "reactivated");
+        })
+        .await;
+    }
+
     // ── ENG-495: a newly created Lawyer or Clerk joins a Firm ──────────────
 
     /// `deny_unknown_fields` refuses a body naming a field this command does

@@ -400,12 +400,24 @@ fn firm_admin_matters(
     let seen: std::collections::HashSet<Uuid> = visible.iter().map(|p| p.id).collect();
     all.into_iter()
         .filter(|p| {
-            !seen.contains(&p.id)
-                && p.brand == host_brand
-                && p.firm_id
-                    .is_some_and(|firm| Some(firm) == host_firm && admin_firms.contains(&firm))
+            !seen.contains(&p.id) && reviews_as_firm_admin(p, admin_firms, host_firm, host_brand)
         })
         .collect()
+}
+
+/// Whether a Firm admin reviews `project`'s time from this host: the matter is the host Firm's, on the host Brand,
+/// and the person is an admin of that Firm. Never another Firm's matter, and never from another Brand's host.
+#[must_use]
+pub fn reviews_as_firm_admin<S: std::hash::BuildHasher>(
+    project: &Project,
+    admin_firms: &std::collections::HashSet<Uuid, S>,
+    host_firm: Option<Uuid>,
+    host_brand: &str,
+) -> bool {
+    project.brand == host_brand
+        && project
+            .firm_id
+            .is_some_and(|firm| Some(firm) == host_firm && admin_firms.contains(&firm))
 }
 
 /// Open client Projects with a current, unambiguous questionnaire respondent.

@@ -56,7 +56,9 @@ impl Surface {
 /// off anywhere returns to the page it was checked off on.
 #[must_use]
 pub fn return_path(candidate: &str) -> Option<&str> {
-    let (path, query) = candidate.split_once('?').unwrap_or((candidate, ""));
+    let path = candidate
+        .split_once('?')
+        .map_or(candidate, |(path, _)| path);
     let surface = [
         Surface::Home,
         Surface::Calendar,
@@ -65,9 +67,8 @@ pub fn return_path(candidate: &str) -> Option<&str> {
     ]
     .iter()
     .any(|s| s.path() == path);
-    let matter = path.starts_with("/app/projects/") && !path.contains("//");
-    let clean = !candidate.contains(['\\', '#']) && !query.contains("//");
-    ((surface || matter) && clean).then_some(candidate)
+    let matter = path.starts_with("/app/projects/");
+    ((surface || matter) && crate::local_path::is_local(candidate)).then_some(candidate)
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -1026,6 +1027,29 @@ pub(crate) fn deadline_title(
 
 #[cfg(test)]
 pub(super) mod tests {
+    /// A check-off returns only to a workspace page or a matter page on this site, filters kept.
+    #[test]
+    fn a_check_off_returns_only_to_a_workspace_or_matter_page() {
+        use super::return_path;
+        for kept in [
+            "/app/deadlines?owner=me",
+            "/app/home",
+            "/app/projects/tansy/deadlines",
+        ] {
+            assert_eq!(return_path(kept), Some(kept));
+        }
+        for refused in [
+            "//evil.example",
+            "https://evil.example/app/home",
+            "/app/projects/\\evil",
+            "/app/deadlines?next=//evil.example",
+            "/app/billing",
+            "/app/projects/tansy#x",
+        ] {
+            assert_eq!(return_path(refused), None, "{refused:?}");
+        }
+    }
+
     use super::*;
 
     /// A deadline or task opens on its own row in the matter, not at the top of the matter's list.

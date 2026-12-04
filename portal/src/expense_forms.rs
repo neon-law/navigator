@@ -279,6 +279,23 @@ mod tests {
             };
             assert!(check(&fields, today()).is_ok(), "{value}");
         }
+        // Every category but model usage is offered, under the model's own label.
+        let offered: Vec<_> = webapp::billing_expenses::CATEGORIES
+            .iter()
+            .map(|(value, label)| {
+                let category: ExpenseCategory =
+                    serde_json::from_value(serde_json::Value::String((*value).into())).unwrap();
+                assert_eq!(category.label(), *label, "{value}");
+                category
+            })
+            .collect();
+        for category in ExpenseCategory::ALL {
+            assert_eq!(
+                offered.contains(&category),
+                category != ExpenseCategory::AiModelUsage,
+                "{category:?}"
+            );
+        }
         let usage = ExpenseFields {
             category: "ai_model_usage".into(),
             ..filled()

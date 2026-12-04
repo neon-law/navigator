@@ -4,12 +4,11 @@
 //! runs.
 use axum::{
     extract::{Form, Path, State},
-    response::{IntoResponse, Redirect, Response},
+    response::Response,
     Extension,
 };
 use serde::Deserialize;
 
-use crate::admin::encode_query_value;
 use crate::project_tasks_forms::firm_side_matter;
 use crate::session::SessionData;
 
@@ -22,12 +21,11 @@ pub(crate) struct NoteForm {
 
 /// Back to the matter's Communications tab, with an `?error=` flash when the note was refused.
 fn back_to_communications(code: &str, flash: Option<&str>) -> Response {
-    let mut url = webapp::sections::page::MatterTab::Communications.href(code);
-    if let Some(flash) = flash {
-        url.push_str("?error=");
-        url.push_str(&encode_query_value(flash));
-    }
-    Redirect::to(&url).into_response()
+    crate::project_billing_forms::back_to_page(
+        &webapp::sections::page::MatterTab::Communications.href(code),
+        None,
+        flash,
+    )
 }
 
 /// `POST /app/projects/{code}/communications/note` — add a firm-internal note to the matter.

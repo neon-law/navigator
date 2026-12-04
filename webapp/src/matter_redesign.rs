@@ -9,6 +9,7 @@ use dioxus::prelude::*;
 use crate::lawyer_project_detail::{LawyerDetailView, MatterTab};
 use crate::project_resources::ResourceKind;
 use crate::redesign::{ic, initials};
+use crate::workspace_agenda::due_tag;
 
 /// The prototype's shorter names for the built-in tabs; declared Matter Pages keep their own titles.
 fn tab_label(label: &str) -> &str {
@@ -35,22 +36,6 @@ fn status_tag(status: &str) -> Element {
 
 fn parse_day(value: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(value.get(..10)?, "%Y-%m-%d").ok()
-}
-
-/// The prototype's due tag (`dueTag`).
-pub(crate) fn due_tag(today: NaiveDate, date: NaiveDate, is_done: bool) -> Element {
-    if is_done {
-        return rsx! { span { class: "due later", "Done" } };
-    }
-    let n = (date - today).num_days();
-    let (class, text) = match n {
-        n if n < 0 => ("overdue", format!("{}d overdue", -n)),
-        0 => ("overdue", "Today".into()),
-        1 => ("soon", "Tomorrow".into()),
-        2..=3 => ("soon", format!("{n} days")),
-        n => ("later", format!("{n} days")),
-    };
-    rsx! { span { class: "due {class}", "{text}" } }
 }
 
 /// Whether a deadline's authority makes it a hard date: a statute, a court rule or a court order.

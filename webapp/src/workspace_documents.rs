@@ -191,17 +191,7 @@ impl DocFilters {
     }
 }
 
-fn encode(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                char::from(b).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
+use crate::people::encode;
 
 /// The firm's Documents page.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

@@ -22,6 +22,22 @@ pub enum ExpenseCategory {
 }
 
 impl ExpenseCategory {
+    /// Every category, in the order the New expense drawer offers them.
+    pub const ALL: [Self; 12] = [
+        Self::CourtFilingFee,
+        Self::EFilingServiceFee,
+        Self::DepositionAndCourtReporter,
+        Self::Transcript,
+        Self::CertifiedMailAndPostage,
+        Self::ProcessService,
+        Self::Copies,
+        Self::Travel,
+        Self::Mileage,
+        Self::ExpertFees,
+        Self::AiModelUsage,
+        Self::Other,
+    ];
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -632,6 +648,28 @@ mod onboarding_envelope_tests {
 #[cfg(test)]
 mod expense_category_tests {
     use super::ExpenseCategory;
+
+    /// `ALL` lists each category once: adding a variant fails this match until it is listed.
+    #[test]
+    fn all_expense_categories_are_listed_once() {
+        for (index, category) in ExpenseCategory::ALL.iter().enumerate() {
+            let position = match category {
+                ExpenseCategory::CourtFilingFee => 0,
+                ExpenseCategory::EFilingServiceFee => 1,
+                ExpenseCategory::DepositionAndCourtReporter => 2,
+                ExpenseCategory::Transcript => 3,
+                ExpenseCategory::CertifiedMailAndPostage => 4,
+                ExpenseCategory::ProcessService => 5,
+                ExpenseCategory::Copies => 6,
+                ExpenseCategory::Travel => 7,
+                ExpenseCategory::Mileage => 8,
+                ExpenseCategory::ExpertFees => 9,
+                ExpenseCategory::AiModelUsage => 10,
+                ExpenseCategory::Other => 11,
+            };
+            assert_eq!(position, index, "{category:?}");
+        }
+    }
 
     #[test]
     fn hand_entered_categories_store_and_read_by_name() {

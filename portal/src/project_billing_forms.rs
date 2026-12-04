@@ -41,11 +41,7 @@ pub(crate) fn matter_billing_page(page: Option<&str>) -> Option<String> {
     let code = page
         .strip_prefix("/app/projects/")?
         .strip_suffix("/finances")?;
-    (!code.is_empty()
-        && code
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-    .then(|| page.to_string())
+    model::projects::is_valid_code(code).then(|| page.to_string())
 }
 
 /// The page a saved time entry returns to: Time entries, a matter's Billing tab
@@ -62,7 +58,7 @@ fn timer_return(return_to: &str) -> Option<&str> {
     let path = return_to.split(['?', '#']).next().unwrap_or_default();
     (path.starts_with("/app/") || path == "/app")
         .then_some(path)
-        .filter(|p| !p.contains("//") && !p.contains('\\') && !p.contains(':'))
+        .filter(|p| webapp::local_path::is_local(p) && !p.contains(':'))
 }
 
 /// Back to the timer control's own page when the form named one, else the matter's Billing tab.
@@ -80,9 +76,9 @@ fn back_from_timer(
 
 pub(crate) fn back_to_page(page: &str, flash: Option<&str>, error: Option<&str>) -> Response {
     let mut url = page.to_string();
-    // The first parameter opens the query with `?`; later ones continue it
-    // with `&` — an `&` before the first would break the path outright.
-    let mut separator = '?';
+    // The first parameter opens the query with `?` (or continues a page's own
+    // query with `&`); later ones continue it with `&`.
+    let mut separator = if url.contains('?') { '&' } else { '?' };
     if let Some(flash) = flash {
         url.push(separator);
         url.push_str("flash=");
@@ -1262,40 +1258,56 @@ enum EntryAccess {
 }
 
 /// The attorney who did the work edits their own entry, and the Owner edits any on a matter they reach. An admin of the
-/// matter's Firm (its principals, who audit every associate's and paralegal's time) reaches and edits any entry at that
-/// Firm, staffed on the matter or not, and never another Firm's. A read failure answers no.
-async fn entry_access(
-    application_store: &store::application_store::ApplicationStore,
-    session: &SessionData,
-    actor: Uuid,
-    entry: &store::time_entries::TimeEntry,
-) -> EntryAccess {
-    let firm = store::projects::find_by_id(application_store, entry.project_id)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|project| project.firm_id);
-    if let Some(firm) = firm {
-        if store::firms::admin_firm_ids(application_store, actor)
-            .await
-            .is_ok_and(|firms| firms.contains(&firm))
-        {
-            return EntryAccess::Edit;
-        }
-    }
-    if !firm_side_viewer(application_store, session, entry.project_id).await {
-        return EntryAccess::Hidden;
-    }
-    if entry.attorney_id == actor || session.role == store::persons::Role::Owner {
+/// matter's Firm (its principals, who audit every associate's and paralegal's time) edits any entry at that Firm from
+/// the Firm's own host, staffed on the matter or not, as time review shows it (`store::access::reviews_as_firm_admin`);
+/// never another Firm's, and never from another Brand's host. A read failure answers no.
+fn entry_decision(firm_admin_here: bool, staffed: bool, own_or_owner: bool) -> EntryAccess {
+    if firm_admin_here {
+        EntryAccess::Edit
+    } else if !staffed {
+        EntryAccess::Hidden
+    } else if own_or_owner {
         EntryAccess::Edit
     } else {
         EntryAccess::NotTheirs
     }
 }
 
+async fn entry_access(
+    application_store: &store::application_store::ApplicationStore,
+    session: &SessionData,
+    actor: Uuid,
+    brand: &views::brand::BrandKey,
+    entry: &store::time_entries::TimeEntry,
+) -> EntryAccess {
+    let project = store::projects::find_by_id(application_store, entry.project_id)
+        .await
+        .ok()
+        .flatten();
+    let mut firm_admin_here = false;
+    if let Some(project) = project.as_ref().filter(|p| p.firm_id.is_some()) {
+        let admin_firms = store::firms::admin_firm_ids(application_store, actor)
+            .await
+            .unwrap_or_default();
+        let host_firm = store::firms::firm_id_for_brand_key(application_store, brand.as_str())
+            .await
+            .ok()
+            .flatten();
+        firm_admin_here =
+            store::access::reviews_as_firm_admin(project, &admin_firms, host_firm, brand.as_str());
+    }
+    let staffed = firm_side_viewer(application_store, session, entry.project_id).await;
+    entry_decision(
+        firm_admin_here,
+        staffed,
+        entry.attorney_id == actor || session.role == store::persons::Role::Owner,
+    )
+}
+
 pub(crate) async fn edit_time_entry(
     State(application_store): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
+    brand: Option<Extension<views::brand::BrandKey>>,
     Path(entry_id): Path<Uuid>,
     Form(input): Form<TimeEntryEditForm>,
 ) -> Response {
@@ -1318,7 +1330,8 @@ pub(crate) async fn edit_time_entry(
     let Ok(entry) = store::time_entries::find_by_id(&pg, entry_id).await else {
         return not_found_response();
     };
-    match entry_access(&application_store, &session, actor, &entry).await {
+    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
+    match entry_access(&application_store, &session, actor, &brand, &entry).await {
         EntryAccess::Hidden => return not_found_response(),
         EntryAccess::NotTheirs => {
             return back_to_page(
@@ -2028,6 +2041,42 @@ fn flash_for_timer(error: &store::timers::TimerError) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Who edits a time entry: its attorney or the Owner on a matter they are staffed on, and a Firm admin from that
+    /// Firm's own host; anyone else staffed is told it is not theirs, and anyone else sees nothing.
+    #[test]
+    fn a_time_entry_is_edited_by_its_attorney_the_owner_or_a_firm_admin_at_home() {
+        use super::{entry_decision, EntryAccess};
+        let decide =
+            |admin, staffed, own_or_owner| match entry_decision(admin, staffed, own_or_owner) {
+                EntryAccess::Edit => "edit",
+                EntryAccess::NotTheirs => "not theirs",
+                EntryAccess::Hidden => "hidden",
+            };
+        // (Firm admin at this host, staffed on the matter, their own entry or the Owner)
+        assert_eq!(decide(false, true, true), "edit", "own entry, or the Owner");
+        assert_eq!(
+            decide(false, true, false),
+            "not theirs",
+            "a colleague's entry"
+        );
+        assert_eq!(
+            decide(true, false, false),
+            "edit",
+            "a Firm admin at home, not staffed"
+        );
+        assert_eq!(
+            decide(true, true, false),
+            "edit",
+            "a Firm admin at home, staffed"
+        );
+        assert_eq!(decide(false, false, false), "hidden", "not their matter");
+        assert_eq!(
+            decide(false, false, true),
+            "hidden",
+            "unstaffed, even their own or the Owner"
+        );
+    }
+
     /// A time entry saved from a matter's Billing tab returns to that tab; any other page falls back to the
     /// Billing dashboard, so the form cannot redirect anywhere else.
     #[test]

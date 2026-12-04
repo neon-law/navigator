@@ -453,18 +453,7 @@ async fn load_contacts_page_data() -> Result<ContactsPage, ServerFnError> {
     })
 }
 
-/// A query value, percent-encoded.
-fn encode(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                char::from(b).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
+use crate::people::encode;
 
 /// The page's address for a view, keeping the search, the matter and the Firm.
 fn page_href(page: &ContactsPage, view: &str) -> String {

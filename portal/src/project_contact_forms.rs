@@ -7,13 +7,13 @@
 //! the write is refused.
 use axum::{
     extract::{Form, Path, State},
-    response::{IntoResponse, Redirect, Response},
+    response::Response,
     Extension,
 };
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::admin::{encode_query_value, not_found_response};
+use crate::admin::not_found_response;
 use crate::session::SessionData;
 
 #[derive(Deserialize)]
@@ -39,11 +39,11 @@ pub(crate) struct EditContactForm {
 }
 
 fn back(code: &str, key: &str, message: &str) -> Response {
-    Redirect::to(&format!(
-        "/app/projects/{code}/contacts?{key}={}",
-        encode_query_value(message)
-    ))
-    .into_response()
+    crate::project_billing_forms::back_to_page(
+        &format!("/app/projects/{code}/contacts"),
+        (key == "flash").then_some(message),
+        (key != "flash").then_some(message),
+    )
 }
 
 /// What the Add contact form asks for, checked before anything is written.

@@ -69,11 +69,7 @@ fn delete_refused_response(message: &str, redirect_to: &'static str) -> Response
 
 /// Back to a matter's People page with the reason a removal was refused.
 fn participants_refused(participants_path: &str, message: &str) -> Response {
-    Redirect::to(&format!(
-        "{participants_path}?error={}",
-        encode_query_value(message)
-    ))
-    .into_response()
+    crate::project_billing_forms::back_to_page(participants_path, None, Some(message))
 }
 
 const PROJECT_PARTICIPATION_DELETE_ERROR: &str = "Couldn't remove that person from this matter.";
@@ -5566,11 +5562,7 @@ pub(crate) struct MatterSwitchQuery {
 /// `GET /app/projects/{code}/switch?code=…&tab=…`: the Deadlines and Timeline tabs' matter switcher without
 /// JavaScript. Sends the reader to the same tab on the chosen matter, whose own page checks access.
 pub(crate) async fn matter_switch(Query(query): Query<MatterSwitchQuery>) -> Redirect {
-    let code_ok = !query.code.is_empty()
-        && query
-            .code
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let code_ok = model::projects::is_valid_code(&query.code);
     let tab = webapp::lawyer_project_detail::MatterTab::ROUTED
         .into_iter()
         .find(|tab| tab.segment() == query.tab);
@@ -5591,6 +5583,34 @@ mod tests {
     use crate::session::SessionData;
     use store::persons::Role;
     use uuid::Uuid;
+
+    /// The matter switcher goes to the matter's tab, its Overview for an unknown tab, and the matter list for a code
+    /// that is not a matter code.
+    #[tokio::test]
+    async fn the_matter_switcher_only_follows_a_valid_matter_code() {
+        use axum::response::IntoResponse;
+        let go = |code: &str, tab: &str| {
+            let query = super::MatterSwitchQuery {
+                code: code.into(),
+                tab: tab.into(),
+            };
+            async move {
+                super::matter_switch(axum::extract::Query(query))
+                    .await
+                    .into_response()
+                    .headers()["location"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+        let tab = webapp::lawyer_project_detail::MatterTab::ROUTED[1];
+        assert_eq!(go("tansy", tab.segment()).await, tab.href("tansy"));
+        assert_eq!(go("tansy", "nonsense").await, "/app/projects/tansy");
+        for bad in ["", "//evil.example", "Tansy", "a/b", "new"] {
+            assert_eq!(go(bad, "").await, "/app/projects", "{bad:?}");
+        }
+    }
 
     #[test]
     fn blog_video_upload_requires_an_mp4_container_header() {
