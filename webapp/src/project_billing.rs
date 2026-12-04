@@ -2242,7 +2242,7 @@ mod tests {
         assert!(html.contains("$375.00"), "missing [$375.00]");
         assert!(
             html.contains(r#"<th scope="col">Hours</th>"#) && html.contains("<td>1.5</td>"),
-            "time reads in hours, as on Billing: {html}"
+            "time reads in hours, as on Billing"
         );
         assert!(html.contains("Unbilled"), "missing [Unbilled]");
         // Non-billable work renders unpriced, not $0.
@@ -2281,20 +2281,26 @@ mod tests {
         let html = ssr_billing(entries, invoices);
         assert!(
             !html.contains("{today}"),
-            "the date field shows a placeholder: {html}"
+            "the date field shows a placeholder"
         );
-        assert!(html.contains(r#"value="2026-11-04""#), "{html}");
+        assert!(
+            html.contains(r#"value="2026-11-04""#),
+            "the date field opens on today"
+        );
         assert!(
             html.contains("Nov 3, 2026"),
-            "the entry's date reads as a date: {html}"
+            "the entry's date reads as a date"
         );
-        assert!(html.contains(r#"<th scope="col">Invoice</th>"#), "{html}");
+        assert!(
+            html.contains(r#"<th scope="col">Invoice</th>"#),
+            "linking time has its own Invoice column"
+        );
         let status = html.find("Unbilled").expect("status badge");
         let cell_end = status + html[status..].find("</td>").expect("status cell closes");
         let link = html.find("Link time").expect("link control");
         assert!(
             cell_end < link,
-            "the link control sits outside the status cell: {html}"
+            "the link control sits outside the status cell"
         );
     }
 
