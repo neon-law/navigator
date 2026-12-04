@@ -16,6 +16,26 @@ pub(super) fn thread_receipt(path: &Path, digest: &str) -> PathBuf {
     path.with_file_name(format!(".{digest}.gmail-thread"))
 }
 
+/// Gmail's verified SENT label, kept beside the content-bound thread receipt.
+pub(super) fn sent_receipt(path: &Path, digest: &str) -> PathBuf {
+    path.with_file_name(format!(".{digest}.gmail-sent"))
+}
+
+pub(super) fn saved_message_was_sent(path: &Path, bytes: &[u8]) -> Result<bool> {
+    let receipt = sent_receipt(path, &model::documents::sha256_hex(bytes));
+    match std::fs::read(receipt) {
+        Ok(value) => {
+            ensure!(
+                value == b"sent",
+                "the saved Gmail direction receipt is invalid"
+            );
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).context("read the saved Gmail direction"),
+    }
+}
+
 pub(super) struct SourceFile<'a> {
     pub path: &'a Path,
     pub saved: bool,

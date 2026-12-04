@@ -7271,3 +7271,14 @@ CREATE TABLE person_birth_details (
     city TEXT NOT NULL CHECK (char_length(city) BETWEEN 1 AND 128),
     country TEXT NOT NULL CHECK (char_length(country) BETWEEN 1 AND 128)
 );
+
+-- Migration: 20261203142900_communication_gmail_reference.sql
+ALTER TABLE communication ADD COLUMN gmail_source_ref TEXT;
+CREATE UNIQUE INDEX communication_project_gmail_source_ref
+    ON communication (project_id, gmail_source_ref) WHERE gmail_source_ref IS NOT NULL;
+
+-- Migration: 20261203143000_communication_retirement.sql
+ALTER TABLE communication ADD COLUMN retired_at TIMESTAMPTZ;
+ALTER TABLE communication ADD COLUMN retired_by UUID REFERENCES person(id);
+ALTER TABLE communication ADD COLUMN retirement_reason TEXT;
+ALTER TABLE communication ADD CONSTRAINT communication_retirement_complete CHECK ((retired_at IS NULL AND retired_by IS NULL AND retirement_reason IS NULL) OR (retired_at IS NOT NULL AND retired_by IS NOT NULL AND retirement_reason IS NOT NULL));

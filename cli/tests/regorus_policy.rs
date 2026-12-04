@@ -583,3 +583,38 @@ fn regorus_matches_every_checked_in_policy_decision() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn communication_retirement_is_lawyer_tier_and_has_an_exact_verb() {
+    let policy = std::fs::read_to_string(repo_root().join("portal/policy/navigator.rego")).unwrap();
+    let mut engine = Engine::new();
+    engine
+        .add_policy("navigator.rego".to_string(), policy)
+        .unwrap();
+    for (role, source, verb, expected) in [
+        ("lawyer", "oidc", "retire", true),
+        ("clerk", "oidc", "retire", false),
+        ("client", "oidc", "retire", false),
+        ("lawyer", "oidc", "erase", false),
+        ("admin", "ci", "retire", false),
+    ] {
+        engine.set_input(
+            Value::from_json_str(
+                &serde_json::json!({
+                    "method": "POST",
+                    "path": ["app", "api", "projects", "project", "communications", "record", verb],
+                    "session": {"role": role, "source": source}
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            engine
+                .eval_rule("data.navigator.authz.allow".to_string())
+                .unwrap(),
+            Value::Bool(expected),
+            "{role} attempting {verb}"
+        );
+    }
+}

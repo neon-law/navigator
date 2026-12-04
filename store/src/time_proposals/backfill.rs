@@ -181,7 +181,7 @@ async fn candidates(
     for row in sqlx::query(
         "SELECT c.id,timezone('UTC',c.occurred_at)::date AS day,c.channel,c.direction,c.subject,
          c.author_person_id,(c.call->>'duration_minutes')::bigint AS call_minutes
-         FROM communication c WHERE c.project_id=$1
+         FROM communication c WHERE c.project_id=$1 AND c.retired_at IS NULL
          AND ($2::date IS NULL OR timezone('UTC',c.occurred_at)::date >= $2) AND NOT EXISTS (SELECT 1 FROM time_entry_proposal p WHERE p.project_id=$1
          AND p.source_kind='communication' AND p.source_id=c.id)",
     )

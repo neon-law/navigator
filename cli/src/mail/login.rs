@@ -279,6 +279,9 @@ pub(super) async fn token_response(response: Response) -> Result<TokenGrant> {
             code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
     Err(match code {
+        Some(code) if code == "invalid_grant" => anyhow!(
+            "Google token endpoint request failed: {status} ({code}); run navigator mail login"
+        ),
         Some(code) => anyhow!("Google token endpoint request failed: {status} ({code})"),
         None => anyhow!("Google token endpoint request failed: {status}"),
     })

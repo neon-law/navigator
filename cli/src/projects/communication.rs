@@ -111,6 +111,25 @@ pub async fn list(
     )
 }
 
+pub async fn retire(host: Option<&str>, project: Option<&str>, id: Uuid, reason: &str) -> ExitCode {
+    finish(
+        async {
+            let (base, token, project) = coordinates(host, project).await?;
+            call(
+                reqwest::Client::new()
+                    .post(format!(
+                        "{base}/app/api/projects/{project}/communications/{id}/retire"
+                    ))
+                    .bearer_auth(token)
+                    .json(&json!({"reason": reason})),
+                "retire",
+            )
+            .await
+        }
+        .await,
+    )
+}
+
 /// What `navigator project communication create` logs.
 #[derive(Debug, Clone, Default)]
 pub struct NewCommunication {
@@ -196,7 +215,11 @@ pub async fn create(
                 );
                 return Ok(body);
             }
-            create_row(host, project, &new).await
+            let row = create_row(host, project, &new).await?;
+            if let Some(ids) = row.get("possible_duplicate_ids") {
+                eprintln!("Possible duplicate Communications on this Project: {ids}");
+            }
+            Ok(row)
         }
         .await,
     )
