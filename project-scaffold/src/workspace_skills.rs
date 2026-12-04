@@ -102,6 +102,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/navigator-version-bump/SKILL.md"),
     ),
     (
+        "nevada-justice-court-filing",
+        include_str!("../../.agents/skills/nevada-justice-court-filing/SKILL.md"),
+    ),
+    (
         "northern-district-california-ecf",
         include_str!("../../.agents/skills/northern-district-california-ecf/SKILL.md"),
     ),
