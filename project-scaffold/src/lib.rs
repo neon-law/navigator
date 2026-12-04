@@ -280,8 +280,6 @@ name: gate
 
 on:
   pull_request:
-  push:
-    branches: [main]
 
 jobs:
   gate:
@@ -624,10 +622,7 @@ mod tests {
         let parsed: serde_yaml::Value = serde_yaml::from_str(&workflow).unwrap();
         assert_eq!(parsed["name"].as_str(), Some("gate"));
         assert!(parsed["on"].get("pull_request").is_some());
-        assert_eq!(
-            parsed["on"]["push"]["branches"].as_sequence().unwrap(),
-            &[serde_yaml::Value::String("main".into())]
-        );
+        assert!(parsed["on"].get("push").is_none());
         assert!(workflow.contains(FORGEJO_REQUIRED_CHECK));
         // Rendered, not templated: no Rust format braces survive.
         assert!(!workflow.contains("{{{"), "{workflow}");

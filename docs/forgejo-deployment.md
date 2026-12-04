@@ -127,9 +127,9 @@ A pull request's `gate.yml` also dry-runs `seeds/`. Forgejo ignores `.github/wor
 With `NAVIGATOR_FORGE_BACKEND=forgejo` in the operator's shell, `navigator project scaffold` writes
 `.forgejo/workflows/gate.yml`, and `navigator project repository sync-skills` restores it in any checkout that carries
 `.forgejo/`. Forgejo Actions reads `.forgejo/workflows/` and ignores `.github/workflows/` once it exists. The workflow
-posts `gate / gate (pull_request)`, the context `main`'s protection requires. It also runs on pushes to `main` so an
-event on the merged tree supplies the main-gate alert. The job enables OpenID Connect and checks out the event ref. It
-verifies the pinned package's SHA-256, installs it from Forgejo, and runs `navigator project gate --ci`.
+posts `gate / gate (pull_request)`, the context `main`'s protection requires. The separate `cd.yml` workflow checks
+pushes to `main` and publishes the result. The gate job enables OpenID Connect and checks out the pull request ref.
+It verifies the pinned package's SHA-256, installs it from Forgejo, and runs `navigator project gate --ci`.
 
 The CLI tells the runners apart by `FORGEJO_ACTIONS=true`; Forgejo's runner also sets the `GITHUB_*` compatibility
 variables. On Forgejo the CLI requests the ID token from `ACTIONS_ID_TOKEN_REQUEST_URL` and uses the document or seed
