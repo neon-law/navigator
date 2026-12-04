@@ -148,6 +148,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/washington-court-records/SKILL.md"),
     ),
     (
+        "washington-oah-special-ed-filing",
+        include_str!("../../.agents/skills/washington-oah-special-ed-filing/SKILL.md"),
+    ),
+    (
         "washington-superior-court-efiling",
         include_str!("../../.agents/skills/washington-superior-court-efiling/SKILL.md"),
     ),
