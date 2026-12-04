@@ -259,4 +259,72 @@
       if (open) { ev.preventDefault(); $("form", open).requestSubmit(); }
     }
   });
+
+  // Activity: the prototype's combobox list in place of the browser's datalist, which some browsers draw poorly or
+  // not at all. It suggests the firm's activities as you type and still takes your own words. Without this script the
+  // field keeps its datalist.
+  function mountActivity(input) {
+    const source = document.getElementById(input.getAttribute("list"));
+    if (!source) return;
+    const all = Array.from(source.options).map((o) => o.value).filter(Boolean);
+    input.removeAttribute("list");
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-expanded", "false");
+    input.autocomplete = "off";
+    const host = document.createElement("div");
+    host.className = "combo";
+    input.replaceWith(host);
+    host.appendChild(input);
+    const listId = (input.id || input.name || "activity") + "-options-" + Math.random().toString(36).slice(2, 8);
+    input.setAttribute("aria-controls", listId);
+    let list = null, hi = -1, opts = [];
+    function close() { if (list) list.remove(); list = null; hi = -1; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); }
+    function mark() {
+      if (!list) return;
+      Array.from(list.children).forEach((o, i) => { o.classList.toggle("hi", i === hi); o.setAttribute("aria-selected", String(i === hi)); });
+      const on = list.children[hi];
+      if (on) { input.setAttribute("aria-activedescendant", on.id); on.scrollIntoView({ block: "nearest" }); }
+    }
+    function open() {
+      const q = input.value.trim().toLowerCase();
+      opts = all.filter((a) => !q || a.toLowerCase().includes(q));
+      if (!list) {
+        list = document.createElement("div");
+        list.className = "combo-list act-list";
+        list.id = listId;
+        list.setAttribute("role", "listbox");
+        list.addEventListener("mousedown", (ev) => { const o = ev.target.closest(".combo-opt"); if (o) { ev.preventDefault(); choose(+o.dataset.i); } });
+        host.appendChild(list);
+      }
+      list.replaceChildren(...opts.map((a, i) => {
+        const o = document.createElement("div");
+        o.className = "combo-opt";
+        o.id = listId + "-" + i;
+        o.dataset.i = String(i);
+        o.setAttribute("role", "option");
+        const b = document.createElement("b");
+        b.textContent = a;
+        o.appendChild(b);
+        return o;
+      }));
+      if (!opts.length) { close(); return; }
+      hi = q ? 0 : -1;
+      input.setAttribute("aria-expanded", "true");
+      mark();
+    }
+    function choose(i) { if (opts[i] === undefined) return; input.value = opts[i]; close(); input.dispatchEvent(new Event("input", { bubbles: true })); close(); }
+    input.addEventListener("focus", open);
+    input.addEventListener("click", () => { if (!list) open(); });
+    input.addEventListener("input", (ev) => { if (ev.isTrusted) open(); });
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") { ev.preventDefault(); if (!list) open(); else { hi = Math.min(hi + 1, opts.length - 1); mark(); } }
+      else if (ev.key === "ArrowUp" && list) { ev.preventDefault(); hi = Math.max(hi - 1, 0); mark(); }
+      else if (ev.key === "Enter" && list && hi >= 0) { ev.preventDefault(); choose(hi); }
+      else if (ev.key === "Escape" && list) { ev.stopPropagation(); close(); }
+      else if (ev.key === "Tab" && list && hi >= 0 && input.value.trim()) { choose(hi); }
+    });
+    input.addEventListener("blur", () => setTimeout(close, 120));
+  }
+  $$('.billing-app input[list="activity-list"]').forEach(mountActivity);
 })();

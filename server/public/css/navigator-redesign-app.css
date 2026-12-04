@@ -485,3 +485,11 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 #shell .inline-create[open] > summary { border-bottom: 1px solid var(--rule); }
 #shell .inline-create[open] > summary::after { transform: rotate(-135deg); }
 #shell .inline-create > .nav-card { border: 0; box-shadow: none; border-radius: 0; background: transparent; max-width: 560px; }
+
+/* Billing's Activity suggestions sit under their own field, as wide as it, inside the drawer. */
+.billing-app .combo-list.act-list { min-width: 0; left: 0; right: 0; max-height: 240px; }
+.billing-app .combo-list.act-list .combo-opt b { font-weight: 500; }
+/* The matter Billing tab's New time entry bar, above the matter's time table. */
+#shell .matter-time-entry { background: transparent; margin: 0 0 12px; min-height: 0; }
+#shell .matter-time-entry__bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+#shell .matter-time-entry__bar .muted { font-size: 12.5px; color: var(--ink-3); }

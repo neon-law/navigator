@@ -35,6 +35,26 @@ fn back_to_billing(code: &str, flash: Option<&str>, error: Option<&str>) -> Resp
 
 /// The page a timer control was used on (the redesign's top-bar and billing-bar timer), when it is a path inside
 /// `/app/`; anything else, an absolute or protocol-relative URL included, falls back to the matter's Billing tab.
+/// The page a saved time entry returns to: Time entries, a matter's Billing tab
+/// (`/app/projects/{code}/finances`), or else the Billing dashboard. Nothing else is honored.
+fn entry_return(page: Option<&str>) -> String {
+    let matter_billing = page.and_then(|page| {
+        let code = page
+            .strip_prefix("/app/projects/")?
+            .strip_suffix("/finances")?;
+        (!code.is_empty()
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        .then(|| page.to_string())
+    });
+    match (page, matter_billing) {
+        (_, Some(matter)) => matter,
+        (Some(page), None) if page == webapp::lawyer_dashboard::billing::PATH => page.to_string(),
+        _ => webapp::billing_dashboard::PATH.to_string(),
+    }
+}
+
 fn timer_return(return_to: &str) -> Option<&str> {
     let path = return_to.split(['?', '#']).next().unwrap_or_default();
     (path.starts_with("/app/") || path == "/app")
@@ -687,13 +707,12 @@ pub(crate) async fn save_for_review(
     let mut fields = url::form_urlencoded::parse(&body)
         .filter(|(name, _)| name != "_csrf")
         .collect::<Vec<_>>();
-    // The page to return to: Time entries, or the dashboard. Nothing else is honored.
-    let back = match fields.iter().find(|(key, _)| key == "return_to") {
-        Some((_, page)) if page == webapp::lawyer_dashboard::billing::PATH => {
-            webapp::lawyer_dashboard::billing::PATH
-        }
-        _ => webapp::billing_dashboard::PATH,
-    };
+    let back = entry_return(
+        fields
+            .iter()
+            .find(|(key, _)| key == "return_to")
+            .map(|(_, page)| page.as_ref()),
+    );
     fields.retain(|(key, _)| key != "return_to");
     if fields
         .first()
@@ -2006,6 +2025,35 @@ fn flash_for_timer(error: &store::timers::TimerError) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A time entry saved from a matter's Billing tab returns to that tab; any other page falls back to the
+    /// Billing dashboard, so the form cannot redirect anywhere else.
+    #[test]
+    fn a_time_entry_returns_to_the_matter_it_was_logged_from() {
+        use super::entry_return;
+        assert_eq!(
+            entry_return(Some("/app/projects/tansy/finances")),
+            "/app/projects/tansy/finances"
+        );
+        assert_eq!(
+            entry_return(Some(webapp::lawyer_dashboard::billing::PATH)),
+            webapp::lawyer_dashboard::billing::PATH
+        );
+        for elsewhere in [
+            None,
+            Some("https://evil.example/app/projects/x/finances"),
+            Some("/app/projects//finances"),
+            Some("/app/projects/x/y/finances"),
+            Some("/app/projects/x/finances?next=//evil"),
+            Some("/app/home"),
+        ] {
+            assert_eq!(
+                entry_return(elsewhere),
+                webapp::billing_dashboard::PATH,
+                "{elsewhere:?}"
+            );
+        }
+    }
+
     use super::{
         back_to_billing, discard_timer, flash_for_entry, flash_for_invoice, flash_for_timer,
         generate_invoice, hourly_rate_cents, log_time, raise_confirmation, start_timer, stop_timer,

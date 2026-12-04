@@ -100,7 +100,7 @@ pub fn billing_bar(crumb: &str, can_add: bool) -> Element {
             div { class: "spacer" }
             crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::BillingBar }
             if can_add {
-                button { class: "btn primary new-btn", r#type: "button", "data-new-entry": "true", "+ New time entry " kbd { title: "Shortcut: press N", "aria-label": "Shortcut: N", "N" } }
+                {new_entry_button()}
             }
         }
     }
@@ -171,7 +171,7 @@ fn matter_options(form: &EntryForm) -> Element {
     rsx! {
         option { value: "", "Choose a matter" }
         for m in &form.matters {
-            option { value: "{m.code}", "data-rate": m.rate_cents.map(|r| r.to_string()), "{m.name}" }
+            option { value: "{m.code}", "data-rate": m.rate_cents.map(|r| r.to_string()), selected: form.matters.len() == 1, "{m.name}" }
         }
     }
 }
@@ -195,6 +195,13 @@ fn bulk_row(form: &EntryForm, i: usize, id: uuid::Uuid) -> Element {
             }
             span { class: "bulk-amt num", "data-amt": "true" }
         }
+    }
+}
+
+/// New time entry: opens the new-entry drawer, on Billing's own bar and on a matter's Billing tab alike.
+pub fn new_entry_button() -> Element {
+    rsx! {
+        button { class: "btn primary new-btn", r#type: "button", "data-new-entry": "true", "+ New time entry " kbd { title: "Shortcut: press N", "aria-label": "Shortcut: N", "N" } }
     }
 }
 

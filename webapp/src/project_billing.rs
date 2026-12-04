@@ -726,6 +726,10 @@ pub fn BillingTab(
     generate: GenerateInvoiceView,
     /// Today as `yyyy-mm-dd`, pre-filling the log-time form's date.
     today: String,
+    /// The Billing dashboard's new-entry drawer, set to this matter. `None` (no signed-in attorney, or no
+    /// time store) offers no way to log time here.
+    #[props(default)]
+    entry: Option<crate::billing_entry::EntryForm>,
 ) -> Element {
     let linked_claims: std::collections::HashMap<_, _> = claims
         .iter()
@@ -749,7 +753,6 @@ pub fn BillingTab(
         && expenses
             .iter()
             .any(|row| row.id.is_some() && cost_linkable(row));
-    let error_shown = error.is_some();
     let rate_error = error.as_deref().is_some_and(|message| {
         message.contains("hourly rate") || message.contains("rate for this matter")
     });
@@ -930,26 +933,16 @@ pub fn BillingTab(
                         ],
                     }
                 }
-                FormCard {
-                    title: "Log time by hand".to_string(),
-                    action: "/app/projects/{code}/time-entries",
-                    submit_label: "Save time".to_string(),
-                    extra_fields: Some(rsx! {
-                        input { r#type: "hidden", name: "request_id", value: "{uuid::Uuid::new_v4()}" }
-                        input { r#type: "hidden", name: "billable_switch", value: "1" }
-                        label { class: "nav-label", input { class: "nav-checkbox", r#type: "checkbox", name: "billable", value: "yes", checked: true } " Billable" }
-                    }),
-                    disclosure: Some(error_shown),
-                    csrf_token: Some(csrf.clone()),
-                    fields: vec![
-                        Field::input("Date", "performed_on", today.clone(), "date").required(),
-                        Field::input("Minutes", "minutes", "", "number")
-                            .required()
-                            .help("Whole minutes, up to one day's work (1440)."),
-                        Field::text("Description", "description", "")
-                            .required()
-                            .help("The work in one line — what the client's invoice will say."),
-                    ],
+                if let Some(form) = entry.as_ref() {
+                    document::Stylesheet { href: "/public/css/billing-redesign.css" }
+                    document::Script { src: "/public/js/billing-redesign.js", defer: true }
+                    div { class: "billing-app matter-time-entry", "data-today": "{today}",
+                        div { class: "matter-time-entry__bar",
+                            {crate::billing_entry::new_entry_button()}
+                            span { class: "muted", "In tenths of an hour, the same entry as Billing" }
+                        }
+                        {crate::billing_entry::drawers(form)}
+                    }
                 }
                 if entries.is_empty() {
                     Empty {
@@ -963,7 +956,7 @@ pub fn BillingTab(
                                     th { scope: "col", "Date" }
                                     th { scope: "col", "Attorney" }
                                     th { scope: "col", "Description" }
-                                    th { scope: "col", "Minutes" }
+                                    th { scope: "col", "Hours" }
                                     th { scope: "col", "Amount" }
                                     th { scope: "col", "Source" }
                                     th { scope: "col", "Status" }
@@ -980,7 +973,7 @@ pub fn BillingTab(
                                                 " " a { href: "#claim-{claim_id}", "Included in plan claim" }
                                             }
                                         }
-                                        td { "{row.minutes}" }
+                                        td { "{crate::billing_entry::hours(i64::from(row.minutes))}" }
                                         td {
                                             if row.billable {
                                                 "{row.amount.clone().unwrap_or_default()}"
@@ -1503,15 +1496,16 @@ pub(crate) async fn read_billing(
         .collect();
 
     let today = chrono::Utc::now().date_naive();
-    let hourly_rate = match viewer_person_id {
+    let rate_cents = match viewer_person_id {
         Some(person_id) => {
             store::attorney_rates::resolve_hourly_rate_cents(pg, person_id, project_id, today)
                 .await
                 .map_err(crate::lawyer_project_detail::server_error)?
-                .map(|rate| crate::portal_project_detail::format_usd(i64::from(rate)))
         }
         None => None,
     };
+    let hourly_rate =
+        rate_cents.map(|rate| crate::portal_project_detail::format_usd(i64::from(rate)));
     let rate_history = match viewer_person_id {
         Some(person_id) => store::attorney_rates::rates_for_person(pg, person_id)
             .await
@@ -1561,6 +1555,7 @@ pub(crate) async fn read_billing(
         })
         .collect();
     Ok(BillingReads {
+        rate_cents,
         annotations,
         entry_rows,
         invoice_rows,
@@ -1639,6 +1634,8 @@ pub(crate) async fn ledger_invoice_rows(
 /// The Billing tab's assembled rows and fee structures.
 #[cfg(feature = "server")]
 pub(crate) struct BillingReads {
+    /// The reader's hourly rate on this matter today, in cents, for the new-entry drawer's amount.
+    pub rate_cents: Option<i32>,
     pub annotations: Vec<AnnotationRow>,
     pub entry_rows: Vec<TimeEntryRow>,
     pub invoice_rows: Vec<InvoiceRow>,
@@ -2229,6 +2226,10 @@ mod tests {
             "missing [Drafted the motion to compel]"
         );
         assert!(html.contains("$375.00"), "missing [$375.00]");
+        assert!(
+            html.contains(r#"<th scope="col">Hours</th>"#) && html.contains("<td>1.5</td>"),
+            "time reads in hours, as on Billing: {html}"
+        );
         assert!(html.contains("Unbilled"), "missing [Unbilled]");
         // Non-billable work renders unpriced, not $0.
         assert!(html.contains("Written off"), "missing [Written off]");
@@ -2236,13 +2237,8 @@ mod tests {
         assert!(html.contains("Timer"), "missing [Timer]");
         assert!(html.contains("Manual"), "missing [Manual]");
         assert!(
-            html.contains("Save time")
-                && html.contains("name=\"request_id\"")
-                && html.contains("name=\"billable\"")
-        );
-        assert!(
-            html.contains("/app/projects/acme/time-entries"),
-            "missing [/app/projects/acme/time-entries]"
+            !html.contains("name=\"minutes\""),
+            "time is logged in tenths through the Billing drawer, not minutes"
         );
     }
 
@@ -2285,6 +2281,49 @@ mod tests {
         assert!(
             cell_end < link,
             "the link control sits outside the status cell: {html}"
+        );
+    }
+
+    /// Time on a matter is logged the way the Billing dashboard logs it: the same drawer, in tenths of an hour,
+    /// with this matter already chosen and the save returning here. No minutes field.
+    #[test]
+    fn the_matter_logs_time_with_the_billing_dashboards_drawer() {
+        let entry = crate::billing_entry::EntryForm {
+            csrf: "token".into(),
+            name: "Olive Owner".into(),
+            day: chrono::NaiveDate::from_ymd_opt(2026, 11, 4).expect("date"),
+            row_ids: vec![uuid::Uuid::nil(); 11],
+            matters: vec![crate::billing_entry::EntryMatter {
+                code: "acme".into(),
+                name: "Acme v. Roadrunner".into(),
+                rate_cents: Some(25_000),
+            }],
+            return_to: "/app/projects/acme/finances".into(),
+        };
+        let html = dioxus_ssr::render_element(rsx! {
+            BillingTab {
+                code: "acme".to_owned(), csrf: "token".to_owned(), timer: None, entries: Vec::new(),
+                fees: FeeStructureView::default(), invoices: Vec::new(), expenses: Vec::new(),
+                trust: TrustView::default(), generate: GenerateInvoiceView::default(),
+                today: "2026-11-04".to_owned(), entry: Some(entry),
+            }
+        });
+        assert!(html.contains("data-new-entry"), "{html}");
+        assert!(
+            html.contains(r#"id="f-hours""#) && html.contains("Tenths of an hour"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<option value="acme" data-rate="25000" selected"#),
+            "the matter is chosen: {html}"
+        );
+        assert!(
+            html.contains(r#"name="return_to" value="/app/projects/acme/finances""#),
+            "{html}"
+        );
+        assert!(
+            !html.contains(r#"name="minutes""#),
+            "no minutes field: {html}"
         );
     }
 

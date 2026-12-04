@@ -408,6 +408,9 @@ pub struct LawyerDetailView {
     /// because the timer's write doors are matter-scoped.
     #[serde(default)]
     pub running_timer: Option<crate::project_billing::TimerView>,
+    /// The Billing dashboard's new-entry drawer, set to this matter, for the signed-in attorney.
+    #[serde(default)]
+    pub billing_entry: Option<crate::billing_entry::EntryForm>,
     /// The generate-invoice action's composed state — the preview of the
     /// exact composition the command would raise.
     #[serde(default)]
@@ -775,12 +778,14 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     // absence rule as the tasks and stage: a deployment without PostgreSQL
     // renders the workbench without them; a read failure inside a configured
     // deployment is a 500.
+    let mut billing_rate_cents = None;
     let (billing_annotations, billing_entries, billing_fees, billing_invoices, billing_expenses) =
         match (active_tab, pg.as_ref()) {
             (tab, Some(pg)) if tab.is_financial() => {
                 let reads =
                     crate::project_billing::read_billing(&application_store, pg, id, person_id)
                         .await?;
+                billing_rate_cents = reads.rate_cents;
                 (
                     reads.annotations,
                     reads.entry_rows,
@@ -831,6 +836,30 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         None => GenerateInvoiceView::default(),
     };
     let today = chrono::Utc::now().date_naive().to_string();
+    // The Billing dashboard's new-entry drawer, set to this matter, for an attorney on a financial tab.
+    let billing_entry = match (pg.as_ref(), person_id) {
+        (Some(_), Some(person_id)) if active_tab.is_financial() => {
+            let name = store::persons::find_by_ids(&application_store, &[person_id])
+                .await
+                .map_err(server_error)?
+                .into_iter()
+                .next()
+                .map_or_else(|| "You".to_string(), |person| person.name);
+            Some(crate::billing_entry::EntryForm {
+                csrf: csrf_token.clone(),
+                name,
+                day: chrono::Utc::now().date_naive(),
+                row_ids: (0..12).map(|_| uuid::Uuid::now_v7()).collect(),
+                matters: vec![crate::billing_entry::EntryMatter {
+                    code: project.code.clone(),
+                    name: project.name.clone(),
+                    rate_cents: billing_rate_cents,
+                }],
+                return_to: format!("/app/projects/{}/finances", project.code),
+            })
+        }
+        _ => None,
+    };
 
     // The two DRIs — a read failure is a 500, never a silently-blank DRI on an
     // accountability surface.
@@ -1187,6 +1216,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         billing_invoices,
         billing_expenses,
         running_timer,
+        billing_entry,
         invoice_generate,
         today,
         flash,
@@ -1525,6 +1555,7 @@ pub fn LawyerProjectDetail() -> Element {
                             trust: view.trust.clone(),
                             generate: view.invoice_generate.clone(),
                             today: view.today.clone(),
+                            entry: view.billing_entry.clone(),
                         }
 
                     },
