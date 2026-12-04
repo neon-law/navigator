@@ -669,7 +669,7 @@ impl Writer<'_> {
 }
 
 /// A Firm and its library on one host, as `GET /app/api/firm-libraries` lists it.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 struct FirmLibrary {
     firm_id: Option<uuid::Uuid>,
     slug: String,
@@ -678,7 +678,7 @@ struct FirmLibrary {
     rules_repository_url: RulesBinding,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 enum RulesBinding {
     #[default]
     Missing,
@@ -698,6 +698,80 @@ struct FirmRulesSource {
     id: Option<uuid::Uuid>,
     url: Option<String>,
     library: bool,
+}
+
+impl FirmLibrary {
+    fn source(&self) -> FirmRulesSource {
+        let (url, library) = match &self.rules_repository_url {
+            RulesBinding::Missing => (self.repository_url.clone(), true),
+            RulesBinding::Unconfigured => (None, false),
+            RulesBinding::Configured(url) => (Some(url.clone()), false),
+        };
+        FirmRulesSource {
+            id: self.firm_id,
+            url,
+            library,
+        }
+    }
+}
+
+fn is_staging_site(base: &str) -> bool {
+    reqwest::Url::parse(base)
+        .is_ok_and(|url| url.host_str().is_some_and(views::brand::is_staging_host))
+}
+
+fn preferred_source(
+    slug: &str,
+    choices: &BTreeMap<String, FirmLibrary>,
+    staging_workspace: Option<bool>,
+    report: &mut Report,
+) -> Option<FirmRulesSource> {
+    let mut entries = choices.values();
+    let first = entries.next()?.source();
+    if entries.all(|binding| binding.source() == first) {
+        return Some(first);
+    }
+    let options: Vec<_> = choices
+        .iter()
+        .map(|(host, binding)| {
+            let rules_url = match &binding.rules_repository_url {
+                RulesBinding::Missing => "(absent)",
+                RulesBinding::Unconfigured => "(unconfigured)",
+                RulesBinding::Configured(url) => url,
+            };
+            format!(
+                "{host}: repository_url={}, rules_repository_url={rules_url}",
+                binding
+                    .repository_url
+                    .as_deref()
+                    .unwrap_or("(unconfigured)")
+            )
+        })
+        .collect();
+
+    let chosen = staging_workspace.and_then(|staging| {
+        let mut preferred = choices
+            .iter()
+            .filter(|(host, _)| is_staging_site(host) == staging);
+        let (host, row) = preferred.next()?;
+        let candidate = row.source();
+        preferred
+            .all(|(_, other)| other.source() == candidate)
+            .then_some((host, candidate))
+    });
+    let conflict = format!(
+        "Firm `{slug}` has conflicting rules bindings: {}",
+        options.join(" | ")
+    );
+    if let Some((host, chosen)) = chosen {
+        report.notes.push(format!(
+            "{conflict}; using {host} for checkouts with that binding"
+        ));
+        Some(chosen)
+    } else {
+        report.missing.push(conflict);
+        None
+    }
 }
 
 /// Resolve every checkout's Firm, check out or fast-forward each Firm's
@@ -729,41 +803,41 @@ pub(super) async fn sync_selected(
     }
 
     let mut project_firms = BTreeMap::new();
-    let mut libraries = BTreeMap::new();
-    let mut conflicts = BTreeSet::new();
-    // Checkouts whose Firm this pass cannot resolve, and every Firm slug a
-    // manifest names whether or not it resolved. Neither may cost a checkout
-    // its existing Firm links, or a named Firm its checked-out library.
-    let mut unresolved: BTreeSet<String> = BTreeSet::new();
-    let named_firms: BTreeSet<String> = all
+    let mut observed: BTreeMap<String, BTreeMap<String, FirmLibrary>> = BTreeMap::new();
+    let mut project_hosts = BTreeMap::new();
+    // Keep a cache whose Firm is named or resolved, even during a disagreement.
+    let mut named_firms: BTreeSet<String> = all
         .iter()
         .filter_map(|checkout| checkout.firm.clone())
         .collect();
+    let mut unresolved = BTreeSet::new();
     let mut every_host_read = true;
     for (host, members) in &hosts {
         let (firms, libs, unresolved_here) =
             resolve_host_firms(host, members, &mut report, &mut every_host_read).await;
-        for (firm, source) in libs {
-            match libraries.get(&firm) {
-                Some(seen) if seen != &source => {
-                    if conflicts.insert(firm.clone()) {
-                        report.missing.push(format!(
-                            "Firm `{firm}` has conflicting rules bindings across hosts"
-                        ));
-                    }
-                }
-                Some(_) => {}
-                None => {
-                    libraries.insert(firm, source);
-                }
-            }
+        for (firm, row) in libs {
+            observed.entry(firm).or_default().insert(host.clone(), row);
         }
+        project_hosts.extend(firms.keys().map(|code| (code.clone(), host.as_str())));
         project_firms.extend(firms);
         unresolved.extend(unresolved_here);
     }
+    named_firms.extend(observed.keys().cloned());
 
+    // A partial or unreadable workspace can have existing links whose host
+    // could not be checked. Do not replace their source with an environment
+    // preference until every checkout's binding is known.
+    let staging_workspace = (selected.is_none() && every_host_read && unresolved.is_empty())
+        .then(|| is_staging_site(&crate::credentials::base_url(default_host)));
+    let libraries: BTreeMap<_, _> = observed
+        .iter()
+        .filter_map(|(slug, choices)| {
+            preferred_source(slug, choices, staging_workspace, &mut report)
+                .map(|source| (slug.clone(), source))
+        })
+        .collect();
     let firm_root = root.join(FIRM_DIRECTORY);
-    let available = sync_libraries(&firm_root, &libraries, &conflicts, dry_run, &mut report).await;
+    let available = sync_libraries(&firm_root, &libraries, dry_run, &mut report).await;
     // An unresolved UUID cannot identify its existing slug-named library for cleanup.
     let unresolved_id = all.iter().any(|checkout| {
         !project_firms.contains_key(&checkout.code)
@@ -776,7 +850,15 @@ pub(super) async fn sync_selected(
         remove_unused_libraries(&firm_root, &libraries, &named_firms, dry_run, &mut report).await;
     }
 
-    project_firms.retain(|_, slug| available.contains(slug));
+    project_firms.retain(|code, slug| {
+        available.contains(slug)
+            && project_hosts.get(code).is_some_and(|host| {
+                observed
+                    .get(slug)
+                    .and_then(|bindings| bindings.get(*host))
+                    .is_some_and(|binding| libraries.get(slug) == Some(&binding.source()))
+            })
+    });
     let mut materialized = materialize_selected(
         root,
         project_scaffold::WORKSPACE_SKILLS,
@@ -794,15 +876,11 @@ pub(super) async fn sync_selected(
 async fn sync_libraries<'a>(
     firm_root: &Path,
     libraries: &'a BTreeMap<String, FirmRulesSource>,
-    conflicts: &BTreeSet<String>,
     dry_run: bool,
     report: &mut Report,
 ) -> BTreeSet<&'a String> {
     let mut available = BTreeSet::new();
     for (slug, source) in libraries {
-        if conflicts.contains(slug) {
-            continue;
-        }
         if !model::workspace::is_valid_slug(slug) {
             report
                 .missing
@@ -845,9 +923,11 @@ async fn sync_libraries<'a>(
     available
 }
 
-async fn firm_libraries(host: &str) -> Result<Vec<FirmLibrary>> {
-    let (base, token) = remote::resolve(Some(host))?;
-    let response = remote::authenticated_client_builder(&base)?
+pub(crate) async fn list_firm_libraries<T: serde::de::DeserializeOwned>(
+    base: &str,
+    token: &str,
+) -> Result<Vec<T>> {
+    let response = remote::authenticated_client_builder(base)?
         .timeout(std::time::Duration::from_secs(30))
         .build()?
         .get(format!("{base}/app/api/firm-libraries"))
@@ -869,13 +949,18 @@ async fn resolve_host_firms(
     every_host_read: &mut bool,
 ) -> (
     BTreeMap<String, String>,
-    Vec<(String, FirmRulesSource)>,
+    BTreeMap<String, FirmLibrary>,
     BTreeSet<String>,
 ) {
     let mut project_firms = BTreeMap::new();
-    let mut libraries = Vec::new();
+    let mut libraries = BTreeMap::new();
     let mut unresolved = BTreeSet::new();
-    let listed = match firm_libraries(host).await {
+    let listed = match async {
+        let (base, token) = remote::resolve(Some(host))?;
+        list_firm_libraries::<FirmLibrary>(&base, &token).await
+    }
+    .await
+    {
         Ok(listed) => listed,
         Err(error) => {
             *every_host_read = false;
@@ -942,19 +1027,7 @@ async fn resolve_host_firms(
                 continue;
             }
         };
-        let (url, library_source) = match &library.rules_repository_url {
-            RulesBinding::Missing => (library.repository_url.clone(), true),
-            RulesBinding::Unconfigured => (None, false),
-            RulesBinding::Configured(url) => (Some(url.clone()), false),
-        };
-        libraries.push((
-            library.slug.clone(),
-            FirmRulesSource {
-                id: library.firm_id,
-                url,
-                library: library_source,
-            },
-        ));
+        libraries.insert(library.slug.clone(), library.clone());
         project_firms.insert(checkout.code.clone(), library.slug.clone());
     }
     (project_firms, libraries, unresolved)
@@ -1071,6 +1144,53 @@ async fn remove_unused_libraries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_prefers_its_environment_without_merging_distinct_firm_identities() {
+        let production = "https://example.test";
+        let staging = "https://staging.example.test";
+        let row = |id, url| {
+            serde_json::from_value::<FirmLibrary>(serde_json::json!({
+                "firm_id": id, "slug": "sample-firm", "repository_url": null,
+                "rules_repository_url": url,
+            }))
+            .unwrap()
+        };
+        let choices = BTreeMap::from([
+            (
+                production.into(),
+                row(
+                    uuid::Uuid::now_v7(),
+                    "https://forge.example.test/sample-firm/rules",
+                ),
+            ),
+            (
+                staging.into(),
+                row(
+                    uuid::Uuid::now_v7(),
+                    "https://forge.example.test/sandbox-firm/rules",
+                ),
+            ),
+        ]);
+        let mut report = Report::default();
+        assert!(preferred_source("sample-firm", &choices, None, &mut report).is_none());
+        let note = &report.missing[0];
+        for snippet in [
+            production,
+            staging,
+            "repository_url=(unconfigured)",
+            "sample-firm/rules",
+            "sandbox-firm/rules",
+        ] {
+            assert!(note.contains(snippet), "{note}");
+        }
+        let preferred =
+            preferred_source("sample-firm", &choices, Some(false), &mut report).unwrap();
+        assert!(preferred == choices[production].source());
+        assert!(preferred != choices[staging].source());
+        let preferred = preferred_source("sample-firm", &choices, Some(true), &mut report).unwrap();
+        assert!(preferred == choices[staging].source());
+    }
 
     const GENERIC: &[(&str, &str)] = &[
         (
