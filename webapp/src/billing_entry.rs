@@ -82,6 +82,7 @@ pub fn subnav(current: &str) -> Vec<(String, String, bool)> {
     [
         ("Dashboard", crate::billing_dashboard::PATH),
         ("Time entries", crate::lawyer_dashboard::billing::PATH),
+        ("Expenses", crate::billing_expenses::PATH),
         ("Matters", crate::billing_pages::MATTERS_PATH),
         ("Invoices", crate::billing_pages::INVOICES_PATH),
         ("Reports", crate::billing_pages::REPORTS_PATH),

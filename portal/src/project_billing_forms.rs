@@ -35,20 +35,23 @@ fn back_to_billing(code: &str, flash: Option<&str>, error: Option<&str>) -> Resp
 
 /// The page a timer control was used on (the redesign's top-bar and billing-bar timer), when it is a path inside
 /// `/app/`; anything else, an absolute or protocol-relative URL included, falls back to the matter's Billing tab.
+/// A matter's Billing tab (`/app/projects/{code}/finances`) named by a form, or `None` for any other page.
+pub(crate) fn matter_billing_page(page: Option<&str>) -> Option<String> {
+    let page = page?;
+    let code = page
+        .strip_prefix("/app/projects/")?
+        .strip_suffix("/finances")?;
+    (!code.is_empty()
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    .then(|| page.to_string())
+}
+
 /// The page a saved time entry returns to: Time entries, a matter's Billing tab
 /// (`/app/projects/{code}/finances`), or else the Billing dashboard. Nothing else is honored.
 fn entry_return(page: Option<&str>) -> String {
-    let matter_billing = page.and_then(|page| {
-        let code = page
-            .strip_prefix("/app/projects/")?
-            .strip_suffix("/finances")?;
-        (!code.is_empty()
-            && code
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-        .then(|| page.to_string())
-    });
-    match (page, matter_billing) {
+    match (page, matter_billing_page(page)) {
         (_, Some(matter)) => matter,
         (Some(page), None) if page == webapp::lawyer_dashboard::billing::PATH => page.to_string(),
         _ => webapp::billing_dashboard::PATH.to_string(),
@@ -75,7 +78,7 @@ fn back_from_timer(
     }
 }
 
-fn back_to_page(page: &str, flash: Option<&str>, error: Option<&str>) -> Response {
+pub(crate) fn back_to_page(page: &str, flash: Option<&str>, error: Option<&str>) -> Response {
     let mut url = page.to_string();
     // The first parameter opens the query with `?`; later ones continue it
     // with `&` — an `&` before the first would break the path outright.

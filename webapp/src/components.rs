@@ -530,6 +530,7 @@ mod control_contract {
         ("redesign.rs", 6),
         ("billing_dashboard.rs", 14),
         ("billing_entry.rs", 36),
+        ("billing_expenses.rs", 11),
         ("billing_pages.rs", 13),
         ("lawyer_dashboard/billing.rs", 10),
         ("matter_redesign.rs", 9),

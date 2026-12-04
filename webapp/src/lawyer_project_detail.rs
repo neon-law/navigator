@@ -411,6 +411,9 @@ pub struct LawyerDetailView {
     /// The Billing dashboard's new-entry drawer, set to this matter, for the signed-in attorney.
     #[serde(default)]
     pub billing_entry: Option<crate::billing_entry::EntryForm>,
+    /// Billing's New expense drawer, set to this matter, for the signed-in attorney.
+    #[serde(default)]
+    pub billing_expense: Option<crate::billing_expenses::ExpenseForm>,
     /// The generate-invoice action's composed state — the preview of the
     /// exact composition the command would raise.
     #[serde(default)]
@@ -860,6 +863,17 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         }
         _ => None,
     };
+    // Billing's New expense drawer, beside it: the same attorney, the same matter.
+    let billing_expense =
+        billing_entry
+            .as_ref()
+            .map(|entry| crate::billing_expenses::ExpenseForm {
+                csrf: entry.csrf.clone(),
+                key: uuid::Uuid::now_v7(),
+                day: entry.day,
+                matters: entry.matters.clone(),
+                return_to: entry.return_to.clone(),
+            });
 
     // The two DRIs — a read failure is a 500, never a silently-blank DRI on an
     // accountability surface.
@@ -1217,6 +1231,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         billing_expenses,
         running_timer,
         billing_entry,
+        billing_expense,
         invoice_generate,
         today,
         flash,
@@ -1556,6 +1571,7 @@ pub fn LawyerProjectDetail() -> Element {
                             generate: view.invoice_generate.clone(),
                             today: view.today.clone(),
                             entry: view.billing_entry.clone(),
+                            expense: view.billing_expense.clone(),
                         }
 
                     },

@@ -103,6 +103,7 @@ mod dev_reload;
 pub(crate) mod docket_api;
 pub(crate) mod efilings_api;
 mod ephemeris_reference;
+pub(crate) mod expense_forms;
 pub(crate) mod firm_admin_api;
 pub(crate) mod firm_forgejo_api;
 pub(crate) mod firm_secret_api;
@@ -2045,6 +2046,14 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     );
+    let billing_expenses = dioxus_app::csrf_page_router(
+        webapp::billing_pages::EXPENSES_PATH,
+        webapp::billing_pages::BillingExpenses,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
     let billing_invoices = dioxus_app::csrf_page_router(
         webapp::billing_pages::INVOICES_PATH,
         webapp::billing_pages::BillingInvoices,
@@ -2553,6 +2562,7 @@ pub fn bootstrap_with_forgejo_oidc(
         workspace_reports,
         billing_dashboard,
         billing_matters,
+        billing_expenses,
         billing_invoices,
         billing_reports,
         billing_settings,

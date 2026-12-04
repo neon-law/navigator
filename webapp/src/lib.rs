@@ -240,4 +240,5 @@ pub mod communication_dashboard;
 
 pub mod billing_dashboard;
 pub mod billing_entry;
+pub mod billing_expenses;
 pub mod billing_pages;

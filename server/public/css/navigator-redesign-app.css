@@ -493,3 +493,19 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 #shell .matter-time-entry { background: transparent; margin: 0 0 12px; min-height: 0; }
 #shell .matter-time-entry__bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 #shell .matter-time-entry__bar .muted { font-size: 12.5px; color: var(--ink-3); }
+/* A matter's expenses: the unbilled totals as a compact list, and room for the words in the table. */
+#shell .matter-billing-expenses h4 { margin: 14px 0 6px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+#shell .matter-billing-expenses dl { display: grid; grid-template-columns: max-content max-content; gap: 4px 18px; margin: 0 0 14px; font-size: 13px; }
+#shell .matter-billing-expenses dt { color: var(--ink-2); }
+#shell .matter-billing-expenses dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+#shell .matter-billing-expense-table td:nth-child(3) { min-width: 200px; }
+#shell .matter-billing-expense-table td:nth-child(4) { min-width: 130px; }
+/* New expense drawer: dollars beside the amount, and a receipt picker drawn as a field. */
+.billing-app .money-input { display: flex; align-items: center; gap: 6px; }
+.billing-app .money-input .field { flex: 1; min-width: 0; }
+.billing-app input[type="file"].field { padding: 7px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.billing-app input[type="file"].field::file-selector-button { font: inherit; font-size: 12.5px; margin-right: 10px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg, #fff); color: var(--ink); cursor: pointer; }
+.billing-app .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.billing-app nav.seg a { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border-radius: 7px; font-size: 13px; font-weight: 500; color: var(--ink-2); text-decoration: none; }
+.billing-app td.nowrap { white-space: nowrap; }
+.billing-app nav.seg a.on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-1); }

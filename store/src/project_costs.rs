@@ -94,8 +94,16 @@ pub fn vertex_usage_source_reference(project_id: Uuid, period: &str) -> String {
     format!("vertex-usage::{project_id}::{period}")
 }
 
-/// Accepts only the canonical forms: `mercury::` plus a lowercase hyphenated
-/// UUID, or `vertex-usage::` plus a lowercase hyphenated Project UUID and a
+/// The source reference for an expense a lawyer enters by hand. The receipt
+/// they attach is the source, named by the entry's own key, so a resubmitted
+/// form finds the cost it already posted instead of charging twice.
+#[must_use]
+pub fn receipt_source_reference(key: Uuid) -> String {
+    format!("receipt::{key}")
+}
+
+/// Accepts only the canonical forms: `mercury::` or `receipt::` plus a
+/// lowercase hyphenated UUID, or `vertex-usage::` plus a lowercase hyphenated Project UUID and a
 /// `YYYY-MM` billing month.
 #[must_use]
 pub fn validate_source_reference(value: &str) -> bool {
@@ -103,7 +111,10 @@ pub fn validate_source_reference(value: &str) -> bool {
         id.parse::<Uuid>()
             .is_ok_and(|parsed| parsed.to_string() == id)
     };
-    if let Some(id) = value.strip_prefix("mercury::") {
+    if let Some(id) = value
+        .strip_prefix("mercury::")
+        .or_else(|| value.strip_prefix("receipt::"))
+    {
         // `Uuid`'s canonical form is lowercase hyphenated, so the round trip
         // rejects uppercase or brace/urn spellings.
         return canonical_uuid(id);
@@ -448,6 +459,101 @@ async fn reconcile_receipt(
     sqlx::query("UPDATE project_costs SET source_reference=$2, amount_status='confirmed', updated_at=now() WHERE id=$1")
         .bind(id).bind(source).execute(&mut **tx).await?;
     Ok(Some((fetch_on(&mut **tx, id).await?, false)))
+}
+
+/// An expense a lawyer enters by hand, with the receipt they attach.
+#[derive(Debug, Clone)]
+pub struct HandExpense<'a> {
+    /// The entry's own key, minted when the form is drawn. It names the
+    /// receipt and the cost, so a resubmitted form posts nothing new.
+    pub key: Uuid,
+    pub occurred_on: NaiveDate,
+    pub payee: &'a str,
+    pub category: ExpenseCategory,
+    pub description: &'a str,
+    pub amount_cents: i64,
+    pub filename: &'a str,
+    pub content_type: &'a str,
+    pub bytes: &'a [u8],
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HandExpenseError {
+    #[error(transparent)]
+    Receipt(#[from] crate::assets::RevisionError),
+    #[error(transparent)]
+    Cost(#[from] ProjectCostError),
+}
+
+/// File the receipt on the Project, then post the confirmed, unbilled cost
+/// it supports. The receipt is the cost's source: one receipt, one charge.
+pub async fn create_hand_entered(
+    application_store: &ApplicationStore,
+    storage: &std::sync::Arc<dyn cloud::StorageService>,
+    pg: &PostgresDb,
+    project_id: Uuid,
+    actor_id: Uuid,
+    expense: &HandExpense<'_>,
+) -> Result<ProjectCost, HandExpenseError> {
+    use crate::assets::Filed;
+    use crate::documents::{DocumentIdentity, IngestArgs};
+
+    let source_reference = receipt_source_reference(expense.key);
+    let mut input = NewProjectCost {
+        occurred_on: expense.occurred_on,
+        payee: expense.payee.trim().into(),
+        description: expense.description.trim().into(),
+        amount_cents: expense.amount_cents,
+        currency: "USD".into(),
+        amount_status: "confirmed".into(),
+        receipt_document_id: Uuid::nil(),
+        idempotency_key: source_reference.clone(),
+        source_reference: source_reference.clone(),
+    };
+    // Check the entry before filing anything, so a bad form leaves no
+    // orphaned receipt behind.
+    validate(&input)?;
+    if expense.bytes.is_empty() || expense.filename.trim().is_empty() {
+        return Err(ProjectCostError::Invalid("receipt").into());
+    }
+    let slug = format!("receipt-{}", expense.key);
+    let identity = DocumentIdentity {
+        slug: Some(&slug),
+        metadata: Some(serde_json::json!({
+            "receipt": model::documents::ReceiptMetadata {
+                amount_cents: input.amount_cents,
+                currency: input.currency.clone(),
+                payee: input.payee.clone(),
+                category: expense.category,
+                journal_entry_id: None,
+                transaction_id: Some(source_reference),
+            }
+        })),
+        ..DocumentIdentity::default()
+    };
+    let args = IngestArgs {
+        project_id,
+        source: crate::documents::source::UPLOAD,
+        filename: expense.filename,
+        kind: "receipt",
+        content_type: expense.content_type,
+        description: Some(&input.description),
+        visibility: crate::documents::visibility::INTERNAL,
+        secondary_storage_key: None,
+    };
+    input.receipt_document_id = match crate::assets::file_revision(
+        application_store,
+        storage,
+        &args,
+        &identity,
+        expense.bytes,
+    )
+    .await?
+    {
+        Filed::Revision(document) => document.asset_id,
+        Filed::Unchanged { asset_id } => asset_id,
+    };
+    Ok(create(application_store, pg, project_id, actor_id, &input).await?)
 }
 
 async fn create_postgres(
@@ -1072,6 +1178,80 @@ mod tests {
         assert!(!validate_source_reference(
             "vertex-usage::nv-estates::2026-11"
         ));
+    }
+    #[tokio::test]
+    async fn a_hand_entered_expense_files_its_receipt_and_posts_once() {
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
+            let project = crate::test_support::seed_project_id(&db, "hand-expense").await;
+            let lawyer = crate::assistant_turns::postgres_tests::person(&pg).await;
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(crate::test_support::MemoryStorage::default());
+            let expense = super::HandExpense {
+                key: Uuid::now_v7(),
+                occurred_on: chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
+                payee: " Clark County Clerk ",
+                category: model::documents::ExpenseCategory::CourtFilingFee,
+                description: "Filing fee for the answer",
+                amount_cents: 27_000,
+                filename: "clerk-receipt.pdf",
+                content_type: "application/pdf",
+                bytes: b"%PDF-1.4 synthetic receipt",
+            };
+            let cost = super::create_hand_entered(&db, &storage, &pg, project, lawyer, &expense)
+                .await
+                .unwrap();
+            assert_eq!(cost.payee, "Clark County Clerk");
+            assert_eq!(cost.description, "Filing fee for the answer");
+            assert_eq!(cost.amount_cents, 27_000);
+            assert_eq!(cost.amount_status, "confirmed");
+            assert_eq!(cost.billing_status, "unbilled");
+            assert_eq!(
+                cost.source_reference.as_deref(),
+                Some(super::receipt_source_reference(expense.key).as_str())
+            );
+            let receipt = crate::assets::find_by_id(&db, cost.receipt_document_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(receipt.kind.as_deref(), Some("receipt"));
+            assert_eq!(receipt.project_id, Some(project));
+
+            // A resubmitted form finds the same cost.
+            let again = super::create_hand_entered(&db, &storage, &pg, project, lawyer, &expense)
+                .await
+                .unwrap();
+            assert_eq!(again.id, cost.id);
+            assert_eq!(
+                super::list_for_project(&pg, project).await.unwrap().len(),
+                1
+            );
+
+            // A bad entry files nothing.
+            let empty = super::HandExpense {
+                key: Uuid::now_v7(),
+                amount_cents: 0,
+                ..expense
+            };
+            assert!(
+                super::create_hand_entered(&db, &storage, &pg, project, lawyer, &empty,)
+                    .await
+                    .is_err()
+            );
+        })
+        .await;
+    }
+    #[test]
+    fn a_hand_entered_expense_is_sourced_by_its_receipt() {
+        let key = Uuid::now_v7();
+        let reference = super::receipt_source_reference(key);
+        assert_eq!(reference, format!("receipt::{key}"));
+        assert!(validate_source_reference(&reference));
+        assert!(!validate_source_reference(&format!(
+            "receipt::{}",
+            key.to_string().to_ascii_uppercase()
+        )));
+        assert!(!validate_source_reference("receipt::"));
+        assert!(!validate_source_reference("receipt::lunch"));
     }
     #[test]
     fn project_codes_match_only_as_standalone_tokens() {

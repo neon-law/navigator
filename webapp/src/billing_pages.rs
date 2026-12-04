@@ -16,6 +16,7 @@ pub const MATTERS_PATH: &str = "/app/portal/matters";
 pub const INVOICES_PATH: &str = "/app/portal/invoices";
 pub const REPORTS_PATH: &str = "/app/portal/reports";
 pub const SETTINGS_PATH: &str = "/app/portal/settings";
+pub use crate::billing_expenses::PATH as EXPENSES_PATH;
 
 /// One matter's billing cycle and the period it is in today.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +233,169 @@ fn frame(common: &Common, crumb: &str, sub: &str, path: &str, body: Element) -> 
 
 fn unavailable(title: &str) -> Element {
     rsx! { main { h1 { "{title}" } p { role: "alert", "Billing is unavailable." } } }
+}
+
+// ---------------------------------------------------------------- Expenses
+
+/// One expense on a matter the person may see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ExpenseLine {
+    code: String,
+    matter: String,
+    day: chrono::NaiveDate,
+    payee: String,
+    description: String,
+    category: String,
+    cents: i64,
+    /// `unbilled`, `reserved`, `invoiced` or `resolved`.
+    billing: String,
+    receipt: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExpensesView {
+    common: Common,
+    key: Uuid,
+    /// `unbilled` or `all`.
+    show: String,
+    /// What the last save did, and what to fix when it was refused.
+    flash: Option<String>,
+    error: Option<String>,
+    rows: Vec<ExpenseLine>,
+}
+
+#[server]
+pub async fn get_billing_expenses() -> Result<ExpensesView, ServerFnError> {
+    use dioxus_fullstack_core::FullstackContext;
+    #[derive(Deserialize)]
+    struct Query {
+        show: Option<String>,
+        flash: Option<String>,
+        error: Option<String>,
+    }
+    let axum::extract::Query(query) =
+        FullstackContext::extract::<axum::extract::Query<Query>, _>().await?;
+    let loaded = load().await?;
+    let ids: Vec<_> = loaded.projects.iter().map(|p| p.id).collect();
+    let show = if query.show.as_deref() == Some("all") {
+        "all"
+    } else {
+        "unbilled"
+    };
+    let mut rows: Vec<ExpenseLine> =
+        store::project_costs::for_expense_review(&loaded.pg, &ids, show == "unbilled")
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?
+            .into_iter()
+            .filter_map(|c| {
+                let p = loaded.projects.iter().find(|p| p.id == c.project_id)?;
+                Some(ExpenseLine {
+                    code: p.code.clone(),
+                    matter: p.name.clone(),
+                    day: c.occurred_on,
+                    payee: c.payee,
+                    description: c.description,
+                    category: c.category.label().into(),
+                    cents: c.amount_cents,
+                    billing: c.billing_status,
+                    receipt: c.receipt_id,
+                })
+            })
+            .collect();
+    rows.sort_by(|a, b| b.day.cmp(&a.day).then_with(|| a.matter.cmp(&b.matter)));
+    Ok(ExpensesView {
+        common: loaded.common,
+        key: Uuid::now_v7(),
+        show: show.into(),
+        flash: query.flash,
+        error: query.error,
+        rows,
+    })
+}
+
+#[component]
+pub fn BillingExpenses() -> Element {
+    let view = use_server_future(get_billing_expenses)?;
+    let view = view.read();
+    match &*view {
+        Some(Ok(view)) => expenses_body(view),
+        _ => unavailable("Expenses"),
+    }
+}
+
+fn expense_status(billing: &str) -> (&'static str, &'static str) {
+    match billing {
+        "reserved" => ("draft", "On a draft"),
+        "invoiced" => ("sent", "Invoiced"),
+        "resolved" => ("draft", "Resolved"),
+        _ => ("partial", "Unbilled"),
+    }
+}
+
+fn expenses_body(view: &ExpensesView) -> Element {
+    let unbilled: i64 = view
+        .rows
+        .iter()
+        .filter(|r| r.billing == "unbilled")
+        .map(|r| r.cents)
+        .sum();
+    let form = crate::billing_expenses::ExpenseForm {
+        csrf: view.common.csrf.clone(),
+        key: view.key,
+        day: view.common.today,
+        matters: view.common.matters.clone(),
+        return_to: EXPENSES_PATH.into(),
+    };
+    let tab = |key: &'static str, label: &'static str| {
+        let on = view.show == key;
+        rsx! { a { href: "{EXPENSES_PATH}?show={key}", class: if on { "on" } else { "" }, "aria-current": if on { "page" } else { "false" }, "{label}" } }
+    };
+    let body = rsx! {
+        div { class: "page-head",
+            div { h1 { "Expenses" } p { "Costs the firm paid for a matter, each with its receipt. Unbilled expenses ride the matter’s next invoice." } }
+            if !view.common.matters.is_empty() { {crate::billing_expenses::new_expense_button(true)} }
+        }
+        if let Some(flash) = &view.flash { div { class: "card", role: "status", style: "margin-bottom:14px", div { class: "card-body", "{flash}" } } }
+        if let Some(error) = &view.error { div { class: "card", role: "alert", style: "margin-bottom:14px;color:var(--red)", div { class: "card-body", "{error}" } } }
+        div { class: "card",
+            div { class: "toolbar",
+                nav { class: "seg", "aria-label": "Show", {tab("unbilled", "Unbilled")} {tab("all", "All")} }
+                span { class: "spacer" }
+                span { class: "muted", "Unbilled " b { class: "num", "{dollars_cents(unbilled)}" } }
+            }
+            table { class: "mtable expense-table",
+                thead { tr {
+                    th { "Date" } th { "Matter" } th { "Paid to" } th { class: "hide-sm", "Description" } th { class: "hide-sm", "Category" }
+                    th { class: "r", "Amount" } th { class: "r hide-sm", "Status" } th { class: "r", "Receipt" }
+                } }
+                tbody {
+                    if view.rows.is_empty() {
+                        tr { td { colspan: 8, class: "muted",
+                            if view.show == "all" { "No expenses recorded yet." } else { "No unbilled expenses." }
+                        } }
+                    }
+                    for r in &view.rows {
+                        tr { "data-href": "/app/projects/{r.code}/finances",
+                            td { class: "nowrap", "{r.day.format(\"%b %-d, %Y\")}" }
+                            td { class: "mname", a { href: "/app/projects/{r.code}/finances", b { "{r.matter}" } span { "{r.code}" } } }
+                            td { "{r.payee}" }
+                            td { class: "hide-sm", "{r.description}" }
+                            td { class: "hide-sm muted", "{r.category}" }
+                            td { class: "r num", "{dollars_cents(r.cents)}" }
+                            td { class: "r hide-sm", span { class: "pill inv-{expense_status(&r.billing).0}", "{expense_status(&r.billing).1}" } }
+                            td { class: "r",
+                                if let Some(id) = r.receipt {
+                                    a { href: "/app/projects/{r.code}/documents/{id}", "aria-label": "Receipt for {r.description}", "View" }
+                                } else { span { class: "muted", "Missing" } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !view.common.matters.is_empty() { {crate::billing_expenses::drawer(&form)} }
+    };
+    frame(&view.common, "Expenses", "Expenses", EXPENSES_PATH, body)
 }
 
 // ---------------------------------------------------------------- Matters
@@ -1075,6 +1239,50 @@ mod tests {
             matters: Vec::new(),
             cycles: Vec::new(),
         }
+    }
+
+    #[test]
+    fn expenses_list_each_cost_with_its_receipt_and_say_what_was_saved() {
+        let mut c = common();
+        c.matters = vec![EntryMatter {
+            code: "sample".into(),
+            name: "Sample matter".into(),
+            rate_cents: None,
+        }];
+        let receipt = Uuid::now_v7();
+        let html = dioxus_ssr::render_element(expenses_body(&ExpensesView {
+            common: c,
+            key: Uuid::nil(),
+            show: "unbilled".into(),
+            flash: Some("Saved the expense".into()),
+            error: Some("Attach the receipt.".into()),
+            rows: vec![ExpenseLine {
+                code: "sample".into(),
+                matter: "Sample matter".into(),
+                day: chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
+                payee: "Clark County Clerk".into(),
+                description: "Filing fee".into(),
+                category: "Court filing fee".into(),
+                cents: 27_000,
+                billing: "unbilled".into(),
+                receipt: Some(receipt),
+            }],
+        }));
+        assert!(
+            html.contains("role=\"status\"") && html.contains("Saved the expense"),
+            "{html}"
+        );
+        assert!(
+            html.contains("role=\"alert\"") && html.contains("Attach the receipt."),
+            "{html}"
+        );
+        assert!(html.contains("$270.00"));
+        assert!(html.contains(&format!("/app/projects/sample/documents/{receipt}")));
+        assert!(html.contains("id=\"expense-new\""));
+        assert!(
+            html.contains("<td class=\"nowrap\">Dec 2, 2026</td>"),
+            "{html}"
+        );
     }
 
     #[test]

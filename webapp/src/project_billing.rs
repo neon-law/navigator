@@ -730,6 +730,9 @@ pub fn BillingTab(
     /// time store) offers no way to log time here.
     #[props(default)]
     entry: Option<crate::billing_entry::EntryForm>,
+    /// Billing's New expense drawer, set to this matter. `None` offers no way to add an expense here.
+    #[props(default)]
+    expense: Option<crate::billing_expenses::ExpenseForm>,
 ) -> Element {
     let linked_claims: std::collections::HashMap<_, _> = claims
         .iter()
@@ -1196,12 +1199,23 @@ pub fn BillingTab(
             if section != crate::sections::page::MatterTab::Transactions {
             section { class: "lawyer-detail__subsection matter-billing-expenses",
                 h3 { "Expenses" }
+                if let Some(form) = expense.as_ref() {
+                    document::Stylesheet { href: "/public/css/billing-redesign.css" }
+                    document::Script { src: "/public/js/billing-redesign.js", defer: true }
+                    div { class: "billing-app matter-time-entry", "data-today": "{today}",
+                        div { class: "matter-time-entry__bar",
+                            {crate::billing_expenses::new_expense_button(false)}
+                            span { class: "muted", "With its receipt, the same entry as Billing › Expenses" }
+                        }
+                        {crate::billing_expenses::drawer(form)}
+                    }
+                }
                 if expenses.is_empty() {
                     Empty {
                         title: "No expenses on this matter yet".to_string(),
                         description: Some(
-                            "Receipt-backed charges — filing fees, record retrieval — appear here \
-                             once recorded, and ride the next invoice generated for the matter."
+                            "Filing fees, court reporters, postage: add each with its receipt, \
+                             and it rides the next invoice generated for the matter."
                                 .to_string(),
                         ),
                     }
@@ -2286,6 +2300,46 @@ mod tests {
 
     /// Time on a matter is logged the way the Billing dashboard logs it: the same drawer, in tenths of an hour,
     /// with this matter already chosen and the save returning here. No minutes field.
+    #[test]
+    fn the_matter_adds_expenses_with_the_billing_expense_drawer() {
+        let expense = crate::billing_expenses::ExpenseForm {
+            csrf: "token".into(),
+            key: uuid::Uuid::nil(),
+            day: chrono::NaiveDate::from_ymd_opt(2026, 11, 4).expect("date"),
+            matters: vec![crate::billing_entry::EntryMatter {
+                code: "acme".into(),
+                name: "Acme v. Roadrunner".into(),
+                rate_cents: None,
+            }],
+            return_to: "/app/projects/acme/finances".into(),
+        };
+        let html = dioxus_ssr::render_element(rsx! {
+            BillingTab {
+                code: "acme".to_owned(), csrf: "token".to_owned(), timer: None, entries: Vec::new(),
+                fees: FeeStructureView::default(), invoices: Vec::new(), expenses: Vec::new(),
+                trust: TrustView::default(), generate: GenerateInvoiceView::default(),
+                today: "2026-11-04".to_owned(), expense: Some(expense),
+            }
+        });
+        let section = &html[html
+            .find("matter-billing-expenses")
+            .expect("expenses section")..];
+        assert!(section.contains("data-new-expense"), "{section}");
+        assert!(section.contains(r#"id="expense-new""#), "{section}");
+        assert!(
+            section.contains(r#"<option value="acme" selected"#),
+            "{section}"
+        );
+        assert!(
+            section.contains(r#"name="return_to" value="/app/projects/acme/finances""#),
+            "{section}"
+        );
+        assert!(
+            section.contains("No expenses on this matter yet"),
+            "{section}"
+        );
+    }
+
     #[test]
     fn the_matter_logs_time_with_the_billing_dashboards_drawer() {
         let entry = crate::billing_entry::EntryForm {

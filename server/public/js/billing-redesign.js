@@ -46,6 +46,29 @@
     write(MODE_KEY, mode);
     setTimeout(() => $("select, input:not([type=hidden])", d)?.focus(), 30);
   }
+  // The server draws "today" in UTC; in the evening that is already tomorrow in the United States. New entries and
+  // expenses open on the lawyer's own date instead.
+  (() => {
+    const now = new Date();
+    const local = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+    $$('.billing-app input[type="date"][max]').forEach((f) => {
+      if (f.max > local) {
+        if (f.value === f.max) f.value = local;
+        f.max = local;
+      }
+    });
+  })();
+
+  // New expense: one drawer, on Billing › Expenses and on a matter's Billing tab.
+  function openExpense() {
+    const d = document.getElementById("expense-new");
+    if (!d) return;
+    closeDrawers();
+    d.hidden = false;
+    const o = overlay();
+    if (o) o.hidden = false;
+    setTimeout(() => $("select:not([disabled]), input:not([type=hidden])", d)?.focus(), 30);
+  }
   function openEdit(d) {
     const drawer = document.getElementById("entry-edit");
     const form = document.getElementById("edit-form");
@@ -231,7 +254,8 @@
     if (entry && entry.dataset.editId) { ev.preventDefault(); openEdit(entry.dataset); return; }
     const t = ev.target.closest("button, [data-new-entry]");
     if (!t) return;
-    if (t.dataset.newEntry) { ev.preventDefault(); openDrawer(preferred()); }
+    if (t.dataset.newExpense) { ev.preventDefault(); openExpense(); }
+    else if (t.dataset.newEntry) { ev.preventDefault(); openDrawer(preferred()); }
     else if (t.dataset.entryMode) openDrawer(t.dataset.entryMode);
     else if (t.dataset.closeDrawer) closeDrawers();
     else if (t.dataset.bulkRows) showRows(+t.dataset.bulkRows);
