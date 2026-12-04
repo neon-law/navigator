@@ -34,6 +34,7 @@ pub enum Action<'a> {
         owner: Option<&'a str>,
     },
     List,
+    Library,
     QuarantineProjectResource {
         project: &'a str,
         provider: CollaborationProvider,
@@ -176,6 +177,13 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
     match action {
         Action::CalendarOwner { slug, owner } => site.calendar_owner(slug, owner).await,
         Action::List => Ok(listing(&site.firms().await?)),
+        Action::Library => {
+            let libraries = crate::projects::workspace_skills::list_firm_libraries::<
+                serde_json::Value,
+            >(base, token)
+            .await?;
+            Ok(serde_json::to_string_pretty(&libraries)?)
+        }
         Action::QuarantineProjectResource { project, provider } => {
             let body = serde_json::json!({ "project_code": project, "provider": provider });
             let report = site
@@ -303,6 +311,32 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result, "sample-litigation: references quarantined");
+    }
+
+    #[tokio::test]
+    async fn library_read_prints_only_the_server_directory_as_json() {
+        let server = MockServer::start().await;
+        let rows = json!([{
+            "slug": "sample-firm", "repository_url": null,
+            "rules_repository_url": "https://forge.example.test/sample-firm/rules",
+        }]);
+        Mock::given(method("GET"))
+            .and(path("/app/api/firm-libraries"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer synthetic",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&rows))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let response = run_at(&server.uri(), "synthetic", Action::Library)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&response).unwrap(),
+            rows
+        );
     }
 
     const SOURCE: &str = "0192f0a0-0000-7000-8000-000000000001";
@@ -547,6 +581,11 @@ pub enum SiteFirmCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// List this login's Firm Library and rules bindings on the selected host as JSON.
+    Library {
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Rename a Firm. Its slug, and the Forgejo organization the slug names,
     /// is unchanged. Owner, or an Admin of the Firm.
     Rename {
@@ -650,6 +689,7 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
             firm_forgejo::provision(host.host.as_deref(), &slug).await
         }
         SiteFirmCmd::List { host } => run(host.host.as_deref(), Action::List).await,
+        SiteFirmCmd::Library { host } => run(host.host.as_deref(), Action::Library).await,
         SiteFirmCmd::Rename { slug, name, host } => {
             run(
                 host.host.as_deref(),

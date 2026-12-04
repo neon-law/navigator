@@ -6035,48 +6035,7 @@ pub fn fix_directory(
             contents,
         };
         let original = file.contents.clone();
-        // Repeat until the file stops changing: one fix routinely
-        // uncovers another. Dropping an overlapping edit defers it to
-        // the next pass, and a fix can create a fresh violation outright
-        // — trimming a hard break off a short line hands that line to
-        // `S102`. The bound only guards against a pair of rules that
-        // undo each other; every pass either changes the file or is the
-        // last one.
-        for _ in 0..MAX_FIX_PASSES {
-            let rule_set = rules_for_file(&file);
-            let mut edits: Vec<(rules::TextEdit, &'static str)> = Vec::new();
-            for rule in &rule_set {
-                for v in rule.lint(&file) {
-                    if let Some(edit) = rule.fix(&file, &v) {
-                        edits.push((edit, rule.code()));
-                    }
-                }
-            }
-            if edits.is_empty() {
-                break;
-            }
-            // Sort ascending by start; resolve overlap by keeping the
-            // lower-coded edit. Then apply descending.
-            edits.sort_by(|a, b| a.0.range.start.cmp(&b.0.range.start).then(a.1.cmp(b.1)));
-            let mut kept: Vec<(rules::TextEdit, &'static str)> = Vec::with_capacity(edits.len());
-            for (edit, code) in edits {
-                if let Some(prev) = kept.last() {
-                    if edit.range.start < prev.0.range.end {
-                        continue;
-                    }
-                }
-                kept.push((edit, code));
-            }
-            kept.sort_by_key(|edit| std::cmp::Reverse(edit.0.range.start));
-            let mut new_contents = file.contents.clone();
-            for (edit, _) in &kept {
-                new_contents.replace_range(edit.range.clone(), &edit.new_text);
-            }
-            if new_contents == file.contents {
-                break;
-            }
-            file.contents = new_contents;
-        }
+        format_markdown_source(&mut file, &rules_for_file);
         if file.contents != original {
             // `write` is off under `--ci`, where the checkout is discarded the
             // moment the job ends. The fix is still computed — that is how the
@@ -6096,6 +6055,54 @@ pub fn fix_directory(
         fixed_files,
         remaining,
     })
+}
+
+pub(crate) fn format_markdown_source(
+    file: &mut rules::SourceFile,
+    rules_for_file: &impl Fn(&rules::SourceFile) -> Vec<Box<dyn rules::Rule>>,
+) {
+    // Repeat until the file stops changing: one fix routinely
+    // uncovers another. Dropping an overlapping edit defers it to
+    // the next pass, and a fix can create a fresh violation outright
+    // — trimming a hard break off a short line hands that line to
+    // `S102`. The bound only guards against a pair of rules that
+    // undo each other; every pass either changes the file or is the
+    // last one.
+    for _ in 0..MAX_FIX_PASSES {
+        let rule_set = rules_for_file(file);
+        let mut edits: Vec<(rules::TextEdit, &'static str)> = Vec::new();
+        for rule in &rule_set {
+            for v in rule.lint(file) {
+                if let Some(edit) = rule.fix(file, &v) {
+                    edits.push((edit, rule.code()));
+                }
+            }
+        }
+        if edits.is_empty() {
+            break;
+        }
+        // Sort ascending by start; resolve overlap by keeping the
+        // lower-coded edit. Then apply descending.
+        edits.sort_by(|a, b| a.0.range.start.cmp(&b.0.range.start).then(a.1.cmp(b.1)));
+        let mut kept: Vec<(rules::TextEdit, &'static str)> = Vec::with_capacity(edits.len());
+        for (edit, code) in edits {
+            if let Some(prev) = kept.last() {
+                if edit.range.start < prev.0.range.end {
+                    continue;
+                }
+            }
+            kept.push((edit, code));
+        }
+        kept.sort_by_key(|edit| std::cmp::Reverse(edit.0.range.start));
+        let mut new_contents = file.contents.clone();
+        for (edit, _) in &kept {
+            new_contents.replace_range(edit.range.clone(), &edit.new_text);
+        }
+        if new_contents == file.contents {
+            break;
+        }
+        file.contents = new_contents;
+    }
 }
 
 /// Split a violation list into `(error_count, warning_count)` by each

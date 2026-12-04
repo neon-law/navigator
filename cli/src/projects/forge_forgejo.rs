@@ -666,8 +666,12 @@ impl Forge for ForgejoForge {
             )
             .await?
         {
-            MergeRequestOutcome::ConflictNeedsInspection => {
-                bail!("Forgejo reports a merge conflict")
+            MergeRequestOutcome::ConflictNeedsInspection { detail } => {
+                // The review can finish while Forgejo answers the request.
+                match self.merge_commit(review).await? {
+                    Some(merge_commit) => Ok(ArmOutcome::MergedNow { merge_commit }),
+                    None => bail!("{detail}; review {}", review.url),
+                }
             }
             MergeRequestOutcome::Accepted => {
                 if let Some(merge_commit) = self.merge_commit(review).await? {

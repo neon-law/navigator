@@ -114,7 +114,8 @@ impl Forgejo {
                 .schedule_expected(repository, context, number, expected_head)
                 .await?
             {
-                MergeRequestOutcome::Accepted | MergeRequestOutcome::ConflictNeedsInspection => {}
+                MergeRequestOutcome::Accepted
+                | MergeRequestOutcome::ConflictNeedsInspection { .. } => {}
             }
             return Ok(UpdateProposal::Pending);
         }

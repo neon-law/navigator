@@ -1800,6 +1800,48 @@ fn gate_autofix_still_debrands_a_non_letter_drafts_prose() {
     );
 }
 
+#[test]
+fn gate_leaves_role_rewrites_formatted() {
+    let dir = TempDir::new().unwrap();
+    scaffold(dir.path(), "example-project");
+    let skill = dir.path().join(".agents/skills/synthetic-review/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    let draft = dir.path().join("drafts/onboarding__letter.md");
+    let name = ampersand_firm_legal_name();
+    let opening = "Record preliminary review evidence, confirm the stored materials, and preserve the copy for";
+    let content = format!("{opening} {name}\nDocumentation.\n");
+    let revised = format!("{opening} the Firm Documentation.\n");
+    let skill_original = format!(
+        "---\nname: synthetic-review\ndescription: Review synthetic material.\n---\n\n# Synthetic review\n\n- Review findings.\n  {}",
+        content.replace("\nDocumentation", "\n  Documentation")
+    );
+    fs::write(&skill, &skill_original).unwrap();
+    let draft_original = fs::read_to_string(&draft).unwrap();
+    let draft_original = draft_with_kind(&draft_original, Some("memo")) + "\n" + &content;
+    fs::write(&draft, &draft_original).unwrap();
+
+    offline_gate_is_clean(gate(dir.path()));
+    let skill_first = fs::read_to_string(&skill).unwrap();
+    let draft_first = fs::read_to_string(&draft).unwrap();
+    assert!(
+        skill_first.ends_with(&format!("  {revised}")),
+        "{skill_first}"
+    );
+    assert!(draft_first.ends_with(&revised), "{draft_first}");
+
+    offline_gate_is_clean(gate(dir.path()));
+    assert_eq!(fs::read_to_string(&skill).unwrap(), skill_first);
+    assert_eq!(fs::read_to_string(&draft).unwrap(), draft_first);
+    navigator()
+        .current_dir(dir.path())
+        .env("CI", "true")
+        .args(["project", "gate", "--ci"])
+        .assert()
+        .stdout(str::contains("Validated Project repository"))
+        .stdout(str::contains("F001").not())
+        .stdout(str::contains("S102").not());
+}
+
 /// Each recognized closing formula routes the signature block's name to the
 /// render binding instead of the prose de-brand, in a letter-kind draft.
 #[test]

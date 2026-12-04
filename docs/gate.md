@@ -500,8 +500,8 @@ firm of record and the individual California lawyer both pass, and ordinary refe
 `Y027` applies to `AGENTS.md`, `README.md`, `.agents/skills/**/*.md`, and each Draft. A compiled Brand's legal name in
 that prose is a warning. A local gate rewrites a role mention to "the Firm", and a line that only prints the name, or a
 From line, to `{{firm.legal_name}}`. Render fills that placeholder from the Firm behind `project.brand`. A sentence
-about a conversion, a shareholding, a services agreement, or a trademark keeps the entity's name. `--ci` reports the
-warning and does not rewrite.
+about a conversion, a shareholding, a services agreement, or a trademark keeps the entity's name. The local gate reflows
+lines after a rewrite. The read-only `--ci` gate reports the warning.
 
 A letter-family Draft — frontmatter `kind: letter` or `kind: onboarding` — keeps its authored prose: the letter
 identifies the Firm, so the gate never rewrites its prose and the Y027 warning stands. Only its signature sections and

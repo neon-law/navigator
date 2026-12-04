@@ -119,7 +119,7 @@ pub async fn schedule_open(
                     head_sha: candidate.head_sha,
                 });
             }
-            Ok(MergeRequestOutcome::ConflictNeedsInspection) => {
+            Ok(MergeRequestOutcome::ConflictNeedsInspection { .. }) => {
                 outcomes.push(PullRequestOutcome::ConflictNeedsInspection {
                     number: candidate.number,
                     head_sha: candidate.head_sha,

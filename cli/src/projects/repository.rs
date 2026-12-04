@@ -3040,7 +3040,16 @@ fn apply_firm_role_prose(
         return;
     };
     if write_fixes {
-        match fs::write(path, rewritten) {
+        let mut rewritten = rules::SourceFile {
+            path: path.to_path_buf(),
+            contents: rewritten,
+        };
+        // A shorter role name can leave an under-packed line after the gate's
+        // Markdown pass. Reflow the rewritten file without other prose edits.
+        crate::commands::format_markdown_source(&mut rewritten, &|_| {
+            vec![Box::new(rules::S102LinePacking::default())]
+        });
+        match fs::write(path, rewritten.contents) {
             Ok(()) => println!(
                 "fixed {}: rewrote a Firm's legal name to the role or `{{{{firm.legal_name}}}}`; commit the rewrite",
                 path.display()

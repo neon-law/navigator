@@ -1438,13 +1438,15 @@ Sync reads every checkout's `navigator.yaml`, groups them by `host`, and asks ea
 and their rules repository bindings (`GET /app/api/firm-libraries`). Sync matches the checkout's manifest `firm` UUID or
 slug to the host's Firm listing and uses the canonical slug for paths and links. Sync clones or refreshes each bound
 repository with `jj` and preserves local edits. Navigator defaults take precedence on name collisions. A checkout
-receives only its owning Firm's supplemental skills.
+receives only its owning Firm's supplemental skills. Run `navigator site firm library --host <host>` to inspect that
+host's bindings. A full workspace sync prefers its own environment when the hosts there agree. Sync reports both
+bindings and links each checkout to the selected source only when its host reports that same binding.
 
 Codex loads the Project contract and its Firm rules from the ignored `AGENTS.override.md` in the checkout. Claude loads
 the Firm rules through its local rules link. Sync checks that Git ignores the override before writing it and keeps
 custom local overrides. Run `navigator project repository sync-skills` to refresh a checkout's ignore rules.
 
-An unreadable host, conflicting bindings, or an unreachable repository is named under `missing:`. The generic layer and
+An unreadable host, unresolved conflict, or unreachable repository is named under `missing:`. The generic layer and
 every other Firm still install. Sync links a Firm skill when it contains `SKILL.md` and names no Project code in the
 workspace. Sync removes an unused Firm checkout only when every host listing is readable, every declared Firm UUID can
 be mapped to a slug, and the Firm checkout has no local edits. Sync preserves manually created skills and links.

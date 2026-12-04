@@ -398,7 +398,9 @@ its own findings.
 Publishing is a deliberate act, and the act is **landing a version bump on `main`**. Bump `[workspace.package].version`
 in an ordinary pull request, merge it, and that push proves the workspace in KIND, builds every image, pushes them to
 Artifact Registry, creates the immutable release tag, attaches the macOS and Linux `navigator` CLI archives to that
-tag's GitHub Release, hands the release to the Homebrew tap, and reports what it published.
+tag's GitHub Release, hands the release to the Homebrew tap, and reports what it published. A macOS job checks the
+formula version and the installed Navigator version before the release report recommends Homebrew. The report names the
+archive instructions and marks Homebrew as pending when that check fails.
 
 **The version in the manifest is the release, and that is what makes a version trustworthy.** Three triggers have owned
 this pipeline. A cron and a `workflow_dispatch` each derived a version from the runner clock, so the name an image

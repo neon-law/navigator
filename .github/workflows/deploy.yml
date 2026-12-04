@@ -3488,6 +3488,44 @@ jobs:
               sleep 10
           done
 
+  release-homebrew-verify:
+    name: verify Navigator with Homebrew
+    needs: [release-version, release-homebrew-tap]
+    if: >-
+      !cancelled()
+      && needs.release-version.outputs.publishable == 'true'
+      && needs.release-homebrew-tap.result == 'success'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: verify the resolved formula and installed CLI
+        timeout-minutes: 15
+        env:
+          TAG: ${{ needs.release-version.outputs.tag }}
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          set -euo pipefail
+          formula=neon-law/navigator/navigator
+          brew update
+          brew tap neon-law/navigator
+          resolved="$(brew info --json=v2 "${formula}" | jq -er '.formulae[0].versions.stable')"
+          if [ "${resolved}" != "${TAG}" ]; then
+              echo "::error::Homebrew resolves Navigator ${resolved}, expected ${TAG}"
+              exit 1
+          fi
+          if [ -n "$(brew list --versions "${formula}")" ]; then
+              brew upgrade "${formula}"
+          else
+              brew install "${formula}"
+          fi
+          version="$("$(brew --prefix "${formula}")/bin/navigator" --version)"
+          if [ "${version}" != "navigator ${TAG}" ]; then
+              echo "::error::Homebrew installed '${version}', expected 'navigator ${TAG}'"
+              exit 1
+          fi
+          echo "Homebrew verified Navigator ${TAG}"
+
   # THE ZED EXTENSION FOLLOWS EVERY RELEASE TOO, by the same hand-off the tap
   # gets. `neon-law/zed-navigator-lsp` is the dev extension that
   # attaches `navigator-lsp` to Markdown in Zed; its `bump.yml` sets the
@@ -3603,6 +3641,7 @@ jobs:
         publish-triggers,
         release-cli-publish,
         release-version,
+        release-homebrew-verify,
       ]
     # Tag only (publish is already gated; stated here too so a branch run never
     # posts a deploy report).
@@ -3681,16 +3720,18 @@ jobs:
       # instructions need no other host.
       - name: post tagged CLI installation instructions to engineering Slack
         timeout-minutes: 90
+        env:
+          HOMEBREW_VERIFICATION: ${{ needs.release-homebrew-verify.result }}
         run: |
           if [ -z "${SLACK_WEBHOOK_URL}" ]; then
               echo "::notice::SLACK_WEBHOOK_URL is unset — skipping the CLI installation instructions"
               exit 0
           fi
-          # ONE brew line for every published tag, hotfix included. The tap is
-          # dispatched for both (see `release-homebrew-tap`), so naming `brew`
-          # here resolves to the tag in this heading rather than to whatever the
-          # tap last saw. There is no `PRERELEASE` branch to make.
-          BREW_LINE="• Apple silicon macOS and x86_64 Linux: \`brew install neon-law/navigator/navigator\` (or \`brew upgrade navigator\` if you already have it). This is the recommended path on a supported Mac — the released binary is unsigned, and Gatekeeper blocks an unsigned Mach-O downloaded through a browser but not one brew fetched with curl."
+          if [ "${HOMEBREW_VERIFICATION}" = "success" ]; then
+              BREW_LINE="• Apple silicon macOS and x86_64 Linux: \`brew install neon-law/navigator/navigator\` (or \`brew upgrade navigator\` if you already have it). This is the recommended path on a supported Mac — the released binary is unsigned, and Gatekeeper blocks an unsigned Mach-O downloaded through a browser but not one brew fetched with curl."
+          else
+              BREW_LINE="• Homebrew publication for ${TAG} is pending verification. The release archives are available below."
+          fi
           TEXT="*CLI installation for ${TAG}*
 
           ${BREW_LINE}
@@ -3947,6 +3988,7 @@ jobs:
         release-cli-publish,
         release-operator-cli-publish,
         release-homebrew-tap,
+        release-homebrew-verify,
         release-zed-extension,
         notify,
         release-deploy,
@@ -3981,12 +4023,14 @@ jobs:
           SLACK_OPS_MENTION: ${{ secrets.SLACK_OPS_MENTION }}
           TAG: ${{ needs.release-version.outputs.tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_RESULTS: ${{ toJSON(needs) }}
         run: |
           if [ -z "${SLACK_WEBHOOK_URL}" ]; then
               echo "::notice::SLACK_WEBHOOK_URL is unset — skipping the failure alert"
               exit 0
           fi
-          TEXT=":x: Neon Law Navigator deploy ${TAG} failed — ${SLACK_OPS_MENTION} please investigate.
+          failed_jobs="$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<< "${JOB_RESULTS}")"
+          TEXT=":x: Neon Law Navigator ${TAG} release jobs failed: ${failed_jobs:-unavailable}. ${SLACK_OPS_MENTION} Please investigate.
           Run: ${RUN_URL}"
           PAYLOAD=$(jq -n --arg text "${TEXT}" '{ text: $text }')
           code=$(curl -sS -o /tmp/slack.out -w '%{http_code}' \
