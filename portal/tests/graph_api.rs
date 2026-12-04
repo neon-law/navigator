@@ -153,6 +153,57 @@ async fn a_matter_outside_the_callers_scope_is_a_bare_404() {
 }
 
 #[tokio::test]
+async fn reference_changes_require_firm_side_project_participation() {
+    use store::project_references::{reference, Party};
+
+    store::test_support::with_required_postgres(async {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let insider = lawyer(&db, "Reference Lawyer").await;
+        let outsider = lawyer(&db, "Unrelated Lawyer").await;
+        let (firm, _) =
+            store::test_support::seed_firm_with_new_brand(&db, "reference-synthetic").await;
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic Reference").await;
+        store::projects::add_participation(&db, project.id, insider.id, "lawyer")
+            .await
+            .unwrap();
+        let party = store::test_support::seed_entity(&db).await;
+        reference(&db, project.id, Party::entity(party), "counterparty_entity")
+            .await
+            .unwrap();
+        let app = graph_app(db).await;
+        let path = format!("/app/api/projects/{}/references", project.id);
+        let body = serde_json::json!({
+            "party": {"kind": "entity", "id": party},
+            "reason": "counterparty_entity",
+            "change": {"operation": "remove"},
+        });
+
+        for (person, expected) in [
+            (outsider.id, StatusCode::NOT_FOUND),
+            (insider.id, StatusCode::OK),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::patch(&path)
+                        .header(header::AUTHORIZATION, bearer(person, Role::Lawyer))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        let (status, body) = get(&app, &path, &bearer(insider.id, Role::Lawyer)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!([]));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_firm_view_outside_the_callers_directory_is_a_bare_404() {
     store::test_support::with_required_postgres(async {
         let db = store::application_store::ApplicationStore::uninitialized();

@@ -22,6 +22,10 @@ It is the one seam through which a Project repository records a counterparty. Th
 the reference; a Project-scoped CI session may create an Entity through this model and no other, and only as the
 referenced party. `navigator project reference add` sends the same one-record document.
 
+`navigator project reference list` shows the identifiers and current reasons. A firm-side participant can remove or
+retype an existing reference. Each change records its actor in the Relationship Log. The same command group lists the
+Entity type catalog and corrects the type of a referenced Entity when it is confined to the Project’s Firm.
+
 Adversity is recorded against a referenced party: `POST /app/api/projects/{id}/relationships/adverse` (`navigator
 project adverse add`) lands a `manual`, full-confidence `adverse_to` [Relationship Edge](relationship-edge.md) from the
 client — the Project's Entity, or its client DRI — to the party, sourced to the [Relationship Log](relationship-log.md)

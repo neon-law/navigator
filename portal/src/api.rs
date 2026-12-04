@@ -12,6 +12,8 @@ mod firm_journal_api;
 mod legal_plans_api;
 #[path = "plan_claims_api.rs"]
 mod plan_claims_api;
+#[path = "project_reference_api.rs"]
+mod project_reference_api;
 #[path = "relationship_log_api.rs"]
 mod relationship_log_api;
 
@@ -1231,6 +1233,8 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "/app/api/projects/{id}/relationships/adverse",
             post(record_adversity),
         ),
+        ("GET", "/app/api/projects/{id}/references", get(project_reference_api::list)),
+        ("PATCH", "/app/api/projects/{id}/references", patch(project_reference_api::change)),
         ("POST", "/app/api/graph/relationship-log", post(record_relationship_observation)),
         ("GET", "/app/api/graph/project/{id}", get(project_graph)),
         ("GET", "/app/api/graph/lawyer/{id}", get(lawyer_graph)),

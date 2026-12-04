@@ -2871,6 +2871,36 @@ impl PartyOpt {
 
 #[derive(Subcommand)]
 pub enum ReferenceCmd {
+    /// List this Project's references with their party identifiers and reasons.
+    List {
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// List accepted Entity types for a named jurisdiction.
+    Types {
+        #[arg(long)]
+        jurisdiction: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Remove a Project reference and record the change in the Relationship Log.
+    Remove(projects::reference::ReferenceSelection),
+    /// Change the reason on an existing Project reference.
+    Retype {
+        #[command(flatten)]
+        reference: projects::reference::ReferenceSelection,
+        #[arg(long)]
+        new_reason: String,
+    },
+    /// Correct the catalog type on a referenced Entity belonging to this Firm.
+    CorrectEntityType {
+        #[command(flatten)]
+        reference: projects::reference::ReferenceSelection,
+        #[arg(long)]
+        entity_type: String,
+    },
     /// Reference a party, through the `project_reference` seed model.
     Add {
         /// Why the Project names them: `counterparty_officer`,
@@ -3674,6 +3704,35 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         },
         ProjectsCmd::Reference { action } => match action {
+            ReferenceCmd::List { project, host } => {
+                projects::reference::list(host.host.as_deref(), project.as_deref()).await
+            }
+            ReferenceCmd::Types { jurisdiction, host } => {
+                projects::reference::types(host.host.as_deref(), &jurisdiction).await
+            }
+            ReferenceCmd::Remove(reference) => {
+                projects::reference::change(reference, projects::reference::Change::Remove).await
+            }
+            ReferenceCmd::Retype {
+                reference,
+                new_reason,
+            } => {
+                projects::reference::change(
+                    reference,
+                    projects::reference::Change::Retype { new_reason },
+                )
+                .await
+            }
+            ReferenceCmd::CorrectEntityType {
+                reference,
+                entity_type,
+            } => {
+                projects::reference::change(
+                    reference,
+                    projects::reference::Change::CorrectEntityType { entity_type },
+                )
+                .await
+            }
             ReferenceCmd::Add {
                 reason,
                 party,

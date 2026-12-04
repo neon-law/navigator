@@ -79,6 +79,7 @@ pub fn document_with_base(base: &str) -> Value {
     add_blog_operations(&mut document);
     add_graph_operations(&mut document);
     add_relationship_log_operation(&mut document);
+    add_project_reference_operations(&mut document);
     add_upload_session_operations(&mut document);
     add_inbox_import_operation(&mut document);
     add_cli_operations(&mut document);
@@ -426,6 +427,57 @@ fn add_graph_operations(document: &mut Value) {
             }
         });
     }
+}
+
+fn add_project_reference_operations(document: &mut Value) {
+    let path_id = json!([{
+        "name": "id", "in": "path", "required": true,
+        "schema": {"type": "string", "format": "uuid"}
+    }]);
+    let party = json!({
+        "type": "object", "additionalProperties": false, "required": ["kind", "id"],
+        "properties": {
+            "kind": {"type": "string", "enum": ["person", "entity"]},
+            "id": {"type": "string", "format": "uuid"}
+        }
+    });
+    document["paths"]["/app/api/projects/{id}/references"] = json!({
+        "get": {
+            "summary": "List this Project's References",
+            "parameters": path_id.clone(),
+            "responses": {
+                "200": {"description": "The reference rows"},
+                "401": {"description": "Unauthenticated"},
+                "403": {"description": "No interactive lawyer session"},
+                "404": {"description": "The Project is unavailable"}
+            }
+        },
+        "patch": {
+            "summary": "Correct or remove one Project Reference",
+            "description": "Requires firm-side Project participation and records the change in the Relationship Log.",
+            "parameters": path_id,
+            "requestBody": {"required": true, "content": {"application/json": {"schema": {
+                "type": "object", "required": ["party", "reason", "change"],
+                "properties": {
+                    "party": party,
+                    "reason": {"type": "string"},
+                    "change": {"type": "object", "required": ["operation"], "properties": {
+                        "operation": {"type": "string", "enum": ["remove", "retype", "correct_entity_type"]},
+                        "new_reason": {"type": "string"},
+                        "entity_type": {"type": "string"}
+                    }}
+                }
+            }}}},
+            "responses": {
+                "200": {"description": "Whether the reference or Entity changed"},
+                "400": {"description": "Invalid reference change"},
+                "401": {"description": "Unauthenticated"},
+                "403": {"description": "No interactive lawyer session"},
+                "404": {"description": "The Project or reference is unavailable"},
+                "409": {"description": "The change would duplicate a reference or modify a shared Entity"}
+            }
+        }
+    });
 }
 
 fn add_relationship_log_operation(document: &mut Value) {
