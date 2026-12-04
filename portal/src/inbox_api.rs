@@ -217,6 +217,8 @@ pub(crate) async fn process(
         context.row.subject.as_deref().unwrap_or_default(),
         &context.row.body,
     );
+    let first_contact =
+        crate::plan_first_contact_api::prepare(&state, &session, actor_id, &context.row).await?;
     let already_recorded = context.state.processed_at.is_some();
     let recorded_at = Utc::now();
     // LAW-171: a NEF-classified message on an attributed matter is not
@@ -246,33 +248,27 @@ pub(crate) async fn process(
         linked.len(),
     )
     .await?;
-    // LAW-166: apply always records the route and the processing time, so
-    // a re-run reports idempotency instead of duplicating work.
-    store::inbox::mark_processed(
-        &state.application_store,
-        request.message,
-        decision.route.as_str(),
-        recorded_at,
-        nef_outcome.as_ref().map(|(_, spelling)| *spelling),
-    )
-    .await
-    .map_err(map_inbox)?;
+    let saved = if first_contact
+        .as_ref()
+        .is_some_and(store::plan_first_contacts::Outcome::awaits_review)
+    {
+        context.state
+    } else {
+        record_route(
+            &state.application_store,
+            request.message,
+            decision.route.as_str(),
+            recorded_at,
+            nef_outcome.as_ref().map(|(_, spelling)| *spelling),
+        )
+        .await?
+    };
     let slack_notice = match context.row.project_id {
         Some(project_id) => notify_inbox_routed(&state, project_id).await,
         None => SlackNotice::NoProject,
     };
     Ok(Json(ProcessApplyView {
-        result: view(
-            context.row,
-            store::inbox::ProcessState {
-                route: Some(decision.route.as_str().to_owned()),
-                processed_at: Some(recorded_at),
-                nef_outcome: nef_outcome
-                    .as_ref()
-                    .map(|(_, spelling)| (*spelling).to_owned()),
-            },
-            linked,
-        ),
+        result: view(context.row, saved, linked),
         route: decision.route.as_str(),
         route_label: decision.route.label(),
         reason: decision.reason,
@@ -281,13 +277,33 @@ pub(crate) async fn process(
         nef: nef_outcome.map(|(outcome, _)| outcome),
         attachments,
         slack_notice,
+        first_contact,
     })
     .into_response())
+}
+
+async fn record_route(
+    db: &store::application_store::ApplicationStore,
+    message: Uuid,
+    route: &str,
+    recorded_at: chrono::DateTime<Utc>,
+    nef_outcome: Option<&str>,
+) -> Result<store::inbox::ProcessState, ApiError> {
+    store::inbox::mark_processed(db, message, route, recorded_at, nef_outcome)
+        .await
+        .map_err(map_inbox)?;
+    Ok(store::inbox::ProcessState {
+        route: Some(route.to_owned()),
+        processed_at: Some(recorded_at),
+        nef_outcome: nef_outcome.map(str::to_owned),
+    })
 }
 
 /// The apply response: the recorded verdict plus the view it landed on.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ProcessApplyView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_contact: Option<store::plan_first_contacts::Outcome>,
     /// The message's plan, with the recording already applied.
     pub result: ProcessView,
     /// The storage spelling that was recorded.

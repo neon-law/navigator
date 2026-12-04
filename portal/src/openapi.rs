@@ -6193,6 +6193,72 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/conflicts/check": {
+          "post": {
+            "summary": "Record a pre-intake Conflict Check",
+            "description": "A signed-in lawyer searches the selected Firm's People, Entities, Project participations, References, and Relationship Log. The receipt records the actor, inputs, source coverage, and ranked matches.",
+            "requestBody": {
+              "required": true,
+              "content": { "application/json": { "schema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                  "firm_id": { "type": "string", "format": "uuid" },
+                  "query": {
+                    "type": "object",
+                    "required": ["names"],
+                    "properties": {
+                      "names": { "type": "array", "items": { "type": "string" } },
+                      "aliases": { "type": "array", "items": { "type": "string" } },
+                      "emails": { "type": "array", "items": { "type": "string" } }
+                    }
+                  }
+                }
+              } } }
+            },
+            "responses": {
+              "200": { "description": "Recorded check, with any matches requiring lawyer review" },
+              "400": { "description": "Query or Firm selection required" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Caller cannot screen the Firm" },
+              "503": { "description": "The check could not complete" }
+            }
+          }
+        },
+        "/app/api/inbox/plan-first-contact/draft": {
+          "post": {
+            "summary": "Reserve or record an unsent Legal Plan booking reply",
+            "description": "The reviewing lawyer reserves one Gmail draft attempt, then records that attempt and the draft ID. A recorded draft starts the consultation follow-up clock. No reply is sent.",
+            "requestBody": {
+              "required": true,
+              "content": { "application/json": { "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string", "format": "uuid" },
+                  "attempt": { "type": "string", "format": "uuid" },
+                  "gmail_draft_id": { "type": "string" }
+                }
+              } } }
+            },
+            "responses": {
+              "200": { "description": "Draft attempt reservation or recorded receipt" },
+              "400": { "description": "Invalid receipt" },
+              "404": { "description": "No such first contact for this caller" }
+            }
+          }
+        },
+        "/app/api/inbox/plan-first-contact/reconcile": {
+          "post": {
+            "summary": "Reconcile Legal Plan consultation bookings and due follow-ups",
+            "description": "Checks the signed-in lawyer's verified primary Calendar for confirmed consultation bookings with the member. Returns matched contact IDs, due follow-ups, and whether Calendar coverage was available.",
+            "responses": {
+              "200": { "description": "Booking and follow-up reconciliation report" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Caller is outside the signed-in lawyer scope" }
+            }
+          }
+        },
         "/app/api/inbox/unprocessed": {
           "get": {
             "summary": "List the unprocessed inbox backlog",

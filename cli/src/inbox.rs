@@ -61,6 +61,11 @@ pub enum InboxAction {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Match verified Calendar bookings and list due Legal Plan consultation follow-ups.
+    PlanFollowUp {
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Show one message's process plan, or with --apply, record it.
     Process {
         /// Inbox message id from `navigator inbox list`.
@@ -160,6 +165,7 @@ async fn run_inner(action: InboxAction) -> Result<()> {
             host, scheduled, ..
         } => assign_matches(host.as_deref(), scheduled).await,
         InboxAction::List { host } => list(host.as_deref()).await,
+        InboxAction::PlanFollowUp { host } => plan_follow_up(host.as_deref()).await,
         InboxAction::Process {
             message,
             apply,
@@ -284,6 +290,24 @@ struct ProcessApplyView {
     nef: Option<NefFiling>,
     #[serde(default)]
     attachments: AttachmentFiling,
+    #[serde(default)]
+    first_contact: Option<FirstContact>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum FirstContact {
+    NeedsReview {
+        reason: String,
+        conflict_check_id: Option<Uuid>,
+    },
+    Draft {
+        id: Uuid,
+        conflict_check_id: Uuid,
+        mailbox: String,
+        body: String,
+        gmail_draft_id: Option<String>,
+    },
 }
 
 /// What filed from a non-NEF message's attachments on apply.
@@ -462,11 +486,13 @@ fn print_plan(view: &ProcessView, apply: Option<&ProcessApplyView>) {
         } else {
             ""
         };
-        println!(
-            "Recorded     {} ({}){}",
-            apply.route_label, apply.route, note
-        );
-        println!("Recorded at  {}", apply.recorded_at);
+        if view.recorded_at.is_some() {
+            println!(
+                "Recorded     {} ({}){}",
+                apply.route_label, apply.route, note
+            );
+            println!("Recorded at  {}", apply.recorded_at);
+        }
         println!("Slack notice {}", apply.slack_notice);
         if let Some(filing) = &apply.nef {
             println!("Filing       {}", filing.outcome);
@@ -638,6 +664,24 @@ async fn process(
         download(&base, &token, &apply_view.result, dir, None).await?;
     }
     apply_view.require_completed_filing()?;
+    if let Some(contact) = &apply_view.first_contact {
+        finish_first_contact(&base, &token, &apply_view.result, contact).await?;
+        if matches!(
+            contact,
+            FirstContact::Draft {
+                gmail_draft_id: None,
+                ..
+            }
+        ) {
+            let text = call_process(&base, &token, &process_body(message, true, kind)).await?;
+            let filed: ProcessApplyView = serde_json::from_str(&text)?;
+            if filed.result.recorded_at.is_none() {
+                return Err(anyhow!(
+                    "the reply is saved unsent and the message remains in inbox triage"
+                ));
+            }
+        }
+    }
     match gmail {
         Some(reference) => match crate::mail::archive(reference).await {
             Ok(()) => println!("Archived the Gmail copy (INBOX label removed)."),
@@ -649,6 +693,98 @@ async fn process(
             }
         },
         None => println!("No Gmail copy requested; nothing to archive."),
+    }
+    Ok(())
+}
+
+async fn first_contact_service(
+    base: &str,
+    token: &str,
+    action: &str,
+    body: serde_json::Value,
+) -> Result<serde_json::Value> {
+    let request = crate::remote::authenticated_client_builder(base)?
+        .build()?
+        .post(format!("{base}/app/api/inbox/plan-first-contact/{action}"))
+        .bearer_auth(token)
+        .json(&body);
+    let text = door_text(
+        request,
+        action,
+        ["reach the inbox service", "read the inbox response"],
+    )
+    .await?;
+    serde_json::from_str(&text).context("read the first-contact result")
+}
+
+async fn finish_first_contact(
+    base: &str,
+    token: &str,
+    message: &ProcessView,
+    contact: &FirstContact,
+) -> Result<()> {
+    let (id, conflict_check_id, mailbox, body, gmail_draft_id) = match contact {
+        FirstContact::NeedsReview {
+            reason,
+            conflict_check_id,
+        } => {
+            if let Some(id) = conflict_check_id {
+                println!("Conflict Check {id}");
+            }
+            return Err(anyhow!("{reason} The message remains in inbox triage."));
+        }
+        FirstContact::Draft {
+            id,
+            conflict_check_id,
+            mailbox,
+            body,
+            gmail_draft_id,
+        } => (id, conflict_check_id, mailbox, body, gmail_draft_id),
+    };
+    if let Some(draft) = gmail_draft_id {
+        println!("Unsent Gmail draft {draft}. Conflict Check {conflict_check_id}.");
+        return Ok(());
+    }
+    let source = message
+        .provider_message_id
+        .as_deref()
+        .ok_or_else(|| anyhow!("the first-contact message has no Message-ID"))?;
+    let reservation =
+        first_contact_service(base, token, "draft", serde_json::json!({ "id": id })).await?;
+    let Some(attempt) = reservation
+        .get("attempt")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Err(anyhow!(
+            "the first-contact draft attempt is unavailable or in progress"
+        ));
+    };
+    let draft =
+        crate::mail::save_plan_first_contact(*id, source, &message.external_address, mailbox, body)
+            .await?;
+    first_contact_service(
+        base,
+        token,
+        "draft",
+        serde_json::json!({
+            "id": id, "attempt": attempt, "gmail_draft_id": draft,
+        }),
+    )
+    .await?;
+    println!("Unsent Gmail draft {draft}. Conflict Check {conflict_check_id}.");
+    Ok(())
+}
+
+async fn plan_follow_up(host: Option<&str>) -> Result<()> {
+    let (base, token) = crate::remote::resolve(host)?;
+    let result = first_contact_service(&base, &token, "reconcile", serde_json::json!({})).await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    if result
+        .get("calendar_checked")
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        return Err(anyhow!("the attorney's Calendar could not be checked"));
     }
     Ok(())
 }

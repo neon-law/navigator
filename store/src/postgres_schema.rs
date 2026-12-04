@@ -1573,6 +1573,8 @@ mod tests {
             ("20261203080000_expand_plan_matter_types.sql", include_str!("../postgres/migrations/20261203080000_expand_plan_matter_types.sql")),
             ("20261203142900_communication_gmail_reference.sql", include_str!("../postgres/migrations/20261203142900_communication_gmail_reference.sql")),
             ("20261203143000_communication_retirement.sql", include_str!("../postgres/migrations/20261203143000_communication_retirement.sql")),
+            ("20261203213000_create_conflict_check.sql", include_str!("../postgres/migrations/20261203213000_create_conflict_check.sql")),
+            ("20261203213100_create_plan_first_contact.sql", include_str!("../postgres/migrations/20261203213100_create_plan_first_contact.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

@@ -43,6 +43,8 @@ use uuid::Uuid;
 /// catalog and social accounts. Both admit only that Firm's Admin DRI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirmCapability {
+    /// Search and record evidence for a Firm's pre-intake Conflict Check.
+    ScreenConflicts,
     /// Read the Firm detail and people directory.
     ViewDirectory,
     /// Oversee Projects owned by a Firm where the actor holds Admin membership.
@@ -131,6 +133,7 @@ impl FirmCapability {
         match self {
             Self::ViewDirectory => true,
             Self::AccessRelationshipObservations
+            | Self::ScreenConflicts
             | Self::ReadAttorneyCalendars
             | Self::FirmEnvelopes => {
                 matches!(membership, FirmMembership::Admin | FirmMembership::Lawyer)
@@ -191,6 +194,7 @@ impl FirmCapability {
     fn telemetry_name(self) -> &'static str {
         match self {
             Self::ViewDirectory => "view_directory",
+            Self::ScreenConflicts => "screen_conflicts",
             Self::OverseeProjects => "oversee_projects",
             Self::AccessRelationshipObservations => "access_relationship_observations",
             Self::ManageJournal => "manage_journal",

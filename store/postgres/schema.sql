@@ -7467,3 +7467,41 @@ ALTER TABLE communication ADD COLUMN retired_at TIMESTAMPTZ;
 ALTER TABLE communication ADD COLUMN retired_by UUID REFERENCES person(id);
 ALTER TABLE communication ADD COLUMN retirement_reason TEXT;
 ALTER TABLE communication ADD CONSTRAINT communication_retirement_complete CHECK ((retired_at IS NULL AND retired_by IS NULL AND retirement_reason IS NULL) OR (retired_at IS NOT NULL AND retired_by IS NOT NULL AND retirement_reason IS NOT NULL));
+
+-- Migration: 20261203213000_create_conflict_check.sql
+CREATE TABLE conflict_check (
+    id UUID PRIMARY KEY,
+    firm_id UUID NOT NULL REFERENCES firm(id),
+    actor_person_id UUID NOT NULL REFERENCES person(id),
+    checked_at TIMESTAMPTZ NOT NULL,
+    query JSONB NOT NULL,
+    report JSONB NOT NULL
+);
+
+CREATE INDEX conflict_check_firm ON conflict_check (firm_id, checked_at DESC);
+
+-- Migration: 20261203213100_create_plan_first_contact.sql
+CREATE TABLE plan_first_contact (
+    id UUID PRIMARY KEY,
+    firm_id UUID NOT NULL REFERENCES firm(id),
+    assignment_id UUID NOT NULL UNIQUE REFERENCES plan_intake(id),
+    message_id UUID NOT NULL UNIQUE REFERENCES message(id),
+    conflict_check_id UUID NOT NULL REFERENCES conflict_check(id),
+    actor_person_id UUID NOT NULL REFERENCES person(id),
+    reply_template_version INTEGER NOT NULL CHECK (reply_template_version > 0),
+    reply_body TEXT NOT NULL,
+    gmail_draft_id TEXT,
+    draft_attempt UUID,
+    draft_attempted_at TIMESTAMPTZ,
+    accepted_at TIMESTAMPTZ,
+    follow_up_at TIMESTAMPTZ,
+    calendar_event_id TEXT,
+    calendar_event_at TIMESTAMPTZ,
+    CHECK ((accepted_at IS NULL) = (gmail_draft_id IS NULL)),
+    CHECK ((follow_up_at IS NULL) = (accepted_at IS NULL)),
+    CHECK ((calendar_event_id IS NULL) = (calendar_event_at IS NULL))
+);
+
+CREATE INDEX plan_first_contact_follow_up
+    ON plan_first_contact (actor_person_id, follow_up_at)
+    WHERE calendar_event_id IS NULL;

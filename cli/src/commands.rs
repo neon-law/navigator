@@ -60,6 +60,11 @@ enum Command {
         #[command(subcommand)]
         action: crate::inbox::InboxAction,
     },
+    /// Record a pre-intake conflict lookup in the Firm.
+    Conflict {
+        #[command(subcommand)]
+        action: crate::conflict_check::Action,
+    },
     /// Inspect and file local Downloads through the site API.
     Downloads {
         #[command(subcommand)]
@@ -667,6 +672,7 @@ fn run() -> ExitCode {
     match command {
         Command::Mail { action } => runtime().block_on(crate::mail::run(action)),
         Command::Inbox { action } => runtime().block_on(crate::inbox::run(action)),
+        Command::Conflict { action } => runtime().block_on(crate::conflict_check::run(action)),
         Command::Downloads { action } => runtime().block_on(crate::downloads::run(action)),
         Command::Counsel { action } => runtime().block_on(crate::counsel::run(action)),
         Command::LegalPlans { firm, host, action } => {

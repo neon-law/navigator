@@ -1384,6 +1384,21 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/conflicts/check",
+            post(crate::conflict_check_api::check),
+        ),
+        (
+            "POST",
+            "/app/api/inbox/plan-first-contact/draft",
+            post(crate::plan_first_contact_api::draft),
+        ),
+        (
+            "POST",
+            "/app/api/inbox/plan-first-contact/reconcile",
+            post(crate::plan_first_contact_api::reconcile),
+        ),
+        (
+            "POST",
             "/app/api/inbox/attachment",
             post(crate::inbox_api::attachment),
         ),

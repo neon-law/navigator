@@ -222,11 +222,54 @@ pub struct ProjectCalendarEvent {
     pub end: ProjectCalendarEventTime,
     #[serde(skip_serializing)]
     pub visibility: Option<String>,
+    #[serde(default, skip_serializing)]
+    attendees: Vec<CalendarEventAttendee>,
+    #[serde(default, skip_serializing)]
+    organizer: Option<CalendarEventOrganizer>,
+    #[serde(default, skip_serializing)]
+    status: Option<String>,
+    #[serde(default, skip_serializing)]
+    created: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, rename = "extendedProperties", skip_serializing)]
     extended_properties: EventExtendedProperties,
 }
 
+#[derive(Debug, Deserialize)]
+struct CalendarEventAttendee {
+    email: Option<String>,
+    #[serde(rename = "responseStatus")]
+    response_status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CalendarEventOrganizer {
+    #[serde(default, rename = "self")]
+    own_calendar: bool,
+}
+
 impl ProjectCalendarEvent {
+    /// Whether this calendar's organizer has a confirmed event with the exact attendee.
+    #[must_use]
+    pub fn is_own_confirmed_event_for(
+        &self,
+        email: &str,
+        created_since: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        self.status.as_deref() == Some("confirmed")
+            && self.created.is_some_and(|created| created >= created_since)
+            && self
+                .organizer
+                .as_ref()
+                .is_some_and(|organizer| organizer.own_calendar)
+            && self.attendees.iter().any(|attendee| {
+                attendee.response_status.as_deref() != Some("declined")
+                    && attendee
+                        .email
+                        .as_deref()
+                        .is_some_and(|value| value.eq_ignore_ascii_case(email))
+            })
+    }
+
     #[must_use]
     pub fn private_property(&self, key: &str) -> Option<&str> {
         self.extended_properties
@@ -2452,6 +2495,10 @@ impl CalendarService for FakeCalendar {
                         start: body.start.into(),
                         end: body.end.into(),
                         visibility: None,
+                        attendees: Vec::new(),
+                        organizer: None,
+                        status: None,
+                        created: None,
                         extended_properties: EventExtendedProperties {
                             private: event.private_properties.clone(),
                         },
@@ -3194,6 +3241,10 @@ impl AttorneyCalendars for FakeAttorneyCalendars {
                 transparency: None,
                 summary: row.summary.clone(),
                 visibility: None,
+                attendees: Vec::new(),
+                organizer: None,
+                status: None,
+                created: None,
                 extended_properties: EventExtendedProperties::default(),
                 start: ProjectCalendarEventTime {
                     date: None,

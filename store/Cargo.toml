@@ -67,6 +67,7 @@ tokio.workspace = true
 zip.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
+deunicode = "1.6"
 # `brand_domains` parses a Brand's website URL and IDNA-normalizes its host.
 url.workspace = true
 uuid.workspace = true

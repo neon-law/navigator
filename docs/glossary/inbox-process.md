@@ -20,6 +20,11 @@ The plan lists the message's linked attachments by filename and sha256. `navigat
 local directory without recording anything, so a lawyer can read what arrived before choosing the kind an apply files
 them under.
 
+An apply can prepare a [Plan First Contact](plan-first-contact.md) after screening a verified referral. The connected
+Gmail account saves the reply as a draft. Review findings and incomplete checks keep the message in triage.
+
+`navigator inbox plan-follow-up` checks the lawyer's primary Calendar and lists overdue consultation follow-ups.
+
 - Route vocabulary: [`store::inbox::route`](../../store/src/inbox.rs)
 - Classifier: [`portal::inbound_email`](../../portal/src/inbound_email.rs)
 - CLI verb: `navigator inbox process` ([`cli::inbox`](../../cli/src/inbox.rs))
