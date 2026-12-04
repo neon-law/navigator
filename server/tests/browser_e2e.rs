@@ -1187,7 +1187,8 @@ async fn project_show_opens_and_exits_the_client_preview() {
         assert_eq!(links.len(), 1, "{section} has one destination");
     }
     // The matter's page head carries a View as client button (the old icon toolbar and its tooltip are gone).
-    let preview = "form[action='/app/projects/sample-litigation/view-as-client'] button[type='submit']";
+    let preview =
+        "form[action='/app/projects/sample-litigation/view-as-client'] button[type='submit']";
     assert_eq!(
         browser
             .find(Locator::Css(preview))
@@ -1238,7 +1239,9 @@ async fn project_list_preserves_filters_when_sorting_from_a_bookmark() {
     .unwrap();
     c.wait()
         .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css("#matter-filters select[name='sort'] option[value='name'][selected]"))
+        .for_element(Locator::Css(
+            "#matter-filters select[name='sort'] option[value='name'][selected]",
+        ))
         .await
         .expect("the list reloads sorted by name");
     c.wait()
@@ -1285,13 +1288,20 @@ async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
             )
             .await
             .unwrap();
-        if seen["shown"] == true && seen["text"].as_str().is_some_and(|t| t.starts_with("1.3 h")) {
+        if seen["shown"] == true
+            && seen["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("1.3 h"))
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert!(
-        seen["shown"] == true && seen["text"].as_str().is_some_and(|t| t.starts_with("1.3 h")),
+        seen["shown"] == true
+            && seen["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("1.3 h")),
         "the Multiple drawer totals 1h 15m as 1.3 h: {seen}"
     );
     c.goto(&format!(
@@ -3114,9 +3124,14 @@ async fn project_views_fit_and_switch_to_closed() {
             )
             .await
             .unwrap();
-        assert_eq!(fits, serde_json::json!(true), "Matter views overflow at {width}px");
+        assert_eq!(
+            fits,
+            serde_json::json!(true),
+            "Matter views overflow at {width}px"
+        );
     }
-    let closed = "//*[@id='matter-filters']//div[contains(@class,'seg')]/a[normalize-space()='Closed']";
+    let closed =
+        "//*[@id='matter-filters']//div[contains(@class,'seg')]/a[normalize-space()='Closed']";
     let href = c
         .find(Locator::XPath(closed))
         .await

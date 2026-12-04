@@ -806,7 +806,6 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
         };
     };
 
-
     rsx! {
         document::Title { "{title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }

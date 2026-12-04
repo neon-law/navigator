@@ -625,7 +625,9 @@ mod tests {
         assert!(!html.contains("File this message internally"), "{html}");
         assert!(html.contains("Assign a different project"), "{html}");
         // With nothing to confirm, the project proposal is the row's own action, not one folded under Other actions.
-        let proposal = html.find("Update Project proposal").expect("proposal action");
+        let proposal = html
+            .find("Update Project proposal")
+            .expect("proposal action");
         let fold = html.find("triage-review__more").expect("other actions");
         assert!(proposal < fold, "{html}");
     }
@@ -633,7 +635,9 @@ mod tests {
     #[test]
     fn a_suggested_row_folds_the_reassignment_under_other_actions() {
         let html = dioxus_ssr::render_element(triage_queue_body(&page(vec![row()])));
-        let proposal = html.find("Update Project proposal").expect("proposal action");
+        let proposal = html
+            .find("Update Project proposal")
+            .expect("proposal action");
         let fold = html.find("triage-review__more").expect("other actions");
         assert!(fold < proposal, "{html}");
     }

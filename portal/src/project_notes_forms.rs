@@ -37,10 +37,11 @@ pub(crate) async fn create(
     Path(code): Path<String>,
     Form(input): Form<NoteForm>,
 ) -> Response {
-    let (project, person_id) = match firm_side_matter(&application_store, session.as_ref(), &code).await {
-        Ok(admitted) => admitted,
-        Err(refused) => return refused,
-    };
+    let (project, person_id) =
+        match firm_side_matter(&application_store, session.as_ref(), &code).await {
+            Ok(admitted) => admitted,
+            Err(refused) => return refused,
+        };
     if input.body.trim().is_empty() {
         return back_to_communications(&code, Some("Write the note before adding it."));
     }
@@ -69,7 +70,9 @@ mod tests {
         let request = axum::http::Request::builder()
             .method(axum::http::Method::POST)
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(axum::body::Body::from("_csrf=synthetic&body=Client+prefers+email"))
+            .body(axum::body::Body::from(
+                "_csrf=synthetic&body=Client+prefers+email",
+            ))
             .unwrap();
         let Form(form) = Form::<NoteForm>::from_request(request, &()).await.unwrap();
         assert_eq!(form.body, "Client prefers email");
@@ -78,11 +81,23 @@ mod tests {
     #[test]
     fn every_outcome_returns_to_the_communications_tab() {
         let location = |response: Response| {
-            response.headers().get(axum::http::header::LOCATION).unwrap().to_str().unwrap().to_owned()
+            response
+                .headers()
+                .get(axum::http::header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
         };
-        assert_eq!(location(back_to_communications("acme", None)), "/app/projects/acme/communications");
         assert_eq!(
-            location(back_to_communications("acme", Some("Write the note before adding it."))),
+            location(back_to_communications("acme", None)),
+            "/app/projects/acme/communications"
+        );
+        assert_eq!(
+            location(back_to_communications(
+                "acme",
+                Some("Write the note before adding it.")
+            )),
             "/app/projects/acme/communications?error=Write%20the%20note%20before%20adding%20it."
         );
     }

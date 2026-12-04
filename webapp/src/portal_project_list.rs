@@ -204,7 +204,13 @@ fn client_projects_body(view: &ClientProjectsView) -> Element {
 /// A matter's status as a client reads it: the stored word, capitalized, with underscores as spaces.
 fn status_word(status: &str) -> String {
     let mut chars = status.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect::<String>().replace('_', " "))
+    chars.next().map_or_else(String::new, |first| {
+        first
+            .to_uppercase()
+            .chain(chars)
+            .collect::<String>()
+            .replace('_', " ")
+    })
 }
 
 /// One KPI tile on the dashboard.
@@ -222,24 +228,48 @@ mod tests {
     use super::*;
 
     fn row(code: &str, status: &str) -> ClientProjectRow {
-        ClientProjectRow { id: code.into(), code: code.into(), name: format!("Matter {code}"), status: status.into(), brand: "neon".into() }
+        ClientProjectRow {
+            id: code.into(),
+            code: code.into(),
+            name: format!("Matter {code}"),
+            status: status.into(),
+            brand: "neon".into(),
+        }
     }
 
     /// The prototype's portal list: the client's matters as rows to open, with open and closed counts.
     #[test]
     fn the_client_sees_their_matters_as_rows_with_the_counts() {
         let view = ClientProjectsView {
-            summary: ClientProjectsSummary { open_projects: 1, closed_projects: 1 },
+            summary: ClientProjectsSummary {
+                open_projects: 1,
+                closed_projects: 1,
+            },
             rows: vec![row("acme", "open"), row("old", "closed")],
             firm_name: "Guieb & Shook P.C.".into(),
             ..ClientProjectsView::default()
         };
         let html = dioxus_ssr::render_element(client_projects_body(&view));
-        assert!(html.contains("<h1>Your matters</h1>") && html.contains("Guieb &#38; Shook P.C."), "{html}");
-        assert!(html.contains(r#"class="card dt-stat""#) && html.contains("<span>Closed</span>"), "{html}");
-        assert!(html.contains(r#"href="/app/projects/acme""#) && html.contains("<b>Matter acme</b>"), "{html}");
-        assert!(html.contains(r#"<span class="tag green">Open</span>"#), "{html}");
-        assert!(html.contains(r#"<span class="tag grey">Closed</span>"#), "{html}");
+        assert!(
+            html.contains("<h1>Your matters</h1>") && html.contains("Guieb &#38; Shook P.C."),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"class="card dt-stat""#) && html.contains("<span>Closed</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"href="/app/projects/acme""#) && html.contains("<b>Matter acme</b>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<span class="tag green">Open</span>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<span class="tag grey">Closed</span>"#),
+            "{html}"
+        );
     }
 
     #[test]

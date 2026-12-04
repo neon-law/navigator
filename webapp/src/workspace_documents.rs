@@ -358,7 +358,13 @@ fn file_row(doc: &DocRow, depth: usize, loose: bool, end: FileEnd) -> Element {
 
 /// A folder's rows: its subfolders (each a fold of its own), then its files. `depth` is the indent on screen and
 /// `level` the folder's depth within the matter.
-fn folder_rows(folder: &Folder, depth: usize, level: usize, filters: &DocFilters, end: FileEnd) -> Element {
+fn folder_rows(
+    folder: &Folder,
+    depth: usize,
+    level: usize,
+    filters: &DocFilters,
+    end: FileEnd,
+) -> Element {
     let term = filters.term.to_lowercase();
     rsx! {
         for kid in folder.kids.iter().filter(|k| term.is_empty() || k.matches(&term)) {
@@ -370,11 +376,18 @@ fn folder_rows(folder: &Folder, depth: usize, level: usize, filters: &DocFilters
     }
 }
 
-fn folder_fold(folder: &Folder, depth: usize, level: usize, filters: &DocFilters, end: FileEnd) -> Element {
+fn folder_fold(
+    folder: &Folder,
+    depth: usize,
+    level: usize,
+    filters: &DocFilters,
+    end: FileEnd,
+) -> Element {
     let count = folder.count();
     // A link to a folder (`?folder=Docket Filings/pleadings`) opens the folds down to it.
     let on_path = !filters.folder.is_empty()
-        && (filters.folder == folder.path || filters.folder.starts_with(&format!("{}/", folder.path)));
+        && (filters.folder == folder.path
+            || filters.folder.starts_with(&format!("{}/", folder.path)));
     let open = !filters.term.is_empty() || filters.expand == Some(true) || on_path;
     let has_content = !folder.kids.is_empty() || !folder.files.is_empty();
     rsx! {
@@ -464,7 +477,12 @@ fn matter_fold(matter: &MatterDocs, filters: &DocFilters) -> Element {
 
 /// A matter's Documents tab (`NAV_DOCS.render(m)`): the same tree as the Documents page for this one matter, its
 /// five standard folders at the top, with search, Expand all and Upload. `end` renders each file's menu.
-pub(crate) fn matter_tree(code: &str, docs: &[DocRow], filters: &DocFilters, end: FileEnd) -> Element {
+pub(crate) fn matter_tree(
+    code: &str,
+    docs: &[DocRow],
+    filters: &DocFilters,
+    end: FileEnd,
+) -> Element {
     let root = tree(docs);
     let here = format!("/app/projects/{code}/documents");
     let term = filters.term.to_lowercase();
@@ -670,7 +688,8 @@ mod tests {
             doc("Work Product/Work Product/Motions", "x.docx"),
             doc("", "loose.pdf"),
         ]);
-        let html = dioxus_ssr::render_element(folder_rows(&root, 1, 0, &DocFilters::default(), &no_end));
+        let html =
+            dioxus_ssr::render_element(folder_rows(&root, 1, 0, &DocFilters::default(), &no_end));
         assert!(html.contains("Top folder nested inside another"), "{html}");
         assert!(html.contains("Loose at the top level"), "{html}");
     }

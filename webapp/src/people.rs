@@ -413,65 +413,65 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
             let error = view.error.clone();
             let title = format!("{} | Admin | People", view.firm_name);
             rsx! {
-                document::Title { "{title}" }
-                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-                document::Stylesheet { href: "{view.tokens_href}" }
-                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-                div { id: "admin-people", tabindex: "-1",
-                    h1 { if view.former { "Former staff" } else { "People" } }
-                    p {
-                        a { class: "nav-btn nav-btn--primary people-new", href: "{NEW_HREF}", "Add person" }
-                        " "
-                        if view.former {
-                            a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}", "Back to current people" }
-                        } else {
-                            a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}?filter%5Bstatus%5D=former", "Former staff" }
-                        }
-                    }
-                    if let Some(error) = error.as_ref() {
-                        p { class: "nav-form-error", role: "alert", "{error}" }
-                    }
-                    div { class: "nav-table-wrap",
-                        table { class: "nav-table",
-                            thead {
-                                tr {
-                                    th { a { class: "sort-name", href: "{name_href}", "Name" } }
-                                    th { a { class: "sort-email", href: "{email_href}", "Email" } }
-                                    th { "Role" }
-                                    th { "Firms" }
-                                    th { "" }
-                                }
+                    document::Title { "{title}" }
+                    document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                    document::Stylesheet { href: "{view.tokens_href}" }
+                    crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                    div { id: "admin-people", tabindex: "-1",
+                        h1 { if view.former { "Former staff" } else { "People" } }
+                        p {
+                            a { class: "nav-btn nav-btn--primary people-new", href: "{NEW_HREF}", "Add person" }
+                            " "
+                            if view.former {
+                                a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}", "Back to current people" }
+                            } else {
+                                a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}?filter%5Bstatus%5D=former", "Former staff" }
                             }
-                            tbody {
-                                if is_empty {
+                        }
+                        if let Some(error) = error.as_ref() {
+                            p { class: "nav-form-error", role: "alert", "{error}" }
+                        }
+                        div { class: "nav-table-wrap",
+                            table { class: "nav-table",
+                                thead {
                                     tr {
-                                        td { class: "people-empty", colspan: "5", "No people yet." }
+                                        th { a { class: "sort-name", href: "{name_href}", "Name" } }
+                                        th { a { class: "sort-email", href: "{email_href}", "Email" } }
+                                        th { "Role" }
+                                        th { "Firms" }
+                                        th { "" }
                                     }
                                 }
-                                for row in view.rows.iter().cloned() {
-                                    tr { class: "person-row", key: "{row.id}",
-                                        td { class: "person-name", "{row.name}" }
-                                        td { class: "person-email", "{row.email}" }
-                                        td { class: "person-role", {role_label(&row.role)} }
-                                        td { class: "person-firms",
-                                            if row.firms.is_empty() {
-                                                span { class: "nav-muted", "—" }
-                                            } else {
-                                                "{row.firms.join(\", \")}"
+                                tbody {
+                                    if is_empty {
+                                        tr {
+                                            td { class: "people-empty", colspan: "5", "No people yet." }
+                                        }
+                                    }
+                                    for row in view.rows.iter().cloned() {
+                                        tr { class: "person-row", key: "{row.id}",
+                                            td { class: "person-name", "{row.name}" }
+                                            td { class: "person-email", "{row.email}" }
+                                            td { class: "person-role", {role_label(&row.role)} }
+                                            td { class: "person-firms",
+                                                if row.firms.is_empty() {
+                                                    span { class: "nav-muted", "—" }
+                                                } else {
+                                                    "{row.firms.join(\", \")}"
+                                                }
+                                            }
+                                            td { class: "person-actions",
+                                                {person_row_actions(&view.csrf_token, &row)}
                                             }
                                         }
-                                        td { class: "person-actions",
-                                            {person_row_actions(&view.csrf_token, &row)}
-                                        }
                                     }
                                 }
                             }
                         }
+                        {people_pager(&view)}
                     }
-                    {people_pager(&view)}
-                }
-        }
             }
+                }
         }
         None => rsx! {
             main { id: "admin-people", p { "Loading…" } }

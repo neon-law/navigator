@@ -167,14 +167,14 @@ pub fn LawyerProjectNotationNew() -> Element {
         Some(Ok(view)) if view.found => view.clone(),
         Some(Ok(view)) => {
             return rsx! {
-                document::Title { "{view.firm_name} | Lawyer | Not found" }
-                crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
-                div { id: "project-notation-new", class: "nav-theme",
-                    h1 { "Not found" }
-                    p { "No notation form is available at this address." }
-                }
-        }
-            };
+                    document::Title { "{view.firm_name} | Lawyer | Not found" }
+                    crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+                    div { id: "project-notation-new", class: "nav-theme",
+                        h1 { "Not found" }
+                        p { "No notation form is available at this address." }
+                    }
+            }
+                };
         }
         Some(Err(_)) => {
             return rsx! {

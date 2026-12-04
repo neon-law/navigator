@@ -1295,10 +1295,16 @@ mod tests {
     /// A control laid out outside its form names that form, so it posts with it; a control without one names none.
     #[test]
     fn a_field_can_post_with_a_form_it_sits_outside() {
-        let input = dioxus_ssr::render_element(Field::email("Email", "client_email", "").form("nm-new-client").render());
+        let input = dioxus_ssr::render_element(
+            Field::email("Email", "client_email", "")
+                .form("nm-new-client")
+                .render(),
+        );
         assert!(input.contains(r#"form="nm-new-client""#), "{input}");
         let select = dioxus_ssr::render_element(
-            Field::select("Type", "kind", vec![Choice::new("a", "A")], None).form("nm-new-entity").render(),
+            Field::select("Type", "kind", vec![Choice::new("a", "A")], None)
+                .form("nm-new-entity")
+                .render(),
         );
         assert!(select.contains(r#"form="nm-new-entity""#), "{select}");
         let plain = dioxus_ssr::render_element(Field::text("Name", "name", "").render());

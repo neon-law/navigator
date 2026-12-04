@@ -325,10 +325,16 @@ pub fn TasksTab(
     let name_of = |row: &TaskRow| -> Option<String> {
         row.assignee_id
             .as_deref()
-            .and_then(|id| assignees.iter().find(|(a, _)| a == id).map(|(_, n)| n.clone()))
+            .and_then(|id| {
+                assignees
+                    .iter()
+                    .find(|(a, _)| a == id)
+                    .map(|(_, n)| n.clone())
+            })
             .or_else(|| row.assignee.clone())
     };
-    let (done, open): (Vec<&TaskRow>, Vec<&TaskRow>) = tasks.iter().partition(|row| row.state == "done");
+    let (done, open): (Vec<&TaskRow>, Vec<&TaskRow>) =
+        tasks.iter().partition(|row| row.state == "done");
     rsx! {
         section { class: "lawyer-detail__section lawyer-detail__tasks",
             if let Some(error) = error {
@@ -392,7 +398,10 @@ fn open_row(
     assignees: &[AssigneeChoice],
 ) -> Element {
     let action = format!("/app/projects/{code}/tasks/{}/transition", row.id);
-    let due = row.due_on.as_deref().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    let due = row
+        .due_on
+        .as_deref()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
     rsx! {
         div { class: "item", id: "task-{row.id}", style: "grid-template-columns:22px minmax(0,1fr) auto",
             {crate::workspace_agenda::check_off(&action, csrf, here, &row.title)}
@@ -583,14 +592,31 @@ mod tests {
     fn the_tab_leads_with_the_one_line_quick_add() {
         let html = tab(vec![]);
         crate::components::assert_forms_accessible(&html, "Project Tasks and handoff forms");
-        let start = html.find(r#"aria-label="Add a task""#).expect("the quick add");
+        let start = html
+            .find(r#"aria-label="Add a task""#)
+            .expect("the quick add");
         let form = &html[html[..start].rfind("<form").unwrap()..];
         let form = &form[..form.find("</form>").unwrap()];
-        assert!(form.contains(r#"action="/app/projects/acme/tasks""#), "{form}");
-        assert!(form.contains(r#"name="title""#) && form.contains("Add a task and press Enter"), "{form}");
-        assert!(form.contains(r#"name="assignee_id""#) && form.contains("A. Rivera"), "{form}");
-        assert!(form.contains(r#"name="due_on""#) && form.contains(r#"value="2026-11-17""#), "{form}");
-        assert!(form.contains(r#"name="return_to" value="/app/projects/acme/tasks""#), "{form}");
+        assert!(
+            form.contains(r#"action="/app/projects/acme/tasks""#),
+            "{form}"
+        );
+        assert!(
+            form.contains(r#"name="title""#) && form.contains("Add a task and press Enter"),
+            "{form}"
+        );
+        assert!(
+            form.contains(r#"name="assignee_id""#) && form.contains("A. Rivera"),
+            "{form}"
+        );
+        assert!(
+            form.contains(r#"name="due_on""#) && form.contains(r#"value="2026-11-17""#),
+            "{form}"
+        );
+        assert!(
+            form.contains(r#"name="return_to" value="/app/projects/acme/tasks""#),
+            "{form}"
+        );
         assert!(html.contains("No tasks on this matter yet"), "{html}");
     }
 
@@ -603,10 +629,16 @@ mod tests {
         assert!(html.contains(r#"name="next_state" value="done""#), "{html}");
         assert!(html.contains(r#"name="finish" value="1""#), "{html}");
         assert!(html.contains(r#"data-return-here="true""#), "{html}");
-        assert!(html.contains(r#"aria-label="Mark done: Serve the request for production""#), "{html}");
+        assert!(
+            html.contains(r#"aria-label="Mark done: Serve the request for production""#),
+            "{html}"
+        );
         let (open, done) = html.split_once("Completed").expect("the completed fold");
         assert!(open.contains(">In progress</span>"), "{open}");
-        assert!(done.contains(r#"class="item done""#) && done.contains("check on"), "{done}");
+        assert!(
+            done.contains(r#"class="item done""#) && done.contains("check on"),
+            "{done}"
+        );
     }
 
     /// Every carried-over row action stays: Start on a task not begun, and Assign on every open task, preselecting
@@ -617,12 +649,28 @@ mod tests {
             a_row("todo", None),
             a_row("in_progress", Some("00000000-0000-0000-0000-0000000000aa")),
         ]);
-        assert_eq!(html.matches("matter-task-transition").count(), 1, "one Start: {html}");
-        assert!(html.contains(r#"name="next_state" value="in_progress""#), "{html}");
+        assert_eq!(
+            html.matches("matter-task-transition").count(),
+            1,
+            "one Start: {html}"
+        );
+        assert!(
+            html.contains(r#"name="next_state" value="in_progress""#),
+            "{html}"
+        );
         assert_eq!(html.matches("matter-task-assign\"").count(), 2, "{html}");
-        assert!(html.contains("Assignee for Serve the request for production"), "{html}");
-        assert!(html.contains(r#"value="00000000-0000-0000-0000-0000000000aa" selected=true"#), "{html}");
-        assert!(html.contains(r#"title="A. Rivera""#), "the holder's avatar: {html}");
+        assert!(
+            html.contains("Assignee for Serve the request for production"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"value="00000000-0000-0000-0000-0000000000aa" selected=true"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"title="A. Rivera""#),
+            "the holder's avatar: {html}"
+        );
         assert!(html.contains("7d overdue"), "{html}");
     }
 
@@ -631,7 +679,10 @@ mod tests {
         let mut row = a_row("todo", None);
         row.body = Some("Send the signed request to counsel.".to_string());
         let html = tab(vec![row]);
-        assert!(html.contains(">Send the signed request to counsel.</p>"), "{html}");
+        assert!(
+            html.contains(">Send the signed request to counsel.</p>"),
+            "{html}"
+        );
         assert!(!html.contains("title=\"Send the signed request"), "{html}");
     }
 

@@ -419,7 +419,7 @@ fn render_participation(resource: &Resource<Result<ParticipationView, ServerFnEr
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        
+
         crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
         div { id: "project-participation", class: "nav-theme",
             if view.found {

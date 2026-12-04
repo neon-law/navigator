@@ -92,10 +92,11 @@ pub(crate) async fn create(
     };
     let return_to = input.return_to.clone();
     let back_to_tasks = |code: &str, flash: Option<&str>| back_from_create(code, &return_to, flash);
-    let (project, person_id) = match firm_side_matter(&application_store, session.as_ref(), &code).await {
-        Ok(admitted) => admitted,
-        Err(refused) => return refused,
-    };
+    let (project, person_id) =
+        match firm_side_matter(&application_store, session.as_ref(), &code).await {
+            Ok(admitted) => admitted,
+            Err(refused) => return refused,
+        };
 
     let title = input.title.trim().to_string();
     let body = input.body.trim().to_string();

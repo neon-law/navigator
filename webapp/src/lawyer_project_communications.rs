@@ -198,7 +198,11 @@ fn when(occurred_at: &str) -> String {
 /// The Communications tab (`matterComms`): the note composer, then one feed of every note, email, call and meeting
 /// on the matter, newest first. Notes are firm-internal and never reach a client view.
 pub fn communications_tab(view: &LawyerDetailView) -> Element {
-    let mut feed: Vec<&CommunicationRow> = view.notes.iter().chain(view.correspondence.iter()).collect();
+    let mut feed: Vec<&CommunicationRow> = view
+        .notes
+        .iter()
+        .chain(view.correspondence.iter())
+        .collect();
     feed.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
     rsx! {
         section { class: "lawyer-detail__section detail-communications",
@@ -368,15 +372,30 @@ mod tests {
     /// The prototype's composer: an internal note posted to the matter's own note door.
     #[test]
     fn the_tab_leads_with_the_internal_note_composer() {
-        let view = LawyerDetailView { code: "acme".into(), csrf_token: "token".into(), ..LawyerDetailView::default() };
+        let view = LawyerDetailView {
+            code: "acme".into(),
+            csrf_token: "token".into(),
+            ..LawyerDetailView::default()
+        };
         let html = dioxus_ssr::render_element(communications_tab(&view));
         crate::components::assert_forms_accessible(&html, "Communications note composer");
-        let start = html.find(r#"aria-label="Add a note""#).expect("the composer");
+        let start = html
+            .find(r#"aria-label="Add a note""#)
+            .expect("the composer");
         let form = &html[html[..start].rfind("<form").unwrap()..];
         let form = &form[..form.find("</form>").unwrap()];
-        assert!(form.contains(r#"action="/app/projects/acme/communications/note""#), "{form}");
-        assert!(form.contains(r#"name="body""#) && form.contains("never shown to the client"), "{form}");
-        assert!(form.contains("Matter Note · internal") && form.contains("Add note"), "{form}");
+        assert!(
+            form.contains(r#"action="/app/projects/acme/communications/note""#),
+            "{form}"
+        );
+        assert!(
+            form.contains(r#"name="body""#) && form.contains("never shown to the client"),
+            "{form}"
+        );
+        assert!(
+            form.contains("Matter Note · internal") && form.contains("Add note"),
+            "{form}"
+        );
     }
 
     /// Notes and correspondence read as one feed, newest first, each saying what it was.
@@ -395,10 +414,18 @@ mod tests {
         };
         let html = dioxus_ssr::render_element(communications_tab(&view));
         let sent = html.find("Email sent · Nov 2, 2026").expect("the email");
-        let note = html.find("Note · internal · Oct 30, 2026").expect("the note");
+        let note = html
+            .find("Note · internal · Oct 30, 2026")
+            .expect("the note");
         assert!(sent < note, "newest first: {html}");
-        assert!(html.contains("<b>Aries Attorney</b> added a note: Client prefers email"), "{html}");
-        assert!(html.contains("<b>counsel@example.com</b> · Proposed schedule"), "{html}");
+        assert!(
+            html.contains("<b>Aries Attorney</b> added a note: Client prefers email"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<b>counsel@example.com</b> · Proposed schedule"),
+            "{html}"
+        );
     }
 
     #[test]

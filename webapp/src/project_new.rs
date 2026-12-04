@@ -209,7 +209,12 @@ pub async fn get_project_new_form() -> Result<ProjectNewView, ServerFnError> {
     let conflict_hits = match query.conflict.as_deref() {
         Some(name) if !name.trim().is_empty() => {
             let scope = crate::workspace_agenda::project_scope(&application_store).await?;
-            crate::lawyer_dashboard::reports::conflict_search(&application_store, &scope.projects, name).await?
+            crate::lawyer_dashboard::reports::conflict_search(
+                &application_store,
+                &scope.projects,
+                name,
+            )
+            .await?
         }
         _ => Vec::new(),
     };
@@ -274,9 +279,14 @@ fn client_step(view: &ProjectNewView) -> Element {
     .person_search(q.client_dri_person_id_search.clone())
     .required()
     .help("The client this matter is for — its client-side Directly Responsible Individual. Add them below if they aren't listed.");
-    let entity = Field::select("Entity", "entity_id", entity_options(&view.entities), selected_entity)
-        .required()
-        .help(ENTITY_HELP);
+    let entity = Field::select(
+        "Entity",
+        "entity_id",
+        entity_options(&view.entities),
+        selected_entity,
+    )
+    .required()
+    .help(ENTITY_HELP);
     // Never re-checked on a re-render: the opening attorney re-attests on the corrected submission, so a refused
     // open cannot leave the attestation silently ticked.
     let attestation = Field::checkbox(
@@ -287,34 +297,43 @@ fn client_step(view: &ProjectNewView) -> Element {
         false,
     )
     .required();
-    let searched = q.conflict.as_deref().map(str::trim).filter(|name| !name.is_empty());
-    step_card("nm-client", "Client", "Who the matter is for", rsx! {
-        {client.render()}
-        {entity.render()}
-        div { class: "nm-conflict",
-            {Field::input("Conflicts check", "conflict", q.conflict.clone().unwrap_or_default(), "search")
-                .placeholder("A name: the client, the other side, a witness")
-                .id("nm-conflict-name")
-                .form(CONFLICT_FORM)
-                .render()}
-            button { class: "nav-btn", r#type: "submit", form: CONFLICT_FORM, style: "margin-bottom:12px", {crate::redesign::ic("shield")} "Run conflicts check" }
-            match searched {
-                None => rsx! { p { class: "small muted", "Searches every client and contact on your matters." } },
-                Some(name) if view.conflict_hits.is_empty() => rsx! {
-                    p { class: "small", style: "margin-top:8px", span { class: "tag green", "No conflicts" } " No one named “{name}” on your matters." }
-                },
-                Some(_) => rsx! {
-                    p { class: "small", style: "margin-top:8px", span { class: "tag red", "Possible conflict" } }
-                    div { class: "conf-res",
-                        for hit in &view.conflict_hits { {crate::lawyer_dashboard::reports::conflict_hit(hit)} }
-                    }
-                },
+    let searched = q
+        .conflict
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    step_card(
+        "nm-client",
+        "Client",
+        "Who the matter is for",
+        rsx! {
+            {client.render()}
+            {entity.render()}
+            div { class: "nm-conflict",
+                {Field::input("Conflicts check", "conflict", q.conflict.clone().unwrap_or_default(), "search")
+                    .placeholder("A name: the client, the other side, a witness")
+                    .id("nm-conflict-name")
+                    .form(CONFLICT_FORM)
+                    .render()}
+                button { class: "nav-btn", r#type: "submit", form: CONFLICT_FORM, style: "margin-bottom:12px", {crate::redesign::ic("shield")} "Run conflicts check" }
+                match searched {
+                    None => rsx! { p { class: "small muted", "Searches every client and contact on your matters." } },
+                    Some(name) if view.conflict_hits.is_empty() => rsx! {
+                        p { class: "small", style: "margin-top:8px", span { class: "tag green", "No conflicts" } " No one named “{name}” on your matters." }
+                    },
+                    Some(_) => rsx! {
+                        p { class: "small", style: "margin-top:8px", span { class: "tag red", "Possible conflict" } }
+                        div { class: "conf-res",
+                            for hit in &view.conflict_hits { {crate::lawyer_dashboard::reports::conflict_hit(hit)} }
+                        }
+                    },
+                }
             }
-        }
-        {new_client_fields(view)}
-        {new_entity_fields(view)}
-        {attestation.render()}
-    })
+            {new_client_fields(view)}
+            {new_entity_fields(view)}
+            {attestation.render()}
+        },
+    )
 }
 
 /// The inline "New client": creates the client and comes back with them chosen. The handler pins the role to
@@ -322,13 +341,21 @@ fn client_step(view: &ProjectNewView) -> Element {
 fn new_client_fields(view: &ProjectNewView) -> Element {
     let q = &view.query;
     let fields = [
-        Field::text("Name", "client_name", echoed(q.client_name.as_ref())).required().form(NEW_CLIENT_FORM),
+        Field::text("Name", "client_name", echoed(q.client_name.as_ref()))
+            .required()
+            .form(NEW_CLIENT_FORM),
         Field::email("Email", "client_email", echoed(q.client_email.as_ref()))
             .required()
             .help("The personal address the client will sign the engagement letter with.")
             .form(NEW_CLIENT_FORM),
     ];
-    inline_create("New client", "Create client", NEW_CLIENT_FORM, q.client_error.as_ref(), &fields)
+    inline_create(
+        "New client",
+        "Create client",
+        NEW_CLIENT_FORM,
+        q.client_error.as_ref(),
+        &fields,
+    )
 }
 
 /// The inline "New entity": creates the entity and comes back with it chosen.
@@ -336,25 +363,50 @@ fn new_entity_fields(view: &ProjectNewView) -> Element {
     let q = &view.query;
     let choices = |blank: &str, list: &[IdChoice]| {
         std::iter::once(Choice::new("", blank))
-            .chain(list.iter().map(|c| Choice::new(c.id.clone(), c.label.clone())))
+            .chain(
+                list.iter()
+                    .map(|c| Choice::new(c.id.clone(), c.label.clone())),
+            )
             .collect::<Vec<_>>()
     };
     let fields = [
-        Field::text("Name", "entity_name", echoed(q.entity_name.as_ref())).required().form(NEW_ENTITY_FORM),
-        Field::select("Entity type", "entity_type_id", choices("Choose…", &view.entity_types),
-            q.entity_type_id.clone().filter(|v| !v.is_empty()))
+        Field::text("Name", "entity_name", echoed(q.entity_name.as_ref()))
             .required()
             .form(NEW_ENTITY_FORM),
-        Field::select("Jurisdiction", "jurisdiction_id", choices("Choose…", &view.jurisdictions),
-            q.jurisdiction_id.clone().filter(|v| !v.is_empty()))
-            .required()
-            .form(NEW_ENTITY_FORM),
+        Field::select(
+            "Entity type",
+            "entity_type_id",
+            choices("Choose…", &view.entity_types),
+            q.entity_type_id.clone().filter(|v| !v.is_empty()),
+        )
+        .required()
+        .form(NEW_ENTITY_FORM),
+        Field::select(
+            "Jurisdiction",
+            "jurisdiction_id",
+            choices("Choose…", &view.jurisdictions),
+            q.jurisdiction_id.clone().filter(|v| !v.is_empty()),
+        )
+        .required()
+        .form(NEW_ENTITY_FORM),
     ];
-    inline_create("New entity", "Create entity", NEW_ENTITY_FORM, q.entity_error.as_ref(), &fields)
+    inline_create(
+        "New entity",
+        "Create entity",
+        NEW_ENTITY_FORM,
+        q.entity_error.as_ref(),
+        &fields,
+    )
 }
 
 /// A folded inline create: its fields post with `form`, which sits after the matter-open form.
-fn inline_create(title: &str, submit: &str, form: &str, error: Option<&String>, fields: &[Field]) -> Element {
+fn inline_create(
+    title: &str,
+    submit: &str,
+    form: &str,
+    error: Option<&String>,
+    fields: &[Field],
+) -> Element {
     rsx! {
         details { class: "inline-create", open: error.is_some(),
             summary { class: "inline-create__summary", "{title}" }
@@ -380,14 +432,24 @@ fn matter_step(view: &ProjectNewView) -> Element {
              and the lawyer-only repository name all become that exact word, chosen once and never \
              changed. No edit form changes it later.",
         );
-    let description = Field::textarea("Description", "description", echoed(q.description.as_ref()), 5)
-        .help(DESCRIPTION_HELP);
-    step_card("nm-matter", "Matter", "What it is called and what it is about", rsx! {
-        {name.render()}
-        {code.render()}
-        div { class: "callout accent", style: "margin:0 0 12px", "The project code also names the matter’s calendar, its Slack channel and its repository." }
-        {description.render()}
-    })
+    let description = Field::textarea(
+        "Description",
+        "description",
+        echoed(q.description.as_ref()),
+        5,
+    )
+    .help(DESCRIPTION_HELP);
+    step_card(
+        "nm-matter",
+        "Matter",
+        "What it is called and what it is about",
+        rsx! {
+            {name.render()}
+            {code.render()}
+            div { class: "callout accent", style: "margin:0 0 12px", "The project code also names the matter’s calendar, its Slack channel and its repository." }
+            {description.render()}
+        },
+    )
 }
 
 /// Step 3: the scope of services, and where the engagement letter goes out.
@@ -399,40 +461,70 @@ fn engagement_step(view: &ProjectNewView) -> Element {
         3,
     )
     .help("Describes the work this retainer covers; rendered into the agreement.");
-    step_card("nm-engagement", "Engagement", "The work the retainer covers", rsx! {
-        {scope.render()}
-        div { class: "callout",
-            "The engagement letter goes out from the matter once it is open: its page links to the retainer, which sends "
-            "the letter through DocuSign to the client’s email. Drafts carry “/s/ DRAFT” on the attorney line until the "
-            "attorney signs off."
-        }
-    })
+    step_card(
+        "nm-engagement",
+        "Engagement",
+        "The work the retainer covers",
+        rsx! {
+            {scope.render()}
+            div { class: "callout",
+                "The engagement letter goes out from the matter once it is open: its page links to the retainer, which sends "
+                "the letter through DocuSign to the client’s email. Drafts carry “/s/ DRAFT” on the attorney line until the "
+                "attorney signs off."
+            }
+        },
+    )
 }
 
 /// Step 4: what opening the matter sets up at once, and what the Nightly Project Update adds overnight.
 fn setup_step() -> Element {
     let items = [
-        ("The matter, its lead attorney and the client", "Both responsible people are recorded with the matter", "When you create"),
-        ("Conflict attestation", "Recorded with any findings that did not block the open", "When you create"),
-        ("Drive folder", "Shared with the client and the firm, where Drive is set up", "When you create"),
-        ("Matter calendar", "Named by the project code and shared with the participants", "Overnight"),
-        ("Private Slack channel", "Named by the project code", "Overnight"),
+        (
+            "The matter, its lead attorney and the client",
+            "Both responsible people are recorded with the matter",
+            "When you create",
+        ),
+        (
+            "Conflict attestation",
+            "Recorded with any findings that did not block the open",
+            "When you create",
+        ),
+        (
+            "Drive folder",
+            "Shared with the client and the firm, where Drive is set up",
+            "When you create",
+        ),
+        (
+            "Matter calendar",
+            "Named by the project code and shared with the participants",
+            "Overnight",
+        ),
+        (
+            "Private Slack channel",
+            "Named by the project code",
+            "Overnight",
+        ),
         ("Git repository", "Named by the project code", "Overnight"),
     ];
-    step_card("nm-setup", "Setup", "What Navigator does for you", rsx! {
-        ul { class: "pm-setup",
-            for (title, detail, when) in items {
-                li {
-                    span { class: "wait" }
-                    div { b { style: "font-weight:550", "{title}" } div { class: "small muted", "{detail}" } }
-                    span { class: "st small muted", "{when}" }
+    step_card(
+        "nm-setup",
+        "Setup",
+        "What Navigator does for you",
+        rsx! {
+            ul { class: "pm-setup",
+                for (title, detail, when) in items {
+                    li {
+                        span { class: "wait" }
+                        div { b { style: "font-weight:550", "{title}" } div { class: "small muted", "{detail}" } }
+                        span { class: "st small muted", "{when}" }
+                    }
                 }
             }
-        }
-        p { class: "small muted", style: "margin:10px 0 0",
-            "Overnight items come from the Nightly Project Update. The matter opens on its own page, where the engagement letter is the next step."
-        }
-    })
+            p { class: "small muted", style: "margin:10px 0 0",
+                "Overnight items come from the Nightly Project Update. The matter opens on its own page, where the engagement letter is the next step."
+            }
+        },
+    )
 }
 
 /// The loaded page: the prototype's four steps on one page, one form opening the matter.
@@ -502,7 +594,7 @@ pub fn LawyerProjectNew() -> Element {
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        
+
         crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
         div { id: "project-new",
             if view.found {
@@ -777,12 +869,34 @@ mod tests {
     fn the_page_walks_the_prototypes_four_steps_in_order() {
         let html = render(&view(ProjectNewQuery::default()));
         assert!(html.contains("<h1>New matter</h1>"), "{html}");
-        let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("missing {needle}: {html}"));
-        let steps = [at(r#"id="nm-client""#), at(r#"id="nm-matter""#), at(r#"id="nm-engagement""#), at(r#"id="nm-setup""#)];
-        assert!(steps.windows(2).all(|w| w[0] < w[1]), "steps out of order: {html}");
-        for (href, label) in [("#nm-client", "Client"), ("#nm-matter", "Matter"), ("#nm-engagement", "Engagement"), ("#nm-setup", "Setup")] {
-            assert!(html.contains(&format!(r#"href="{href}""#)), "stepper link {href}: {html}");
-            assert!(html.contains(&format!("<span>{label}</span>")), "stepper label {label}: {html}");
+        let at = |needle: &str| {
+            html.find(needle)
+                .unwrap_or_else(|| panic!("missing {needle}: {html}"))
+        };
+        let steps = [
+            at(r#"id="nm-client""#),
+            at(r#"id="nm-matter""#),
+            at(r#"id="nm-engagement""#),
+            at(r#"id="nm-setup""#),
+        ];
+        assert!(
+            steps.windows(2).all(|w| w[0] < w[1]),
+            "steps out of order: {html}"
+        );
+        for (href, label) in [
+            ("#nm-client", "Client"),
+            ("#nm-matter", "Matter"),
+            ("#nm-engagement", "Engagement"),
+            ("#nm-setup", "Setup"),
+        ] {
+            assert!(
+                html.contains(&format!(r#"href="{href}""#)),
+                "stepper link {href}: {html}"
+            );
+            assert!(
+                html.contains(&format!("<span>{label}</span>")),
+                "stepper label {label}: {html}"
+            );
         }
     }
 
@@ -791,24 +905,50 @@ mod tests {
     #[test]
     fn every_matter_field_posts_with_the_one_open_form() {
         let html = render(&view(ProjectNewQuery::default()));
-        let open = html.find(r#"<form id="matter-open""#).expect("the open form");
+        let open = html
+            .find(r#"<form id="matter-open""#)
+            .expect("the open form");
         let close = open + html[open..].find("</form>").expect("closed");
         let form = &html[open..close];
         assert!(form.contains(r#"action="/app/projects""#), "{form}");
-        for name in ["client_dri_person_id", "entity_id", "attestation", "name", "code", "description", "scope_of_services"] {
-            assert!(form.contains(&format!(r#"name="{name}""#)), "{name} outside the open form: {form}");
+        for name in [
+            "client_dri_person_id",
+            "entity_id",
+            "attestation",
+            "name",
+            "code",
+            "description",
+            "scope_of_services",
+        ] {
+            assert!(
+                form.contains(&format!(r#"name="{name}""#)),
+                "{name} outside the open form: {form}"
+            );
         }
         assert!(form.contains("Create matter"), "{form}");
-        for (id, field) in [("nm-new-client", "client_email"), ("nm-new-entity", "entity_name"), ("nm-conflict", "conflict")] {
-            assert!(html[close..].contains(&format!(r#"id="{id}""#)), "{id} must follow the open form: {html}");
-            assert!(html.contains(&format!(r#"form="{id}""#)), "{field} must name {id}: {html}");
+        for (id, field) in [
+            ("nm-new-client", "client_email"),
+            ("nm-new-entity", "entity_name"),
+            ("nm-conflict", "conflict"),
+        ] {
+            assert!(
+                html[close..].contains(&format!(r#"id="{id}""#)),
+                "{id} must follow the open form: {html}"
+            );
+            assert!(
+                html.contains(&format!(r#"form="{id}""#)),
+                "{field} must name {id}: {html}"
+            );
         }
         assert!(!form[1..].contains("<form"), "a nested form: {form}");
     }
 
     #[test]
     fn the_conflicts_check_lists_each_name_found_on_a_matter() {
-        let mut v = view(ProjectNewQuery { conflict: Some("Reyes".into()), ..ProjectNewQuery::default() });
+        let mut v = view(ProjectNewQuery {
+            conflict: Some("Reyes".into()),
+            ..ProjectNewQuery::default()
+        });
         v.conflict_hits = vec![crate::lawyer_dashboard::reports::ConflictHit {
             name: "Dana Reyes".into(),
             role: "Opposing party".into(),
@@ -816,10 +956,16 @@ mod tests {
             code: "menon-divorce-nv".into(),
         }];
         let html = render(&v);
-        assert!(html.contains(r#"method="get""#) && html.contains(r#"action="/app/projects/new""#), "{html}");
+        assert!(
+            html.contains(r#"method="get""#) && html.contains(r#"action="/app/projects/new""#),
+            "{html}"
+        );
         assert!(html.contains(r#"value="Reyes""#), "{html}");
         assert!(html.contains("Dana Reyes"), "{html}");
-        assert!(html.contains(r#"href="/app/projects/menon-divorce-nv/contacts""#), "{html}");
+        assert!(
+            html.contains(r#"href="/app/projects/menon-divorce-nv/contacts""#),
+            "{html}"
+        );
         assert!(html.contains("Possible conflict"), "{html}");
 
         v.conflict_hits.clear();
@@ -832,9 +978,15 @@ mod tests {
     #[test]
     fn setup_names_what_opening_creates_now_and_overnight() {
         let html = render(&view(ProjectNewQuery::default()));
-        for text in ["When you create", "Overnight", "Drive folder", "Matter calendar", "Private Slack channel", "Git repository"] {
+        for text in [
+            "When you create",
+            "Overnight",
+            "Drive folder",
+            "Matter calendar",
+            "Private Slack channel",
+            "Git repository",
+        ] {
             assert!(html.contains(text), "missing {text}: {html}");
         }
     }
-
 }

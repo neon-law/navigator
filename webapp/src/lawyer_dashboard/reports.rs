@@ -66,7 +66,9 @@ pub(crate) async fn conflict_search(
     let needle = query.to_lowercase();
     let mut hits = Vec::new();
     for project in projects {
-        for card in crate::workspace_contacts::matter_contacts(db, project.id, &project.code).await? {
+        for card in
+            crate::workspace_contacts::matter_contacts(db, project.id, &project.code).await?
+        {
             if card.name.to_lowercase().contains(&needle) {
                 hits.push(ConflictHit {
                     name: card.name,

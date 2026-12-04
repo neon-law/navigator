@@ -1453,7 +1453,10 @@ mod tests {
         let lawyer = dioxus_ssr::render_element(lawyer_dashboard_body(&view()));
         assert!(lawyer.contains(r#"id="lawyer-dashboard""#), "{lawyer}");
         assert!(!lawyer.contains("lawyer-nav"), "{lawyer}");
-        assert!(!lawyer.contains("<main"), "the shell owns the page's main landmark: {lawyer}");
+        assert!(
+            !lawyer.contains("<main"),
+            "the shell owns the page's main landmark: {lawyer}"
+        );
     }
 
     #[test]

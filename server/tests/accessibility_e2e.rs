@@ -669,14 +669,21 @@ async fn the_authenticated_shell_passes_a_full_document_audit() {
             .await
             .unwrap();
         assert_eq!(clear, true, "the More target is unobstructed");
-        c.find(Locator::Css(more)).await.unwrap().click().await.unwrap();
+        c.find(Locator::Css(more))
+            .await
+            .unwrap()
+            .click()
+            .await
+            .unwrap();
         c.wait()
             .at_most(Duration::from_secs(5))
             .for_element(Locator::Css("#shell.nav-open"))
             .await
             .expect("a pointer action opens More");
         let current = c
-            .find_all(Locator::Css(r#"#shell .sidebar nav a[aria-current="page"]"#))
+            .find_all(Locator::Css(
+                r#"#shell .sidebar nav a[aria-current="page"]"#,
+            ))
             .await
             .unwrap();
         assert_eq!(

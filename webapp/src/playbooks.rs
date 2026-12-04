@@ -194,7 +194,7 @@ fn playbook_list_body(view: &PlaybookListView) -> Element {
         document::Title { "{view.firm_name} | Lawyer | Playbooks" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        
+
         crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
         div { id: "playbooks", class: "nav-theme",
             header { class: "page-header",
@@ -364,7 +364,7 @@ fn playbook_new_body(view: &PlaybookNewView) -> Element {
         document::Title { "{view.firm_name} | Lawyer | Playbooks | Add playbook" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        
+
         crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
         div { id: "playbook-new", class: "nav-theme",
             if let Some(error) = error.as_ref() {
@@ -519,7 +519,7 @@ fn playbook_edit_body(view: &PlaybookEditView) -> Element {
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        
+
         crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
         div { id: "playbook-edit", class: "nav-theme",
             if let Some(error) = error.as_ref() {

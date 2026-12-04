@@ -4881,9 +4881,10 @@ pub fn app_team_router(
     application_store: store::application_store::ApplicationStore,
 ) -> Router {
     // The page sits in the app shell, whose person, sidebar and counts read the store.
-    let cfg = ServeConfig::new().context_providers(std::sync::Arc::new(vec![Box::new(move || {
-        Box::new(application_store.clone()) as Box<dyn std::any::Any>
-    })]));
+    let cfg =
+        ServeConfig::new().context_providers(std::sync::Arc::new(vec![Box::new(move || {
+            Box::new(application_store.clone()) as Box<dyn std::any::Any>
+        })]));
     Router::<FullstackState>::new()
         .route(
             APP_TEAM_PATH,

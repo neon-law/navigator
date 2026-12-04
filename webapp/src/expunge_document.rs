@@ -341,7 +341,7 @@ pub fn AdminExpungeDocument() -> Element {
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        
+
         crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
         div { id: "expunge-document", class: "nav-theme",
             match &view.state {

@@ -455,27 +455,50 @@ mod tests {
 
     fn row() -> ClerkProjectRow {
         ClerkProjectRow {
-            id: "p1".into(), code: "acme".into(), name: "Acme v. Roe".into(), status: "open".into(), lawyer_dri: "Nicholas Shook".into(),
+            id: "p1".into(),
+            code: "acme".into(),
+            name: "Acme v. Roe".into(),
+            status: "open".into(),
+            lawyer_dri: "Nicholas Shook".into(),
         }
     }
 
     /// Each supported matter is a row naming the lawyer who supervises the clerk on it.
     #[test]
     fn the_clerk_list_names_each_supervising_lawyer() {
-        let view = ClerkProjectsView { found: true, rows: vec![row()], ..ClerkProjectsView::default() };
+        let view = ClerkProjectsView {
+            found: true,
+            rows: vec![row()],
+            ..ClerkProjectsView::default()
+        };
         let html = dioxus_ssr::render_element(clerk_list_body(&view));
-        assert!(html.contains(r#"href="/app/projects/acme""#) && html.contains("<b>Acme v. Roe</b>"), "{html}");
-        assert!(html.contains("Supervised by <strong>Nicholas Shook</strong>"), "{html}");
+        assert!(
+            html.contains(r#"href="/app/projects/acme""#) && html.contains("<b>Acme v. Roe</b>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("Supervised by <strong>Nicholas Shook</strong>"),
+            "{html}"
+        );
     }
 
     /// The prototype's clerk view: who supervises, the facts, and what a clerk cannot see.
     #[test]
     fn the_clerk_view_shows_facts_and_what_is_hidden() {
-        let view = ClerkProjectDetailView { project: Some(row()), ..ClerkProjectDetailView::default() };
+        let view = ClerkProjectDetailView {
+            project: Some(row()),
+            ..ClerkProjectDetailView::default()
+        };
         let html = dioxus_ssr::render_element(clerk_detail_body(&view));
         assert!(html.contains("<h1>Acme v. Roe</h1>"), "{html}");
-        assert!(html.contains("Supervised by Nicholas Shook (licensed lawyer DRI)"), "{html}");
-        assert!(html.contains("<dt>Supervising lawyer</dt><dd>Nicholas Shook</dd>"), "{html}");
+        assert!(
+            html.contains("Supervised by Nicholas Shook (licensed lawyer DRI)"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<dt>Supervising lawyer</dt><dd>Nicholas Shook</dd>"),
+            "{html}"
+        );
         assert!(html.contains("Hidden from clerks"), "{html}");
     }
 }

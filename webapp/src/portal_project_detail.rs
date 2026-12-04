@@ -1148,7 +1148,9 @@ fn portal_head(view: &ProjectDetailView) -> Element {
 fn shared_documents(view: &ProjectDetailView) -> Element {
     let folder = crate::document_folder::Folder::open(
         &view.document_folder,
-        view.documents.iter().map(|doc| (doc.path.as_str(), &doc.id)),
+        view.documents
+            .iter()
+            .map(|doc| (doc.path.as_str(), &doc.id)),
     );
     let has_documents = !view.documents.is_empty();
     rsx! {
@@ -1451,8 +1453,14 @@ mod render_tests {
             ..ProjectDetailView::default()
         });
         assert!(html.contains("<h1>Your matter: Estate plan</h1>"), "{html}");
-        assert!(html.contains("Guieb &#38; Shook P.C. · your lawyer is Nicholas Shook"), "{html}");
-        assert!(html.contains(r#"href="/app/projects""#) && html.contains("Your matters"), "{html}");
+        assert!(
+            html.contains("Guieb &#38; Shook P.C. · your lawyer is Nicholas Shook"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"href="/app/projects""#) && html.contains("Your matters"),
+            "{html}"
+        );
     }
 
     #[test]
@@ -1706,18 +1714,30 @@ mod render_tests {
             name: "Sample Matter".into(),
             lawyers: vec!["Nicholas Shook".into()],
             pending_intake: Some("n1".into()),
-            invoices: vec![InvoiceView { amount: "$10.00".into(), status: "Due".into(), ..InvoiceView::default() }],
+            invoices: vec![InvoiceView {
+                amount: "$10.00".into(),
+                status: "Due".into(),
+                ..InvoiceView::default()
+            }],
             ..ProjectDetailView::default()
         });
         let two = html.find(r#"<div class="two">"#).expect("two columns");
-        let stands = html.find("<h2>Where things stand</h2>").expect("where things stand");
+        let stands = html
+            .find("<h2>Where things stand</h2>")
+            .expect("where things stand");
         let questionnaire = html.find("<h2>Questionnaire</h2>").expect("questionnaire");
         let side = html.rfind(r#"<div class="stack">"#).expect("side column");
         let invoices = html.find("<h2>Invoices</h2>").expect("invoices");
         let documents = html.find("<h2>Documents</h2>").expect("documents");
-        assert!(two < stands && stands < questionnaire && questionnaire < side, "{html}");
+        assert!(
+            two < stands && stands < questionnaire && questionnaire < side,
+            "{html}"
+        );
         assert!(side < invoices && invoices < documents, "{html}");
-        assert!(html.contains("<dt>Your lawyer</dt><dd>Nicholas Shook</dd>"), "{html}");
+        assert!(
+            html.contains("<dt>Your lawyer</dt><dd>Nicholas Shook</dd>"),
+            "{html}"
+        );
         assert!(html.contains(r#"<section class="card"#), "{html}");
     }
 

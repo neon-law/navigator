@@ -388,7 +388,6 @@ mod tests {
         assert!(!out.contains("<table"), "no empty table: {out}");
     }
 
-
     #[cfg(feature = "server")]
     #[test]
     fn the_unassigned_matters_sort_to_the_top_by_dri() {

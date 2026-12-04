@@ -129,7 +129,6 @@ pub fn LawyerLetterDetail() -> Element {
         }
     };
 
-
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }

@@ -653,7 +653,7 @@ pub fn LawyerProjectEdit() -> Element {
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        
+
         crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
         div { id: "project-edit", class: "nav-theme",
             if view.found {

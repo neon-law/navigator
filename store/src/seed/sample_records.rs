@@ -1076,13 +1076,22 @@ mod tests {
         }
         court.sort_unstable();
         ours.sort_unstable();
-        assert_eq!(court, (1..=u32::try_from(court.len()).unwrap()).collect::<Vec<_>>());
-        assert_eq!(ours, (1..=u32::try_from(ours.len()).unwrap()).collect::<Vec<_>>());
+        assert_eq!(
+            court,
+            (1..=u32::try_from(court.len()).unwrap()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            ours,
+            (1..=u32::try_from(ours.len()).unwrap()).collect::<Vec<_>>()
+        );
         let engagement = docket
             .iter()
             .find(|e| e.title.starts_with("Engagement letter"))
             .expect("the engagement letter");
-        assert!(!crate::cases::is_on_court_docket(engagement), "{engagement:?}");
+        assert!(
+            !crate::cases::is_on_court_docket(engagement),
+            "{engagement:?}"
+        );
         for kind in [
             EntryKind::Motion,
             EntryKind::Opposition,

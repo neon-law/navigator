@@ -145,7 +145,11 @@ pub(crate) fn firms_content(view: &OwnerHomeView) -> Element {
 
 fn firm_card(firm: &FirmCard) -> Element {
     let detail_href = format!("{}/{}", crate::firm_show::FIRM_SHOW_PATH, firm.id);
-    let status_class = if firm.status == "active" { "tag green" } else { "tag grey" };
+    let status_class = if firm.status == "active" {
+        "tag green"
+    } else {
+        "tag grey"
+    };
     let mut status = firm.status.clone();
     if let Some(first) = status.get_mut(0..1) {
         first.make_ascii_uppercase();

@@ -8,8 +8,8 @@ mod calendar;
 mod deadlines;
 mod home;
 mod tasks;
-pub use home::MatterRow;
 pub(crate) use home::due_tag;
+pub use home::MatterRow;
 pub(crate) use tasks::check_off;
 
 #[cfg(feature = "server")]

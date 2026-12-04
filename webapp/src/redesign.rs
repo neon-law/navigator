@@ -512,31 +512,53 @@ mod tests {
     /// A client or clerk gets no New menu and no reminders bell: both lead to a lawyer's pages.
     #[test]
     fn only_a_lawyers_shell_offers_new_and_reminders() {
-        let client = shell_html(crate::app_chrome::app_destinations(crate::people::ViewerRole::Client));
-        assert!(!client.contains("new-menu") && !client.contains("bell-menu"), "{client}");
-        let lawyer = shell_html(crate::app_chrome::app_destinations(crate::people::ViewerRole::Lawyer));
-        assert!(lawyer.contains("new-menu") && lawyer.contains("bell-menu"), "{lawyer}");
+        let client = shell_html(crate::app_chrome::app_destinations(
+            crate::people::ViewerRole::Client,
+        ));
+        assert!(
+            !client.contains("new-menu") && !client.contains("bell-menu"),
+            "{client}"
+        );
+        let lawyer = shell_html(crate::app_chrome::app_destinations(
+            crate::people::ViewerRole::Lawyer,
+        ));
+        assert!(
+            lawyer.contains("new-menu") && lawyer.contains("bell-menu"),
+            "{lawyer}"
+        );
     }
 
     /// The person's own photo replaces the initials once they have uploaded one.
     #[test]
     fn the_sidebar_shows_the_viewers_photo_when_there_is_one() {
         let render = |photo| {
-            let person = Some(ShellPerson { name: "Waleed Amer".into(), role: "Lawyer".into(), photo });
+            let person = Some(ShellPerson {
+                name: "Waleed Amer".into(),
+                role: "Lawyer".into(),
+                photo,
+            });
             dioxus_ssr::render_element(rsx! {
                 Shell { destinations: Vec::new(), active: "Projects", person, firms: ShellFirms::default(), alerts: 0, div {} }
             })
         };
         let with = render(true);
-        assert!(with.contains(r#"src="/app/me/avatar""#) && !with.contains(">WA<"), "{with}");
+        assert!(
+            with.contains(r#"src="/app/me/avatar""#) && !with.contains(">WA<"),
+            "{with}"
+        );
         let without = render(false);
-        assert!(!without.contains("/app/me/avatar") && without.contains(">WA<"), "{without}");
+        assert!(
+            !without.contains("/app/me/avatar") && without.contains(">WA<"),
+            "{without}"
+        );
     }
 
     /// Sign out is a link on the page itself, not inert `<template>` content, so it works without the menu script.
     #[test]
     fn sign_out_is_a_real_link_in_the_person_menu() {
-        let html = shell_html(crate::app_chrome::app_destinations(crate::people::ViewerRole::Lawyer));
+        let html = shell_html(crate::app_chrome::app_destinations(
+            crate::people::ViewerRole::Lawyer,
+        ));
         let menu = html.split_once(r#"id="me-menu""#).expect("person menu").1;
         let menu = menu.split_once("</div>").expect("menu end").0;
         assert!(menu.contains(r#"href="/auth/logout""#), "{html}");
@@ -546,9 +568,17 @@ mod tests {
     /// On a phone the top bar hides its button text, so each button carries its name as a label too (WCAG 4.1.2).
     #[test]
     fn top_bar_buttons_keep_their_names_without_visible_text() {
-        let html = shell_html(crate::app_chrome::app_destinations(crate::people::ViewerRole::Lawyer));
-        assert!(html.contains(r#"aria-label="Search matters, people, deadlines""#), "{html}");
-        assert!(html.contains(r#"data-pop="new-menu" aria-haspopup="menu" aria-label="New""#), "{html}");
+        let html = shell_html(crate::app_chrome::app_destinations(
+            crate::people::ViewerRole::Lawyer,
+        ));
+        assert!(
+            html.contains(r#"aria-label="Search matters, people, deadlines""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"data-pop="new-menu" aria-haspopup="menu" aria-label="New""#),
+            "{html}"
+        );
     }
 
     #[test]

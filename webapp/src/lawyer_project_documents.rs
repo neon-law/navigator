@@ -172,12 +172,19 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
         .documents
         .iter()
         .map(|doc| {
-            let path = if doc.path.is_empty() { doc.filename.as_str() } else { doc.path.as_str() };
+            let path = if doc.path.is_empty() {
+                doc.filename.as_str()
+            } else {
+                doc.path.as_str()
+            };
             let (folder, name) = crate::workspace_documents::split_path(path);
             DocRow {
                 id: doc.id.clone(),
                 matter: view.code.clone(),
-                ext: name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default(),
+                ext: name
+                    .rsplit_once('.')
+                    .map(|(_, e)| e.to_lowercase())
+                    .unwrap_or_default(),
                 name,
                 folder,
                 date: doc.date,
@@ -348,7 +355,10 @@ mod tests {
             service: Vec::new(),
             date: None,
         }]);
-        assert!(html.contains("Internal · ") && html.contains(">Internal</span>"), "{html}");
+        assert!(
+            html.contains("Internal · ") && html.contains(">Internal</span>"),
+            "{html}"
+        );
     }
 
     #[test]
@@ -363,7 +373,10 @@ mod tests {
             service: Vec::new(),
             date: None,
         }]);
-        assert!(html.contains("Shared with client · ") && html.contains("Client can see"), "{html}");
+        assert!(
+            html.contains("Shared with client · ") && html.contains("Client can see"),
+            "{html}"
+        );
     }
 
     /// LAW-124: a document's Service lines print beside its visibility,
@@ -498,14 +511,36 @@ mod tests {
         for top in crate::workspace_documents::TOP {
             assert!(html.contains(&format!("<b>{top}</b>")), "{top}: {html}");
         }
-        assert!(html.find("<b>Work Product</b>").unwrap() < html.find("<b>onboarding</b>").unwrap(), "{html}");
+        assert!(
+            html.find("<b>Work Product</b>").unwrap() < html.find("<b>onboarding</b>").unwrap(),
+            "{html}"
+        );
         assert!(html.contains("Not a standard folder"), "{html}");
-        assert!(html.contains(r#"href="/app/projects/sample-litigation/documents/a2""#), "{html}");
-        assert!(html.contains(r#"action="/app/projects/sample-litigation/documents""#), "the search: {html}");
-        assert!(html.contains("?expand=1") && html.contains("#document-upload"), "{html}");
-        assert!(!html.contains("<details class=\"dt-fold\" open"), "closed by default: {html}");
-        let linked = LawyerDetailView { document_folder: "Docket Filings/pleadings".into(), ..view };
+        assert!(
+            html.contains(r#"href="/app/projects/sample-litigation/documents/a2""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"action="/app/projects/sample-litigation/documents""#),
+            "the search: {html}"
+        );
+        assert!(
+            html.contains("?expand=1") && html.contains("#document-upload"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("<details class=\"dt-fold\" open"),
+            "closed by default: {html}"
+        );
+        let linked = LawyerDetailView {
+            document_folder: "Docket Filings/pleadings".into(),
+            ..view
+        };
         let html = dioxus_ssr::render_element(documents_table(&linked));
-        assert_eq!(html.matches("<details class=\"dt-fold\" open").count(), 2, "{html}");
+        assert_eq!(
+            html.matches("<details class=\"dt-fold\" open").count(),
+            2,
+            "{html}"
+        );
     }
 }

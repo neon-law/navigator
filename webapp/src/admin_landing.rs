@@ -18,47 +18,154 @@ type AdminLink = (&'static str, &'static str, &'static str);
 
 /// The prototype's `adminView`: every existing admin page, grouped. External links leave the app in a new tab.
 const ADMIN_SECTIONS: &[(&str, &[AdminLink])] = &[
-    ("People and entities", &[
-        ("People", "/app/admin/people", "Every person: roles, records, deactivation and removal"),
-        ("Entities", "/app/admin/entities", "Every legal organization the firm tracks"),
-        ("Entity types", "/app/admin/entity-types", "The kinds of entity and their jurisdictions"),
-        ("Addresses", "/app/admin/addresses", "Postal addresses for people and entities"),
-        ("Person–entity roles", "/app/lawyer/person-entity-roles", "Who holds which role at each entity"),
-        ("Person–project roles", "/app/lawyer/person-project-roles", "Who works on each matter, and as what"),
-    ]),
-    ("Practice", &[
-        ("Jurisdictions", "/app/admin/jurisdictions", "Courts and jurisdictions"),
-        ("Playbooks", "/app/admin/playbooks", "Practice playbooks"),
-        ("Templates", "/app/admin/templates", "Notation templates"),
-        ("Drafts", "/app/admin/drafts", "Template drafts"),
-        ("Questions", "/app/admin/questions", "The questions notations ask"),
-        ("Clause library", "/app/admin/clauses", "Reusable clauses"),
-        ("Letters", "/app/admin/letters", "Letters sent and received"),
-        ("Leads", crate::admin_leads::LEADS_PATH, "Public contact requests and conversion"),
-        ("Matter directory", crate::matter_directory::MATTER_DIRECTORY_PATH, "Every matter, its code, status and lead"),
-    ]),
-    ("Records", &[
-        ("Notations", "/app/lawyer/notations", "Every notation run"),
-        ("Answers", "/app/lawyer/answers", "Answers given to notation questions"),
-        ("Assets", "/app/lawyer/assets", "Stored files and authorities"),
-        ("Disclosures", "/app/lawyer/disclosures", "Disclosures made on matters"),
-        ("Relationship logs", "/app/lawyer/relationship-logs", "The relationship history between people and entities"),
-        ("Communications", "/app/admin/communications", "Every communication on record"),
-        ("Expunge requests", "/app/lawyer/expunge-requests", "Requests to delete a person’s data"),
-    ]),
-    ("Brands and content", &[
-        ("Brands", crate::app_chrome::APP_BRANDS_HREF, "Each brand’s website, letterhead, logo, font and social accounts"),
-        ("Blog", "/app/admin/blog", "Posts across the brands"),
-        ("Social", "/app/social", "Publishing status for each post"),
-        ("Social calendar", "/app/social/calendar", "Scheduled brand posts by date"),
-        ("Plausible", "https://plausible.io/sites", "Public-site traffic, measured by Plausible"),
-    ]),
-    ("Systems", &[
-        ("Git repositories", "/app/admin/git-repositories", "Each matter’s repository"),
-        ("Mailrooms", "/app/admin/mailrooms", "Inbound mail addresses"),
-        ("Email log", "/app/admin/email-log", "Every email Navigator sent"),
-        ("Scheduled jobs", crate::schedules::SCHEDULES_PATH, "Cron jobs and their last runs"),
-    ]),
+    (
+        "People and entities",
+        &[
+            (
+                "People",
+                "/app/admin/people",
+                "Every person: roles, records, deactivation and removal",
+            ),
+            (
+                "Entities",
+                "/app/admin/entities",
+                "Every legal organization the firm tracks",
+            ),
+            (
+                "Entity types",
+                "/app/admin/entity-types",
+                "The kinds of entity and their jurisdictions",
+            ),
+            (
+                "Addresses",
+                "/app/admin/addresses",
+                "Postal addresses for people and entities",
+            ),
+            (
+                "Person–entity roles",
+                "/app/lawyer/person-entity-roles",
+                "Who holds which role at each entity",
+            ),
+            (
+                "Person–project roles",
+                "/app/lawyer/person-project-roles",
+                "Who works on each matter, and as what",
+            ),
+        ],
+    ),
+    (
+        "Practice",
+        &[
+            (
+                "Jurisdictions",
+                "/app/admin/jurisdictions",
+                "Courts and jurisdictions",
+            ),
+            ("Playbooks", "/app/admin/playbooks", "Practice playbooks"),
+            ("Templates", "/app/admin/templates", "Notation templates"),
+            ("Drafts", "/app/admin/drafts", "Template drafts"),
+            (
+                "Questions",
+                "/app/admin/questions",
+                "The questions notations ask",
+            ),
+            ("Clause library", "/app/admin/clauses", "Reusable clauses"),
+            ("Letters", "/app/admin/letters", "Letters sent and received"),
+            (
+                "Leads",
+                crate::admin_leads::LEADS_PATH,
+                "Public contact requests and conversion",
+            ),
+            (
+                "Matter directory",
+                crate::matter_directory::MATTER_DIRECTORY_PATH,
+                "Every matter, its code, status and lead",
+            ),
+        ],
+    ),
+    (
+        "Records",
+        &[
+            ("Notations", "/app/lawyer/notations", "Every notation run"),
+            (
+                "Answers",
+                "/app/lawyer/answers",
+                "Answers given to notation questions",
+            ),
+            (
+                "Assets",
+                "/app/lawyer/assets",
+                "Stored files and authorities",
+            ),
+            (
+                "Disclosures",
+                "/app/lawyer/disclosures",
+                "Disclosures made on matters",
+            ),
+            (
+                "Relationship logs",
+                "/app/lawyer/relationship-logs",
+                "The relationship history between people and entities",
+            ),
+            (
+                "Communications",
+                "/app/admin/communications",
+                "Every communication on record",
+            ),
+            (
+                "Expunge requests",
+                "/app/lawyer/expunge-requests",
+                "Requests to delete a person’s data",
+            ),
+        ],
+    ),
+    (
+        "Brands and content",
+        &[
+            (
+                "Brands",
+                crate::app_chrome::APP_BRANDS_HREF,
+                "Each brand’s website, letterhead, logo, font and social accounts",
+            ),
+            ("Blog", "/app/admin/blog", "Posts across the brands"),
+            ("Social", "/app/social", "Publishing status for each post"),
+            (
+                "Social calendar",
+                "/app/social/calendar",
+                "Scheduled brand posts by date",
+            ),
+            (
+                "Plausible",
+                "https://plausible.io/sites",
+                "Public-site traffic, measured by Plausible",
+            ),
+        ],
+    ),
+    (
+        "Systems",
+        &[
+            (
+                "Git repositories",
+                "/app/admin/git-repositories",
+                "Each matter’s repository",
+            ),
+            (
+                "Mailrooms",
+                "/app/admin/mailrooms",
+                "Inbound mail addresses",
+            ),
+            (
+                "Email log",
+                "/app/admin/email-log",
+                "Every email Navigator sent",
+            ),
+            (
+                "Scheduled jobs",
+                crate::schedules::SCHEDULES_PATH,
+                "Cron jobs and their last runs",
+            ),
+        ],
+    ),
 ];
 
 /// Everything the hub renders: the viewer's tier and the deploy's brand mark,
@@ -130,7 +237,11 @@ pub fn admin_landing_body(view: &AdminLandingView) -> Element {
 }
 
 pub(crate) fn admin_content(role: ViewerRole) -> Element {
-    let owner_links: &[AdminLink] = &[("Deployment keys", "/app/owner/keys", "Masked deployment keys (Owner only)")];
+    let owner_links: &[AdminLink] = &[(
+        "Deployment keys",
+        "/app/owner/keys",
+        "Masked deployment keys (Owner only)",
+    )];
     rsx! {
         div { id: "admin",
             div { class: "page-head",
@@ -176,7 +287,13 @@ mod tests {
     #[test]
     fn the_hub_groups_every_admin_page() {
         let out = html(ViewerRole::Admin);
-        for title in ["People and entities", "Practice", "Records", "Brands and content", "Systems"] {
+        for title in [
+            "People and entities",
+            "Practice",
+            "Records",
+            "Brands and content",
+            "Systems",
+        ] {
             assert!(out.contains(&format!("<h2>{title}</h2>")), "{title}: {out}");
         }
         for href in [
@@ -191,13 +308,19 @@ mod tests {
         ] {
             assert!(out.contains(&format!(r#"href="{href}""#)), "{href}: {out}");
         }
-        assert!(!out.contains("<table"), "the hub is links, not the people table: {out}");
+        assert!(
+            !out.contains("<table"),
+            "the hub is links, not the people table: {out}"
+        );
     }
 
     #[test]
     fn plausible_opens_in_a_new_tab() {
         let out = html(ViewerRole::Admin);
-        assert!(out.contains(r#"href="https://plausible.io/sites""#), "{out}");
+        assert!(
+            out.contains(r#"href="https://plausible.io/sites""#),
+            "{out}"
+        );
         assert!(out.contains(r#"target="_blank""#), "{out}");
         assert!(out.contains(r#"rel="noopener""#), "{out}");
     }
