@@ -2180,6 +2180,7 @@ async fn approval_document_payload(
     let body = store::notation_clauses::splice(&source, &clauses);
     let (keys, labels) =
         build_answer_context(deps.application_store, Some(deps.storage), notation_id).await?;
+    require_matter_page_bindings(&body, &keys)?;
     let source = if template.kind.as_deref() == Some("pleading") {
         let markdown =
             rules::frontmatter::split(&body).map_or(body.as_str(), |(_, markdown)| markdown);
@@ -2583,6 +2584,9 @@ pub(crate) async fn resolve_intake_review(
                 )
             };
             return Err((status, message).into_response());
+        }
+        Err(WorkflowDriveError::Context(error @ ContextError::MatterPageOrigin)) => {
+            return Err((StatusCode::CONFLICT, error.to_string()).into_response());
         }
         Err(WorkflowDriveError::TemplateBody(_)) => {
             return Err((
@@ -3215,6 +3219,7 @@ async fn assemble_document(
     // for both dropped every `{{#if state=KEY}}` branch on review and PDF.
     let (keys, labels) =
         build_answer_context(deps.application_store, Some(deps.storage), notation_id).await?;
+    require_matter_page_bindings(&template_body, &keys)?;
     let drafting_decisions = if notation_row.state == "lawyer_review"
         && template_row.code == "master_services_agreement"
         && template_row.project_id.is_none()
@@ -3367,6 +3372,7 @@ async fn drive_closing_workflow(
         store::templates::body(deps.application_store, deps.storage, &template_row).await?;
     let (keys, ctx) =
         build_answer_context(deps.application_store, Some(deps.storage), notation_id).await?;
+    require_matter_page_bindings(&template_body, &keys)?;
 
     // Lawyer review short-circuits to `approved` in the dev loop (a real
     // lawyer-review handler swaps in for prod). The `approved` signal
@@ -3653,6 +3659,59 @@ pub enum ContextError {
     Person(#[from] store::persons::PersonError),
     #[error("questionnaire: {0}")]
     Questionnaire(#[source] Box<notation_session::NotationSessionError>),
+    #[error("the Project Brand's Matter Page origin could not be verified")]
+    MatterPageOrigin,
+}
+
+const MATTER_PAGE_URL: &str = "project.matter_page_url";
+const PROJECT_HOST: &str = "project.host";
+
+fn matter_page_bindings(brand: &str, code: &str, base: &str) -> Option<(String, String)> {
+    let origin = crate::client_portal::project_origin(brand, base)?;
+    let url = url::Url::parse(&origin).ok()?;
+    let host = url[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
+    Some((format!("{origin}/app/projects/{code}"), host))
+}
+
+fn set_matter_page_bindings(
+    context: &mut BTreeMap<String, String>,
+    matter_page: Option<&(String, String)>,
+) {
+    context.remove(MATTER_PAGE_URL);
+    context.remove(PROJECT_HOST);
+    if let Some((url, host)) = matter_page {
+        context.insert(MATTER_PAGE_URL.into(), url.clone());
+        context.insert(PROJECT_HOST.into(), host.clone());
+    }
+}
+
+/// Refuse an unresolved origin when the pinned document uses either reserved binding.
+pub(crate) fn require_matter_page_bindings(
+    document: &str,
+    context: &BTreeMap<String, String>,
+) -> Result<(), ContextError> {
+    if context.contains_key(MATTER_PAGE_URL) {
+        return Ok(());
+    }
+    let markdown = rules::frontmatter::split(document).map_or(document, |(_, body)| body);
+    let used = markdown.split("{{").skip(1).any(|token| {
+        let Some((token, _)) = token.split_once("}}") else {
+            return false;
+        };
+        let token = token.trim();
+        let key = token
+            .strip_prefix("#if ")
+            .or_else(|| token.strip_prefix("else if "))
+            .map_or(token, |condition| {
+                condition.split('=').next().unwrap_or_default()
+            });
+        matches!(key.trim(), MATTER_PAGE_URL | PROJECT_HOST)
+    });
+    if used {
+        Err(ContextError::MatterPageOrigin)
+    } else {
+        Ok(())
+    }
 }
 
 /// Condition keys and display labels derived from one scoped answer read.
@@ -3683,7 +3742,6 @@ pub(crate) async fn build_answer_context(
     } else {
         None
     };
-    // A picked person answer stores the referenced row's id in its
     // A picked person answer carries the referenced row's id in its
     // envelope; resolve it to the Person row's identity fields for the
     // declared signer defaults (`person__<role>.email`).
@@ -3699,6 +3757,13 @@ pub(crate) async fn build_answer_context(
         .as_ref()
         .and_then(|project| views::brand::BrandKey::parse(project.brand.trim()))
         .map(views::brand::BrandKey::client_portal_href);
+    let matter_page = project.as_ref().and_then(|project| {
+        matter_page_bindings(
+            &project.brand,
+            &project.code,
+            &crate::openapi::base_url_for(None),
+        )
+    });
     // The Project's bound client-DRI Person, if any. Refusal to infer is the
     // store setter's contract; a row with no pin renders nothing here.
     let client_dri = match project
@@ -3712,6 +3777,7 @@ pub(crate) async fn build_answer_context(
         (&mut keys, ChoiceRendering::Keys),
         (&mut labels, ChoiceRendering::Labels),
     ] {
+        set_matter_page_bindings(ctx, matter_page.as_ref());
         if let Some(person) = &person {
             ctx.entry("person__client.email".to_string())
                 .or_insert_with(|| person.email.clone());
@@ -4155,6 +4221,39 @@ mod tests {
             ),
             (7, 7)
         );
+    }
+
+    #[test]
+    fn matter_page_bindings_follow_the_project_brand_and_require_a_verified_origin() {
+        let base = "https://www.neonlaw.com";
+        let code = "sample-matter";
+        let body = "Read {{project.matter_page_url}} on {{project.host}}.";
+        for (brand, host) in [
+            ("neon", "www.neonlaw.com"),
+            ("delete-your-data", "www.deleteyourdata.com"),
+        ] {
+            let (matter_url, matter_host) = super::matter_page_bindings(brand, code, base).unwrap();
+            let context = BTreeMap::from([
+                (super::MATTER_PAGE_URL.into(), matter_url),
+                (super::PROJECT_HOST.into(), matter_host),
+            ]);
+            super::require_matter_page_bindings(body, &context).unwrap();
+            let actual = super::substitute_template_body(body, &context, &context);
+            assert_eq!(
+                actual,
+                format!("Read https://{host}/app/projects/{code} on {host}.")
+            );
+        }
+        assert!(super::matter_page_bindings("unknown", code, base).is_none());
+        assert!(
+            super::matter_page_bindings("neon", code, "https://unknown.example.test").is_none()
+        );
+        let empty = BTreeMap::new();
+        assert!(matches!(
+            super::require_matter_page_bindings(body, &empty),
+            Err(super::ContextError::MatterPageOrigin)
+        ));
+        assert!(super::require_matter_page_bindings("Legacy body.", &empty).is_ok());
     }
 
     #[test]

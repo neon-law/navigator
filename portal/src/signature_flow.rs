@@ -285,6 +285,7 @@ async fn record_signature_draft(
         notation_id,
     )
     .await?;
+    crate::retainer_walk::require_matter_page_bindings(&template_body, &keys)?;
     let unfinished = rules::final_document::scan(&crate::retainer_walk::substitute_template_body(
         &template_body,
         &keys,
