@@ -1423,7 +1423,7 @@ pub fn LawyerProjectDetail() -> Element {
                     },
                     MatterTab::Communications => communications_tab(&view),
                     MatterTab::Notes => notes_tab(&view),
-                    MatterTab::Timeline => crate::matter_redesign::timeline(&view),
+                    MatterTab::Timeline => rsx! { crate::matter_redesign::MatterTimeline { view: view.clone() } },
                     MatterTab::Calendar | MatterTab::Docket => rsx! {
                         if view.active_tab == MatterTab::Calendar {
                             for resource in &view.resources.resources {

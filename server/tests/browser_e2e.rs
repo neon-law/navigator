@@ -1009,6 +1009,74 @@ async fn lawyer_logs_in_and_reaches_the_signed_in_chrome() {
     c.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn matter_timeline_switches_order_without_resetting_filters_or_row_ids() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&c).await;
+    c.goto(&format!(
+        "{}/app/projects/sample-litigation/matter-timeline",
+        base_url()
+    ))
+    .await
+    .unwrap();
+    let date_button = "[aria-label='Timeline order'] button:first-child";
+    let title_button = "[aria-label='Timeline order'] button:last-child";
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(
+            "[aria-label='Timeline order'] button:first-child[data-dioxus-id][aria-pressed=true]",
+        ))
+        .await
+        .expect("the Timeline ordering controls have hydrated with Date selected");
+    scroll_and_js_click(&c, "label[for='tl-f-activity']").await;
+    let rows = "return Array.from(document.querySelectorAll('.tl-view div[id^=tl-]'), e => e.id)";
+    let before = c.execute(rows, vec![]).await.unwrap();
+    assert!(!before.as_array().unwrap().is_empty());
+    scroll_and_js_click(&c, title_button).await;
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(
+            "[aria-label='Timeline order'] button:last-child[aria-pressed=true]",
+        ))
+        .await
+        .expect("Title order is selected");
+    let after = c.execute(rows, vec![]).await.unwrap();
+    assert_ne!(
+        after, before,
+        "title order changes the order of the fixture rows"
+    );
+    assert_eq!(
+        before.as_array().unwrap().len(),
+        after.as_array().unwrap().len()
+    );
+    assert!(before
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|id| after.as_array().unwrap().contains(id)));
+    assert_eq!(
+        c.execute(
+            "return document.querySelector('#tl-f-activity').checked",
+            vec![]
+        )
+        .await
+        .unwrap(),
+        serde_json::json!(true),
+    );
+    scroll_and_js_click(&c, date_button).await;
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(
+            "[aria-label='Timeline order'] button:first-child[aria-pressed=true]",
+        ))
+        .await
+        .expect("Date order is restored");
+    assert_eq!(c.execute(rows, vec![]).await.unwrap(), before);
+    c.close().await.unwrap();
+}
+
 /// Fresh `dev` boot smoke: unlike the upload scenario below this test
 /// creates no data. It proves the Rauthy Lawyer harness can work
 /// the sample-matter fixture that startup seeded.

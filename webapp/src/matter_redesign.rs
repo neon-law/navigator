@@ -646,6 +646,7 @@ fn deadline_row(
     view: &LawyerDetailView,
     d: &crate::project_deadlines::DeadlineRow,
     today: NaiveDate,
+    show_month: bool,
 ) -> Element {
     let done = d.status == "complete";
     let date = parse_day(&d.date);
@@ -667,7 +668,7 @@ fn deadline_row(
             div { class: "tl-date",
                 if let Some(date) = date {
                     b { {date.format("%-d").to_string()} }
-                    span { {date.format("%a").to_string()} }
+                    span { {date.format(if show_month { "%b %Y" } else { "%a" }).to_string()} }
                 }
             }
             div { class: "tl-what",
@@ -793,14 +794,14 @@ pub fn deadlines(view: &LawyerDetailView) -> Element {
                         }
                         span { "{rows.len()}" }
                     }
-                    for d in rows { {deadline_row(view, d, today)} }
+                    for d in rows { {deadline_row(view, d, today, false)} }
                 }
             }
         }
         if !past.is_empty() {
             details { class: "card", style: "margin-top:16px",
                 summary { class: "card-head", style: "cursor:pointer", h2 { "Completed" } span { class: "sub", "{past.len()} · most recent first" } }
-                for d in past { {deadline_row(view, d, today)} }
+                for d in past { {deadline_row(view, d, today, false)} }
             }
         }
     }
@@ -908,17 +909,54 @@ fn timeline_items(view: &LawyerDetailView) -> (Vec<Item<'_>>, usize) {
     (items, undated)
 }
 
-/// The Timeline tab (`matterTimeline`): the case from start to finish as one list in date order, with a Today
-/// divider the page opens at (`data-open-at`). The filter chips are checkboxes the stylesheet reads, so they work
-/// without JavaScript. Waleed dropped the drawn line on 2026-12-03: with a real docket it was unreadable.
-pub fn timeline(view: &LawyerDetailView) -> Element {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimelineOrder {
+    Date,
+    Title,
+}
+
+/// The case Timeline defaults to chronology. Changing order keeps the filter controls mounted.
+#[component]
+pub fn MatterTimeline(view: LawyerDetailView) -> Element {
+    let order = use_signal(|| TimelineOrder::Date);
+    render_timeline(&view, order(), move |choice| {
+        let mut order = order;
+        order.set(choice);
+    })
+}
+
+fn render_timeline(
+    view: &LawyerDetailView,
+    order: TimelineOrder,
+    set_order: impl Fn(TimelineOrder) + Clone + 'static,
+) -> Element {
     let today = parse_day(&view.today).unwrap_or_else(|| chrono::Utc::now().date_naive());
     let (items, undated) = timeline_items(view);
-    let count = |kind: Kind| items.iter().filter(|i| i.kind == kind).count();
-    let today_at = items
-        .iter()
-        .position(|i| i.date >= today)
-        .unwrap_or(items.len());
+    let mut items: Vec<_> = items.into_iter().enumerate().collect();
+    let by_date = order == TimelineOrder::Date;
+    if !by_date {
+        items.sort_by_cached_key(|(identity, item)| {
+            (item.title.to_lowercase(), item.date, *identity)
+        });
+    }
+    let count = |kind: Kind| items.iter().filter(|(_, item)| item.kind == kind).count();
+    let today_at = by_date.then(|| {
+        items
+            .iter()
+            .position(|(_, item)| item.date >= today)
+            .unwrap_or(items.len())
+    });
+    let order_by_date = set_order.clone();
+    let (date_style, title_style) = if by_date {
+        ("nav-btn--primary", "nav-btn--secondary")
+    } else {
+        ("nav-btn--secondary", "nav-btn--primary")
+    };
+    let description = if by_date {
+        "oldest first"
+    } else {
+        "title A–Z"
+    };
     rsx! {
         div { class: "tl-view",
             div { class: "filters tl-bar",
@@ -931,36 +969,47 @@ pub fn timeline(view: &LawyerDetailView) -> Element {
                     }
                 }
                 span { class: "grow" }
+                div { role: "group", "aria-label": "Timeline order",
+                    button { class: "nav-btn {date_style}", r#type: "button", "aria-pressed": by_date,
+                        onclick: move |_| order_by_date(TimelineOrder::Date), "Date" }
+                    button { class: "nav-btn {title_style}", r#type: "button", "aria-pressed": !by_date,
+                        onclick: move |_| set_order(TimelineOrder::Title), "Title A–Z" }
+                }
                 {matter_switch(view, MatterTab::Timeline)}
             }
-            div { class: "card", "data-open-at": "today",
+            div { class: "card", "data-open-at": by_date.then_some("today"),
                 div { class: "card-head",
                     h2 { "Case timeline" }
                     span { class: "sub",
-                        "{items.len()} entries · docket, deadlines, court dates and matter activity, oldest first"
+                        "{items.len()} entries · docket, deadlines, court dates and matter activity, {description}"
                         if undated > 0 { " · {undated} undated not shown" }
                     }
                 }
                 if items.is_empty() { div { class: "empty", "Nothing recorded on this matter yet." } }
-                for (n, item) in items.iter().enumerate() {
-                    if n == today_at { div { class: "tl-now", id: "today", span { "Today · " {today.format("%b %-d").to_string()} } } }
-                    if n == 0 || items[n - 1].date.format("%Y-%m").to_string() != item.date.format("%Y-%m").to_string() {
-                        div { class: "day-label tl-month-h", b { {item.date.format("%B %Y").to_string()} } }
-                    }
-                    div { id: "tl-{n}", class: "k-{item.kind.key()}",
-                        if let Some(d) = item.deadline {
-                            {deadline_row(view, d, today)}
-                        } else {
-                            div { class: "tl-row docket",
-                                span { class: "tl-dk", style: "background:{item.kind.color()}" }
-                                div { class: "tl-date", b { {item.date.format("%-d").to_string()} } span { {item.date.format("%a").to_string()} } }
-                                div { class: "tl-what", b { "{item.title}" } span { span { class: "tag grey", "{item.sub}" } } }
-                                div { class: "tl-end", span { class: "small muted", if item.date <= today { "Recorded" } else { "Scheduled" } } }
+                for (n, (identity, item)) in items.iter().enumerate() {
+                    div { key: "{identity}",
+                        if Some(n) == today_at { div { class: "tl-now", id: "today", span { "Today · " {today.format("%b %-d").to_string()} } } }
+                        if by_date && (n == 0 || items[n - 1].1.date.format("%Y-%m").to_string() != item.date.format("%Y-%m").to_string()) {
+                            div { class: "day-label tl-month-h", b { {item.date.format("%B %Y").to_string()} } }
+                        }
+                        div { id: "tl-{identity}", class: "k-{item.kind.key()}",
+                            if let Some(d) = item.deadline {
+                                {deadline_row(view, d, today, !by_date)}
+                            } else {
+                                div { class: "tl-row docket",
+                                    span { class: "tl-dk", style: "background:{item.kind.color()}" }
+                                    div { class: "tl-date",
+                                        b { {item.date.format("%-d").to_string()} }
+                                        span { {item.date.format(if by_date { "%a" } else { "%b %Y" }).to_string()} }
+                                    }
+                                    div { class: "tl-what", b { "{item.title}" } span { span { class: "tag grey", "{item.sub}" } } }
+                                    div { class: "tl-end", span { class: "small muted", if item.date <= today { "Recorded" } else { "Scheduled" } } }
+                                }
                             }
                         }
                     }
                 }
-                if today_at == items.len() && !items.is_empty() { div { class: "tl-now", id: "today", span { "Today · " {today.format("%b %-d").to_string()} } } }
+                if today_at == Some(items.len()) && !items.is_empty() { div { class: "tl-now", id: "today", span { "Today · " {today.format("%b %-d").to_string()} } } }
             }
         }
     }
@@ -969,6 +1018,15 @@ pub fn timeline(view: &LawyerDetailView) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn TimelinePreview(view: LawyerDetailView, order: TimelineOrder) -> Element {
+        render_timeline(&view, order, |_| {})
+    }
+
+    fn timeline_html(view: &LawyerDetailView, order: TimelineOrder) -> String {
+        dioxus_ssr::render_element(rsx! { TimelinePreview { view: view.clone(), order } })
+    }
 
     #[test]
     fn built_in_tabs_take_the_prototype_names() {
@@ -1011,7 +1069,7 @@ mod tests {
             today: "2026-12-03".into(),
             ..Default::default()
         };
-        let html = dioxus_ssr::render_element(timeline(&view));
+        let html = timeline_html(&view, TimelineOrder::Date);
         assert!(!html.contains("tl-track"), "no drawn line: {html}");
         assert!(!html.contains("In date order"), "{html}");
         assert!(html.contains("<h2>Case timeline</h2>"), "{html}");
@@ -1029,6 +1087,52 @@ mod tests {
             "Today sits between past and ahead: {html}"
         );
         assert!(html.contains(r#"data-open-at="today""#), "{html}");
+    }
+
+    #[test]
+    fn title_sort_keeps_each_row_and_its_date_and_links() {
+        let deadline = |id: &str, title: &str, date: &str| crate::project_deadlines::DeadlineRow {
+            id: id.into(),
+            title: title.into(),
+            date: date.into(),
+            ..Default::default()
+        };
+        let view = LawyerDetailView {
+            code: "sample-timeline".into(),
+            deadlines: vec![
+                deadline("z", "Zebra", "2026-11-20"),
+                deadline("b-later", "beta", "2026-12-10"),
+                deadline("b-earlier", "Beta", "2026-12-01"),
+            ],
+            calendar_events: vec![crate::project_calendar::CalendarEvent {
+                event: "alpha".into(),
+                sort_date: Some("2026-12-08T10:00:00Z".into()),
+                status: "Filed".into(),
+                ..Default::default()
+            }],
+            today: "2026-12-03".into(),
+            ..Default::default()
+        };
+
+        let chronological = timeline_html(&view, TimelineOrder::Date);
+        let alphabetical = timeline_html(&view, TimelineOrder::Title);
+        assert!(chronological.find("Zebra").unwrap() < chronological.find("alpha").unwrap());
+        assert!(alphabetical.find("alpha").unwrap() < alphabetical.find("Beta").unwrap());
+        assert!(alphabetical.find("Beta").unwrap() < alphabetical.find("beta").unwrap());
+        assert!(alphabetical.find("beta").unwrap() < alphabetical.find("Zebra").unwrap());
+        assert!(alphabetical.contains("Title A–Z") && alphabetical.contains("Nov 2026"));
+        assert!(!alphabetical.contains("data-open-at="));
+        for identifier in [
+            "tl-0",
+            "tl-1",
+            "tl-2",
+            "tl-3",
+            "deadline-b-earlier",
+            "tl-f-docket",
+        ] {
+            let id = format!("id=\"{identifier}\"");
+            assert!(chronological.contains(&id) && alphabetical.contains(&id));
+        }
     }
 
     /// A matter whose brand portal can't be reached from here offers no dead-end preview: the button is
