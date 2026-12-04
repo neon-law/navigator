@@ -93,6 +93,11 @@ addresses.
 If the questionnaire or lawyer approval is still pending, preparation returns HTTP 409 and tells the lawyer which step
 to complete. The rendered PDF must be ready before Navigator prepares an envelope.
 
+Run `navigator notation envelope placements <notation-id> --json` to read the signing anchors on the stored PDF. The
+report gives the PDF's SHA-256 digest, signer roles, page dimensions, and measured anchors in points from the top-left
+of each page. For a Firm DocuSign draft, it reports provider coordinates separately and flags duplicates, missing
+fields, and disagreements on signer, field type, document, or page.
+
 After preparing a draft, open the sender-view URL printed by the CLI to review the placed fields. Add `--open` to
 `navigator notation envelope prepare <notation-id>` to launch the browser. Continue back to Navigator, then run
 `navigator notation envelope send <notation-id>` to dispatch.
@@ -487,8 +492,11 @@ assignments appear under **DocuSign completion review** on the Firm's admin page
 
 The worker files the signed PDF and the Certificate of Completion with the verified envelope ID. For an onboarding or
 engagement document, Navigator links the completion to the onboarding Notation and marks the engagement official after
-filing. Other matched agreements are filed privately without making the engagement official. A notice goes to the
-Project's private Slack channel after filing. A scheduled account poll recovers missed callbacks using a durable cursor.
+filing. Other matched documents are filed privately with dated document identities and flagged for classification. Use
+`navigator project envelope status --envelope-id <id>` to read the filed asset IDs and slugs. The document gate can
+create the corresponding pointers. Uploading the same bytes with the same envelope ID reports the existing copy. A
+notice goes to the Project's private Slack channel after filing. A scheduled account poll recovers missed callbacks
+using a durable cursor.
 
 ### Connect health and recovery
 
@@ -497,13 +505,13 @@ Grant the connection's API user DocuSign account administrator access for [Conne
 reads](https://developers.docusign.com/docs/esign-rest-api/reference/connect/connectevents/listfailures/). Set
 `connect_configuration_id` to the numeric ID of this subscription in the encrypted Firm connection. Set
 `connect_ops_channel_id` to the Firm's private Slack operations channel ID and invite its Navigator bot. The worker
-checks health during its account poll and attempts at most one operations notice per hour while a configuration or
-delivery problem persists.
+checks health during its account poll and posts at most one operations notice per hour while a configuration or delivery
+problem persists. A failed post is eligible for retry at the next poll.
 
-Use `navigator site docusign health --host <host> --firm <firm-id>` from an administrator session. The report shows
-whether the configured subscription is active, whether logging and acknowledgement are enabled, the count in DocuSign's
-failure log for that subscription over the last 24 hours, and the last verified callback acknowledged by Navigator for
-this account. An unknown last callback is displayed as null.
+Use `navigator site docusign health --host <host> --firm <firm-id>` from an administrator session. The report shows the
+expected callback URL for that Firm, the configured subscription's active state and acknowledgement and logging
+settings, the count in DocuSign's failure log over the last 24 hours, and the last callback Navigator acknowledged. An
+unavailable callback URL or unknown last callback is displayed as null.
 
 To recover missed completions, run `navigator site docusign reconcile --host <host> --firm <firm-id> --from <utc>` with
 `--through <utc>`. Use RFC 3339 timestamps for a window of up to 31 days. The report gives provider hits and the count

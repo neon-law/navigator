@@ -5075,6 +5075,8 @@ pub struct ProjectNotationRow {
     pub state_entered_at: std::collections::BTreeMap<String, String>,
     pub respondent_email: Option<String>,
     pub signature_request_id: Option<String>,
+    #[serde(default)]
+    pub signature_state: Option<String>,
     pub last_transition_at: Option<String>,
     /// Whether the run's pinned template digest has been overtaken by the
     /// template's current definition on the repository's main (LAW-201).
@@ -5303,6 +5305,317 @@ struct NotationSignatureStatus {
     signers: Vec<NotationSignerStatus>,
     #[serde(default)]
     sender_view_href: Option<String>,
+    #[serde(default)]
+    provider_placements: Option<model::documents::ProviderSignaturePlacements>,
+}
+
+/// Inspect the anchors on the exact stored PDF without creating an envelope.
+pub async fn notation_envelope_placements(
+    host: Option<&str>,
+    notation_id: Uuid,
+    json: bool,
+) -> ExitCode {
+    let Some((host, project_code)) = envelope_target(Path::new("."), host) else {
+        return ExitCode::from(2);
+    };
+    run(async {
+        let (base, token, client) = envelope_transport(&host, project_code.as_deref()).await?;
+        let pdf = fetch_notation_document(&client, &base, &token, notation_id).await?;
+        let mut report = signature_placements(&pdf)?;
+        let url = format!("{base}/app/api/notations/{notation_id}/signature");
+        let body = send_notation(
+            client.get(&url).query(&[("placements", true)]),
+            &token,
+            "GET signature placements",
+            "notation envelope placements",
+            false,
+        )
+        .await?;
+        let envelope: NotationSignatureStatus =
+            serde_json::from_str(&body).context("parse signature placements")?;
+        if let Some(provider) = envelope.provider_placements {
+            report.compare_provider(provider);
+        }
+        if json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            println!("PDF SHA-256 {}", report.pdf_sha256);
+            for row in &report.fields {
+                println!(
+                    "  {} {} on page {} at ({:.2}, {:.2}) pt from top left [{}]",
+                    row.role, row.field, row.page, row.x, row.y, row.anchor,
+                );
+            }
+            for anchor in &report.duplicate_anchors {
+                println!("  duplicate anchor: {anchor}");
+            }
+            for anchor in &report.missing_anchors {
+                println!("  missing anchor: {anchor}");
+            }
+            if let Some(provider) = &report.provider {
+                println!(
+                    "DocuSign draft {} (provider coordinates)",
+                    provider.draft.envelope_id
+                );
+                for row in &provider.draft.fields {
+                    println!(
+                        "  {} {} on page {:?} at ({:?}, {:?}) [{}]",
+                        row.role.as_deref().unwrap_or("unknown signer"),
+                        row.field,
+                        row.page,
+                        row.x,
+                        row.y,
+                        row.anchor.as_deref().unwrap_or("unanchored")
+                    );
+                }
+                for anchor in &provider.missing {
+                    println!("  missing at DocuSign: {anchor}");
+                }
+                for anchor in &provider.duplicates {
+                    println!("  duplicate at DocuSign: {anchor}");
+                }
+                for anchor in &provider.unexpected {
+                    println!("  missing from reviewed PDF: {anchor}");
+                }
+                for anchor in &provider.mismatched {
+                    println!("  different signer, field, document, or page at DocuSign: {anchor}");
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct SignaturePlacementReport {
+    pdf_sha256: String,
+    units: &'static str,
+    origin: &'static str,
+    fields: Vec<SignaturePlacement>,
+    duplicate_anchors: Vec<String>,
+    missing_anchors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<ProviderPlacementComparison>,
+}
+
+#[derive(Serialize)]
+struct ProviderPlacementComparison {
+    draft: model::documents::ProviderSignaturePlacements,
+    missing: Vec<String>,
+    duplicates: Vec<String>,
+    unexpected: Vec<String>,
+    mismatched: Vec<String>,
+}
+
+impl SignaturePlacementReport {
+    fn compare_provider(&mut self, draft: model::documents::ProviderSignaturePlacements) {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let mut provider_by_anchor = BTreeMap::<&str, Vec<_>>::new();
+        for field in &draft.fields {
+            if let Some(anchor) = field.anchor.as_deref() {
+                provider_by_anchor.entry(anchor).or_default().push(field);
+            }
+        }
+        let (mut missing, mut duplicates, mut mismatched) = (Vec::new(), Vec::new(), Vec::new());
+        let local_anchors: BTreeSet<_> = self
+            .fields
+            .iter()
+            .map(|field| field.anchor.as_str())
+            .collect();
+        for field in &self.fields {
+            let anchor = field.anchor.as_str();
+            match provider_by_anchor.get(anchor).map(Vec::as_slice) {
+                None => missing.push(anchor.to_owned()),
+                Some([actual]) => {
+                    let page_matches = actual.page.is_none_or(|page| page as usize == field.page);
+                    let document_matches = actual.document_id.as_deref().is_none_or(|id| id == "1");
+                    if actual.role.as_deref() != Some(field.role.as_str())
+                        || actual.field != field.field
+                        || !page_matches
+                        || !document_matches
+                    {
+                        mismatched.push(anchor.to_owned());
+                    }
+                }
+                Some(_) => duplicates.push(anchor.to_owned()),
+            }
+        }
+        let unexpected = provider_by_anchor
+            .keys()
+            .filter(|anchor| !local_anchors.contains(**anchor))
+            .map(|anchor| (*anchor).to_owned())
+            .collect();
+        self.provider = Some(ProviderPlacementComparison {
+            draft,
+            missing,
+            duplicates,
+            unexpected,
+            mismatched,
+        });
+    }
+}
+
+#[derive(Serialize)]
+struct SignaturePlacement {
+    role: String,
+    field: String,
+    anchor: String,
+    page: usize,
+    page_width: f64,
+    page_height: f64,
+    x: f64,
+    y: f64,
+}
+
+fn signature_placements(bytes: &[u8]) -> Result<SignaturePlacementReport> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut fields = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    let mut ordinals = BTreeMap::<(String, String), BTreeSet<usize>>::new();
+    for token in pdf::tokens(bytes, "nlsig-")? {
+        let Some(anchor) = token.text.strip_prefix("nlsig-") else {
+            continue;
+        };
+        let mut parts = anchor.rsplitn(3, '-');
+        let (Some(ordinal), Some(field), Some(role)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Ok(ordinal) = ordinal.parse::<usize>() else {
+            continue;
+        };
+        if !word::paper::SIGNING_FIELDS.contains(&field) || role.is_empty() || ordinal == 0 {
+            continue;
+        }
+        let rect = token
+            .rect
+            .with_context(|| format!("measure signing anchor {}", token.text))?;
+        if !seen.insert(token.text.clone()) {
+            duplicates.insert(token.text.clone());
+        }
+        ordinals
+            .entry((role.to_owned(), field.to_owned()))
+            .or_default()
+            .insert(ordinal);
+        fields.push(SignaturePlacement {
+            role: role.to_owned(),
+            field: field.to_owned(),
+            anchor: token.text,
+            page: token.page_index + 1,
+            page_width: token.page_width,
+            page_height: token.page_height,
+            x: rect.x,
+            y: rect.y,
+        });
+    }
+    anyhow::ensure!(
+        !fields.is_empty(),
+        "the rendered PDF has no signing anchors"
+    );
+    let mut missing_anchors = Vec::new();
+    for ((role, field), ordinals) in ordinals {
+        let (mut previous, mut current) = (0, 0);
+        for ordinal in ordinals {
+            current += 1;
+            if ordinal > previous + 1 {
+                // A malformed PDF must not expand a large suffix into an unbounded report.
+                anyhow::ensure!(
+                    ordinal - current <= fields.len(),
+                    "signing anchor ordinals exceed the rendered field count"
+                );
+                for missing in previous + 1..ordinal {
+                    missing_anchors.push(word::paper::signature_anchor(&role, &field, missing));
+                }
+            }
+            previous = ordinal;
+        }
+    }
+    Ok(SignaturePlacementReport {
+        pdf_sha256: model::documents::sha256_hex(bytes),
+        units: "points",
+        origin: "top_left",
+        fields,
+        duplicate_anchors: duplicates.into_iter().collect(),
+        missing_anchors,
+        provider: None,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn signing_placements_read_the_exact_two_page_pdf_and_report_anchor_collisions() {
+    let rendered = pdf::render(concat!(
+        "nlsig-client-signature-1 nlsig-client-date-1\n#pagebreak()\n",
+        "nlsig-firm-signature-1 nlsig-firm-date-1",
+    ))
+    .unwrap();
+    let report = signature_placements(&rendered).unwrap();
+    assert_eq!(report.pdf_sha256, model::documents::sha256_hex(&rendered));
+    let fields: Vec<_> = report
+        .fields
+        .iter()
+        .map(|row| (row.page, row.role.as_str(), row.field.as_str()))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            (1, "client", "signature"),
+            (1, "client", "date"),
+            (2, "firm", "signature"),
+            (2, "firm", "date"),
+        ]
+    );
+    assert!(report.fields.iter().all(|row| {
+        row.x >= 0.0 && row.x < row.page_width && row.y >= 0.0 && row.y < row.page_height
+    }));
+    let provider = model::documents::ProviderSignaturePlacements {
+        envelope_id: "synthetic-envelope".into(),
+        fields: report
+            .fields
+            .iter()
+            .map(|field| model::documents::ProviderSignaturePlacement {
+                role: Some(field.role.clone()),
+                field: field.field.clone(),
+                anchor: Some(field.anchor.clone()),
+                document_id: Some("1".into()),
+                page: u32::try_from(field.page).ok(),
+                x: Some(80),
+                y: Some(180),
+            })
+            .collect(),
+    };
+    let mut report = report;
+    report.compare_provider(provider.clone());
+    let compared = report.provider.unwrap();
+    assert!(compared.missing.is_empty());
+    assert!(compared.unexpected.is_empty());
+    assert!(compared.duplicates.is_empty());
+    assert!(compared.mismatched.is_empty());
+    let edited = pdf::render(concat!(
+        "nlsig-client-signature-1 nlsig-client-date-1\n#pagebreak()\n",
+        "nlsig-firm-signature-1",
+    ))
+    .unwrap();
+    let mut report = signature_placements(&edited).unwrap();
+    report.compare_provider(provider.clone());
+    assert_eq!(report.provider.unwrap().unexpected, ["nlsig-firm-date-1"]);
+    let mut duplicate = provider;
+    let repeated_field = duplicate.fields[0].clone();
+    duplicate.fields.push(repeated_field);
+    duplicate.fields.remove(3);
+    let mut report = signature_placements(&rendered).unwrap();
+    report.compare_provider(duplicate);
+    let compared = report.provider.unwrap();
+    assert_eq!(compared.duplicates, ["nlsig-client-signature-1"]);
+    assert_eq!(compared.missing, ["nlsig-firm-date-1"]);
+    let repeated = pdf::render("nlsig-client-signature-2 nlsig-client-signature-2").unwrap();
+    let report = signature_placements(&repeated).unwrap();
+    assert_eq!(report.duplicate_anchors, ["nlsig-client-signature-2"]);
+    assert_eq!(report.missing_anchors, ["nlsig-client-signature-1"]);
 }
 
 /// Report one notation's envelope status (LAW-326). The Project — host and
@@ -5939,27 +6252,8 @@ pub async fn notation_update(
 pub async fn notation_document(host: Option<&str>, notation_id: Uuid, out: &Path) -> ExitCode {
     run(async {
         let (base, token) = resolve(host)?;
-        // Follow redirects: a signed-URL storage backend 302s to the blob;
-        // the FsStorage dev backend streams 200 through the app.
-        let resp = reqwest::Client::new()
-            .get(format!(
-                "{base}/app/lawyer/notations/{notation_id}/documents/document"
-            ))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .context("GET document")?;
-        let status = resp.status();
-        if status.as_u16() == 404 {
-            return Err(anyhow!(
-                "no rendered document for notation {notation_id} — answer the questionnaire \
-                 (or `navigator site notation approve {notation_id}`) first"
-            ));
-        }
-        if !status.is_success() {
-            return Err(anyhow!("document download failed: {status}"));
-        }
-        let bytes = resp.bytes().await.context("read document bytes")?;
+        let bytes =
+            fetch_notation_document(&reqwest::Client::new(), &base, &token, notation_id).await?;
         std::fs::write(out, &bytes).with_context(|| format!("write {}", out.display()))?;
         println!(
             "{} {} ({} bytes)",
@@ -5970,6 +6264,36 @@ pub async fn notation_document(host: Option<&str>, notation_id: Uuid, out: &Path
         Ok(())
     })
     .await
+}
+
+async fn fetch_notation_document(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    notation_id: Uuid,
+) -> Result<Vec<u8>> {
+    // Follow a signed-URL storage redirect or read the streamed local copy.
+    let response = client
+        .get(format!(
+            "{base}/app/lawyer/notations/{notation_id}/documents/document"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .context("GET document")?;
+    let status = response.status();
+    if status.as_u16() == 404 {
+        return Err(anyhow!(
+            "no rendered document for notation {notation_id} — answer the questionnaire \
+             (or `navigator site notation approve {notation_id}`) first"
+        ));
+    }
+    anyhow::ensure!(status.is_success(), "document download failed: {status}");
+    Ok(response
+        .bytes()
+        .await
+        .context("read document bytes")?
+        .to_vec())
 }
 
 /// `navigator site notation status <id>` — print the workflow state + the

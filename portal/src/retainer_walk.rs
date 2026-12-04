@@ -1774,42 +1774,7 @@ pub async fn advance_to_lawyer_review(
     let notation_row = store::notations::find_by_id(application_store, notation_id)
         .await?
         .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?;
-    let template_row = store::templates::find_by_id(application_store, notation_row.template_id)
-        .await?
-        .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?;
-    let authored = if template_row.project_id.is_some() && template_row.asset_id.is_some() {
-        let body = store::templates::body_pinned_to(
-            application_store,
-            storage,
-            &template_row,
-            notation_row.template_body_sha256.as_deref(),
-        )
-        .await?;
-        let has_workflow = rules::frontmatter::extract(&body)
-            .map(serde_yaml::from_str::<serde_yaml::Value>)
-            .transpose()
-            .map_err(|error| WorkflowDriveError::Spec(error.to_string()))?
-            .is_some_and(|frontmatter| frontmatter.get("workflow").is_some());
-        if has_workflow {
-            Some(
-                workflows::workflow_spec_from_template(&body)
-                    .map_err(|error| WorkflowDriveError::Spec(error.to_string()))?,
-            )
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let spec = if let Some(spec) = authored {
-        spec
-    } else {
-        workflows::workflow_spec_from_yaml(
-            workflows::catalog_spec_yaml(&template_row.code)
-                .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?,
-        )
-        .map_err(|error| WorkflowDriveError::Spec(error.to_string()))?
-    };
+    let spec = review_workflow_spec(application_store, storage, &notation_row).await?;
     let path = review_path(&spec)?;
     StateMachineRuntime::start(runtime, MachineKind::Workflow, notation_id, &spec).await?;
     let mut state = runtime
@@ -1841,6 +1806,49 @@ pub async fn advance_to_lawyer_review(
         }
     }
     Ok(state)
+}
+
+async fn review_workflow_spec(
+    application_store: &store::application_store::ApplicationStore,
+    storage: &Arc<dyn cloud::StorageService>,
+    notation: &store::notations::Notation,
+) -> Result<workflows::WorkflowSpec, WorkflowDriveError> {
+    let template_row = store::templates::find_by_id(application_store, notation.template_id)
+        .await?
+        .ok_or(WorkflowDriveError::TemplateMissing(notation.id))?;
+    let authored = if template_row.project_id.is_some() && template_row.asset_id.is_some() {
+        let body = store::templates::body_pinned_to(
+            application_store,
+            storage,
+            &template_row,
+            notation.template_body_sha256.as_deref(),
+        )
+        .await?;
+        let has_workflow = rules::frontmatter::extract(&body)
+            .map(serde_yaml::from_str::<serde_yaml::Value>)
+            .transpose()
+            .map_err(|error| WorkflowDriveError::Spec(error.to_string()))?
+            .is_some_and(|frontmatter| frontmatter.get("workflow").is_some());
+        if has_workflow {
+            Some(
+                workflows::workflow_spec_from_template(&body)
+                    .map_err(|error| WorkflowDriveError::Spec(error.to_string()))?,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(spec) = authored {
+        Ok(spec)
+    } else {
+        workflows::workflow_spec_from_yaml(
+            workflows::catalog_spec_yaml(&template_row.code)
+                .ok_or(WorkflowDriveError::TemplateMissing(notation.id))?,
+        )
+        .map_err(|error| WorkflowDriveError::Spec(error.to_string()))
+    }
 }
 
 struct ReviewTransition {
@@ -2688,6 +2696,8 @@ pub enum RequestChangesError {
     NotInReview,
     /// No answer was flagged for re-collection.
     NothingFlagged,
+    /// The pinned workflow has no complete re-collection loop.
+    ReaskUnavailable,
     /// A selected answer is outside the completed questionnaire route.
     OffRouteQuestion,
     /// A legacy seed body discarded its questionnaire metadata.
@@ -2703,6 +2713,12 @@ impl std::fmt::Display for RequestChangesError {
             Self::NotInReview => write!(f, "notation is not awaiting review; nothing to send back"),
             Self::NothingFlagged => {
                 write!(f, "select at least one answer to send back for changes")
+            }
+            Self::ReaskUnavailable => {
+                write!(
+                    f,
+                    "The pinned Draft does not support returning this Notation for changes."
+                )
             }
             Self::OffRouteQuestion => {
                 write!(f, "flag only answers on the completed questionnaire route")
@@ -2757,6 +2773,22 @@ pub async fn request_notation_changes(
     if flagged.iter().any(|code| !route.contains(code)) {
         return Err(RequestChangesError::OffRouteQuestion);
     }
+    if let Some(storage) = storage {
+        let spec = review_workflow_spec(application_store, storage, &notation_row)
+            .await
+            .map_err(|error| RequestChangesError::Db(error.to_string()))?;
+        let review = StateName::from(store::reask::REVIEW_STATE);
+        let reask = StateName::from(store::reask::REASK_STATE);
+        let reask_route = spec
+            .transitions_from(&review)
+            .and_then(|edges| edges.lookup(store::reask::CONDITION_CHANGES_REQUESTED));
+        let return_route = spec
+            .transitions_from(&reask)
+            .and_then(|edges| edges.lookup("intake_resubmitted"));
+        if reask_route != Some(&reask) || return_route != Some(&review) {
+            return Err(RequestChangesError::ReaskUnavailable);
+        }
+    }
     let record_actor = actor.unwrap_or(notation_row.person_id);
     store::reask::record_change_request(
         application_store,
@@ -2767,11 +2799,18 @@ pub async fn request_notation_changes(
     )
     .await
     .map_err(|e| RequestChangesError::Db(e.to_string()))?;
-    let next = signal_workflow(runtime, notation_id, "changes_requested", None, actor)
+    let next = signal_workflow(
+        runtime,
+        notation_id,
+        store::reask::CONDITION_CHANGES_REQUESTED,
+        None,
+        actor,
+    )
+    .await
+    .map_err(|e| RequestChangesError::Db(e.to_string()))?;
+    sync_notation_state(application_store, notation_id, next.as_str())
         .await
-        .map_err(|e| RequestChangesError::Db(e.to_string()))?;
-    let _ = sync_notation_state(application_store, notation_id, next.as_str()).await;
-    Ok(())
+        .map_err(RequestChangesError::Db)
 }
 
 pub async fn request_changes_post(
@@ -2824,6 +2863,9 @@ pub async fn request_changes_post(
             notation_session::NotationSessionError::QuestionnaireAuthorityMissing.to_string(),
         )
             .into_response(),
+        Err(e @ RequestChangesError::ReaskUnavailable) => {
+            (StatusCode::CONFLICT, e.to_string()).into_response()
+        }
         Err(RequestChangesError::OffRouteQuestion) => (
             StatusCode::BAD_REQUEST,
             "flag only answers on the completed questionnaire route",
@@ -4653,6 +4695,47 @@ workflow:
             body.contains(workflow_state) && body.contains(missing_step),
             "{body}"
         );
+    }
+
+    #[tokio::test]
+    async fn review_draft_without_a_reask_route_is_refused_before_journaling() {
+        store::test_support::with_required_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, lawyer) = onboarding_matter(&state, &db).await;
+            let notation = open_notation(&state, &db, "onboarding", client, project).await;
+            let response = post_step(
+                &state,
+                notation,
+                lawyer,
+                &[("value", "nevada"), ("_nav_question_code", GOVERNING_LAW)],
+            )
+            .await;
+            assert!(response.status().is_redirection(), "{response:?}");
+            assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+
+            let mut session = crate::session::SessionData::fresh(
+                "synthetic-lawyer",
+                store::persons::Role::Lawyer,
+            );
+            session.person_id = Some(lawyer);
+            let response = super::request_changes_post(
+                axum::extract::State(state),
+                axum::extract::Path(notation),
+                Some(axum::Extension(session)),
+                axum::Form(BTreeMap::from([(
+                    format!("q:{GOVERNING_LAW}"),
+                    "on".into(),
+                )])),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{response:?}");
+            assert!(store::reask::latest_change_request(&db, notation)
+                .await
+                .unwrap()
+                .is_none());
+            assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+        })
+        .await;
     }
 
     /// LAW-465: filing the last lawyer-audience answer on a one-question

@@ -7450,3 +7450,14 @@ CREATE TABLE person_contact_preference (
     method TEXT NOT NULL CHECK (method IN ('phone', 'text', 'email')),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Migration: 20261203142900_communication_gmail_reference.sql
+ALTER TABLE communication ADD COLUMN gmail_source_ref TEXT;
+CREATE UNIQUE INDEX communication_project_gmail_source_ref
+    ON communication (project_id, gmail_source_ref) WHERE gmail_source_ref IS NOT NULL;
+
+-- Migration: 20261203143000_communication_retirement.sql
+ALTER TABLE communication ADD COLUMN retired_at TIMESTAMPTZ;
+ALTER TABLE communication ADD COLUMN retired_by UUID REFERENCES person(id);
+ALTER TABLE communication ADD COLUMN retirement_reason TEXT;
+ALTER TABLE communication ADD CONSTRAINT communication_retirement_complete CHECK ((retired_at IS NULL AND retired_by IS NULL AND retirement_reason IS NULL) OR (retired_at IS NOT NULL AND retired_by IS NOT NULL AND retirement_reason IS NOT NULL));

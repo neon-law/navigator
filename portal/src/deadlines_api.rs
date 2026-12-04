@@ -110,7 +110,7 @@ async fn mirror_after_write(state: &ApiState, project_id: Uuid) {
             let result = crate::integrations_api::mirror_one(state, &project, false).await;
             if !matches!(
                 result.outcome,
-                "mirrored" | "skipped_closed" | "runtime_not_configured"
+                "mirrored" | "skipped_closed" | "runtime_not_configured" | "calendar_owner_missing"
             ) {
                 tracing::warn!(%project_id, outcome = result.outcome, "Deadline Calendar reconcile pending");
             }
@@ -413,6 +413,51 @@ pub(crate) async fn reopen_deadline(
     let row = store::project_deadlines::reopen(&state.application_store, id, deadline_id)
         .await
         .map_err(map_deadline)?;
+    let result = saved_deadline(&state, &row, policy, session.person_id).await;
+    Ok(Json(result).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TriageAction {
+    Complete,
+    Cancel,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TriageDeadlineRequest {
+    action: TriageAction,
+    #[serde(default)]
+    confirmed: bool,
+}
+
+/// Change the status of an overdue row through the bulk triage guard.
+pub(crate) async fn triage_deadline(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((id, deadline_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<TriageDeadlineRequest>,
+) -> Result<Response, ApiError> {
+    require_participant(&state, session.person_id, session.role, id).await?;
+    let policy = policy(&state, id).await?;
+    let row = match store::project_deadlines::triage_overdue(
+        &state.application_store,
+        id,
+        deadline_id,
+        matches!(input.action, TriageAction::Cancel),
+        input.confirmed,
+    )
+    .await
+    {
+        Ok(row) => row,
+        Err(store::project_deadlines::DeadlineError::Conflict) => {
+            return Ok((StatusCode::CONFLICT, Json(serde_json::json!({
+                "error": "deadline_changed", "message": "The Deadline changed; review the current plan before retrying."
+            }))).into_response());
+        }
+        Err(error) => return Err(map_deadline(error)),
+    };
     let result = saved_deadline(&state, &row, policy, session.person_id).await;
     Ok(Json(result).into_response())
 }

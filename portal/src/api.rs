@@ -1031,6 +1031,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::deadlines_api::undo_complete_deadline),
         ),
         (
+            "POST",
+            "/app/api/projects/{id}/deadlines/{deadline_id}/triage",
+            post(crate::deadlines_api::triage_deadline),
+        ),
+        (
             "GET",
             "/app/api/projects/{id}/docket",
             get(crate::docket_api::read_docket),
@@ -1100,6 +1105,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/projects/{id}/communications",
             post(crate::communications_api::create_communication),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/communications/{communication_id}/retire",
+            post(crate::communications_api::retire_communication),
         ),
         (
             "POST", "/app/api/projects/{id}/communications/import-meetings",
@@ -3162,12 +3172,6 @@ impl DeadlineProjectQuery {
                 _ => {}
             }
         }
-        if query.participating && !query.include_deadlines {
-            return Err(bad_request(
-                "invalid_scope",
-                "participating scope requires include_deadlines=true",
-            ));
-        }
         Ok(query)
     }
 }
@@ -3291,6 +3295,11 @@ async fn lawyer_deadline_projects(
             };
         }
         return Ok(Json(response).into_response());
+    }
+    if query.participating {
+        return Ok(
+            Json(serde_json::json!({"projects": rows, "scope": "participating"})).into_response(),
+        );
     }
     if query.include_pitch {
         return Ok(Json(serde_json::json!({"projects": rows})).into_response());
@@ -6152,7 +6161,7 @@ async fn lookup_project_envelope(
         return Err(ApiError::NotFound);
     }
     let (envelope, notation) = read_project_envelope(&state, id, envelope_id).await?;
-    let envelope = crate::signature_status::project_envelope_json(
+    let mut envelope = crate::signature_status::project_envelope_json(
         &state.application_store,
         &state.storage,
         notation.as_ref(),
@@ -6160,6 +6169,22 @@ async fn lookup_project_envelope(
     )
     .await
     .map_err(crate::signature_adoption::internal)?;
+    let filed = store::assets::for_docusign_envelope(&state.application_store, id, envelope_id)
+        .await
+        .map_err(ApiError::Asset)?;
+    envelope["filedDocuments"] = serde_json::Value::Array(
+        filed
+            .into_iter()
+            .map(|asset| {
+                serde_json::json!({
+                    "assetId": asset.id,
+                    "slug": asset.slug,
+                    "kind": asset.kind,
+                    "classificationRequired": asset.kind.as_deref() == Some("unclassified"),
+                })
+            })
+            .collect(),
+    );
     Ok(Json(envelope).into_response())
 }
 
@@ -6746,6 +6771,9 @@ async fn request_notation_changes_door(
                 "The completed questionnaire definition is unavailable; begin a fresh intake.",
             ))
         }
+        Err(e @ crate::retainer_walk::RequestChangesError::ReaskUnavailable) => {
+            Ok(conflict("reask_unavailable", &e.to_string()))
+        }
         Err(crate::retainer_walk::RequestChangesError::OffRouteQuestion) => Ok(bad_request(
             "question_not_on_route",
             "Flag only answers on the completed questionnaire route.",
@@ -7041,6 +7069,8 @@ struct NotationSignatureStatusResponse {
     notation_id: Uuid,
     #[serde(flatten)]
     report: crate::signature_status::EnvelopeStatusReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_placements: Option<store::documents::ProviderSignaturePlacements>,
 }
 
 /// Request body for `POST /app/api/notations/{id}/signature`. An empty body
@@ -7138,6 +7168,12 @@ async fn send_notation_signature(
         .into_response())
 }
 
+#[derive(Deserialize)]
+struct NotationSignatureStatusQuery {
+    #[serde(default)]
+    placements: bool,
+}
+
 /// `GET /app/api/notations/{id}/signature` — read the notation's envelope
 /// status ([`crate::signature_status`]): the provider, the envelope-wide
 /// lifecycle state, and each declared signer's own step. Same gates as the
@@ -7151,6 +7187,7 @@ async fn status_notation_signature(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
     Path(id): Path<Uuid>,
+    Query(query): Query<NotationSignatureStatusQuery>,
 ) -> Result<Response, ApiError> {
     let notation = lawyer_scoped_notation(&state, &lawyer, id).await?;
     let mut report = crate::signature_status::status_for_notation(
@@ -7166,11 +7203,24 @@ async fn status_notation_signature(
         state.signature_provider.as_ref(),
     )
     .await;
+    let provider_placements = if query.placements {
+        crate::signature_status::draft_placements(
+            &report,
+            &state.application_store,
+            notation.project_id,
+            state.signature_provider.as_ref(),
+        )
+        .await
+        .map_err(ApiError::SignatureUnavailable)?
+    } else {
+        None
+    };
     Ok((
         StatusCode::OK,
         Json(NotationSignatureStatusResponse {
             notation_id: id,
             report,
+            provider_placements,
         }),
     )
         .into_response())
@@ -7830,6 +7880,36 @@ async fn verified_upload_metadata(
     Ok(metadata)
 }
 
+async fn existing_docusign_upload(
+    db: &store::application_store::ApplicationStore,
+    project_id: Uuid,
+    envelope_id: Option<Uuid>,
+    sha256: &str,
+) -> Result<Option<Response>, ApiError> {
+    let Some(envelope_id) = envelope_id else {
+        return Ok(None);
+    };
+    let existing = store::assets::for_docusign_envelope(db, project_id, envelope_id)
+        .await
+        .map_err(ApiError::Asset)?
+        .into_iter()
+        .find(|asset| asset.sha256_hex == sha256);
+    Ok(existing.map(|asset| {
+        let name = asset
+            .slug
+            .as_deref()
+            .or(asset.filename.as_deref())
+            .unwrap_or("unnamed");
+        conflict(
+            "docusign_document_exists",
+            &format!(
+                "This envelope's document is already filed as {name} (asset {}).",
+                asset.id
+            ),
+        )
+    }))
+}
+
 fn invalid_document_slug_response(filename: &str, slug: &str) -> Option<Response> {
     store::documents::validate_document_slug(filename, slug)
         .err()
@@ -8183,6 +8263,16 @@ async fn upload_document_door(
         input.metadata,
     )
     .await?;
+    if let Some(response) = existing_docusign_upload(
+        &state.application_store,
+        id,
+        input.envelope_id,
+        &store::assets::sha256_hex(&bytes),
+    )
+    .await?
+    {
+        return Ok(response);
+    }
     let mail_provenance = match input.mail_provenance.as_ref() {
         Some(provenance) => {
             let message_id = provenance.message_id.trim();
@@ -8658,6 +8748,16 @@ async fn create_upload_session_door(
         input.metadata.clone(),
     )
     .await?;
+    if let Some(response) = existing_docusign_upload(
+        &state.application_store,
+        id,
+        input.envelope_id,
+        &input.declared_sha256,
+    )
+    .await?
+    {
+        return Ok(response);
+    }
     let mut args = streaming_session_args(
         id,
         &input,
@@ -8842,6 +8942,16 @@ async fn complete_upload_session_door(
             Ok(None) => return Err(ApiError::NotFound),
             Err(error) => return Err(ApiError::UploadSession(error)),
         };
+    if let Some(response) = existing_docusign_upload(
+        &state.application_store,
+        id,
+        store::document_pointers::envelope_id_from_asset_metadata(session.metadata.as_ref()),
+        &session.declared_sha256,
+    )
+    .await?
+    {
+        return Ok(response);
+    }
     let slug = session
         .slug
         .clone()
@@ -9359,12 +9469,13 @@ async fn eml_upload_door(
                 "Send either raw_base64 or source_document, never both.",
             ));
         }
-        if input.gmail_message_id.is_some() {
-            return Ok(bad_request(
-                "invalid_message_id",
-                "Gmail filing uses raw_base64; a reference filing has no Gmail source.",
-            ));
-        }
+        let gmail_source = match input.gmail_message_id.as_deref() {
+            Some(message) => match gmail_source_ref(message, input.mailbox.as_deref()) {
+                Ok(source) => Some(source),
+                Err((code, message)) => return Ok(bad_request(code, message)),
+            },
+            None => None,
+        };
         return Box::pin(file_eml_reference(
             &state,
             id,
@@ -9380,6 +9491,7 @@ async fn eml_upload_door(
             input.dry_run,
             input.mailbox,
             input.gmail_sent.unwrap_or_default(),
+            gmail_source.as_deref(),
         ))
         .await;
     }
@@ -9664,6 +9776,7 @@ async fn file_eml_reference(
     dry_run: bool,
     mailbox: Option<String>,
     gmail_sent: bool,
+    gmail_source: Option<&str>,
 ) -> Result<Response, ApiError> {
     let Some(source_ref) = source_ref.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(bad_request(
@@ -9731,6 +9844,7 @@ async fn file_eml_reference(
         text_body,
         occurred_at,
         outbound,
+        gmail_source,
     )
     .await
 }
@@ -9749,6 +9863,7 @@ async fn file_validated_eml_reference(
     text_body: &str,
     occurred_at: &str,
     outbound: bool,
+    gmail_source: Option<&str>,
 ) -> Result<Response, ApiError> {
     let source = store::assets::find_by_id(&state.application_store, source_document)
         .await
@@ -9809,6 +9924,7 @@ async fn file_validated_eml_reference(
             occurred_at,
         },
         outbound.then_some(from),
+        gmail_source,
     )
     .await
     .map_err(crate::communications_api::map_communication)?;

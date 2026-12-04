@@ -31,6 +31,8 @@ use store::firm_secrets::{IntegrationProvider, IntegrationSecretKind};
 pub enum IntegrationError {
     #[error("this deployment's integration runtime is not configured: {0}")]
     NotConfigured(String),
+    #[error("the Firm has not selected a Workspace calendar owner")]
+    CalendarOwnerMissing,
     #[error("the Firm has not configured this provider credential")]
     CredentialMissing,
     #[error("the project has no owning Firm")]
@@ -51,7 +53,7 @@ impl IntegrationError {
     #[must_use]
     pub const fn slug(&self) -> &'static str {
         match self {
-            Self::NotConfigured(_) => "runtime_not_configured",
+            Self::NotConfigured(_) | Self::CalendarOwnerMissing => "runtime_not_configured",
             Self::CredentialMissing => "credential_missing",
             Self::CredentialUnusable => "credential_unusable",
             Self::NoFirm => "no_owning_firm",
@@ -70,6 +72,9 @@ impl IntegrationError {
     pub fn detail(&self) -> Option<&str> {
         match self {
             Self::NotConfigured(detail) => Some(detail),
+            Self::CalendarOwnerMissing => {
+                Some("Choose a Google Workspace calendar owner in Firm Settings")
+            }
             _ => None,
         }
     }
@@ -221,9 +226,7 @@ pub trait IntegrationProviders: Send + Sync {
             .await
             .map_err(|_| IntegrationError::CredentialUnusable)?;
         let Some(owner) = owner else {
-            return Err(IntegrationError::NotConfigured(
-                "Choose a Google Workspace calendar owner in Firm Settings".into(),
-            ));
+            return Err(IntegrationError::CalendarOwnerMissing);
         };
         calendar_from_resolution(cloud::GoogleCalendar::for_owner(&owner).await.map(Some))
     }

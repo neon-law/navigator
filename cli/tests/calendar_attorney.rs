@@ -258,6 +258,39 @@ async fn project_calendar_events_resolve_the_checkout_and_explicit_project() {
     server.verify().await;
 }
 
+async fn mount_agenda_tasks(server: &MockServer, project: uuid::Uuid) -> String {
+    Mock::given(method("GET"))
+        .and(path("/app/api/lawyer/deadline-projects"))
+        .and(query_param("scope", "participating"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"scope": "participating", "projects": [
+                {"id": project, "code": "sample-matter", "name": "Sample Matter", "status": "open"}
+            ]}),
+        ))
+        .with_priority(6)
+        .mount(server)
+        .await;
+    let task_route = format!("/app/api/projects/{project}/tasks");
+    let task = |title, state, due_on| {
+        json!({
+            "id": uuid::Uuid::new_v4(), "project_id": project, "title": title, "state": state,
+            "due_on": due_on, "assignee_id": uuid::Uuid::nil()
+        })
+    };
+    Mock::given(method("GET"))
+        .and(path(task_route.clone()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"tasks": [
+            task("Synthetic task due today", "todo", Some("2099-03-08")),
+            task("Synthetic overdue task", "in_progress", Some("2099-03-07")),
+            task("Unscheduled synthetic task", "todo", None),
+            task("Completed synthetic task", "done", Some("2099-03-08"))
+        ]})))
+        .with_priority(2)
+        .mount(server)
+        .await;
+    task_route
+}
+
 #[tokio::test]
 async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
     let server = MockServer::start().await;
@@ -278,6 +311,7 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
         })))
         .mount(&server)
         .await;
+    let task_route = mount_agenda_tasks(&server, project).await;
     Mock::given(method("POST"))
         .and(path("/app/api/calendars/events"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -305,6 +339,26 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
     assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["entries"][0]["title"], "Synthetic hearing");
+    assert_eq!(report["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(report["entries"][1]["kind"], "task");
+    assert_eq!(report["entries"][1]["title"], "Synthetic task due today");
+    assert_eq!(report["entries"][1]["project_code"], "sample-matter");
+    assert_eq!(
+        report["entries"][1]["assignee_id"],
+        uuid::Uuid::nil().to_string()
+    );
+    assert_eq!(
+        report["entries"][1]["url"],
+        format!("{host}/app/projects/sample-matter/tasks")
+    );
+    assert_eq!(report["overdue"][0]["title"], "Synthetic overdue task");
+    assert_eq!(
+        report["undated_tasks"],
+        json!([
+            {"project_code": "sample-matter", "project_id": project, "count": 1}
+        ])
+    );
+    assert_eq!(report["coverage"]["tasks"]["read"], 1);
     assert_eq!(report["coverage"]["deadlines"]["complete"], true);
     assert_eq!(
         report["coverage"]["calendar"]["detail"]["unreadable"][0]["missing"],
@@ -312,7 +366,23 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
     );
     let text = String::from_utf8(agenda().output().unwrap().stdout).unwrap();
     assert!(text.contains("Court • Synthetic hearing"));
+    assert!(
+        text.find("Synthetic hearing").unwrap() < text.find("Synthetic task due today").unwrap()
+    );
     assert!(text.contains("Incomplete coverage"));
+
+    Mock::given(method("GET"))
+        .and(path(task_route))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let failed = agenda().arg("--json").output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(report["entries"][0]["title"], "Synthetic hearing");
+    assert_eq!(report["coverage"]["tasks"]["failed"], 1);
+    assert_eq!(report["coverage"]["tasks"]["complete"], false);
 }
 
 #[tokio::test]
@@ -408,6 +478,7 @@ async fn deadline_reports_require_confirmed_participation_scope() {
             Mock::given(method("GET"))
                 .and(path("/app/api/lawyer/deadline-projects"))
                 .and(query_param("scope", "participating"))
+                .and(query_param("include_deadlines", "true"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(participating))
                 .with_priority(1)
                 .mount(&server)
@@ -417,6 +488,22 @@ async fn deadline_reports_require_confirmed_participation_scope() {
         Mock::given(method("GET"))
             .and(path("/app/api/lawyer/deadline-projects"))
             .respond_with(ResponseTemplate::new(200).set_body_json(dashboard))
+            .with_priority(3)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/lawyer/deadline-projects"))
+            .and(query_param("scope", "participating"))
+            .and(|request: &wiremock::Request| {
+                !request
+                    .url
+                    .query_pairs()
+                    .any(|(key, _)| key == "include_deadlines")
+            })
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"scope": "participating", "projects": []})),
+            )
             .with_priority(2)
             .mount(&server)
             .await;

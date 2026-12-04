@@ -1570,6 +1570,8 @@ mod tests {
             ("20261203040000_project_pinned_tabs.sql", include_str!("../postgres/migrations/20261203040000_project_pinned_tabs.sql")),
             ("20261203050000_project_stars.sql", include_str!("../postgres/migrations/20261203050000_project_stars.sql")),
             ("20261203060000_matter_contacts.sql", include_str!("../postgres/migrations/20261203060000_matter_contacts.sql")),
+            ("20261203142900_communication_gmail_reference.sql", include_str!("../postgres/migrations/20261203142900_communication_gmail_reference.sql")),
+            ("20261203143000_communication_retirement.sql", include_str!("../postgres/migrations/20261203143000_communication_retirement.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

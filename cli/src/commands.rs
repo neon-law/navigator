@@ -483,6 +483,14 @@ pub enum EnvelopeCmd {
         /// The notation whose envelope status is read.
         notation_id: uuid::Uuid,
     },
+    /// Show the signing anchor positions on the exact rendered PDF.
+    Placements {
+        /// The notation whose rendered document is read.
+        notation_id: uuid::Uuid,
+        /// Print the placement report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// The site verbs a Project checkout and its CI need: the stored session,
@@ -720,6 +728,9 @@ fn run() -> ExitCode {
                 false,
                 false,
             )),
+            EnvelopeCmd::Placements { notation_id, json } => runtime().block_on(
+                remote::notation_envelope_placements(host.as_deref(), notation_id, json),
+            ),
             EnvelopeCmd::Status { notation_id } => runtime().block_on(
                 remote::notation_envelope_status(host.as_deref(), notation_id),
             ),
@@ -1070,7 +1081,7 @@ pub enum ProjectsCmd {
     },
     /// List, create, update, or delete Project Tasks. Prints JSON.
     Task {
-        /// Project code or UUID. Defaults to the checkout.
+        /// Project code or UUID. Writes and individual Task reads default to the checkout.
         #[arg(long, global = true)]
         project: Option<String>,
         /// Navigator site. Defaults to the active session or checkout.
@@ -2115,6 +2126,16 @@ pub enum DocketCmd {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 pub enum CommunicationCmd {
+    /// Retire a mistaken Communication while retaining its record.
+    Retire {
+        id: uuid::Uuid,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Import the Project's private Notion meeting records.
     ImportMeetings {
         #[arg(long)]
@@ -2582,8 +2603,15 @@ pub enum DeadlineCmd {
     },
     /// Set status to complete and print the stored row.
     Complete {
-        /// Deadline id from project deadline list.
-        id: uuid::Uuid,
+        /// Deadline IDs or unambiguous short IDs from deadline list.
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Show the changes for overdue rows without making them.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm status changes for court-order or contract Deadlines.
+        #[arg(long)]
+        confirm: bool,
         /// Project code. Defaults to project.name in navigator.yaml.
         #[arg(long)]
         project: Option<String>,
@@ -2592,8 +2620,15 @@ pub enum DeadlineCmd {
     },
     /// Set status to cancelled and print the stored row.
     Cancel {
-        /// Deadline id from project deadline list.
-        id: uuid::Uuid,
+        /// Deadline IDs or unambiguous short IDs from deadline list.
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Show the changes for overdue rows without making them.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm status changes for court-order or contract Deadlines.
+        #[arg(long)]
+        confirm: bool,
         /// Project code. Defaults to project.name in navigator.yaml.
         #[arg(long)]
         project: Option<String>,
@@ -3155,6 +3190,20 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             .await
         }
         ProjectsCmd::Communication { action } => match action {
+            CommunicationCmd::Retire {
+                id,
+                reason,
+                project,
+                host,
+            } => {
+                projects::communication::retire(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    id,
+                    &reason,
+                )
+                .await
+            }
             CommunicationCmd::ImportMeetings { project, host } => {
                 projects::communication::meeting_command(
                     host.host.as_deref(),
@@ -3492,11 +3541,39 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
-            DeadlineCmd::Complete { host, project, id } => {
-                projects::deadline::complete(host.host.as_deref(), project.as_deref(), id).await
+            DeadlineCmd::Complete {
+                host,
+                project,
+                ids,
+                dry_run,
+                confirm,
+            } => {
+                projects::deadline::triage::run(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    &ids,
+                    dry_run,
+                    confirm,
+                    projects::deadline::triage::Action::Complete,
+                )
+                .await
             }
-            DeadlineCmd::Cancel { host, project, id } => {
-                projects::deadline::cancel(host.host.as_deref(), project.as_deref(), id).await
+            DeadlineCmd::Cancel {
+                host,
+                project,
+                ids,
+                dry_run,
+                confirm,
+            } => {
+                projects::deadline::triage::run(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    &ids,
+                    dry_run,
+                    confirm,
+                    projects::deadline::triage::Action::Cancel,
+                )
+                .await
             }
             DeadlineCmd::Ics { host, project } => {
                 projects::deadline::ics(host.host.as_deref(), project.as_deref()).await

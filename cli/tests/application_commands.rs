@@ -6,6 +6,8 @@ mod billing;
 mod calendar;
 #[path = "application_commands/claims.rs"]
 mod claims;
+#[path = "application_commands/communication.rs"]
+mod communication;
 #[path = "application_commands/documents.rs"]
 mod documents;
 #[path = "application_commands/firm.rs"]

@@ -1187,7 +1187,17 @@ pub(crate) async fn calendar_deadline_mirror_door(
     let mut results = Vec::new();
     for project in selected {
         let start = std::time::Instant::now();
-        let result = mirror_one(&state, &project, request.dry_run).await;
+        let mut result = mirror_one(&state, &project, request.dry_run).await;
+        if result.outcome == "calendar_owner_missing" {
+            if !request.all {
+                return Ok((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(serde_json::json!({"error": result.outcome, "message": result.detail})),
+                )
+                    .into_response());
+            }
+            result.outcome = "runtime_not_configured";
+        }
         tracing::debug!(
             project_id = %project.id,
             elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
@@ -1210,6 +1220,9 @@ pub(crate) async fn mirror_one(
         .await
     {
         Ok(calendar) => calendar,
+        Err(IntegrationError::CalendarOwnerMissing) => {
+            return missing_calendar_owner(state, project).await;
+        }
         Err(error) => return unavailable(project, &error),
     };
     let Ok(_guard) = calendar_lock(project.id).await else {
@@ -1241,6 +1254,25 @@ pub(crate) async fn mirror_one(
             ..ProjectOutcome::plain(project.code.clone(), "provider_unavailable")
         },
     }
+}
+
+async fn missing_calendar_owner(
+    state: &ApiState,
+    project: &store::projects::Project,
+) -> ProjectOutcome {
+    if let Some(id) = project.firm_id {
+        if let Ok(Some(firm)) = store::firms::find_by_id(&state.application_store, id).await {
+            return ProjectOutcome::with_detail(
+                project.code.clone(),
+                "calendar_owner_missing",
+                format!(
+                    "Firm {:?} has no Workspace calendar owner. Choose one in Firm Settings.",
+                    firm.name
+                ),
+            );
+        }
+    }
+    ProjectOutcome::plain(project.code.clone(), "provider_unavailable")
 }
 
 async fn calendar_recorded(state: &ApiState, project_id: uuid::Uuid) -> Option<bool> {

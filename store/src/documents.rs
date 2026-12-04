@@ -52,6 +52,7 @@ pub use model::documents::{
     SigningMethod, MAX_DOCUMENT_UPLOAD_BYTES, MAX_MEDIA_DOCUMENT_UPLOAD_BYTES,
     MAX_STREAMING_UPLOAD_BYTES,
 };
+pub use model::documents::{ProviderSignaturePlacement, ProviderSignaturePlacements};
 
 /// Maximum REST request size needed to carry the document limit as base64 JSON.
 ///

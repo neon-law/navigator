@@ -698,7 +698,7 @@ route_allow if {
 }
 
 # /app/api/projects/{id}/deadlines, PATCH .../deadlines/{deadline_id}, and POST
-# .../deadlines/{deadline_id}/{complete,cancel,reopen}. Lawyer tier, the same gate the
+# .../deadlines/{deadline_id}/{complete,cancel,reopen,triage}. Lawyer tier, the same gate the
 # `LawyerSession` extractor applies; the handler repeats the matter-scope check
 # and collapses an out-of-scope Project to 404. Without these the writes behind
 # `navigator project deadline` reached only Owner and Admin through the bypass.
@@ -727,7 +727,7 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "deadlines"
-    input.path[6] in {"complete", "cancel", "reopen"}
+    input.path[6] in {"complete", "cancel", "reopen", "triage"}
     count(input.path) == 7
     input.method == "POST"
     is_lawyer(input.session)
@@ -951,6 +951,23 @@ route_allow if {
     input.path[5] in {"import-meetings", "share-summary"}
     input.method == "POST"
     is_lawyer(input.session)
+}
+
+route_allow if {
+    count(input.path) == 7
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "communications"
+    input.path[6] == "retire"
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    count(input.path) == 7
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "communications"
+    input.path[6] == "retire"
 }
 
 # Record an E-Filing Transaction status (LAW-128): POST

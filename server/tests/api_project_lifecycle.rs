@@ -1077,6 +1077,18 @@ async fn assert_deadline_batch_includes_only_participating_projects(
         !project_ids.contains(&inaccessible),
         "exclude the nonparticipating Project"
     );
+    let inventory = fx
+        .get(
+            "/app/api/lawyer/deadline-projects?scope=participating",
+            Some(Role::Lawyer),
+            Some(fx.lawyer),
+        )
+        .await;
+    assert_eq!(inventory.status(), StatusCode::OK);
+    let inventory = json(inventory).await;
+    assert_eq!(inventory["scope"], "participating");
+    assert_eq!(inventory["projects"], batch["projects"]);
+    assert!(inventory.get("deadlines").is_none());
 
     let mut deadline_projects = batch["deadlines"]
         .as_array()

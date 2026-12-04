@@ -280,6 +280,25 @@ pub enum SigningMethod {
     DropboxSign,
 }
 
+/// A placement returned by the signature provider. Coordinates remain in the provider's frame.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderSignaturePlacement {
+    pub role: Option<String>,
+    pub field: String,
+    pub anchor: Option<String>,
+    pub document_id: Option<String>,
+    pub page: Option<u32>,
+    pub x: Option<i64>,
+    pub y: Option<i64>,
+}
+
+/// A read-only snapshot of the provider's draft fields.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderSignaturePlacements {
+    pub envelope_id: String,
+    pub fields: Vec<ProviderSignaturePlacement>,
+}
+
 /// Require an envelope UUID for onboarding uploads declared as signed through `DocuSign`.
 ///
 /// # Errors

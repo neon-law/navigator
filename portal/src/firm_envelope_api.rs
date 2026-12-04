@@ -43,6 +43,21 @@ async fn administration_provider(
         })
 }
 
+fn expected_connect_endpoint(base: Option<&str>, firm: Uuid) -> Option<String> {
+    let mut url = reqwest::Url::parse(base?).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    url.set_path(&format!("/webhook/esignature/firm/{firm}"));
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
 pub(super) async fn connect_health(
     State(state): State<ApiState>,
     super::AdminSession(session): super::AdminSession,
@@ -64,6 +79,7 @@ pub(super) async fn connect_health(
         .map_err(internal)?;
     Ok(Json(json!({
         "checked_at": now,
+        "expected_endpoint_url": expected_connect_endpoint(state.canonical_base_url.as_deref(), firm),
         "active": health.active,
         "require_acknowledgement": health.require_acknowledgement,
         "logging_enabled": health.logging_enabled,
@@ -514,4 +530,29 @@ pub(super) async fn create_packet_draft(
         })),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn connect_health_endpoint_uses_only_the_canonical_origin_and_owning_firm() {
+        let firm = uuid::Uuid::now_v7();
+        assert_eq!(
+            super::expected_connect_endpoint(
+                Some("https://sign.example.test/other?q=hidden#fragment"),
+                firm
+            ),
+            Some(format!(
+                "https://sign.example.test/webhook/esignature/firm/{firm}"
+            ))
+        );
+        assert_eq!(super::expected_connect_endpoint(None, firm), None);
+        assert_eq!(
+            super::expected_connect_endpoint(
+                Some("https://login:password@sign.example.test"),
+                firm
+            ),
+            None
+        );
+    }
 }

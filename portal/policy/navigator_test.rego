@@ -1638,21 +1638,25 @@ test_anonymous_denied_complete_a_deadline if {
 test_lawyer_can_cancel_or_reopen_a_deadline if {
 	authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "cancel"], "method": "POST", "session": lawyer_session}
 	authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "reopen"], "method": "POST", "session": lawyer_session}
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "triage"], "method": "POST", "session": lawyer_session}
 }
 
 test_clerk_denied_cancel_or_reopen_a_deadline if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "cancel"], "method": "POST", "session": clerk_session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "reopen"], "method": "POST", "session": clerk_session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "triage"], "method": "POST", "session": clerk_session}
 }
 
 test_client_denied_cancel_or_reopen_a_deadline if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "cancel"], "method": "POST", "session": client_session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "reopen"], "method": "POST", "session": client_session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "triage"], "method": "POST", "session": client_session}
 }
 
 test_anonymous_denied_cancel_or_reopen_a_deadline if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "cancel"], "method": "POST", "session": null}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "reopen"], "method": "POST", "session": null}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines", "d1", "triage"], "method": "POST", "session": null}
 }
 
 test_lawyer_denied_an_unknown_deadline_verb if {

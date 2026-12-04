@@ -18,6 +18,8 @@ pub struct ProjectNotationRow {
     pub state_entered_at: std::collections::BTreeMap<String, String>,
     pub respondent_email: Option<String>,
     pub signature_request_id: Option<String>,
+    #[serde(default)]
+    pub signature_state: Option<String>,
     pub last_transition_at: Option<String>,
     /// Whether the run's pinned template digest has been overtaken by the
     /// template's current definition on the repository's main (LAW-201).
@@ -95,10 +97,9 @@ pub async fn project_notation_board(
         let respondent = store::persons::find_by_id(application_store, notation.person_id)
             .await
             .map_err(|error| error.to_string())?;
-        let signature_request_id =
-            store::signatures::request_id_for_notation(application_store, notation.id)
-                .await
-                .map_err(|error| error.to_string())?;
+        let signature = store::signatures::latest_for_notation(application_store, notation.id)
+            .await
+            .map_err(|error| error.to_string())?;
         let last_transition_at = state_entered_at
             .get(&notation.state)
             .cloned()
@@ -112,7 +113,8 @@ pub async fn project_notation_board(
             workflow_states,
             state_entered_at,
             respondent_email: respondent.map(|person| person.email),
-            signature_request_id,
+            signature_request_id: signature.as_ref().map(|row| row.provider_id.clone()),
+            signature_state: signature.map(|row| row.state.as_str().to_owned()),
             last_transition_at,
             template_stale,
         });
@@ -489,6 +491,7 @@ mod tests {
             .into(),
             respondent_email: Some("client@example.test".to_string()),
             signature_request_id: Some("signature-uuid".to_string()),
+            signature_state: Some("requested".to_string()),
             last_transition_at: Some("2026-09-25T14:03:00Z".to_string()),
             template_stale: false,
         };
