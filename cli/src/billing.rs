@@ -90,6 +90,7 @@ pub(crate) fn money(cents: Option<i64>) -> String {
 fn render(report: &BillingReport) -> Result<String, std::fmt::Error> {
     let mut text = String::new();
     write_actions(&mut text, &report.needs_my_action)?;
+    write_claim_group(&mut text, "Accruing", &report.accruing_claims)?;
     let (heading, time) = report
         .project_time
         .as_ref()
@@ -139,24 +140,55 @@ fn render(report: &BillingReport) -> Result<String, std::fmt::Error> {
             writeln!(text, "  {} · {}", fee.project, fee.basis)?;
         }
     }
+    if let Some(coverage) = &report.plan_coverage {
+        writeln!(text, "\nLegal Plan coverage")?;
+        writeln!(
+            text,
+            "  Verified hourly ceilings {} · Remaining {} · Unverified Projects {}",
+            money(Some(coverage.verified_ceiling_cents)),
+            money(Some(coverage.verified_remaining_cents)),
+            coverage.unverified_projects,
+        )?;
+        for project in &coverage.projects {
+            writeln!(
+                text,
+                "  {} · Ceiling {} · Recorded {} · Filed {} · Remaining {}",
+                project.project,
+                money(project.ceiling_cents),
+                money(Some(project.recorded_cents)),
+                money(Some(project.claimed_cents)),
+                money(project.remaining_cents),
+            )?;
+        }
+    }
     if !report.contingency.is_empty() {
         writeln!(text, "\nContingency fees")?;
         for matter in &report.contingency {
             write_contingency(&mut text, matter)?;
         }
     }
-    if !report.other_claims.is_empty() {
-        writeln!(text, "\nOther Legal Plan Claims")?;
-        for claim in &report.other_claims {
-            writeln!(
-                text,
-                "  {} · {} · {}",
-                claim.project, claim.benefit, claim.id
-            )?;
-            write_claim(&mut text, claim)?;
-        }
-    }
+    write_claim_group(&mut text, "Other Legal Plan Claims", &report.other_claims)?;
     Ok(text)
+}
+
+fn write_claim_group(
+    text: &mut String,
+    heading: &str,
+    claims: &[ClaimBilling],
+) -> std::fmt::Result {
+    if claims.is_empty() {
+        return Ok(());
+    }
+    writeln!(text, "\n{heading}")?;
+    for claim in claims {
+        writeln!(
+            text,
+            "  {} · {} · {}",
+            claim.project, claim.benefit, claim.id
+        )?;
+        write_claim(text, claim)?;
+    }
+    Ok(())
 }
 
 fn write_actions(text: &mut String, actions: &[BillingAction]) -> std::fmt::Result {
@@ -214,7 +246,31 @@ fn write_claim(text: &mut String, claim: &ClaimBilling) -> std::fmt::Result {
         money(claim.filed_cents.map(i64::from)),
         money(claim.approved_outstanding_cents),
         money(Some(claim.net_cash_received_cents))
-    )
+    )?;
+    if let Some(filing) = &claim.filing {
+        if let (Some(used), Some(remaining)) = (
+            filing.covered_minutes_used,
+            filing.covered_minutes_remaining,
+        ) {
+            writeln!(
+                text,
+                "    {used} covered min used · {remaining} covered min remaining"
+            )?;
+        }
+        write!(text, "    ")?;
+        if let Some(on) = filing.fileable_on {
+            write!(text, "Fileable from {on} · ")?;
+        }
+        if let Some(due_on) = filing.due_on {
+            write!(text, "File by {due_on} · ")?;
+        }
+        writeln!(
+            text,
+            "File with {} · Filer {}",
+            filing.destination, filing.filer
+        )?;
+    }
+    Ok(())
 }
 
 fn percent(basis_points: i32) -> String {

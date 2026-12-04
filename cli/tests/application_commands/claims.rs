@@ -130,6 +130,56 @@ fn worklist(site: &LiveSite) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_verified_hourly_benefit_reports_coverage_before_and_after_work() {
+    store::test_support::with_postgres(async {
+        let (site, _) = plan_matter().await;
+        site.navigator(&[
+            "legal-plan",
+            "set",
+            "--benefit-code",
+            "LELG",
+            "--cap-shape",
+            "hourly-cap",
+            "--cap-minutes",
+            "480",
+            "--plan-rate-cents-per-hour",
+            "10000",
+        ])
+        .assert()
+        .success();
+        let before = site.json(&["billing"]);
+        let before = &before["plan_coverage"];
+        assert_eq!(before["verified_ceiling_cents"], 80_000);
+        assert_eq!(before["verified_remaining_cents"], 80_000);
+        let served = (Utc::now().date_naive() - Duration::days(1)).to_string();
+        site.json(&[
+            "billing",
+            "work",
+            "--service",
+            "legal-ease-legal-guard",
+            "--benefit",
+            "LELG",
+            "--performed-on",
+            &served,
+            "--attorney-minutes",
+            "90",
+            "--authorization-reference",
+            "synthetic-authorization",
+            "--rate-cents-per-hour",
+            "10000",
+            "--covered-minutes",
+            "480",
+        ]);
+        let after = site.json(&["billing"]);
+        let coverage = &after["plan_coverage"];
+        assert_eq!(coverage["verified_ceiling_cents"], 80_000);
+        assert_eq!(coverage["projects"][0]["recorded_cents"], 15_000);
+        assert_eq!(coverage["verified_remaining_cents"], 65_000);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)] // The acceptance walk: rules, work, packet, filing, reference.
 async fn a_prepared_claim_files_its_packet_and_is_filed_by_its_sent_message() {
     store::test_support::with_postgres(async {
@@ -170,7 +220,20 @@ async fn a_prepared_claim_files_its_packet_and_is_filed_by_its_sent_message() {
             serde_json::json!(["engagement_letter"])
         );
 
-        let served = (Utc::now().date_naive() - Duration::days(3)).to_string();
+        let served = Utc::now().date_naive() - Duration::days(3);
+        let due_on = served + Duration::days(30);
+        sqlx::query(
+            "INSERT INTO legal_plan_filing_rule (legal_plan_id,benefit_code,effective_on,trigger,
+             filing_window_days,filing_destination,filer)
+             SELECT legal_plan_id,'Document review',$2,'service_completed',30,
+             'https://claims.example.com/upload','Firm' FROM project WHERE id=$1",
+        )
+        .bind(site.project.id)
+        .bind(served.pred_opt().unwrap())
+        .execute(site.pg.pool())
+        .await
+        .unwrap();
+        let served = served.to_string();
         let work = site.json(&[
             "billing",
             "work",
@@ -192,18 +255,26 @@ async fn a_prepared_claim_files_its_packet_and_is_filed_by_its_sent_message() {
         let claim = work["id"].as_str().unwrap().to_owned();
         site.json(&["billing", "prepare", "--claim", &claim, "--on", &served]);
 
-        // The benefit's filing rule in effect on the service date decides
-        // where the claim is filed, over the plan-wide claim filing.
+        // Existing claims keep the rule recorded with their work when a more
+        // recent configuration also applies on the service date.
         sqlx::query(
             "INSERT INTO legal_plan_filing_rule (legal_plan_id,benefit_code,effective_on,trigger,
-             filing_destination,filer) SELECT legal_plan_id,'Document review',$2::date,
-             'service_completed','https://claims.example.com/upload','Firm' FROM project WHERE id=$1",
+             filing_window_days,filing_destination,filer)
+             SELECT legal_plan_id,'Document review',$2::date,'service_completed',60,
+             'https://claims.example.com/revised','Plan' FROM project WHERE id=$1",
         )
         .bind(site.project.id)
         .bind(&served)
         .execute(site.pg.pool())
         .await
         .unwrap();
+        let billing = worklist(&site);
+        assert!(
+            billing.contains(&format!("File by {due_on}")),
+            "billing output is missing the pinned filing due date"
+        );
+        assert!(billing.contains("https://claims.example.com/upload"));
+        assert!(billing.contains("Filer Firm"));
         let out = site.root.path().join("packet.pdf");
         let out_arg = out.display().to_string();
         let filed = site.json(&["billing", "packet", "--claim", &claim, "--out", &out_arg]);

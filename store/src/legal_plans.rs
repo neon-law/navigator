@@ -60,6 +60,10 @@ pub enum PlanMatterType {
     ContestedDivorce,
     Custody,
     Probate,
+    PostDivorce,
+    Adoption,
+    Conservatorship,
+    SchoolProceedings,
 }
 
 impl PlanMatterType {
@@ -73,6 +77,10 @@ impl PlanMatterType {
             Self::ContestedDivorce => "contested_divorce",
             Self::Custody => "custody",
             Self::Probate => "probate",
+            Self::PostDivorce => "post_divorce",
+            Self::Adoption => "adoption",
+            Self::Conservatorship => "conservatorship",
+            Self::SchoolProceedings => "school_proceedings",
         }
     }
 
@@ -89,6 +97,10 @@ impl PlanMatterType {
             "contested_divorce" => Ok(Self::ContestedDivorce),
             "custody" => Ok(Self::Custody),
             "probate" => Ok(Self::Probate),
+            "post_divorce" => Ok(Self::PostDivorce),
+            "adoption" => Ok(Self::Adoption),
+            "conservatorship" => Ok(Self::Conservatorship),
+            "school_proceedings" => Ok(Self::SchoolProceedings),
             _ => Err(LegalPlanError::Invalid("matter_type")),
         }
     }
@@ -521,6 +533,15 @@ pub async fn project_benefit_terms(
     firm_id: Uuid,
     project_id: Uuid,
 ) -> Result<Option<PlanBenefitTerms>, LegalPlanError> {
+    let mut connection = pg.pool().acquire().await?;
+    project_benefit_terms_on(&mut connection, firm_id, project_id).await
+}
+
+pub(crate) async fn project_benefit_terms_on(
+    connection: &mut sqlx::PgConnection,
+    firm_id: Uuid,
+    project_id: Uuid,
+) -> Result<Option<PlanBenefitTerms>, LegalPlanError> {
     let row = sqlx::query(
         "SELECT plan_cap_shape,plan_cap_cents,plan_cap_minutes,plan_contested_cap_cents, \
          plan_rate_cents_per_hour,plan_paralegal_rate_cents_per_hour, \
@@ -529,7 +550,7 @@ pub async fn project_benefit_terms(
     )
     .bind(firm_id)
     .bind(project_id)
-    .fetch_optional(&pg.0)
+    .fetch_optional(connection)
     .await?;
     row.map(|row| {
         let shape: &str = row.try_get("plan_cap_shape")?;
@@ -545,6 +566,19 @@ pub async fn project_benefit_terms(
         })
     })
     .transpose()
+}
+
+/// The carrier's maximum for a verified hourly benefit with a recorded plan rate.
+#[must_use]
+pub fn verified_hourly_ceiling(terms: &PlanBenefitTerms) -> Option<i64> {
+    use model::plan_benefit::PlanCapShape;
+
+    if terms.cap_shape != PlanCapShape::HourlyCap {
+        return None;
+    }
+    let minutes = terms.cap_minutes?;
+    let rate = terms.plan_rate_cents_per_hour?;
+    Some(crate::time_entries::entry_amount_cents(minutes, rate))
 }
 
 /// Which Firm holds one plan, by id alone. The check the Project plan
@@ -870,6 +904,10 @@ mod tests {
             PlanMatterType::ContestedDivorce,
             PlanMatterType::Custody,
             PlanMatterType::Probate,
+            PlanMatterType::PostDivorce,
+            PlanMatterType::Adoption,
+            PlanMatterType::Conservatorship,
+            PlanMatterType::SchoolProceedings,
         ] {
             assert_eq!(
                 PlanMatterType::parse(matter_type.as_str()).unwrap(),

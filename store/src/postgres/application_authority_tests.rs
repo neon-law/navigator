@@ -1015,6 +1015,33 @@ async fn notation_creation_history_never_skips_unconfigured_or_incomplete_applic
     pg.pool().close().await;
 }
 
+async fn assert_fee_schedule_accepts_matter_type(
+    pg: &PostgresDb,
+    firm: uuid::Uuid,
+    plan: uuid::Uuid,
+    word: &str,
+) {
+    use crate::legal_plans;
+
+    let fee = legal_plans::add_fee_schedule(
+        pg,
+        &legal_plans::NewPlanFeeSchedule {
+            firm_id: firm,
+            legal_plan_id: plan,
+            matter_type: legal_plans::PlanMatterType::parse(word).unwrap(),
+            state: "wa".into(),
+            covered_benefit: "Synthetic covered work".into(),
+            plan_fee_cents: 5_000,
+            supplemental_hourly_cents: None,
+            supplemental_flat_cents: None,
+            effective_on: chrono::Utc::now().date_naive(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(fee.matter_type.as_str(), word);
+}
+
 #[tokio::test]
 async fn verified_plan_terms_follow_the_selected_benefit() {
     use crate::{firms, legal_plans, projects};
@@ -1071,6 +1098,20 @@ async fn verified_plan_terms_follow_the_selected_benefit() {
             .unwrap()
             .unwrap();
         assert_eq!(read().await.unwrap(), Some(terms.clone()));
+        for word in [
+            "post_divorce",
+            "adoption",
+            "conservatorship",
+            "school_proceedings",
+        ] {
+            columns.plan_matter_type = Some(word.to_owned());
+            let updated = projects::set_plan_columns(&source, &pg, project, &columns)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(updated.plan_matter_type.as_deref(), Some(word));
+            assert_fee_schedule_accepts_matter_type(&pg, firm, plan.id, word).await;
+        }
         columns.plan_member_id = Some("SAMPLE-MEMBER".into());
         projects::set_plan_columns(&source, &pg, project, &columns)
             .await
