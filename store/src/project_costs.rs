@@ -98,7 +98,7 @@ pub fn vertex_usage_source_reference(project_id: Uuid, period: &str) -> String {
 /// they attach is the source, named by the entry's own key, so a resubmitted
 /// form finds the cost it already posted instead of charging twice.
 #[must_use]
-pub fn receipt_source_reference(key: Uuid) -> String {
+pub fn hand_entry_source_reference(key: Uuid) -> String {
     format!("receipt::{key}")
 }
 
@@ -498,7 +498,7 @@ pub async fn create_hand_entered(
     use crate::assets::Filed;
     use crate::documents::{DocumentIdentity, IngestArgs};
 
-    let source_reference = receipt_source_reference(expense.key);
+    let source_reference = hand_entry_source_reference(expense.key);
     let mut input = NewProjectCost {
         occurred_on: expense.occurred_on,
         payee: expense.payee.trim().into(),
@@ -1207,7 +1207,7 @@ mod tests {
             assert_eq!(cost.billing_status, "unbilled");
             assert_eq!(
                 cost.source_reference.as_deref(),
-                Some(super::receipt_source_reference(expense.key).as_str())
+                Some(super::hand_entry_source_reference(expense.key).as_str())
             );
             let receipt = crate::assets::find_by_id(&db, cost.receipt_document_id)
                 .await
@@ -1226,6 +1226,26 @@ mod tests {
                 1
             );
 
+            // Its Mercury charge cannot post a second cost on the same receipt.
+            let receipt_metadata = super::receipt_metadata(&db, project, cost.receipt_document_id)
+                .await
+                .unwrap();
+            let charge = super::mercury_source_reference(Uuid::now_v7());
+            assert!(super::post_receipt_cost(
+                &pg,
+                project,
+                lawyer,
+                cost.receipt_document_id,
+                cost.occurred_on,
+                receipt_metadata,
+                Some(charge.as_str()),
+            )
+            .await
+            .is_err());
+            let costs = super::list_for_project(&pg, project).await.unwrap();
+            assert_eq!(costs.len(), 1);
+            assert_eq!(costs[0].amount_status, "confirmed");
+
             // A bad entry files nothing.
             let empty = super::HandExpense {
                 key: Uuid::now_v7(),
@@ -1243,7 +1263,7 @@ mod tests {
     #[test]
     fn a_hand_entered_expense_is_sourced_by_its_receipt() {
         let key = Uuid::now_v7();
-        let reference = super::receipt_source_reference(key);
+        let reference = super::hand_entry_source_reference(key);
         assert_eq!(reference, format!("receipt::{key}"));
         assert!(validate_source_reference(&reference));
         assert!(!validate_source_reference(&format!(
