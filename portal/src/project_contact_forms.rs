@@ -201,15 +201,15 @@ mod tests {
 
     #[test]
     fn add_contact_needs_a_name_an_email_and_a_contact_reason() {
-        assert!(check_add(&form("Dana Reyes", "dana@example.com", "opposing_counsel")).is_ok());
+        assert!(check_add(&form("Dana Doe", "dana@example.com", "opposing_counsel")).is_ok());
         assert!(check_add(&form(" ", "dana@example.com", "opposing_counsel")).is_err());
-        assert!(check_add(&form("Dana Reyes", "dana", "opposing_counsel")).is_err());
+        assert!(check_add(&form("Dana Doe", "dana", "opposing_counsel")).is_err());
         assert!(check_add(&form(
-            "Dana Reyes",
+            "Dana Doe",
             "dana@example.com",
             "counterparty_officer"
         ))
         .is_err());
-        assert!(check_add(&form("Dana Reyes", "dana@example.com", "court")).is_err());
+        assert!(check_add(&form("Dana Doe", "dana@example.com", "court")).is_err());
     }
 }

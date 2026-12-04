@@ -946,11 +946,11 @@ mod tests {
     #[test]
     fn the_conflicts_check_lists_each_name_found_on_a_matter() {
         let mut v = view(ProjectNewQuery {
-            conflict: Some("Reyes".into()),
+            conflict: Some("Doe".into()),
             ..ProjectNewQuery::default()
         });
         v.conflict_hits = vec![crate::lawyer_dashboard::reports::ConflictHit {
-            name: "Dana Reyes".into(),
+            name: "Dana Doe".into(),
             role: "Opposing party".into(),
             side: "other-side".into(),
             code: "menon-divorce-nv".into(),
@@ -960,8 +960,8 @@ mod tests {
             html.contains(r#"method="get""#) && html.contains(r#"action="/app/projects/new""#),
             "{html}"
         );
-        assert!(html.contains(r#"value="Reyes""#), "{html}");
-        assert!(html.contains("Dana Reyes"), "{html}");
+        assert!(html.contains(r#"value="Doe""#), "{html}");
+        assert!(html.contains("Dana Doe"), "{html}");
         assert!(
             html.contains(r#"href="/app/projects/menon-divorce-nv/contacts""#),
             "{html}"

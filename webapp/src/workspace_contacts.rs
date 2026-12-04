@@ -210,7 +210,7 @@ pub(crate) async fn matter_contacts(
 
 /// The prototype's contact card: who they are, how to reach them, and Call, Email and (on the matter tab) Edit.
 pub(crate) fn card(contact: &ContactCard, edit: Option<&str>) -> Element {
-    // The first letters of the first two words, letters only, as the prototype does: "Dana Reyes (sample)" is "DR".
+    // The first letters of the first two words, letters only, as the prototype does: "Dana Doe (sample)" is "DD".
     let letters: String = contact
         .name
         .chars()
@@ -597,7 +597,7 @@ mod tests {
     #[test]
     fn a_north_american_number_reads_as_one() {
         assert_eq!(display_phone("+17025550142"), "(702) 555-0142");
-        assert_eq!(display_phone("+442071234567"), "+442071234567");
+        assert_eq!(display_phone("+33123456789"), "+33123456789");
     }
 
     #[test]
@@ -605,7 +605,7 @@ mod tests {
         let data = MatterContacts {
             contacts: vec![
                 contact("Casey Client", "client", "Client"),
-                contact("Dana Reyes", "other-side", "Opposing counsel"),
+                contact("Dana Doe", "other-side", "Opposing counsel"),
             ],
             reasons: vec![("opposing_counsel".into(), "Opposing counsel".into())],
         };
