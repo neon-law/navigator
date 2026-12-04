@@ -573,7 +573,12 @@ fn resolve_firm_identity(
             let key =
                 letterhead::resolve_brand(manifest.brand.as_deref(), manifest.host.as_deref())
                     .map_err(|error| error.to_string())?;
-            let mut rendered = attempt_runtime_letterhead(key, ci)?;
+            let software_host = manifest.host.as_deref().filter(|host| {
+                key != views::brand::BrandKey::Neon
+                    && letterhead::resolve_brand(None, Some(host))
+                        == Ok(views::brand::BrandKey::Neon)
+            });
+            let mut rendered = attempt_runtime_letterhead(key, software_host, ci)?;
             if key == views::brand::BrandKey::GuiebShook {
                 let template_jurisdiction = projects::matter::jurisdiction_of(contents);
                 let jurisdiction = manifest
@@ -629,6 +634,7 @@ struct ProjectLetterhead {
 /// on which answer a live read would have given (LAW-19).
 fn attempt_runtime_letterhead(
     key: views::brand::BrandKey,
+    software_host: Option<&str>,
     ci: bool,
 ) -> Result<ProjectLetterhead, String> {
     let budget = std::time::Duration::from_secs(3);
@@ -637,7 +643,9 @@ fn attempt_runtime_letterhead(
     // eager construction needs the time driver it is about to run under.
     let attempted = tokio::runtime::Runtime::new()
         .expect("tokio runtime")
-        .block_on(async move { tokio::time::timeout(budget, runtime_letterhead(key, ci)).await });
+        .block_on(async move {
+            tokio::time::timeout(budget, runtime_letterhead(key, software_host, ci)).await
+        });
     match attempted {
         Ok(Ok(rendered)) => Ok(rendered),
         Ok(Err(reason)) => letterhead_failure(key, &reason, ci),
@@ -675,23 +683,25 @@ fn letterhead_failure(
 pub const LETTERHEAD_API_BASE_ENV: &str = "NAVIGATOR_LETTERHEAD_API_BASE";
 
 /// The deployment base and bearer the letterhead row is read with: the
-/// Brand's own host, as `navigator site login` stored the lawyer's
-/// session. The `NAVIGATOR_LETTERHEAD_API_BASE` override points the read
+/// Brand's own host or the Project's general software host, with the matching
+/// `navigator site login` session. The `NAVIGATOR_LETTERHEAD_API_BASE` override points the read
 /// at a test double or harness endpoint instead, and skips the session —
 /// such an endpoint serves the row itself.
-fn letterhead_endpoint(key: views::brand::BrandKey) -> Result<(String, Option<String>), String> {
+fn letterhead_endpoint(
+    key: views::brand::BrandKey,
+    software_host: Option<&str>,
+) -> Result<(String, Option<String>), String> {
     if let Some(base) = std::env::var_os(LETTERHEAD_API_BASE_ENV).filter(|v| !v.is_empty()) {
         return Ok((base.to_string_lossy().into_owned(), None));
     }
     let compiled = letterhead::for_brand(key).map_err(|error| error.to_string())?;
-    match remote::matching_stored_session(&compiled.web)
+    let host = software_host.unwrap_or(&compiled.web);
+    match remote::matching_stored_session(host)
         .map_err(|error| format!("the `site login` session could not be read: {error}"))?
     {
         remote::MatchingSession::Valid(base, token) => Ok((base, Some(token))),
         remote::MatchingSession::Absent => Err(format!(
-            "no `navigator site login` session for {} — run `navigator site login --host {}`",
-            compiled.web,
-            key.apex().unwrap_or_else(|| key.as_str())
+            "no `navigator site login` session for {host} — run `navigator site login --host {host}`"
         )),
         remote::MatchingSession::Expired => Err(format!(
             "the `site login` session for {} has expired — run `navigator site login --host {}`",
@@ -708,9 +718,10 @@ fn letterhead_endpoint(key: views::brand::BrandKey) -> Result<(String, Option<St
 /// back to the compiled registry and announces it.
 async fn runtime_letterhead(
     key: views::brand::BrandKey,
+    software_host: Option<&str>,
     ci: bool,
 ) -> Result<ProjectLetterhead, String> {
-    let (base, token) = letterhead_endpoint(key)?;
+    let (base, token) = letterhead_endpoint(key, software_host)?;
     let runtime = letterhead::for_brand_runtime(key, &base, token.as_deref(), ci)
         .await
         .map_err(|error| error.to_string())?;

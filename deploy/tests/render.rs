@@ -1527,14 +1527,30 @@ fn a_project_host_frames_the_letter_with_that_brands_letterhead() {
 }
 
 #[test]
-fn a_declared_project_brand_cannot_override_the_host() {
-    let key = other_brand();
-    let neon_host = views::brand::BrandKey::Neon.hosts()[1];
+fn the_general_host_prints_the_explicit_project_brand_in_word() {
+    let key = views::brand::BrandKey::Aegis;
+    let host = views::brand::BrandKey::Neon.hosts()[1];
+    let work = TempDir::new().unwrap();
+    let src = letter_in_project(
+        &work,
+        &format!("  host: {host}\n  brand: {}\n", key.as_str()),
+    );
+    let header = word_letterhead(&work, &src);
+    assert!(
+        header.contains(&format!("contact@{}", key.apex().unwrap())),
+        "{header}"
+    );
+}
+
+#[test]
+fn a_declared_project_brand_cannot_override_a_practice_host() {
+    let key = views::brand::BrandKey::Aegis;
+    let practice_host = views::brand::BrandKey::Vesta.hosts()[1];
     let work = TempDir::new().unwrap();
     let src = letter_in_project(
         &work,
         &format!(
-            "  host: {neon_host}\n  firm: 00000000-0000-0000-0000-000000000001\n  brand: {}\n",
+            "  host: {practice_host}\n  firm: 00000000-0000-0000-0000-000000000001\n  brand: {}\n",
             key.as_str()
         ),
     );

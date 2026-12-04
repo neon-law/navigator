@@ -2,8 +2,8 @@
 //!
 //! `project.host` in `navigator.yaml` selects the Brand from the compiled
 //! registry ([`views::brand::registered_brand_key`], or the Brand's apex).
-//! An optional `project.brand` must agree with that host-selected Brand.
-//! `hudson` renders the letterhead frame for the Brand this resolves.
+//! An optional `project.brand` must agree on a practice Brand host. The
+//! general Neon host uses the Project's explicit Brand for legal artifacts.
 //!
 //! A Brand the registry does not know is a refusal naming the key or host,
 //! never the default letterhead: a letter on the wrong Brand's letterhead
@@ -73,7 +73,7 @@ impl fmt::Display for LetterheadError {
 
 impl std::error::Error for LetterheadError {}
 
-/// The Brand selected by a Project's host, checked against its Brand assertion.
+/// The Brand a Project's legal artifacts wear on its host.
 ///
 /// # Errors
 /// [`LetterheadError`] naming the key or host that resolves to no Brand.
@@ -90,12 +90,13 @@ pub fn resolve_brand(brand: Option<&str>, host: Option<&str>) -> Result<BrandKey
     let resolved = registered_brand_key(host)
         .or_else(|| brand_key_for_apex(host))
         .ok_or_else(|| LetterheadError::UnknownHost(host.to_string()))?;
-    if let Some(declared) = asserted {
-        if declared != resolved {
-            return Err(LetterheadError::BrandMismatch { declared, resolved });
+    match asserted {
+        Some(declared) if resolved == BrandKey::Neon => Ok(declared),
+        Some(declared) if declared != resolved => {
+            Err(LetterheadError::BrandMismatch { declared, resolved })
         }
+        _ => Ok(resolved),
     }
-    Ok(resolved)
 }
 
 /// The Firm's office a notation for one jurisdiction is filled from
@@ -149,11 +150,23 @@ mod tests {
     use views::brand::BrandKey;
 
     #[test]
-    fn a_declared_brand_cannot_override_the_host() {
-        let other = BrandKey::ALL[1];
-        assert!(
-            resolve_brand(Some(other.as_str()), Some(BrandKey::Neon.hosts()[0])).is_err(),
-            "a declaration must agree with the host-selected Brand"
+    fn the_general_host_uses_the_project_brand_but_a_practice_host_requires_agreement() {
+        let declared = BrandKey::Aegis;
+        for host in BrandKey::Neon
+            .hosts()
+            .iter()
+            .copied()
+            .chain(BrandKey::Neon.apex())
+        {
+            assert_eq!(
+                resolve_brand(Some(declared.as_str()), Some(host)),
+                Ok(declared)
+            );
+        }
+        let resolved = BrandKey::Vesta;
+        assert_eq!(
+            resolve_brand(Some(declared.as_str()), resolved.apex()),
+            Err(LetterheadError::BrandMismatch { declared, resolved }),
         );
     }
 
