@@ -81,6 +81,14 @@ pub(super) fn validate_origin(origin: &str) -> Result<url::Url> {
 /// hanging an agent shell; the value is returned to the caller and appears in
 /// no message. `env` lets a test isolate git's configuration.
 pub(crate) fn git_credential_token(root: &str, env: &[(&str, &str)]) -> Result<String> {
+    git_credential(root, env).map(|(token, _)| token)
+}
+
+pub(crate) fn git_credential_expiry(root: &str) -> Result<i64> {
+    git_credential(root, &[]).map(|(_, expires)| expires)
+}
+
+fn git_credential(root: &str, env: &[(&str, &str)]) -> Result<(String, i64)> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -130,7 +138,7 @@ pub(crate) fn git_credential_token(root: &str, env: &[(&str, &str)]) -> Result<S
     ensure!((1..=3600).contains(&ttl), "{}", missing());
     field("password")
         .filter(|password| !password.is_empty())
-        .map(str::to_owned)
+        .map(|password| (password.to_owned(), expires))
         .with_context(missing)
 }
 

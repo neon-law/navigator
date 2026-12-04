@@ -860,6 +860,10 @@ protected merge and the exact-commit deployment, verifies configured mirror refs
 it can fast-forward safely. The summary counts verified repositories and lists the ones that need attention. `--draft`
 requires a verified staging delivery and stops with draft review URLs.
 
+Before modifying a checkout, the bump reports Navigator sessions for manifest and registered Brand hosts and Git OAuth
+credentials for configured Forgejo remotes. The report includes expirations and all sign-ins that need attention.
+`--dry-run` shows the same preflight. Navigator checks session validity again just before publishing a release topic.
+
 Prepare and sign the release changes on `release/<tag>` in each changed Project. With the pinned Navigator release, run
 `navigator release preflight --repo <checkout> --revision release/<tag>`. Its JSON names the commit, the repository
 checks, the paths a local gate would repair and the live document findings. A failed check, pending repair or

@@ -845,6 +845,9 @@ async fn review(
         if mode.prepares() && !prepare {
             bump::verify_prepared(dir, &head).await?;
         }
+        if mode.prepares() {
+            bump::recheck_sessions(dir, &targets.destinations)?;
+        }
         publish(dir, targets, &topic, &head, &base, &base_sha).await?;
         let request = ReviewRequest {
             head_branch: branch.clone(),

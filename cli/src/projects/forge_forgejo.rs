@@ -87,7 +87,7 @@ impl ForgejoForge {
 
     /// The forge's origin as the remote names it: its scheme and authority,
     /// with ssh and scp-style remotes read as the forge's https origin.
-    fn remote_root(remote: &str) -> Result<String> {
+    pub(super) fn remote_root(remote: &str) -> Result<String> {
         if !remote.contains("://") {
             let (user_host, path) = remote
                 .split_once(':')
