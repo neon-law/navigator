@@ -1,0 +1,153 @@
+//! Project-scoped provenance for the exact Template version a Notation opened from.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::{ProjectClausePin, ProjectClauseUsage, ProjectClauseVersion};
+use store::application_store::ApplicationStore;
+use store::templates::Template;
+use uuid::Uuid;
+
+struct ReadTemplate {
+    template: Template,
+    sources: Vec<String>,
+    digest: String,
+}
+
+/// Read usage through the firm-side participation ledger, including for Admin and Owner.
+pub async fn read(
+    db: &ApplicationStore,
+    storage: &Arc<dyn cloud::StorageService>,
+    person_id: Option<Uuid>,
+    role: store::persons::Role,
+    code: &str,
+) -> Result<ProjectClauseUsage, String> {
+    let projects = store::access::visible_projects_as_lawyer(db, person_id, role)
+        .await?
+        .into_iter()
+        .map(|project| (project.id, project))
+        .collect::<BTreeMap<_, _>>();
+    if projects.is_empty() {
+        return Ok(ProjectClauseUsage::default());
+    }
+    let ids: Vec<_> = projects.keys().copied().collect();
+    let notations = store::notations::list_by_projects(db, &ids)
+        .await
+        .map_err(|error| error.to_string())?;
+    let (verified, unreadable_templates) = verified_templates(db, storage, &ids).await?;
+
+    let mut versions = BTreeMap::<i32, ProjectClauseVersion>::new();
+    let mut arbitration_only = Vec::new();
+    for read in verified.values() {
+        let Some(project) = read.template.project_id.and_then(|id| projects.get(&id)) else {
+            continue;
+        };
+        for version in pinned_versions(&read.sources, code) {
+            versions
+                .entry(version)
+                .or_default()
+                .templates
+                .push(ProjectClausePin {
+                    project: project.code.clone(),
+                    title: read.template.title.clone(),
+                    template: read.template.code.clone(),
+                    notation: None,
+                });
+        }
+    }
+    for notation in notations {
+        let (Some(read), Some(project)) = (
+            verified.get(&notation.template_id),
+            projects.get(&notation.project_id),
+        ) else {
+            continue;
+        };
+        if read.template.project_id.is_some_and(|id| id != project.id)
+            || read
+                .template
+                .firm_id
+                .is_some_and(|firm_id| project.firm_id != Some(firm_id))
+            || notation
+                .template_body_sha256
+                .as_ref()
+                .is_some_and(|digest| digest != &read.digest)
+        {
+            continue;
+        }
+        let pin = ProjectClausePin {
+            project: project.code.clone(),
+            title: read.template.title.clone(),
+            template: read.template.code.clone(),
+            notation: Some(notation.id.to_string()),
+        };
+        if project.status == "open"
+            && read.template.kind.as_deref() == Some("onboarding")
+            && read.sources.iter().all(|reference| {
+                reference.split_once('@').is_some_and(|(clause, _)| {
+                    matches!(
+                        clause,
+                        rules::clauses::ENGAGEMENT_ARBITRATION | "nevada_engagement_arbitration"
+                    )
+                })
+            })
+        {
+            arbitration_only.push(pin.clone());
+        }
+        for version in pinned_versions(&read.sources, code) {
+            versions
+                .entry(version)
+                .or_default()
+                .notations
+                .push(pin.clone());
+        }
+    }
+    for version in versions.values_mut() {
+        version.templates.sort();
+        version.notations.sort();
+    }
+    arbitration_only.sort();
+    Ok(ProjectClauseUsage {
+        versions,
+        arbitration_only,
+        unreadable_templates,
+    })
+}
+
+async fn verified_templates(
+    db: &ApplicationStore,
+    storage: &Arc<dyn cloud::StorageService>,
+    project_ids: &[Uuid],
+) -> Result<(BTreeMap<Uuid, ReadTemplate>, usize), String> {
+    let templates = store::templates::list_project_usage(db, project_ids)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut verified = BTreeMap::new();
+    let mut unreadable_templates = 0;
+    for template in templates {
+        let Ok(body) = store::templates::body(db, storage, &template).await else {
+            unreadable_templates += 1;
+            continue;
+        };
+        let mut sources = rules::clauses::pinned_sources(&body);
+        if sources.is_empty() && template.project_id.is_none() && template.firm_id.is_none() {
+            sources = store::seed::seeded_clause_sources(&template.code, &body).unwrap_or_default();
+        }
+        verified.insert(
+            template.id,
+            ReadTemplate {
+                template,
+                sources,
+                digest: store::assets::sha256_hex(body.as_bytes()),
+            },
+        );
+    }
+
+    Ok((verified, unreadable_templates))
+}
+
+fn pinned_versions<'a>(sources: &'a [String], code: &'a str) -> impl Iterator<Item = i32> + 'a {
+    sources.iter().filter_map(move |reference| {
+        let (clause, version) = reference.split_once('@')?;
+        (clause == code).then(|| version.parse().ok()).flatten()
+    })
+}

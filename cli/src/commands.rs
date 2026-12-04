@@ -437,6 +437,13 @@ fn run_forgejo(action: ForgejoCmd) -> ExitCode {
 /// The Notation envelope verbs a lawyer runs from a Project checkout.
 #[derive(Subcommand)]
 pub enum NotationCmd {
+    /// Read where participating Projects pin each version of a Clause.
+    ClauseUsage {
+        /// Clause code without its version suffix.
+        code: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List existing onboarding agreements across your participating Projects.
     Onboarding {
         /// Navigator site whose session to use.
@@ -688,12 +695,7 @@ fn run() -> ExitCode {
         Command::Assumptions { firm, host, action } => {
             runtime().block_on(crate::assumptions::run(firm, host, action))
         }
-        Command::Notation {
-            action: NotationCmd::Onboarding { host, json },
-        } => runtime().block_on(remote::onboarding_agreements(host.as_deref(), json)),
-        Command::Notation {
-            action: NotationCmd::Render(action),
-        } => crate::notation_render::run(action),
+        Command::Notation { action } => run_notation(action),
         Command::Validate {
             dir,
             fix,
@@ -726,9 +728,31 @@ fn run() -> ExitCode {
             )),
         },
         Command::Projects { action } => runtime().block_on(run_projects(action)),
-        Command::Notation {
-            action: NotationCmd::Envelope { host, action },
-        } => match action {
+        Command::Relationship { action } => runtime().block_on(relationship_log::run(action)),
+        Command::Glossary { action } => crate::glossary::run(action),
+        Command::Site { action } => run_site(action),
+        Command::Release { action } => runtime().block_on(run_release(action)),
+        Command::Github { action } => run_github(action),
+        Command::Forgejo { action } => run_forgejo(action),
+        Command::Calendar(args) => runtime().block_on(args.run()),
+        Command::Billing { host, json } => {
+            runtime().block_on(crate::billing::personal(host.host.as_deref(), json))
+        }
+        Command::Jj { action } => runtime().block_on(projects::jj_commands::run(action)),
+    }
+}
+
+fn run_notation(action: NotationCmd) -> ExitCode {
+    let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
+    match action {
+        NotationCmd::ClauseUsage { code, host } => {
+            runtime().block_on(crate::clause_usage::run(&code, host.host.as_deref()))
+        }
+        NotationCmd::Onboarding { host, json } => {
+            runtime().block_on(remote::onboarding_agreements(host.as_deref(), json))
+        }
+        NotationCmd::Render(action) => crate::notation_render::run(action),
+        NotationCmd::Envelope { host, action } => match action {
             EnvelopeCmd::Prepare { notation_id, open } => runtime().block_on(
                 remote::notation_envelope(host.as_deref(), notation_id, true, open),
             ),
@@ -745,17 +769,6 @@ fn run() -> ExitCode {
                 remote::notation_envelope_status(host.as_deref(), notation_id),
             ),
         },
-        Command::Relationship { action } => runtime().block_on(relationship_log::run(action)),
-        Command::Glossary { action } => crate::glossary::run(action),
-        Command::Site { action } => run_site(action),
-        Command::Release { action } => runtime().block_on(run_release(action)),
-        Command::Github { action } => run_github(action),
-        Command::Forgejo { action } => run_forgejo(action),
-        Command::Calendar(args) => runtime().block_on(args.run()),
-        Command::Billing { host, json } => {
-            runtime().block_on(crate::billing::personal(host.host.as_deref(), json))
-        }
-        Command::Jj { action } => runtime().block_on(projects::jj_commands::run(action)),
     }
 }
 

@@ -141,12 +141,13 @@ Missing answers remain visible placeholders in previews and are refused by the e
 The lawyer tier reads the library at `/app/admin/clauses`. The list shows each Clause's current version, or its latest
 retired version when none is current. Each row shows the kind, input count, retirement status, and how many shared
 Templates pin any version of it. The search box matches a code, a kind, or wording in the body; the kind menu filters
-exactly. `/app/admin/clauses/{code}` shows every version's body and inputs and the Templates that pin that version.
-Usage is read from each shared Template's `clause_sources:` snapshot, so a Project's own Templates do not appear. The
-canonical seed stores a Template's body without its frontmatter, so for a seeded body the snapshot is recovered from the
-bundled source it was seeded from (`store::seed::seeded_clause_sources`), and only when the stored body is
-byte-identical to it. The pages read the same catalog as `clause list` and write nothing: a change is still a new
-version in the YAML.
+exactly. `/app/admin/clauses/{code}` shows every version's body and inputs and the Templates that pin that version. The
+detail page and `navigator notation clause-usage <code>` show Project Templates and Notations that pin each version,
+restricted to the reader's firm-side Project participation. They also show open Project onboarding Notations whose
+pinned Template has no library Clause beyond arbitration. Usage is read from each Template's `clause_sources:` snapshot.
+The canonical seed stores a Template's body without its frontmatter, so the snapshot is recovered from the bundled
+source it was seeded from (`store::seed::seeded_clause_sources`), and only when the stored body is byte-identical to it.
+The pages read the same catalog as `clause list` and write nothing: a change is still a new version in the YAML.
 
 ## Extract more Clauses
 

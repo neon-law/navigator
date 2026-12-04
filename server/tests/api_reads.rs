@@ -2046,6 +2046,71 @@ async fn private_notation_reads_require_participation_from_every_tier() {
     .await;
 }
 
+#[tokio::test]
+async fn clause_usage_reports_pinned_templates_and_notations_only_on_participating_projects() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let db = &fx.application_store;
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        store::clauses::seed(&pg, &rules::clauses::library_clauses().unwrap())
+            .await
+            .unwrap();
+        let project = store::projects::find_by_id(db, fx.project_id).await.unwrap().unwrap();
+        let arbitration_project =
+            store::test_support::seed_project_on_firm(db, project.firm_id, "Synthetic arbitration Project").await;
+        let unrelated =
+            store::test_support::seed_project_on_firm(db, project.firm_id, "Synthetic outside Project").await;
+        let lawyer = store::persons::find_by_email_ci(db, "lawyer@example.com").await.unwrap().unwrap();
+        store::projects::add_participation(db, arbitration_project.id, lawyer.id, "lawyer")
+            .await
+            .unwrap();
+        let respondent = store::notations::find_by_id(db, fx.notation_id).await.unwrap().unwrap().person_id;
+        let onboarding = include_str!("../../templates/notations/neon_law/onboarding__letter.md");
+        let technology = onboarding
+            .replace("workflow:", "  technology:\n    source: engagement_technology@1\n    inputs:\n      law: custom_single_choice__governing_law\nworkflow:")
+            + "\n{{> technology}}\n";
+        for (project_id, source) in [
+            (fx.project_id, technology.as_str()),
+            (arbitration_project.id, onboarding),
+            (unrelated.id, technology.as_str()),
+        ] {
+            let template = store::template_source::persist_contents(
+                db, &fx.storage, project_id, "onboarding__letter", source.into(), "a".repeat(40),
+            )
+            .await
+            .unwrap()
+            .template;
+            store::notations::create(
+                db,
+                &store::notations::NewNotation::new(template.id, respondent, project_id, "lawyer_review"),
+            )
+            .await
+            .unwrap();
+        }
+
+        let path = "/app/api/clauses/engagement_technology/usage";
+        let report = get(&fx, path, Some(&fx.lawyer)).await;
+        assert_eq!(report.status(), StatusCode::OK);
+        let bytes = report.into_body().collect().await.unwrap().to_bytes();
+        let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for field in ["templates", "notations"] {
+            let pins = report["versions"]["1"][field].as_array().unwrap();
+            assert_eq!(pins.len(), 1);
+            assert_eq!(pins[0]["project"], fx.project_code);
+        }
+        assert_eq!(report["arbitration_only"][0]["project"], arbitration_project.code);
+        assert_eq!(report["arbitration_only"].as_array().unwrap().len(), 1);
+        let outside = get(&fx, path, Some(&fx.outsider)).await;
+        assert_eq!(outside.status(), StatusCode::OK);
+        let bytes = outside.into_body().collect().await.unwrap().to_bytes();
+        let outside: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(outside["versions"], serde_json::json!({}));
+        assert_eq!(outside["arbitration_only"], serde_json::json!([]));
+        assert_eq!(get(&fx, path, Some(&fx.client)).await.status(), StatusCode::FORBIDDEN);
+    })
+    .await;
+}
+
 /// Clerk is the supervised non-lawyer tier, not a narrower Lawyer, so it is
 /// refused at the extractor rather than scoped at the matter — 403, not 404.
 #[tokio::test]

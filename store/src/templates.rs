@@ -349,6 +349,15 @@ pub async fn list_for_project(
     native::list(&pg, Some(Scope::Project(project_id))).await
 }
 
+/// Current Project Templates and the exact versions pinned by their Notations.
+pub async fn list_project_usage(
+    _db: &ApplicationStore,
+    project_ids: &[Uuid],
+) -> Result<Vec<Template>, TemplateError> {
+    let pg = matter::authority_for(TABLE).await?;
+    native::list_project_usage(&pg, project_ids).await
+}
+
 /// Whether any template — current or superseded — is scoped to this
 /// Project. The matter-delete guard.
 ///

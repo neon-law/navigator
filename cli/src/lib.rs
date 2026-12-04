@@ -50,6 +50,7 @@ pub use commands::{
 };
 
 pub mod assumptions;
+pub mod clause_usage;
 pub mod conflict_check;
 pub mod downloads;
 pub mod inbox;
