@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use model::social::SocialProvider;
 use views::brand::BrandKey;
 
 const ONBOARDED: &[&str] = &["vesta", "neon"];
@@ -77,7 +78,6 @@ fn the_status_table_names_each_existing_brand_once_and_claims_nothing() {
 #[test]
 fn the_capability_matrix_lists_the_scopes_social_oauth_verifies() {
     let guide = read("docs/social-account-onboarding.md");
-    let source = read("store/src/social_accounts.rs");
     let list = guide
         .split_once("Required publishing and account identity scopes verified before Navigator stores a connection:")
         .expect("the guide lists verified scopes")
@@ -85,12 +85,27 @@ fn the_capability_matrix_lists_the_scopes_social_oauth_verifies() {
         .split("\n\n")
         .nth(1)
         .expect("the scope list follows its lead-in");
-    let listed: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
-    assert!(!listed.is_empty());
-    for scope in listed {
-        assert!(
-            source.contains(&format!("\"{scope}\"")),
-            "{scope} is not a scope portal::social_oauth verifies"
+    let providers = [
+        SocialProvider::Facebook,
+        SocialProvider::Instagram,
+        SocialProvider::Threads,
+        SocialProvider::Youtube,
+        SocialProvider::Linkedin,
+        SocialProvider::Tiktok,
+        SocialProvider::X,
+    ];
+    let rows: Vec<_> = list.split("\n- ").collect();
+    assert_eq!(rows.len(), providers.len());
+    for (row, provider) in rows.into_iter().zip(providers) {
+        let mut listed: Vec<&str> = row.split('`').skip(1).step_by(2).collect();
+        let mut required = provider.required_scopes().to_vec();
+        listed.sort_unstable();
+        required.sort_unstable();
+        assert_eq!(
+            listed,
+            required,
+            "the guide must list the verified scopes for {}",
+            provider.as_str()
         );
     }
 }

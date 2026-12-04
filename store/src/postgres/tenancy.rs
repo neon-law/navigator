@@ -1070,6 +1070,33 @@ pub async fn set_brand_logo(
     brand(&row).map_err(brands::BrandError::Postgres)
 }
 
+pub(crate) async fn set_brand_publication_defaults(
+    actor_role: crate::persons::Role,
+    actor_person_id: Option<Uuid>,
+    brand_id: Uuid,
+    defaults: Option<brands::PublicationDefaults>,
+) -> Result<(), brands::BrandError> {
+    let pg = db().await?;
+    let existing = find_brand_on(&pg, brand_id)
+        .await?
+        .ok_or(brands::BrandError::NoSuchBrand(brand_id))?;
+    authorize_brand_edit(pg.pool(), actor_role, actor_person_id, existing.firm_id).await?;
+    let updated = sqlx::query(
+        "UPDATE brand SET publication_default_time = $2, publication_default_zone = $3, \
+         updated_at = now() WHERE id = $1 AND firm_id IS NOT DISTINCT FROM $4",
+    )
+    .bind(brand_id)
+    .bind(defaults.map(|settings| settings.local_time))
+    .bind(defaults.map(|settings| settings.time_zone.name()))
+    .bind(existing.firm_id)
+    .execute(pg.pool())
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(brands::BrandError::NotAuthorized);
+    }
+    Ok(())
+}
+
 pub async fn set_brand_font(
     actor_role: crate::persons::Role,
     actor_person_id: Option<Uuid>,

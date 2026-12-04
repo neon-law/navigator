@@ -20,6 +20,25 @@ pub struct SocialPublishReport {
     pub destinations: usize,
 }
 
+/// The durable worker's state as observed by a Brand operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SocialWorkflowState {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+/// Read-only worker status. It carries only a safe failure reason and the run's identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SocialPublishStatus {
+    pub workflow_id: String,
+    pub state: SocialWorkflowState,
+    pub failure: Option<String>,
+}
+
 /// Where expiring social credentials are renewed, and the YouTube OAuth client
 /// and X OAuth clients that renew them. Meta Page tokens never need this: they do not expire.
 #[derive(Clone)]

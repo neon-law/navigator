@@ -518,6 +518,18 @@ pub enum EnvelopeCmd {
 pub enum SiteCmd {
     /// Monitor and recover a Firm’s `DocuSign` Connect deliveries.
     Docusign(crate::docusign::DocuSignCmd),
+    /// Publish Brand Posts and record social links through a site login.
+    Blog {
+        #[arg(long, global = true)]
+        host: Option<String>,
+        #[command(subcommand)]
+        action: crate::blog::BlogCmd,
+    },
+    /// Prepare or upload a public Brand Asset through a site login.
+    Asset {
+        #[command(subcommand)]
+        action: crate::site_asset::AssetAction,
+    },
     /// Administer an authorized Firm using the Navigator session.
     Firm {
         #[command(subcommand)]
@@ -777,6 +789,10 @@ fn run_site(action: SiteCmd) -> ExitCode {
     let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
     match action {
         SiteCmd::Docusign(command) => runtime().block_on(crate::docusign::run(command)),
+        SiteCmd::Blog { host, action } => {
+            runtime().block_on(crate::blog::run_as("navigator", host.as_deref(), action))
+        }
+        SiteCmd::Asset { action } => runtime().block_on(crate::site_asset::run(action)),
         SiteCmd::Firm { action } => runtime().block_on(crate::firm_admin::run_firm(action)),
         SiteCmd::Brand { action } => runtime().block_on(crate::firm_admin::run_brand(action)),
         SiteCmd::Person { action } => runtime().block_on(crate::person::run(action)),

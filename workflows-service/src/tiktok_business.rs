@@ -37,17 +37,10 @@ impl<'a> VideoRequest<'a> {
         if business_id.trim().is_empty() {
             return Err("The authorized TikTok account identity is missing");
         }
-        if caption.encode_utf16().count() > 2200 {
-            return Err("TikTok captions permit at most 2200 UTF-16 units");
-        }
-        if caption
-            .chars()
-            .filter(|character| *character == '@')
-            .count()
-            > 30
-        {
-            return Err("TikTok captions permit at most 30 mentions");
-        }
+        store::posts::validate_provider_caption(
+            store::social_accounts::SocialProvider::Tiktok,
+            caption,
+        )?;
         let url = url::Url::parse(video_url).map_err(|_| "The video URL is invalid")?;
         if url.scheme() != "https"
             || url.host_str().is_none()

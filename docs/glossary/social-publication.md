@@ -18,6 +18,11 @@ a known pre-send failure and makes no provider request.
 A confirmed publication can then be encoded onto its Post as a link through the Brand's [Social
 Handle](social-handle.md).
 
+`navigator site blog status` shows selected destinations as pending before the worker records a publication. It reads
+the scheduled workflow's current state and reports a stalled run when five minutes pass after its due time without
+evidence of a provider attempt. A provider write's timestamp is recorded when the worker claims that write. Later
+receipt checks do not change the attempt time.
+
 - Schema and transitions: [`store::social_publications`](../../store/src/social_publications.rs) —
   [`social_publication`](../../store/postgres/schema.sql)
 

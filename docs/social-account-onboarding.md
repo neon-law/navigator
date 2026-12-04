@@ -22,7 +22,7 @@ Threads uses its own Connect action, app configuration, token exchange, and gran
 
 If Meta consent succeeds but discovery fails, the Brand page distinguishes Page lookup failures, malformed pagination, a
 missing selected Page, missing access to that Page, and an Instagram link mismatch. Check the accounts selected during
-consent and reconnect. Run `hudson site blog preflight` to verify both saved destinations.
+consent and reconnect. Run `navigator site blog preflight` to verify both saved destinations.
 
 The Connect POST finishes on a visible authorization handoff page before opening the provider. If automatic navigation
 does not complete, use **Continue to provider** or **Cancel and return to Brand**. No cross-origin form permission is
@@ -37,7 +37,7 @@ authorization collection](https://www.postman.com/meta/threads/documentation/dht
 Inspect the target deployment before publishing:
 
 ```bash
-hudson site blog preflight <brand> <slug> --providers facebook,instagram,tiktok --host <host>
+navigator site blog preflight <brand> <slug> --providers facebook,instagram,tiktok --host <host>
 ```
 
 The command reads authenticated status without uploading, storing a Post, or sending to providers. It exits nonzero with
@@ -54,18 +54,18 @@ operator completes the checklist for it. Committing this table does not mean a p
 | `vesta` | pending | pending | pending | pending | pending | pending | pending |
 | `neon` | pending | pending | pending | pending | pending | pending | pending |
 
-Provider app configuration is deployment state. Check the preflight's `connection_setup` status fields through `hudson
-site blog status <brand> <slug> --host <host>` and configure the app ids and secrets in
-[`deployment-secrets.md`](deployment-secrets.md#brand-social-accounts-and-runtime-kms) when absent. Creating the
-provider accounts is an operator step. It needs the authorized, signed-in account of the person who will own them.
-Navigator, an agent, or a test never creates a profile, picks a handle, or sends a test post.
+Provider app configuration is deployment state. Check the `connection_setup` fields using `navigator site blog status
+<brand> <slug> --host <host>`. For missing app IDs and secrets, see
+[`deployment-secrets.md`](deployment-secrets.md#brand-social-accounts-and-runtime-kms). Creating the provider accounts
+requires the authorized, signed-in account of the person who will own them. Navigator, an agent, or a test never creates
+a profile, picks a handle, or sends a test post.
 
 ## Record a manual publication on the website
 
 After publishing through a provider website, create the Brand's website Post without sending to providers:
 
 ```bash
-hudson site blog record /absolute/path/post.yaml --host <host>
+navigator site blog record /absolute/path/post.yaml --host <host>
 ```
 
 The YAML supplies `brand`, `slug`, `title`, `description`, `body_markdown`, and the actual RFC 3339 `publish_at`. An

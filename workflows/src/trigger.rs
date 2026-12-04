@@ -133,6 +133,45 @@ pub async fn start_dbos_social_publisher<B: Serialize + ?Sized>(
     start_dbos_at(ingress, token, "/internal/dbos/social-publisher", body).await
 }
 
+/// Read the scheduled run without starting or resuming it.
+///
+/// # Errors
+/// The worker was unreachable or refused the lookup. A missing run returns `None`.
+pub async fn read_dbos_social_publisher_status(
+    ingress: &str,
+    token: &str,
+    request: &crate::SocialPublishRequest,
+) -> Result<Option<crate::social_publish::SocialPublishStatus>, TriggerError> {
+    let url = format!(
+        "{}/internal/dbos/social-publisher/status/{}/{}",
+        ingress.trim_end_matches('/'),
+        request.post_id,
+        request.publish_at.timestamp(),
+    );
+    let response = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| TriggerError::Transport)?
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| TriggerError::Transport)?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(TriggerError::Rejected { status });
+    }
+    response
+        .json()
+        .await
+        .map(Some)
+        .map_err(|_| TriggerError::Transport)
+}
+
 // ---------------------------------------------------------------------------
 // The ported services' workflow ids: one constructor per id format, shared by
 // every caller (web, the triggers, the worker's own handlers) and by the

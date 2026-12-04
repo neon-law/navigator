@@ -18,7 +18,7 @@ restoration, deployment checks, and orphan protection.
 The main meadow photograph uses `img/vesta-home/cemetery-meadow.jpg`: gravestones across a green meadow beneath a cloudy
 sky. The user-supplied replacement is a 1024×768 JPEG with orientation applied and embedded metadata removed. Keep this
 key when replacing the main photograph so existing home-page references continue to resolve. Publish the replacement to
-both staging and production through `hudson site asset upload`; its byte-for-byte readback verifies each published copy.
+both staging and production through `navigator site asset upload`; the byte-for-byte readback verifies each copy.
 
 ## Aster artwork
 
@@ -26,7 +26,7 @@ The user-approved Aster design board lives at `img/vesta-aster/aster-canon-7d379
 pinned in `server/public/brand/aster/CANON.toml`. Every character placement frames the original PNG through an inline
 SVG viewport; the painted eyes, limbs and texture remain unchanged. `views::assets::ASTER_BOARD_KEY` joins the public
 asset inventory for restoration, publication verification and orphan protection. Publish the original PNG through
-`hudson site asset upload`, and run the explicit byte check in the [character guide](aster-character.md).
+`navigator site asset upload`, and run the explicit byte check in the [character guide](aster-character.md).
 
 ## Architectural photographs
 
@@ -61,7 +61,7 @@ The user-supplied Greater Vancouver Chamber membership badge lives at `img/guieb
 `views::assets::GUIEB_SHOOK_GVC_BADGE_KEY` includes it in restoration, publication checks, and orphan protection. The
 shared public footer renders it beneath the platform credit for Guieb & Shook P.C., with alt text "Proud member of
 Greater Vancouver Chamber". Other Firms do not inherit this membership when a Brand moves. The PNG stays outside Git and
-is published through `hudson site asset upload`.
+is published through `navigator site asset upload`.
 
 ## Brand uploads
 
@@ -81,7 +81,7 @@ Vesta's mark is the [public-domain Vesta symbol](https://commons.wikimedia.org/w
 Carnby after Urhixidur. `server/public/brand/vesta.svg` adds a scalable view box and the brand's bronze fill. This small
 SVG ships with the other tracked brand marks and needs no bucket upload. `server/public/brand/vesta.png` is the same
 mark rendered at ten times the view box (980×1370, transparent) for social previews, which do not rasterize SVG. It is
-tracked too, and published to each deployment bucket as `brand/vesta.png` with `hudson site asset upload`.
+tracked too, and published to each deployment bucket as `brand/vesta.png` with `navigator site asset upload`.
 
 The `hudson ops assets` subcommands form a build → publish → restore → verify loop. For responsive photos, the
 `views::assets::GALLERY` manifest and the width set (`WIDTHS = [400, 800, 1200]`) are the single source of truth shared
@@ -100,11 +100,11 @@ its final `server/public/img/<slug>/<name>` path, then use `assets upload` to pu
 | `assets verify` | published refs → chosen origin | Fetch every published image and font; fail if any are missing. |
 
 `build` and `upload` are the batch publish path for responsive photos, run by whoever curates the gallery. A single
-finished PNG or JPEG — a hero, a campaign portrait, a slide image — goes through `hudson site asset upload` instead (see
-[Publishing one asset to staging and production](#publishing-one-asset-to-staging-and-production)). `pull` is the
-restore path every developer runs. `verify` is the post-roll guardrail. Run `assets build` and `assets upload` for the
-gallery, and `assets fonts upload` for licensed faces, before `ops ship`: the preflight refuses the roll when a required
-gallery variant, brand image, or font is missing or the bucket cannot be read.
+finished PNG or JPEG — a hero, campaign portrait, or slide image — uses `navigator site asset upload` (see [Publishing
+one asset to staging and production](#publishing-one-asset-to-staging-and-production)). `pull` is the restore path every
+developer runs. `verify` is the post-roll guardrail. Run `assets build` and `assets upload` for the gallery, and `assets
+fonts upload` for licensed faces, before `ops ship`: the preflight refuses the roll when a required gallery variant,
+brand image, or font is missing or the bucket cannot be read.
 
 When restoring a public photo from a local library, copy it to the ignored final path only after confirming it is
 firm-owned or rights-cleared and removing EXIF metadata such as GPS coordinates, device identifiers, and capture times.
@@ -124,8 +124,8 @@ This is the default lane for any single public asset, and the one every agent sk
 
 `assets upload` above needs GCS access on the operator's own machine through ADC — the right shape for the operator
 batch-publishing the whole gallery, wrong for a one-off asset from a machine that has never run `gcloud auth
-application-default login`. `hudson site asset upload` is the OAuth-backed sibling: it reads no GCP environment, needs
-no bucket name, and writes nothing except through the deployment's own authenticated site API (`POST /app/api/assets`,
+application-default login`. `navigator site asset upload` is the OAuth-backed sibling: it reads no GCP environment or
+bucket name, and writes through the deployment's own authenticated site API (`POST /app/api/assets`,
 `portal::assets_api`), following the same `navigator site login` seam `navigator site document upload` and `navigator
 site authorities create` already use (see [`command-boundary`](command-boundary.md)).
 
@@ -141,7 +141,7 @@ requested host fails; rerun only the failed `--host`:
 ```bash
 navigator site login --host staging.neonlaw.com
 navigator site login --host www.neonlaw.com
-hudson site asset upload \
+navigator site asset upload \
   --host staging.neonlaw.com --host www.neonlaw.com \
   img/<slug>/<file>
 ```
@@ -166,8 +166,8 @@ For an original MP4 larger than the 64 MiB site-upload limit, create a separate 
 FFmpeg with `ffmpeg` and `ffprobe` on `PATH`, then run:
 
 ```bash
-hudson site asset prepare-video /path/original.mp4 /path/ready.mp4
-hudson site asset upload --host www.neonlaw.com --key img/example/video.mp4 /path/ready.mp4
+navigator site asset prepare-video /path/original.mp4 /path/ready.mp4
+navigator site asset upload --host www.neonlaw.com --key img/example/video.mp4 /path/ready.mp4
 ```
 
 Preparation accepts a local MP4 up to 2 GiB and 3–600 seconds. It preserves the original, refuses to replace an existing
@@ -206,7 +206,7 @@ Then preview locally and publish to staging and production. The upload itself co
 
 ```bash
 cargo run -p hudson -- ops assets verify --base-url http://localhost:<web-port>/public
-hudson site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/<deck-slug>/<filename>
+navigator site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/<deck-slug>/<filename>
 ```
 
 An agent that cannot perform a write (no valid login for a host) must report that host as pending and provide the exact
@@ -237,7 +237,7 @@ Every brand host a deployment serves (`www.daybridgedivorce.com`, `www.vestaesta
 deployment's one bucket, so uploading through the `neonlaw.com` host publishes for every brand. Publish to both:
 
 ```bash
-hudson site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/<slug>/<file>
+navigator site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/<slug>/<file>
 ```
 
 ## Licensed webfonts
@@ -375,7 +375,7 @@ stored brand seed both select `eb-garamond`, and the page head preloads those fa
 
 The handwritten G, centered ampersand, and S logo uses a 1050 × 600 canvas and appears above the holding-page heading.
 The registry selects `/assets/brand/guieb-shook/logo.svg` for the logo and `/assets/brand/guieb-shook/logo.png` for
-social previews. Publish both files through `hudson site asset upload` before deploying a changed registry reference.
+social previews. Publish both files through `navigator site asset upload` before deploying a changed registry reference.
 The `guieb-shook` palette sets ivory surfaces with navy text in light mode and navy surfaces with ivory text in dark
 mode.
 
@@ -527,7 +527,7 @@ a missing video blocks a new release instead of leaving a broken player.
 Publish the finished clip to staging and production before the next rollout:
 
 ```bash
-hudson site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/vesta-home/vesta-explainer.mp4
+navigator site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/vesta-home/vesta-explainer.mp4
 ```
 
 ## Vesta video updates

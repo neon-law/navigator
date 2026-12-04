@@ -7,9 +7,9 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use store::application_store::ApplicationStore;
@@ -20,7 +20,9 @@ use crate::dbos_inbound_message_alert::InboundMessageAlertWorkflow;
 use crate::dbos_nightly_project_update::NightlyWorkflow;
 use crate::dbos_project_slack::{self, LaneKey, LaneRequest, ProjectSlackWorkflow};
 use crate::dbos_reconcile::ReconcileWorkflow;
-use crate::dbos_social_publisher::{ReconcilerWorkflow, SocialPublishWorkflow};
+use crate::dbos_social_publisher::{
+    ReconcilerWorkflow, SocialPublishDbosError, SocialPublishWorkflow,
+};
 use crate::project_slack::{LaneError, MainPushRequest};
 
 const MAX_BODY_BYTES: usize = 16 * 1024;
@@ -139,6 +141,7 @@ pub struct AlertIngress {
 pub struct SocialPublisherIngress {
     token: Arc<str>,
     workflow: SocialPublishWorkflow,
+    dbos: dbos::DBOS,
 }
 
 #[derive(Clone)]
@@ -346,10 +349,11 @@ impl AlertIngress {
 
 impl SocialPublisherIngress {
     #[must_use]
-    pub fn new(token: String, workflow: SocialPublishWorkflow) -> Self {
+    pub fn new(token: String, workflow: SocialPublishWorkflow, dbos: dbos::DBOS) -> Self {
         Self {
             token: Arc::from(token),
             workflow,
+            dbos,
         }
     }
 }
@@ -602,6 +606,24 @@ fn add_manual_route(router: Router, manual: Option<ManualIngress>) -> Router {
     }
 }
 
+fn add_social_publisher_routes(
+    router: Router,
+    publisher: Option<SocialPublisherIngress>,
+) -> Router {
+    let Some(publisher) = publisher else {
+        return router;
+    };
+    router
+        .route(
+            "/internal/dbos/social-publisher",
+            post(start_social_publisher).with_state(publisher.clone()),
+        )
+        .route(
+            "/internal/dbos/social-publisher/status/{post_id}/{scheduled_at}",
+            get(read_social_publisher_status).with_state(publisher),
+        )
+}
+
 pub fn add_routes(router: Router, ingress: WorkerIngress) -> Router {
     let router = add_manual_route(router, ingress.manual_schedules);
     let router = if let Some(finance) = ingress.finance {
@@ -678,14 +700,7 @@ pub fn add_routes(router: Router, ingress: WorkerIngress) -> Router {
     } else {
         router
     };
-    let router = if let Some(social_publisher) = ingress.social_publisher {
-        router.route(
-            "/internal/dbos/social-publisher",
-            post(start_social_publisher).with_state(social_publisher),
-        )
-    } else {
-        router
-    };
+    let router = add_social_publisher_routes(router, ingress.social_publisher);
     let router = if let Some(social_reconciler) = ingress.social_reconciler {
         router.route(
             "/internal/dbos/social-publish-reconciler",
@@ -1506,32 +1521,23 @@ fn validate_request(request: &FinanceRequest) -> Result<(), StatusCode> {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SocialPublishStart {
     workflow_id: String,
-    request: workflows::SocialPublishRequest,
+    request: SocialPublishStartRequest,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SocialPublishStartRequest {
+    post_id: uuid::Uuid,
+    publish_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SocialReconcileStart {
     workflow_id: String,
     request: crate::social_publisher::ReconcileRequest,
-}
-
-/// The social twins' ids are deterministic per `(post, scheduled time)` and
-/// per five-minute slot — the same identity the Restate ingress keyed the
-/// invocations with — so a caller may not split the id from the payload it
-/// names.
-fn validate_social_publisher_request(request: &SocialPublishStart) -> Result<(), StatusCode> {
-    if request.workflow_id.len() > MAX_WORKFLOW_ID_BYTES
-        || request.workflow_id
-            != crate::dbos_social_publisher::publisher_workflow_id(
-                request.request.post_id,
-                request.request.publish_at,
-            )
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    Ok(())
 }
 
 fn validate_social_reconcile_request(request: &SocialReconcileStart) -> Result<(), StatusCode> {
@@ -1553,35 +1559,96 @@ fn validate_social_reconcile_request(request: &SocialReconcileStart) -> Result<(
 
 async fn start_social_publisher(
     State(ingress): State<SocialPublisherIngress>,
-    headers: HeaderMap,
-    body: Bytes,
+    request: Request,
 ) -> Result<(StatusCode, Json<Accepted>), StatusCode> {
-    if !authorized(&headers, &ingress.token) {
+    if !authorized(request.headers(), &ingress.token) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    if body.len() > MAX_BODY_BYTES {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    // JSON extraction uses the ingress router's bounded body limit.
+    let Json(start) = Json::<SocialPublishStart>::from_request(request, &ingress)
+        .await
+        .map_err(|error| {
+            if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+        })?;
+    let SocialPublishStartRequest {
+        post_id,
+        publish_at,
+    } = start.request;
+    let workflow_id = crate::dbos_social_publisher::publisher_workflow_id(post_id, publish_at);
+    if start.workflow_id.len() > MAX_WORKFLOW_ID_BYTES || start.workflow_id != workflow_id {
+        return Err(StatusCode::BAD_REQUEST);
     }
-    let request: SocialPublishStart =
-        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    validate_social_publisher_request(&request)?;
     ingress
         .workflow
         .start_with(
-            request.request,
+            workflows::SocialPublishRequest {
+                post_id,
+                publish_at,
+            },
             dbos::StartOptions {
-                workflow_id: Some(&request.workflow_id),
+                workflow_id: Some(&workflow_id),
                 ..Default::default()
             },
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(Accepted {
-            workflow_id: request.workflow_id,
-        }),
-    ))
+    Ok((StatusCode::ACCEPTED, Json(Accepted { workflow_id })))
+}
+
+async fn read_social_publisher_status(
+    State(ingress): State<SocialPublisherIngress>,
+    headers: HeaderMap,
+    Path((post_id, scheduled_at)): Path<(uuid::Uuid, i64)>,
+) -> Result<Json<workflows::social_publish::SocialPublishStatus>, StatusCode> {
+    use dbos::sysdb::types::WorkflowStatus;
+    use workflows::social_publish::{SocialPublishStatus, SocialWorkflowState};
+    if !authorized(&headers, &ingress.token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let scheduled_at =
+        chrono::DateTime::from_timestamp(scheduled_at, 0).ok_or(StatusCode::BAD_REQUEST)?;
+    let workflow_id = workflows::trigger::social_publisher_workflow_id(post_id, scheduled_at);
+    let handle = ingress
+        .dbos
+        .retrieve_workflow::<workflows::SocialPublishReport, SocialPublishDbosError>(&workflow_id)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let status = handle.status().await.map_err(|error| match error {
+        dbos::Error::WorkflowNotFound { .. } => StatusCode::NOT_FOUND,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    })?;
+    let (state, failure) = match status {
+        WorkflowStatus::Enqueued | WorkflowStatus::Delayed => (SocialWorkflowState::Queued, None),
+        WorkflowStatus::Pending => (SocialWorkflowState::Running, None),
+        WorkflowStatus::Success => (SocialWorkflowState::Succeeded, None),
+        WorkflowStatus::Cancelled => (SocialWorkflowState::Cancelled, None),
+        WorkflowStatus::MaxRecoveryAttemptsExceeded => (
+            SocialWorkflowState::Failed,
+            Some("The workflow exhausted its recovery attempts.".into()),
+        ),
+        WorkflowStatus::Error => {
+            // Only a typed application error may cross the worker boundary.
+            // The timeout bounds a concurrent recovery back into a running state.
+            let reason = match tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                handle.result(),
+            )
+            .await
+            {
+                Ok(Err(dbos::Error::Application(reason))) => reason.to_string(),
+                _ => "The publication workflow failed.".into(),
+            };
+            (SocialWorkflowState::Failed, Some(reason))
+        }
+    };
+    Ok(Json(SocialPublishStatus {
+        workflow_id,
+        state,
+        failure,
+    }))
 }
 
 async fn start_social_reconcile(

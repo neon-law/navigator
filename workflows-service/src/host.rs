@@ -640,6 +640,7 @@ async fn run_host(
                             Some(crate::dbos_ingress::SocialPublisherIngress::new(
                                 token,
                                 social_workflow.clone(),
+                                dbos.clone(),
                             ));
                     }
                     {

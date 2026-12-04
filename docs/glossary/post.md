@@ -31,27 +31,27 @@ Publication`](social-publication.md) rows, so it does not depend on which durabl
 calendar and admin catalog also provide a native form to approve copy, choose connected destinations, and queue
 immediate or future publication through the same durable command as the CLI. A refused submission preserves the copy for
 correction. Cancel holds a future schedule before it is sent. The calendar includes a month grid in UTC with
-previous/next month and Today navigation. Choose a date to prefill the approval form at 09:00 UTC, then review the time
-and destinations before submitting. Expand a Post to inspect its media, eligibility, provider outcomes, and links.
-Browsing or expanding the calendar never schedules delivery.
+previous/next month and Today navigation. A Brand's private publication defaults suggest its next local time with an
+explicit UTC offset. A date selection uses that day's offset. Without a saved default, selecting a date suggests 09:00
+UTC. Review the time and destinations before submitting. Expand a Post to inspect its media, eligibility, provider
+outcomes, and links. Browsing or expanding the calendar never schedules delivery.
 
 - Schema, seed, and links: [`store::posts`](../../store/src/posts.rs)
 - Rendering: [`portal::blog`](../../portal/src/blog.rs)
-- Commands: `hudson site blog preflight`, `publish`, `record`, `status`, `handle`, and `link` use the site
+- Commands: `navigator site blog preflight`, `publish`, `record`, `status`, `handle`, and `link` use the site
   login.
 
 `preflight` checks the requested destinations' stored Social Accounts and deployment configuration before an upload. It
 returns setup blockers and the Brand's connection page without sending. Provider delivery still needs a confirmed Social
 Publication receipt.
 
-`hudson site blog publish post.yaml` queues approved copy and explicitly selected providers through the durable Social
-Publisher. A future `publish_at` schedules delivery; omission requests immediate delivery. The server checks Brand
-authority, connected accounts, approved provider `account_ids`, and uploaded video dimensions. Repeating a scheduled
-request retains its publication identity; an already-public Post cannot be sent again. `status` reads receipts; `link`
-records a public provider permalink without sending. See
-[publish-social-post](../../.agents/skills/publish-social-post/SKILL.md).
+`navigator site blog publish post.yaml` queues approved copy and selected providers through the Social Publisher. A
+future `publish_at` schedules delivery. Omitting it requests immediate delivery. The server checks Brand authority,
+connected accounts, approved provider `account_ids`, and uploaded video dimensions. Repeating a scheduled request
+retains its publication identity; an already-public Post cannot be sent again. `status` reads receipts; `link` records a
+public provider permalink without sending. See [publish-social-post](../../.agents/skills/publish-social-post/SKILL.md).
 
-`hudson site blog record post.yaml` creates an already-published website Post without scheduling social delivery. It
+`navigator site blog record post.yaml` creates an already-published website Post without scheduling social delivery. It
 requires approved website copy and an actual publication time no later than now. An optional uploaded video is measured
 and checked against the owning Brand. Provider connections are unnecessary; verified public links can be recorded
 afterward. An existing Post is refused so a retry cannot replace content or change its delivery schedule.

@@ -81,6 +81,64 @@ fn back_to_edit(key: &str, flash: Option<(&str, &str)>) -> Response {
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct BrandPublicationForm {
+    pub local_time: String,
+    pub time_zone: String,
+}
+
+/// Save private compose suggestions using the existing Brand edit authorization.
+pub async fn post_brand_publication_defaults(
+    State(application_store): State<store::application_store::ApplicationStore>,
+    Path(key): Path<String>,
+    session: Option<Extension<SessionData>>,
+    Form(form): Form<BrandPublicationForm>,
+) -> Response {
+    use store::brands::{self, BrandError, PublicationDefaults};
+    let Some(Extension(session)) = session else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let brand = match brands::find_by_key_for_actor(
+        &application_store,
+        session.role,
+        session.person_id,
+        &key,
+    )
+    .await
+    {
+        Ok(brand) => brand,
+        Err(BrandError::NoSuchBrand(_) | BrandError::NoSuchFirm(_) | BrandError::NotAuthorized) => {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        Err(error) => {
+            tracing::error!(%error, "Brand publication settings lookup failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let defaults = match PublicationDefaults::from_input(&form.local_time, &form.time_zone) {
+        Ok(defaults) => defaults,
+        Err(message) => return back_to_edit(&key, Some(("error", message))),
+    };
+    match brands::set_publication_defaults(
+        &application_store,
+        session.role,
+        session.person_id,
+        brand.id,
+        defaults,
+    )
+    .await
+    {
+        Ok(()) => back_to_edit(&key, Some(("saved", "publication-defaults"))),
+        Err(BrandError::NotAuthorized | BrandError::NoSuchBrand(_)) => {
+            StatusCode::NOT_FOUND.into_response()
+        }
+        Err(error) => {
+            tracing::error!(%error, "Brand publication settings write failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 /// A blank `website_url` clears the approval.
 #[derive(Debug, Deserialize)]
 pub struct BrandWebsiteForm {

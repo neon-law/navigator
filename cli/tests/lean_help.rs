@@ -79,7 +79,9 @@ fn the_lean_navigator_names_only_its_own_verbs() {
     assert_eq!(
         command_names(&help(&["site", "--help"])),
         [
+            "asset",
             "authorities",
+            "blog",
             "brand",
             "document",
             "docusign",

@@ -54,6 +54,9 @@ pub struct SocialPublication {
     pub provider_post_id: Option<String>,
     pub permalink: Option<String>,
     pub last_error: Option<String>,
+    /// When the last provider write was claimed. An older row may have no recorded time.
+    #[serde(default)]
+    pub last_attempt_at: Option<DateTime<Utc>>,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -177,7 +180,8 @@ pub async fn begin_provider_write(
     let pg = authority::authority().await?;
     let query = sqlx::query(
         "UPDATE social_publication SET state = 'unknown', last_error = $3, \
-         updated_at = now() WHERE post_id = $1 AND provider = $2 AND state = 'sending'",
+         last_attempt_at = now(), updated_at = now() \
+         WHERE post_id = $1 AND provider = $2 AND state = 'sending'",
     )
     .bind(post_id)
     .bind(provider.to_ascii_lowercase())
@@ -624,7 +628,10 @@ mod tests {
         test_support::with_required_postgres(async {
             let db = ApplicationStore::uninitialized();
             let post_id = post(&db).await;
-            admit(&db, post_id, "threads").await.unwrap();
+            let Admission::Admitted(pending) = admit(&db, post_id, "threads").await.unwrap() else {
+                panic!("fresh provider admission");
+            };
+            assert_eq!(pending.last_attempt_at, None);
             assert!(super::begin_provider_write(&db, post_id, "threads")
                 .await
                 .unwrap());
@@ -632,11 +639,16 @@ mod tests {
             assert!(!super::begin_provider_write(&db, post_id, "threads")
                 .await
                 .unwrap());
-            assert!(matches!(
-                admit(&db, post_id, "threads").await.unwrap(),
-                Admission::ReconciliationRequired(publication)
-                    if publication.last_error.as_deref() == Some(super::AWAITING_PROVIDER)
-            ));
+            let Admission::ReconciliationRequired(in_flight) =
+                admit(&db, post_id, "threads").await.unwrap()
+            else {
+                panic!("a claimed write requires reconciliation");
+            };
+            assert_eq!(
+                in_flight.last_error.as_deref(),
+                Some(super::AWAITING_PROVIDER)
+            );
+            assert!(in_flight.last_attempt_at.is_some());
             let confirmed = mark_confirmed(
                 &db,
                 post_id,
@@ -648,6 +660,7 @@ mod tests {
             .unwrap();
             assert_eq!(confirmed.state, "confirmed");
             assert_eq!(confirmed.last_error, None);
+            assert_eq!(confirmed.last_attempt_at, in_flight.last_attempt_at);
         })
         .await;
     }

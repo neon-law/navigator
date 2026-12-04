@@ -45,11 +45,28 @@ pub struct BlogPostRow {
     pub instagram_caption: Option<String>,
     pub threads_caption: Option<String>,
     pub youtube_caption: Option<String>,
+    pub tiktok_caption: Option<String>,
+    pub linkedin_caption: Option<String>,
+    pub x_caption: Option<String>,
     pub selected_social_accounts: Vec<String>,
     /// The Post's provider links. `link` is `None` until the provider post is
     /// known.
     #[serde(default)]
     pub social_links: Vec<SocialLinkRow>,
+}
+
+impl BlogPostRow {
+    fn captions(&self) -> [(&'static str, &Option<String>); 7] {
+        [
+            ("Facebook", &self.facebook_caption),
+            ("Instagram", &self.instagram_caption),
+            ("Threads", &self.threads_caption),
+            ("YouTube", &self.youtube_caption),
+            ("TikTok", &self.tiktok_caption),
+            ("LinkedIn", &self.linkedin_caption),
+            ("X", &self.x_caption),
+        ]
+    }
 }
 
 /// One provider link a Post carries.
@@ -134,6 +151,9 @@ pub struct BlogCatalogPage {
     pub firm_name: String,
     #[serde(default)]
     pub calendar: CalendarMonth,
+    /// A saved Brand default can yield no valid instant on the selected date.
+    #[serde(default)]
+    publication_suggestions: std::collections::BTreeMap<String, Option<String>>,
     /// The redesigned shell's person menu, firm switcher and sidebar counts.
     #[serde(default)]
     pub(crate) shell: crate::inbox::InboxShell,
@@ -151,6 +171,8 @@ pub struct CalendarMonth {
     today: String,
     days: Vec<Option<String>>,
     compose_at: String,
+    #[serde(default)]
+    selected_day: Option<chrono::NaiveDate>,
 }
 
 #[cfg(any(feature = "server", test))]
@@ -181,10 +203,10 @@ fn calendar_month(month: Option<&str>, day: Option<&str>, today: NaiveDate) -> C
     while !days.len().is_multiple_of(7) {
         days.push(None);
     }
-    let compose_at = day
+    let selected_day = day
         .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
-        .filter(|date| *date >= first && *date < next)
-        .map_or_else(String::new, |date| format!("{date}T09:00:00+00:00"));
+        .filter(|date| *date >= first && *date < next);
+    let compose_at = selected_day.map_or_else(String::new, |date| format!("{date}T09:00:00+00:00"));
     CalendarMonth {
         label: first.format("%B %Y").to_string(),
         month: first.format("%Y-%m").to_string(),
@@ -193,6 +215,7 @@ fn calendar_month(month: Option<&str>, day: Option<&str>, today: NaiveDate) -> C
         today: today.to_string(),
         days,
         compose_at,
+        selected_day,
     }
 }
 
@@ -331,11 +354,25 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
     .await
     .map(|axum::Extension(token)| token.0)
     .unwrap_or_default();
+    let now = Utc::now();
     let calendar = calendar_month(
         query.month.as_deref(),
         query.day.as_deref(),
-        Utc::now().date_naive(),
+        now.date_naive(),
     );
+    let publication_suggestions = store::brands::publication_defaults(&application_store, &brands)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?
+        .into_iter()
+        .map(|(brand, settings)| {
+            (
+                brand,
+                settings
+                    .suggest(calendar.selected_day, now)
+                    .map(|at| at.to_rfc3339()),
+            )
+        })
+        .collect();
     Ok(BlogCatalogPage {
         role,
         brands,
@@ -376,6 +413,9 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
                 instagram_caption: post.instagram_caption,
                 threads_caption: post.threads_caption,
                 youtube_caption: post.youtube_caption,
+                tiktok_caption: post.tiktok_caption,
+                linkedin_caption: post.linkedin_caption,
+                x_caption: post.x_caption,
                 selected_social_accounts: post.selected_social_accounts,
                 social_links: post
                     .social_links
@@ -397,6 +437,7 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
         firm_name: crate::app_chrome::firm_name_from_context().await,
         calendar,
+        publication_suggestions,
         // The shell's person and counts read the application database, which this route reaches only through the
         // request's own store.
         shell: crate::server_store::with_request_store(async {
@@ -676,7 +717,7 @@ fn social_dashboard_body(page: &BlogCatalogPage) -> Element {
                         p { class: "small", "Selected channels: {row.selected_social_accounts.len()}" }
                     }
                     dl { class: "facts",
-                        for (label, caption) in [("Facebook", &row.facebook_caption), ("Instagram", &row.instagram_caption), ("Threads", &row.threads_caption), ("YouTube", &row.youtube_caption)] {
+                        for (label, caption) in row.captions() {
                             dt { "{label}" } dd { "{caption.as_deref().unwrap_or(\"No caption\")}" }
                         }
                         dt { "TikTok AI disclosure" } dd { "{disclosure_label(row.tiktok_ai_generated)}" }
@@ -843,12 +884,18 @@ fn schedule_post_form(page: &BlogCatalogPage) -> Element {
         section { id: "compose-post", aria_label: "Schedule a Post",
             h2 { "Schedule a Post" }
             p { "Choose connected destinations and approve the copy before scheduling. A blank time queues publication now. Times must include the UTC offset." }
-            p { "Provider captions are optional and preserve longer copy separately from the website description. TikTok, LinkedIn and X currently use the website description as their caption." }
             p { a { href: "/app/inbox", "Answer comments and questions in the inbox" }
                 ". Facebook and Instagram comments and messages require configured provider permissions and verified webhook subscriptions. TikTok public comment replies require comment permissions and a verified webhook subscription." }
             for brand in brands {
                 p { a { href: "/app/admin/brands/{brand}/edit", "Connect or review {brand} social accounts" } }
                 {
+                    let suggestion = page.publication_suggestions.get(brand);
+                    let publish_at = suggestion.map_or(page.calendar.compose_at.as_str(), |time| time.as_deref().unwrap_or_default());
+                    let time_help = if suggestion.is_some_and(Option::is_none) {
+                        "No future default time on this date. Enter a time with its UTC offset."
+                    } else {
+                        "Review the suggested time and UTC offset. Leave blank to publish now."
+                    };
                     let mut fields = vec![
                         Field::select("Brand", "brand", vec![Choice::new(brand, brand)], Some(brand.clone())).required(),
                         Field::text("Slug", "slug", "").required(),
@@ -858,8 +905,11 @@ fn schedule_post_form(page: &BlogCatalogPage) -> Element {
                         Field::textarea("Instagram caption", "instagram_caption", "", 4),
                         Field::textarea("Threads caption", "threads_caption", "", 4),
                         Field::textarea("YouTube caption", "youtube_caption", "", 4),
+                        Field::textarea("TikTok caption", "tiktok_caption", "", 4),
+                        Field::textarea("LinkedIn caption", "linkedin_caption", "", 4),
+                        Field::textarea("X caption", "x_caption", "", 4),
                         Field::textarea("Website Post", "body_markdown", "", 5).required(),
-                        Field::text("Publication time (with UTC offset)", "publish_at", &page.calendar.compose_at).help("For example: 2026-10-19T09:00:00-05:00. Leave blank to publish now."),
+                        Field::text("Publication time (with UTC offset)", "publish_at", publish_at).help(time_help),
                         Field::text("Uploaded video asset", "video_asset", page.uploaded_video.as_ref().filter(|video| video.key.starts_with(&format!("img/{brand}/"))).map_or("", |video| video.key.as_str())),
                         Field::select("AI-generated video", "tiktok_ai_generated", vec![Choice::new("", "Choose for TikTok"), Choice::new("false", "No"), Choice::new("true", "Yes")], None),
                     ];
@@ -944,7 +994,7 @@ fn brand_blog_catalog_body(page: &BlogCatalogPage) -> Element {
                                     p { class: "small muted", "Slug: {row.slug}. Publish: {row.publish_at}." }
                                     {media_and_eligibility(row)}
                                     {social_links_list(row)}
-                                    for (label, caption) in [("Facebook", &row.facebook_caption), ("Instagram", &row.instagram_caption), ("Threads", &row.threads_caption), ("YouTube", &row.youtube_caption)] {
+                                    for (label, caption) in row.captions() {
                                         if let Some(caption) = caption { p { class: "small", b { "{label}: " } "{caption}" } }
                                     }
                                     p { class: "small", "TikTok AI disclosure: {disclosure_label(row.tiktok_ai_generated)}" }
@@ -1208,6 +1258,9 @@ mod tests {
                     instagram_caption: Some("Instagram copy".into()),
                     threads_caption: Some("Threads copy".into()),
                     youtube_caption: Some("YouTube copy".into()),
+                    tiktok_caption: None,
+                    linkedin_caption: None,
+                    x_caption: None,
                     selected_social_accounts: vec!["account-fb".into(), "missing".into()],
                     social_links: vec![SocialLinkRow {
                         provider: "x".into(),
@@ -1235,6 +1288,9 @@ mod tests {
                     instagram_caption: None,
                     threads_caption: None,
                     youtube_caption: None,
+                    tiktok_caption: None,
+                    linkedin_caption: None,
+                    x_caption: None,
                     selected_social_accounts: vec![],
                     social_links: vec![],
                 },
@@ -1284,6 +1340,7 @@ mod tests {
                 orientation: "vertical".into(),
             }),
             brand_filter: Some("neon".into()),
+            publication_suggestions: std::collections::BTreeMap::new(),
             tokens_href: "/assets/brand.css".into(),
             firm_name: "Neon Law".into(),
             calendar: calendar_month(
@@ -1294,6 +1351,25 @@ mod tests {
             shell: crate::inbox::InboxShell::default(),
             logo: None,
         }
+    }
+
+    #[test]
+    fn compose_prefills_only_its_brands_explicit_default_instant() {
+        let mut calendar = page();
+        calendar
+            .publication_suggestions
+            .insert("neon".into(), Some("2030-01-02T13:11:00+00:00".into()));
+        calendar
+            .publication_suggestions
+            .insert("vesta".into(), Some("2030-01-02T19:45:00-08:00".into()));
+        let html = dioxus_ssr::render_element(schedule_post_form(&calendar));
+        assert!(html.contains("2030-01-02T13:11:00+00:00"));
+        assert!(!html.contains("2030-01-02T19:45:00-08:00"));
+
+        calendar.publication_suggestions.insert("neon".into(), None);
+        let html = dioxus_ssr::render_element(schedule_post_form(&calendar));
+        assert!(html.contains("No future default time on this date"));
+        assert!(!html.contains("2030-01-02T13:11:00+00:00"));
     }
 
     #[test]
@@ -1485,6 +1561,9 @@ mod tests {
             "instagram_caption",
             "threads_caption",
             "youtube_caption",
+            "tiktok_caption",
+            "linkedin_caption",
+            "x_caption",
         ] {
             assert!(html.contains(&format!("name=\"{field}\"")), "{html}");
         }
