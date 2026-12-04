@@ -12,6 +12,10 @@ pub enum ExpenseCategory {
     Transcript,
     CertifiedMailAndPostage,
     ProcessService,
+    Copies,
+    Travel,
+    Mileage,
+    ExpertFees,
     /// AI model usage passed through from a [Matter Workspace](https://www.neonlaw.com/glossary/matter-workspace).
     AiModelUsage,
     Other,
@@ -27,6 +31,10 @@ impl ExpenseCategory {
             Self::Transcript => "Transcript",
             Self::CertifiedMailAndPostage => "Certified mail and postage",
             Self::ProcessService => "Process service",
+            Self::Copies => "Copies",
+            Self::Travel => "Travel",
+            Self::Mileage => "Mileage",
+            Self::ExpertFees => "Expert fees",
             Self::AiModelUsage => "AI model usage",
             Self::Other => "Other expense",
         }
@@ -618,5 +626,27 @@ mod onboarding_envelope_tests {
             validate_onboarding_envelope("letter", signing, Some(uuid::Uuid::from_u128(123)))
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod expense_category_tests {
+    use super::ExpenseCategory;
+
+    #[test]
+    fn hand_entered_categories_store_and_read_by_name() {
+        for (category, stored, label) in [
+            (ExpenseCategory::Copies, "copies", "Copies"),
+            (ExpenseCategory::Travel, "travel", "Travel"),
+            (ExpenseCategory::Mileage, "mileage", "Mileage"),
+            (ExpenseCategory::ExpertFees, "expert_fees", "Expert fees"),
+        ] {
+            assert_eq!(serde_json::to_value(category).unwrap(), stored);
+            assert_eq!(
+                serde_json::from_value::<ExpenseCategory>(stored.into()).unwrap(),
+                category
+            );
+            assert_eq!(category.label(), label);
+        }
     }
 }

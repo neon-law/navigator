@@ -15,7 +15,7 @@ pub const PATH: &str = "/app/portal/expenses";
 
 /// The categories a hand-entered expense may take, as `model::documents::ExpenseCategory` stores them. Model usage
 /// is posted by the matter workspace itself, so it is not offered here.
-pub const CATEGORIES: [(&str, &str); 7] = [
+pub const CATEGORIES: [(&str, &str); 11] = [
     ("court_filing_fee", "Court filing fee"),
     ("e_filing_service_fee", "E-filing service fee"),
     (
@@ -25,6 +25,10 @@ pub const CATEGORIES: [(&str, &str); 7] = [
     ("transcript", "Transcript"),
     ("certified_mail_and_postage", "Certified mail and postage"),
     ("process_service", "Process service"),
+    ("copies", "Copies"),
+    ("travel", "Travel"),
+    ("mileage", "Mileage"),
+    ("expert_fees", "Expert fees"),
     ("other", "Other expense"),
 ];
 
