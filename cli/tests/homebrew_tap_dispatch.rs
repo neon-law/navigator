@@ -552,3 +552,94 @@ fn the_macos_hudson_archive_ships_on_sundays_and_the_tap_is_told_which_formulas_
         );
     }
 }
+
+#[test]
+fn the_report_waits_for_the_homebrew_probe_and_can_publish_archive_instructions() {
+    let proof = deploy_job("release-homebrew-verify");
+    assert_eq!(proof["runs-on"], "macos-latest");
+    assert!(job_needs("release-homebrew-verify").contains(&JOB.to_string()));
+    assert!(job_needs("notify").contains(&"release-homebrew-verify".to_string()));
+    assert!(job_needs("notify-failure").contains(&"release-homebrew-verify".to_string()));
+    let steps = deploy_job("notify")["steps"].as_sequence().unwrap().clone();
+    let announcement = steps
+        .iter()
+        .find(|step| {
+            step["name"] == "post tagged CLI installation instructions to engineering Slack"
+        })
+        .unwrap();
+    let script = announcement["run"].as_str().unwrap();
+    assert!(script.contains(r#"[ "${HOMEBREW_VERIFICATION}" = "success" ]"#));
+    assert!(script.contains("pending verification"));
+    assert!(script.contains("navigator-${TAG}-macos.tar.gz"));
+
+    let failure = deploy_job("notify-failure");
+    assert_eq!(
+        failure["steps"][0]["env"]["JOB_RESULTS"],
+        "${{ toJSON(needs) }}"
+    );
+    assert!(failure["steps"][0]["run"]
+        .as_str()
+        .unwrap()
+        .contains("${failed_jobs:-unavailable}"));
+}
+
+#[test]
+fn the_probe_checks_the_resolved_formula_and_upgrades_the_installed_cli() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let script = deploy_job("release-homebrew-verify")["steps"][0]["run"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fs::create_dir(root.join("bin")).unwrap();
+    let brew = root.join("brew");
+    fs::write(&brew, r#"#!/bin/bash
+set -eu
+printf '%s\n' "$*" >> "$PROBE_ROOT/calls"
+case "$1" in
+update|tap) ;;
+info) printf '{"formulae":[{"versions":{"stable":"%s"}}]}' "$FORMULA_VERSION" ;;
+list) echo "navigator 26.1.1" ;;
+upgrade)
+    printf '#!/bin/bash\nprintf "navigator %s\\n"\n' "$INSTALLED_VERSION" > "$PROBE_ROOT/bin/navigator"
+    chmod +x "$PROBE_ROOT/bin/navigator" ;;
+--prefix) printf '%s\n' "$PROBE_ROOT" ;;
+*) exit 1 ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    let jq = root.join("jq");
+    fs::write(
+        &jq,
+        "#!/bin/bash\nset -eu\ncat >/dev/null\nprintf '%s\\n' \"$FORMULA_VERSION\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&jq, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths = vec![root.to_path_buf()];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(paths).unwrap();
+    let probe = |resolved: &str, installed: &str| {
+        Command::new("/bin/bash")
+            .args(["-c", &script])
+            .env("PROBE_ROOT", root)
+            .env("PATH", &path)
+            .env("TAG", "26.1.2")
+            .env("FORMULA_VERSION", resolved)
+            .env("INSTALLED_VERSION", installed)
+            .output()
+            .unwrap()
+    };
+    let stale = probe("26.1.1", "26.1.2");
+    assert!(!stale.status.success());
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    assert!(!calls.contains("upgrade"));
+    let stale_install = probe("26.1.2", "26.1.1");
+    assert!(!stale_install.status.success());
+    let correct = probe("26.1.2", "26.1.2");
+    assert!(correct.status.success(), "{correct:?}");
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    assert!(calls.contains("upgrade neon-law/navigator/navigator"));
+}
