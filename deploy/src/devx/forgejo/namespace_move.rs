@@ -16,7 +16,10 @@ use store::postgres::PostgresDb;
 
 impl FirmNamespaceMove {
     fn source_organization(&self) -> &str {
-        self.forgejo_from.as_deref().unwrap_or(&self.from)
+        self.forgejo_from
+            .as_deref()
+            .filter(|source| !self.adopt_existing || *source != self.to)
+            .unwrap_or(&self.from)
     }
 }
 
@@ -68,6 +71,26 @@ impl Forge {
         ))
     }
 
+    async fn repository_identity(&self, org: &str, name: &str, owner: i64) -> Result<i64> {
+        ensure!(
+            cloud::workspace::is_valid_slug(name),
+            "unexpected bound repository path"
+        );
+        let path = format!("{org}/{name}");
+        let repo = self
+            .get(&format!("repos/{path}"))
+            .await?
+            .context("bound repository unavailable")?;
+        ensure!(
+            repo["full_name"] == path && repo["owner"]["id"] == owner,
+            "repository owner or canonical name differs"
+        );
+        repo["id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .context("missing repository ID")
+    }
+
     async fn bindings(
         &self,
         paths: BTreeMap<Uuid, String>,
@@ -78,23 +101,7 @@ impl Forge {
         for (project, suffix) in paths {
             let path = suffix.strip_suffix('/').unwrap_or(&suffix);
             let name = path.strip_suffix(".git").unwrap_or(path);
-            ensure!(
-                cloud::workspace::is_valid_slug(name),
-                "unexpected bound repository path"
-            );
-            let path = format!("{org}/{name}");
-            let repo = self
-                .get(&format!("repos/{path}"))
-                .await?
-                .context("bound repository unavailable")?;
-            ensure!(
-                repo["full_name"] == path && repo["owner"]["id"] == owner,
-                "repository owner or canonical name differs"
-            );
-            let repository_id = repo["id"]
-                .as_i64()
-                .filter(|id| *id > 0)
-                .context("missing repository ID")?;
+            let repository_id = self.repository_identity(org, name, owner).await?;
             result.insert(
                 project,
                 Binding {
@@ -104,6 +111,52 @@ impl Forge {
             );
         }
         Ok(result)
+    }
+
+    async fn verify_adopted_repository(
+        &self,
+        args: &FirmNamespaceMove,
+        binding: &Binding,
+    ) -> Result<()> {
+        let name = binding
+            .suffix
+            .trim_end_matches('/')
+            .trim_end_matches(".git");
+        let source = format!(
+            "{}/api/v1/repos/{}/{name}",
+            self.origin,
+            args.source_organization()
+        );
+        let destination = format!("{}/api/v1/repos/{}/{name}", self.origin, args.to);
+        let response = self
+            .client
+            .get(&source)
+            .bearer_auth(self.token.read()?)
+            .send()
+            .await?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .context("repository redirect has no destination")?
+                .to_str()?;
+            ensure!(
+                url::Url::parse(&source)?.join(location)?.as_str() == destination,
+                "old repository redirects to an unexpected destination"
+            );
+        } else {
+            ensure!(
+                response.status() == StatusCode::OK,
+                "old repository identity could not be verified ({})",
+                response.status()
+            );
+            let row: serde_json::Value = response.json().await?;
+            ensure!(
+                row["id"] == binding.repository_id && row["owner"]["id"] == args.organization_id,
+                "old repository identity differs from destination"
+            );
+        }
+        Ok(())
     }
 
     async fn verify_old_path(&self, args: &FirmNamespaceMove) -> Result<()> {
@@ -234,9 +287,15 @@ async fn verify_provider(
     let target = forge.organization(&args.to).await?;
     let at_target = target == Some(args.organization_id);
     ensure!(
-        target.is_none() || (at_target && has_receipt),
+        target.is_none() || (at_target && (has_receipt || args.adopt_existing)),
         "destination organization already exists"
     );
+    if args.adopt_existing {
+        ensure!(
+            at_target,
+            "adoption needs the verified organization at the destination"
+        );
+    }
     if at_target {
         forge.verify_old_path(args).await?;
     } else {
@@ -291,6 +350,69 @@ fn verify_receipt(
     Ok(())
 }
 
+async fn verified_projects(
+    forge: &Forge,
+    args: &FirmNamespaceMove,
+    old_paths: BTreeMap<Uuid, String>,
+    new_paths: BTreeMap<Uuid, String>,
+    at_target: bool,
+    complete: bool,
+    has_receipt: bool,
+) -> Result<Bindings> {
+    let old = format!("{}/{}/", forge.origin, args.source_organization());
+    let new = format!("{}/{}/", forge.origin, args.to);
+    let actual = if at_target {
+        &args.to
+    } else {
+        args.source_organization()
+    };
+    if complete {
+        ensure!(
+            at_target && old_paths.is_empty(),
+            "completed move has drifted"
+        );
+    } else if !args.adopt_existing {
+        ensure!(
+            new_paths.is_empty(),
+            "destination already has bound Projects"
+        );
+    }
+    let current = if complete {
+        new_paths
+    } else {
+        let mut current = old_paths.clone();
+        if args.adopt_existing {
+            current.extend(new_paths);
+        }
+        current
+    };
+    let bindings = forge
+        .bindings(current, actual, args.organization_id)
+        .await?;
+    if args.adopt_existing && !has_receipt {
+        let distinct: std::collections::BTreeSet<_> = bindings
+            .values()
+            .map(|binding| binding.repository_id)
+            .collect();
+        ensure!(
+            distinct.len() == bindings.len(),
+            "multiple Projects bind one repository"
+        );
+        for (project, suffix) in &old_paths {
+            let binding = bindings
+                .get(project)
+                .context("missing repository identity")?;
+            forge.verify_adopted_repository(args, binding).await?;
+            println!("Project {project}: {old}{suffix} → {new}{suffix}");
+        }
+        println!(
+            "Firm {}: {} → {}; Forgejo organization ID {}",
+            args.firm, args.from, args.to, args.organization_id
+        );
+    }
+    Ok(bindings)
+}
+
 async fn prepare(
     pg: &PostgresDb,
     forge: &Forge,
@@ -302,10 +424,11 @@ async fn prepare(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await?;
-    let slug: String = sqlx::query_scalar("SELECT slug FROM firm WHERE id=$1")
-        .bind(args.firm)
-        .fetch_one(&mut *tx)
-        .await?;
+    let (slug, rules_repository): (String, Option<String>) =
+        sqlx::query_as("SELECT slug, rules_repository FROM firm WHERE id=$1")
+            .bind(args.firm)
+            .fetch_one(&mut *tx)
+            .await?;
     let receipt = sqlx::query("SELECT id, old_slug,COALESCE(old_organization,old_slug) AS source_org,new_slug,forgejo_id,forge_origin,repositories,completed_at IS NOT NULL AS complete FROM firm_namespace_move WHERE firm_id=$1 ORDER BY inserted_at DESC LIMIT 1")
         .bind(args.firm).fetch_optional(&mut *tx).await?;
     let receipt = receipt.filter(|row| !row.get::<bool, _>("complete") || slug == args.to);
@@ -330,33 +453,29 @@ async fn prepare(
     reject_extra_bindings(&mut tx, forge, args).await?;
     let old_paths = paths(&mut tx, args.firm, &old).await?;
     let new_paths = paths(&mut tx, args.firm, &new).await?;
-    if receipt.is_none() && old_paths.is_empty() {
+    if (args.adopt_existing && !complete) || (receipt.is_none() && old_paths.is_empty()) {
         let recorded: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM firm_forgejo_organization WHERE firm_id=$1 AND forgejo_id=$2 AND organization=$3)")
             .bind(args.firm).bind(args.organization_id).bind(args.source_organization()).fetch_one(&mut *tx).await?;
         ensure!(recorded, "Firm has no binding to this Forgejo organization");
     }
     let at_target = verify_provider(forge, args, receipt.is_some()).await?;
-    let actual = if at_target {
-        &args.to
-    } else {
-        args.source_organization()
-    };
-    if complete {
-        ensure!(
-            at_target && old_paths.is_empty(),
-            "completed move has drifted"
-        );
-    } else {
-        ensure!(
-            new_paths.is_empty(),
-            "destination already has bound Projects"
-        );
+    if let Some(rules) = rules_repository.filter(|_| args.adopt_existing) {
+        forge
+            .repository_identity(&args.to, &rules, args.organization_id)
+            .await
+            .context("verify the Firm's rules repository in the adopted namespace")?;
     }
-    let current = if complete { new_paths } else { old_paths };
-    let bindings = forge
-        .bindings(current, actual, args.organization_id)
-        .await?;
+    let bindings = verified_projects(
+        forge,
+        args,
+        old_paths,
+        new_paths,
+        at_target,
+        complete,
+        receipt.is_some(),
+    )
+    .await?;
     let id = if let Some(row) = receipt {
         let recorded: sqlx::types::Json<Bindings> = row.try_get("repositories")?;
         ensure!(
@@ -465,13 +584,22 @@ async fn finish(
     ensure!(source_current, "Firm changed before commit");
     validate_database(db, args, args.source_organization()).await?;
     reject_extra_bindings(db, forge, args).await?;
-    let original = paths(db, args.firm, &old).await?;
+    let mut original = paths(db, args.firm, &old).await?;
+    let old_count = original.len();
+    let destination = paths(db, args.firm, &new).await?;
+    if args.adopt_existing {
+        original.extend(destination);
+    } else {
+        ensure!(
+            destination.is_empty(),
+            "destination already has bound Projects"
+        );
+    }
     ensure!(
         original.len() == bindings.len()
             && original
                 .iter()
-                .all(|(k, v)| bindings.get(k).is_some_and(|b| &b.suffix == v))
-            && paths(db, args.firm, &new).await?.is_empty(),
+                .all(|(k, v)| bindings.get(k).is_some_and(|b| &b.suffix == v)),
         "Project bindings changed after preflight"
     );
     sqlx::query("SELECT set_config('navigator.firm_namespace_move',$1,true)")
@@ -498,7 +626,7 @@ async fn finish(
     let changed = sqlx::query("UPDATE project SET repository_url=$1 || substr(repository_url,length($2)+1),updated_at=now() WHERE firm_id=$3 AND starts_with(repository_url,$2)")
         .bind(&new).bind(&old).bind(args.firm).execute(&mut *db).await?;
     ensure!(
-        changed.rows_affected() == bindings.len() as u64,
+        changed.rows_affected() == old_count as u64,
         "updated binding count differs"
     );
     sqlx::query("UPDATE firm_namespace_move SET completed_at=now() WHERE id=$1")

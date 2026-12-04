@@ -2252,6 +2252,9 @@ struct FirmNamespaceMove {
     /// Retired input spelling. Operator access uses the Git OAuth helper.
     #[arg(long)]
     token_stdin: bool,
+    /// Adopt the destination that already belongs to this Firm without renaming anything in Forgejo.
+    #[arg(long)]
+    adopt_existing: bool,
     /// Execute or resume the move during the operator's maintenance window.
     #[arg(long)]
     apply: bool,

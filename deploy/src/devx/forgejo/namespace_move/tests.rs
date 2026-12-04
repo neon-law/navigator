@@ -28,8 +28,12 @@ async fn provider(
     }
     let body = if path == format!("orgs/{org}") {
         json!({"username":org,"id":21})
-    } else if path == format!("repos/{org}/sample") {
+    } else if path == format!("repos/{org}/sample")
+        || (org == "new-firm" && path == "repos/old-firm/sample")
+    {
         json!({"owner":{"id":21},"id":812,"full_name":format!("{org}/sample")})
+    } else if path == "repos/new-firm/workspace" {
+        json!({"owner":{"id":21},"id":901,"full_name":"new-firm/workspace"})
     } else if path == "user" {
         json!({"login":"test-owner"})
     } else if path == format!("users/test-owner/orgs/{org}/permissions") {
@@ -84,6 +88,7 @@ async fn rehearse(firm_slug: &str) {
         organization_id: 20,
         apply: true,
         token_stdin: false,
+        adopt_existing: false,
     };
     assert!(coordinate(&pg, &forge, &args).await.is_err());
     args.organization_id = 21;
@@ -107,14 +112,7 @@ async fn rehearse(firm_slug: &str) {
         .await
         .is_err());
 
-    assert!(
-        sqlx::query("DELETE FROM firm_namespace_move WHERE firm_id=$1")
-            .bind(firm)
-            .execute(pg.pool())
-            .await
-            .is_err()
-    );
-    assert_runtime_cannot_complete(&pg).await;
+    assert_pending_move_is_protected(&pg, firm).await;
     if args.forgejo_from.is_some() {
         let previous = args.forgejo_from.replace("unrelated".into());
         assert!(coordinate(&pg, &forge, &args).await.is_err());
@@ -152,7 +150,78 @@ async fn rehearse(firm_slug: &str) {
     server.abort();
 }
 
-async fn assert_runtime_cannot_complete(pg: &PostgresDb) {
+#[tokio::test]
+async fn adoption_proves_the_recorded_organization_and_repository_without_renaming() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/api/v1/{*path}", any(provider))
+            .with_state(Arc::new(AtomicBool::new(true)));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let forge = Forge {
+            origin: origin.clone(),
+            client: Client::new(),
+            token: "synthetic".into(),
+        };
+        let firm: Uuid = sqlx::query_scalar(
+            "INSERT INTO firm (name,slug,status,rules_repository) VALUES ('Synthetic','old-firm','active','workspace') RETURNING id",
+        ).fetch_one(pg.pool()).await.unwrap();
+        let entity = store::test_support::seed_entity(&store::application_store::ApplicationStore::uninitialized()).await;
+        let old_url = format!("{origin}/old-firm/sample.git");
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO project (code,name,status,firm_id,entity_id,repository_url)
+             VALUES ('sample','Synthetic','open',$1,$2,$3) RETURNING id",
+        ).bind(firm).bind(entity).bind(&old_url).fetch_one(pg.pool()).await.unwrap();
+        let mut args = FirmNamespaceMove {
+            firm,
+            from: "old-firm".into(),
+            forgejo_from: Some("new-firm".into()),
+            to: "new-firm".into(),
+            organization_id: 21,
+            token_stdin: false,
+            adopt_existing: true,
+            apply: false,
+        };
+
+        assert_eq!(args.source_organization(), "old-firm");
+        assert!(coordinate(&pg, &forge, &args).await.is_err());
+        let wrong_repository = Binding { suffix: "sample.git".into(), repository_id: 813 };
+        assert!(forge.verify_adopted_repository(&args, &wrong_repository).await.is_err());
+        sqlx::query(
+            "INSERT INTO firm_forgejo_organization (firm_id,organization,forgejo_id,owner_login)
+             VALUES ($1,'old-firm',21,'test-owner')",
+        ).bind(firm).execute(pg.pool()).await.unwrap();
+        coordinate(&pg, &forge, &args).await.unwrap();
+        let observed = || sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT p.repository_url, o.organization, (SELECT count(*) FROM firm_namespace_move)
+             FROM project p JOIN firm_forgejo_organization o ON p.firm_id=o.firm_id WHERE p.id=$1",
+        ).bind(project).fetch_one(pg.pool());
+        assert_eq!(observed().await.unwrap(), (old_url, "old-firm".into(), 0));
+        args.apply = true;
+        coordinate(&pg, &forge, &args).await.unwrap();
+        coordinate(&pg, &forge, &args).await.unwrap();
+        assert_eq!(
+            observed().await.unwrap(),
+            (format!("{origin}/new-firm/sample.git"), "new-firm".into(), 1)
+        );
+        let rules_url = store::firm_library::rules_repository_url(&pg, firm, "https://forge.example.test/")
+            .await.unwrap();
+        assert_eq!(rules_url.as_deref(), Some("https://forge.example.test/new-firm/workspace"));
+        server.abort();
+    }).await;
+}
+
+async fn assert_pending_move_is_protected(pg: &PostgresDb, firm: Uuid) {
+    assert!(
+        sqlx::query("DELETE FROM firm_namespace_move WHERE firm_id=$1")
+            .bind(firm)
+            .execute(pg.pool())
+            .await
+            .is_err()
+    );
+
     let mut unprivileged = pg.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT set_config('navigator.firm_namespace_move',id::text,true) FROM firm_namespace_move",

@@ -533,6 +533,11 @@ If the existing organization has a different name from the recorded Firm slug, a
 Project URL or provisioning record binds it to the same Firm. The receipt retains both original names. A second account
 or conflicting Project under either source requires reconciliation before the move.
 
+Use `--adopt-existing` when the destination already serves the Firm's recorded numeric organization ID. The preview
+shows the metadata and Project URLs that will change. An old repository URL must still resolve to the verified
+destination repository. With `--apply`, adoption records the move and changes Navigator's bindings without renaming
+anything in Forgejo.
+
 Append `--apply` to record the intent and rename. If the connection drops, repeat the same command. It checks each
 repository's numeric ID at the new path before committing the Firm slug, recorded organization and Project URLs. An
 unprovisioned Firm keeps its provisioning status. Run the preview again to verify completion, update checkout remotes
