@@ -498,7 +498,15 @@
           row.setAttribute("aria-selected", "false");
           row.dataset.href = record.href;
           row.dataset.searchRecord = "";
-          row.textContent = record.label;
+          // "Hollis Tansy · Contact · sample-divorce": the name leads, the kind and matter sit muted at the right.
+          var parts = String(record.label).split(" · ");
+          row.textContent = parts.shift();
+          if (parts.length) {
+            var meta = document.createElement("span");
+            meta.className = "r";
+            meta.textContent = parts.join(" · ");
+            row.appendChild(meta);
+          }
           list.appendChild(row);
         });
         var matches = paletteRows(dialog);
