@@ -149,6 +149,8 @@ pub enum DocumentAction {
     /// Writes the returned `blobs/<slug>.yaml` pointer when the file belongs
     /// to a checkout for this Project. `navigator project gate --check`
     /// reconciles the other pointers this login can see.
+    /// Files larger than 25 MiB (100 MiB for transcripts) use the resumable
+    /// upload lane.
     #[command(after_long_help = DOCUMENT_UPLOAD_KIND_HELP)]
     Upload {
         #[command(flatten)]

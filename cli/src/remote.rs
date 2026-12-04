@@ -1929,14 +1929,7 @@ impl DocumentClient {
             execution.envelope_id,
         )
         .map_err(anyhow::Error::msg)?;
-        if matches!(upload_lane_for(bytes.len(), kind), UploadLane::Streaming)
-            && bytes.len() > model::documents::MAX_STREAMING_UPLOAD_BYTES
-        {
-            return Err(anyhow!(
-                "{}",
-                model::documents::streaming_upload_size_message(bytes.len())
-            ));
-        }
+        validate_streaming_upload_size(bytes.len())?;
         // The conditional append's precondition (LAW-284): the chain head as
         // this upload starts. Restartable on the server's `409
         // head_conflict` below.
@@ -2608,15 +2601,27 @@ fn validate_document_upload_size_in_bytes(kind: &str, actual: usize) -> Result<(
     Ok(())
 }
 
-fn validate_document_upload_size(kind: &str, file: &Path) -> Result<()> {
-    // Reject locally so an oversized file never opens a remote upload.
-    let actual = usize::try_from(
+fn document_file_size(file: &Path) -> Result<usize> {
+    usize::try_from(
         file.metadata()
             .with_context(|| format!("read metadata for {}", file.display()))?
             .len(),
     )
-    .context("document size does not fit in memory")?;
-    validate_document_upload_size_in_bytes(kind, actual)
+    .context("document size exceeds the addressable range")
+}
+
+fn validate_document_upload_size(kind: &str, file: &Path) -> Result<()> {
+    validate_document_upload_size_in_bytes(kind, document_file_size(file)?)
+}
+
+fn validate_streaming_upload_size(actual: usize) -> Result<()> {
+    if actual > model::documents::MAX_STREAMING_UPLOAD_BYTES {
+        return Err(anyhow!(
+            "{}",
+            model::documents::streaming_upload_size_message(actual)
+        ));
+    }
+    Ok(())
 }
 
 /// `navigator site document upload --project <code> --file … --kind …`
@@ -2682,7 +2687,7 @@ async fn document_upload_from(
             return Err(anyhow!("--quality is valid only with --kind transcript"));
         }
         let target = crate::upload_slug::resolve(root, project_code, file, slug)?;
-        validate_document_upload_size(kind, &target.file)?;
+        validate_streaming_upload_size(document_file_size(&target.file)?)?;
         let bytes = std::fs::read(&target.file)
             .with_context(|| format!("read {}", target.file.display()))?;
         let client = DocumentClient::connect(host, project_code).await?;
@@ -2891,7 +2896,7 @@ where
                 }
                 *slug = slug.trim().to_string();
                 model::documents::validate_document_slug(filename, slug)?;
-                validate_document_upload_size(kind, &target.file)?;
+                validate_streaming_upload_size(document_file_size(&target.file)?)?;
                 let bytes = std::fs::read(&target.file)
                     .with_context(|| format!("read {}", target.file.display()))?;
                 Ok((target, bytes))
@@ -8413,6 +8418,95 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn site_document_upload_resumes_a_file_above_the_buffered_limit() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let server_uri = server.uri();
+        let _env = CredentialsEnv::new(&server_uri);
+        let project_id = Uuid::now_v7();
+        let session_id = Uuid::now_v7();
+        let document_id = Uuid::now_v7();
+        let dir = tempfile::tempdir().unwrap();
+        let named = dir.path().join("synthetic.eml");
+        let size = model::documents::max_document_upload_bytes("exhibit") + 1;
+        std::fs::File::create(&named)
+            .unwrap()
+            .set_len(size as u64)
+            .unwrap();
+        let sha = model::documents::sha256_hex(&std::fs::read(&named).unwrap());
+        std::fs::write(dir.path().join("navigator.yaml"), "project: acme\n").unwrap();
+
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project_id, "code": "acme"}
+            ])))
+            .mount(&server)
+            .await;
+        let upload_route = format!("/app/api/projects/{project_id}/documents");
+        Mock::given(method("POST"))
+            .and(path(&upload_route))
+            .respond_with(ResponseTemplate::new(413))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{upload_route}/upload-session")))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "slug": "synthetic.eml", "declared_size": size, "declared_sha256": sha
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": session_id, "chunk_size": 4, "received_bytes": size
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{upload_route}/upload-session/complete")))
+            .and(body_json(serde_json::json!({"session_id": session_id})))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "kind": "exhibit",
+                "visibility": "internal",
+                "current_version": {
+                    "version": 1, "asset_id": document_id, "created_at": "2026-09-05T12:00:00Z",
+                    "sha256": sha, "size_bytes": size
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert_eq!(
+            document_upload_from(
+                dir.path(),
+                Some(&server_uri),
+                "acme",
+                &named,
+                "exhibit",
+                None,
+                None,
+                Some("message/rfc822"),
+                Some("synthetic.eml"),
+                None,
+                &DocumentExecution::default(),
+                None,
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+        let pointer = model::document_pointers::DocumentPointer::from_yaml(
+            &std::fs::read_to_string(dir.path().join("blobs/synthetic.eml.yaml")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pointer.current_version.asset_id, document_id);
+        assert_eq!(pointer.current_version.sha256, sha);
+        assert_eq!(
+            pointer.current_version.size_bytes,
+            i64::try_from(size).unwrap()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn document_upload_sends_the_execution_record_and_stages_it_on_the_pointer() {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
@@ -8911,7 +9005,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let named = dir.path().join("synthetic-document.bin");
         let file = std::fs::File::create(&named).unwrap();
-        file.set_len((store::documents::MAX_DOCUMENT_UPLOAD_BYTES + 1) as u64)
+        file.set_len((store::documents::MAX_STREAMING_UPLOAD_BYTES + 1) as u64)
             .unwrap();
 
         assert_eq!(
