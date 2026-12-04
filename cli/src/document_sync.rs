@@ -38,28 +38,26 @@ pub fn pointer_path_for_slug(root: &Path, slug: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Resolve a provider placement to its committed identity; placement is never a slug.
+/// Resolve a provider placement or legacy rooted path to its committed identity.
 pub fn slug_of_document_bytes(
     root: &Path,
     relative: &Path,
 ) -> Result<(PathBuf, Option<model::document_pointers::MatterFolder>)> {
     let mut found = None;
+    let rooted = model::document_pointers::is_legacy_rooted_slug(relative);
     for pointer_path in crate::document_read::discover_pointers(root)? {
         let Some(pointer) = read_pointer(&root.join(&pointer_path))? else {
             continue;
         };
-        if pointer
-            .checkout_path
-            .as_deref()
-            .is_some_and(|path| Path::new(path) == relative)
+        let explicit = pointer.checkout_path.as_deref().map(Path::new);
+        let slug =
+            slug_for_pointer(&pointer_path).ok_or_else(|| anyhow!("invalid document pointer"))?;
+        if (explicit == Some(relative) || (explicit.is_none() && rooted && slug == relative))
+            && found.replace(slug).is_some()
         {
-            let slug = slug_for_pointer(&pointer_path)
-                .ok_or_else(|| anyhow!("invalid provider pointer"))?;
-            if found.replace(slug).is_some() {
-                return Err(anyhow!(
-                    "multiple identities use provider checkout placement"
-                ));
-            }
+            return Err(anyhow!(
+                "multiple identities use provider checkout placement or legacy document path"
+            ));
         }
     }
     Ok(found.map_or_else(
@@ -1561,7 +1559,11 @@ fn local_only_documents(
             continue;
         }
         let slug = slash_path(&slug_path)?;
-        if live.contains(&slug) || pointer_path_for_source(root, &path)?.1 {
+        if live.contains(&slug)
+            || (model::document_pointers::is_legacy_rooted_slug(relative)
+                && live.contains(&slash_path(relative)?))
+            || pointer_path_for_source(root, &path)?.1
+        {
             continue;
         }
         // An Authority capture needs its sidecar; without one it is reported,

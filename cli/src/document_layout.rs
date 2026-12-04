@@ -36,7 +36,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
-use model::document_pointers::{DocumentPointer, MatterFolder};
+use model::document_pointers::{is_legacy_rooted_slug, DocumentPointer, MatterFolder};
 
 use crate::document_sync::{DOCUMENT_DIRECTORY, POINTER_DIRECTORY};
 
@@ -91,7 +91,7 @@ pub fn matter_folder_of(relative: &Path) -> Option<MatterFolder> {
 /// The bytes path, below `documents/`, for `slug` kept in `folder`.
 #[must_use]
 pub fn bytes_relative(slug: &Path, folder: MatterFolder) -> PathBuf {
-    if is_sibling(slug) {
+    if is_sibling(slug) || is_legacy_rooted_slug(slug) {
         slug.to_path_buf()
     } else {
         Path::new(folder.as_str()).join(slug)
@@ -212,7 +212,7 @@ pub fn relocate_bytes(root: &Path, dry_run: bool) -> Result<Relocation> {
         let Some(slug) = crate::document_sync::slug_for_pointer(&relative) else {
             continue;
         };
-        if is_sibling(&slug) || matter_folder_of(&slug).is_some() {
+        if is_sibling(&slug) || is_legacy_rooted_slug(&slug) || matter_folder_of(&slug).is_some() {
             continue;
         }
         let legacy = documents.join(&slug);
@@ -446,7 +446,7 @@ pub fn relocate_unpointed(
     let documents = root.join(DOCUMENT_DIRECTORY);
     let mut moves = Vec::new();
     for (slug, kind) in live {
-        if is_sibling(slug) || matter_folder_of(slug).is_some() {
+        if is_sibling(slug) || is_legacy_rooted_slug(slug) || matter_folder_of(slug).is_some() {
             continue;
         }
         let legacy = documents.join(slug);

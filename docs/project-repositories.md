@@ -158,14 +158,14 @@ and `Screenshots/`. A subfolder's name is its whole path below `documents/`, so 
 The slug is the path below the matter folder: `blobs/pleadings/motion.pdf.yaml` names `documents/Docket
 Filings/pleadings/motion.pdf`, and the pointer keeps the document's extension before `.yaml`. A pointer's optional
 `folder:` names the [Matter Folder](glossary/matter-folder.md) when its `kind` does not, so a fresh clone downloads each
-document to the same place. `onboarding/`, `offboarding/`, `invoices/`, `cases/`, and `rules/` stay siblings of the
-matter folders for this release, with their bytes at `documents/<slug>`; their folder rules below are keyed to that
-path. Bytes a checkout pulled down before the matter folders move into their folder on the next `project sync`, or with
-the offline `navigator project repository migrate-documents`; no pointer is rewritten, so every `sha256` and asset id is
-unchanged. A checkout still holding the bare `Discovery/` folder of the five-folder tree refiles with the offline
-`navigator project repository migrate-folders` (LAW-215): its `Discovery` pointers are rewritten onto `Discovery
-(Served)`, their bytes move beside them, and every asset id and checksum is unchanged. Drop a local file into a matter
-folder and run:
+document to the same place. Older slugs that already start with a Matter Folder or `mail/` keep their path at
+`documents/<slug>`. `onboarding/`, `offboarding/`, `invoices/`, `cases/`, and `rules/` stay siblings of the matter
+folders for this release, with their bytes at `documents/<slug>`; their folder rules below are keyed to that path. Bytes
+a checkout pulled down before the matter folders move into their folder on the next `project sync`, or with the offline
+`navigator project repository migrate-documents`; no pointer is rewritten, so every `sha256` and asset id is unchanged.
+A checkout still holding the bare `Discovery/` folder of the five-folder tree refiles with the offline `navigator
+project repository migrate-folders` (LAW-215): its `Discovery` pointers are rewritten onto `Discovery (Served)`, their
+bytes move beside them, and every asset id and checksum is unchanged. Drop a local file into a matter folder and run:
 
 ```bash
 navigator project sync

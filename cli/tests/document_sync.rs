@@ -846,6 +846,45 @@ async fn project_sync_downloads_absent_bytes_and_a_repeat_run_changes_nothing() 
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn project_sync_keeps_legacy_rooted_slugs_without_reuploading_them() {
+    let fx = checkout().await;
+    let legacy = [
+        ("Work Product/Research/analysis.pdf", "memo"),
+        ("Work Product/Client Letters/draft.pdf", "letter"),
+        ("Client Production/exhibit.pdf", "exhibit"),
+        ("Docket Filings/final.pdf", "filing"),
+        ("mail/message-one/attachment.pdf", "letter"),
+    ];
+    let mut inventory = Vec::new();
+    for (slug, kind) in legacy {
+        let id = Uuid::now_v7();
+        let mut row = live_document(id, FILED, slug);
+        row["kind"] = kind.into();
+        inventory.push(row);
+        mount_download(&fx.server, id, FILED).await;
+    }
+    mount_inventory(&fx.server, fx.project_id, inventory).await;
+
+    let (first, stdout, stderr) = fx.sync(&[]).await;
+    assert!(first.status.success(), "{stdout}{stderr}");
+    for (slug, _) in legacy {
+        assert_eq!(
+            fs::read(fx.root.path().join("documents").join(slug)).unwrap(),
+            FILED,
+            "{slug}"
+        );
+        assert!(fx.root.path().join(format!("blobs/{slug}.yaml")).is_file());
+    }
+
+    let preview = migrate_folders(fx.root.path(), &["--dry-run"]);
+    assert!(preview.contains("0 file(s) moved"), "{preview}");
+    let (repeat, stdout, stderr) = fx.sync(&[]).await;
+    assert!(repeat.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("0 added, 0 updated, 5 skipped"), "{stdout}");
+    assert!(writes(&fx.server).await.is_empty(), "{stdout}");
+}
+
 /// Row 3: untouched bytes and a newer live revision. The overwrite needs a
 /// yes; `--yes` gives it, and the pointer follows the live revision.
 #[tokio::test(flavor = "multi_thread")]
