@@ -4,8 +4,11 @@ description: "A recorded search of a Firm's People, Entities, and matter relatio
 ---
 
 A Conflict Check searches the Firm's People, mailbox aliases, Entities, Project participations, Project References, and
-Relationship Log for supplied names and addresses. It records the inputs, sources, matches, actor, and time in the
-`conflict_check` table. Counsel uses the receipt to review candidates. A source failure returns an incomplete check.
+Relationship Log for supplied names and addresses. The receipt records the inputs, sources, matches, actor, and time.
+Counsel uses it to review candidates. A source failure returns an incomplete check.
+
+The table is `conflict_check`. See the
+[migration](../../store/postgres/migrations/20261203213000_create_conflict_check.sql).
 
 `navigator conflict check --name <name> --firm <id>` uses the lawyer's Firm access.
 

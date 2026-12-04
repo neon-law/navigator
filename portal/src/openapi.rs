@@ -6244,6 +6244,8 @@ fn canonical_document(base: &str) -> Value {
             "responses": {
               "200": { "description": "Draft attempt reservation or recorded receipt" },
               "400": { "description": "Invalid receipt" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Caller is outside the signed-in lawyer scope" },
               "404": { "description": "No such first contact for this caller" }
             }
           }
