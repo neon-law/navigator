@@ -7,6 +7,8 @@ use serde::Deserialize;
 use serde_json::json;
 use store::posts::{AccountAlias, SourceCaptions, SourcePost};
 use store::social_accounts::SocialProvider;
+use store::social_publications::SocialPublication;
+use workflows::social_publish::{SocialPublishStatus, SocialWorkflowState};
 
 use crate::api::{AdminSession, ApiError, ApiState};
 use crate::session::SessionData;
@@ -354,11 +356,19 @@ pub(crate) async fn status(
     let post = store::posts::find_by_brand_slug(&state.application_store, &brand, &slug)
         .await
         .map_err(database)?;
-    let publications = match &post {
+    let receipts = match &post {
         Some(post) => store::social_publications::for_posts(&state.application_store, &[post.id])
             .await
             .map_err(database)?,
         None => Vec::new(),
+    };
+    let observed = match &post {
+        Some(post) => read_social_run(post).await,
+        None => None,
+    };
+    let (publications, workflow) = match &post {
+        Some(post) => social_status(post, &accounts, &receipts, observed.as_ref(), Utc::now()),
+        None => (Vec::new(), None),
     };
     let connection_setup = [
         "facebook",
@@ -380,9 +390,108 @@ pub(crate) async fn status(
     Ok(Json(json!({
         "post":post,"publications":publications,"accounts":accounts,
         "connection_setup":connection_setup,
-        "publisher_configured":publisher_configured()
+        "publisher_configured":publisher_configured(),"workflow":workflow
     }))
     .into_response())
+}
+
+async fn read_social_run(post: &store::posts::Post) -> Option<SocialPublishStatus> {
+    let request = social_request(post)?;
+    let (ingress, token) = workflows::trigger::dbos_ingress_from_env().ok()?;
+    workflows::trigger::read_dbos_social_publisher_status(&ingress, &token, &request)
+        .await
+        .ok()
+        .flatten()
+}
+
+fn social_request(post: &store::posts::Post) -> Option<workflows::SocialPublishRequest> {
+    (!post.selected_social_accounts.is_empty() && post.status != "draft").then_some(
+        workflows::SocialPublishRequest {
+            post_id: post.id,
+            publish_at: post.publish_at?,
+        },
+    )
+}
+
+#[derive(serde::Serialize)]
+struct SocialStatus<'a> {
+    workflow_id: String,
+    state: &'static str,
+    worker_state: Option<SocialWorkflowState>,
+    failure: Option<&'a str>,
+    last_attempt_at: Option<DateTime<Utc>>,
+}
+
+/// Display pending destinations without reserving a provider write in the worker's store.
+fn social_status<'a>(
+    post: &store::posts::Post,
+    accounts: &[store::social_accounts::SocialAccount],
+    receipts: &[SocialPublication],
+    observed: Option<&'a SocialPublishStatus>,
+    now: DateTime<Utc>,
+) -> (Vec<serde_json::Value>, Option<SocialStatus<'a>>) {
+    let mut publications: Vec<_> = receipts.iter().map(|row| json!(row)).collect();
+    let Some(request) = social_request(post) else {
+        return (publications, None);
+    };
+    let workflow_id =
+        workflows::trigger::social_publisher_workflow_id(request.post_id, request.publish_at);
+    let observed = observed.filter(|status| status.workflow_id == workflow_id);
+    let worker_state = observed.map(|status| status.state);
+    let failure = observed.and_then(|status| status.failure.as_deref());
+    let last_attempt_at = receipts.iter().filter_map(|row| row.last_attempt_at).max();
+    // Historic confirmations and durable task receipts are evidence of delivery work
+    // even when they predate the attempt timestamp.
+    let has_attempt = last_attempt_at.is_some()
+        || receipts
+            .iter()
+            .any(|row| row.provider_task_id.is_some() || row.provider_post_id.is_some());
+    let state = match worker_state {
+        Some(SocialWorkflowState::Failed) => "failed",
+        Some(SocialWorkflowState::Cancelled) => "cancelled",
+        Some(SocialWorkflowState::Succeeded) => "succeeded",
+        _ if post.status == "cancelled" => "cancelled",
+        _ if request.publish_at > now => "scheduled",
+        _ if !has_attempt && now - request.publish_at >= chrono::Duration::minutes(5) => "stalled",
+        Some(SocialWorkflowState::Queued) => "queued",
+        Some(SocialWorkflowState::Running) => "running",
+        None => "unknown",
+    };
+    let mut selected = std::collections::BTreeSet::new();
+    for account in accounts {
+        let provider = account.provider.as_str();
+        if account.brand_key == post.brand_key
+            && post.selected_social_accounts.contains(&account.id)
+            && !receipts.iter().any(|row| row.provider == provider)
+        {
+            selected.insert(provider);
+        }
+    }
+    for provider in selected {
+        publications.push(json!({
+            "id": store::social_publications::publication_key(post.id, provider),
+            "post_id": post.id,
+            "provider": provider,
+            "state": match state {
+                "failed" | "cancelled" => state,
+                "succeeded" => "unknown",
+                _ => "pending",
+            },
+            "attempt_count": 0,
+            "last_attempt_at": null,
+            "last_error": failure,
+        }));
+    }
+    (
+        publications,
+        Some(SocialStatus {
+            workflow_id,
+            state,
+            worker_state,
+            failure,
+            last_attempt_at,
+        }),
+    )
 }
 
 fn publisher_configured() -> bool {
@@ -662,6 +771,61 @@ pub(crate) async fn link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_status_lists_selected_accounts_and_distinguishes_stalled_and_failed() {
+        let at = DateTime::parse_from_rfc3339("2030-10-19T14:00:00Z")
+            .unwrap()
+            .to_utc();
+        let post: store::posts::Post = serde_json::from_value(json!({
+            "id": uuid::Uuid::from_u128(1),
+            "brand_key": "sample", "slug":"sample-article",
+            "title":"Article", "description":"Short summary", "body_html":"Article text",
+            "status":"scheduled", "publish_at": at, "inserted_at": at, "updated_at": at,
+            "vertical_video": false,
+            "selected_social_accounts": ["selected-a", "selected-b", "other-firm"],
+            "social_links": [],
+        }))
+        .unwrap();
+        let account = |brand, id, provider| -> store::social_accounts::SocialAccount {
+            serde_json::from_value(json!({
+                "id": id, "firm_id": uuid::Uuid::from_u128(2), "brand_key":brand,
+                "provider":provider, "provider_account_id":id, "scopes":[], "status":"connected",
+                "connected_by_person_id":uuid::Uuid::from_u128(3), "inserted_at":at,"updated_at":at,
+            }))
+            .unwrap()
+        };
+        let accounts = [
+            account("sample", "selected-a", "facebook"),
+            account("sample", "selected-b", "instagram"),
+            account("sample", "ignored", "x"),
+            account("other", "other-firm", "threads"),
+        ];
+        let worker = SocialPublishStatus {
+            workflow_id: workflows::trigger::social_publisher_workflow_id(post.id, at),
+            state: SocialWorkflowState::Running,
+            failure: None,
+        };
+        let (pending, status) = social_status(&post, &accounts, &[], Some(&worker), at);
+        assert_eq!(status.unwrap().state, "running");
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0]["provider"], "facebook");
+        assert_eq!(pending[1]["provider"], "instagram");
+        assert!(pending.iter().all(|row| row["state"] == "pending"));
+
+        let after_grace = at + chrono::Duration::minutes(6);
+        let (_, status) = social_status(&post, &accounts, &[], Some(&worker), after_grace);
+        assert_eq!(status.unwrap().state, "stalled");
+        let failed = SocialPublishStatus {
+            state: SocialWorkflowState::Failed,
+            failure: Some("The synthetic worker failed.".into()),
+            ..worker
+        };
+        let (publications, status) =
+            social_status(&post, &accounts, &[], Some(&failed), after_grace);
+        assert_eq!(status.unwrap().failure, failed.failure.as_deref());
+        assert!(publications.iter().all(|row| row["state"] == "failed"));
+    }
 
     #[test]
     fn website_schedule_preserves_selected_destinations_and_offset() {

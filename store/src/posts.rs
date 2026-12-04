@@ -1242,6 +1242,7 @@ mod tests {
                 provider_post_id: Some("receipt".into()),
                 permalink: Some("https://www.facebook.com/synthetic/posts/receipt".into()),
                 last_error: None,
+                last_attempt_at: None,
                 inserted_at: now,
                 updated_at: now,
             };

@@ -9,8 +9,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::{to_bytes, Body};
+use axum::http::{Request, StatusCode};
+use axum::Router;
 use chrono::{DateTime, TimeZone, Utc};
 use cloud::StorageService;
+use tower::ServiceExt;
 use uuid::Uuid;
 use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
 use workflows::dbos_engine;
@@ -166,6 +170,162 @@ fn scheduled_in(seconds: i64) -> DateTime<Utc> {
     Utc.timestamp_opt(Utc::now().timestamp() + seconds, 0)
         .single()
         .expect("a valid whole-second timestamp")
+}
+
+fn publisher_start_request(token: Option<&str>, body: String) -> Request<Body> {
+    let mut request =
+        Request::post("/internal/dbos/social-publisher").header("content-type", "application/json");
+    if let Some(token) = token {
+        request = request.header("authorization", token);
+    }
+    request.body(Body::from(body)).unwrap()
+}
+
+async fn assert_refused_publisher_starts(router: &Router, token: &str, valid: &serde_json::Value) {
+    let mut mismatched = valid.clone();
+    mismatched["workflow_id"] = serde_json::json!("SocialPublisher:unrelated");
+    let mut extra_envelope_field = valid.clone();
+    extra_envelope_field["other"] = serde_json::json!(true);
+    let mut extra_request_field = valid.clone();
+    extra_request_field["request"]["other"] = serde_json::json!(true);
+
+    for (description, bearer, body, expected) in [
+        (
+            "unauthenticated",
+            None,
+            "{".into(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "malformed JSON",
+            Some(token),
+            "{".into(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "mismatched workflow",
+            Some(token),
+            mismatched.to_string(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "unknown envelope field",
+            Some(token),
+            extra_envelope_field.to_string(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "unknown request field",
+            Some(token),
+            extra_request_field.to_string(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "oversized JSON",
+            Some(token),
+            format!("{}{}", valid, " ".repeat(16 * 1024)),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(publisher_start_request(bearer, body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "refuse {description}");
+    }
+}
+
+#[tokio::test]
+async fn status_reads_a_failed_run_without_starting_it() {
+    use workflows::social_publish::{SocialPublishStatus, SocialWorkflowState};
+    use workflows_service::dbos_ingress::{self, SocialPublisherIngress, WorkerIngress};
+    use workflows_service::dbos_social_publisher::SocialPublishDbosError;
+
+    let Some(db) = database().await else {
+        return;
+    };
+    let worker = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
+    let workflow = worker
+        .register_workflow("SocialPublisher", |_: SocialPublishRequest| async {
+            Err::<workflows::SocialPublishReport, _>(dbos::Error::Application(
+                SocialPublishDbosError::Snapshot,
+            ))
+        })
+        .unwrap();
+    worker.launch().await.unwrap();
+    let router = dbos_ingress::add_routes(
+        Router::new(),
+        WorkerIngress {
+            social_publisher: Some(SocialPublisherIngress::new(
+                "fixture-worker-token".into(),
+                workflow,
+                worker.clone(),
+            )),
+            ..WorkerIngress::default()
+        },
+    );
+    let post_id = Uuid::now_v7();
+    let publish_at = scheduled_in(0);
+    let route = format!(
+        "/internal/dbos/social-publisher/status/{post_id}/{}",
+        publish_at.timestamp(),
+    );
+    let request = |token| {
+        let mut request = Request::get(&route);
+        if let Some(token) = token {
+            request = request.header("authorization", token);
+        }
+        request.body(Body::empty()).unwrap()
+    };
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(None))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let bearer = "Bearer fixture-worker-token";
+    let authorized = Some(bearer);
+    let id = dbos_social_publisher::publisher_workflow_id(post_id, publish_at);
+    let body = serde_json::json!({
+        "workflow_id": id,
+        "request": SocialPublishRequest { post_id, publish_at },
+    });
+    assert_refused_publisher_starts(&router, bearer, &body).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(authorized))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let started = router
+        .clone()
+        .oneshot(publisher_start_request(authorized, body.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(started.status(), StatusCode::ACCEPTED);
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&to_bytes(started.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(receipt["workflow_id"], id);
+    wait_for_status(&db, &id, "ERROR").await;
+    let response = router.oneshot(request(authorized)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let status: SocialPublishStatus =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(status.workflow_id, id);
+    assert_eq!(status.state, SocialWorkflowState::Failed);
+    assert_eq!(
+        status.failure.as_deref(),
+        Some("the scheduled Post could not be loaded")
+    );
+    worker.shutdown().await;
 }
 
 /// An executor cut off while the run waits on the scheduled publish time

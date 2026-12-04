@@ -7508,3 +7508,6 @@ CREATE INDEX plan_first_contact_follow_up
 
 -- Migration: 20261204163300_docket_entry_number_pending.sql
 ALTER TABLE case_docket_entry ALTER COLUMN entry_number DROP NOT NULL;
+
+-- Migration: 20261204170000_social_publication_attempt_time.sql
+ALTER TABLE social_publication ADD COLUMN last_attempt_at TIMESTAMPTZ;
