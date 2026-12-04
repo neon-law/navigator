@@ -514,9 +514,9 @@ right cell reads only `Case No.` and `Dept. No.` (a blank fill line until a depa
 joined by `vs.`, and the paper's title prints once, as the body's `#` heading. `document_code:` in the frontmatter
 (`SAO`, `NOA`, `NEOJ`) prints as the first line above the counsel block.
 
-**Washington paper.** A template with `jurisdiction: WA` and a superior court in `matter.court` renders GR 14 court
-paper: letter size, 28 numbered lines on a 23pt grid, 1in at the bottom and both sides of every page, and the first
-page's top seven lines left blank so the court's title sits below 3in. Counsel prints in the footer of every page — the
+**Washington paper.** A template with `jurisdiction: WA` renders GR 14 court paper: letter size, 28 numbered lines on a 23pt grid, 1in at the bottom and both sides of every page, and the first
+page's top seven lines left blank. District and municipal court paper prints the counsel block below that space and
+uses `WSBA No.` for a Washington bar number. On superior court paper, counsel prints in the footer of every page — the
 title and "Page N of M" on the left, the firm, address, telephone, and email on the right — and the signature block in
 the body, rather than above the court's title. The right cell reads `No.` and the title; department and judge lines
 print only when the court assigned them, and no action-filed or trial dates print. Two `matter:` keys shape the caption:
@@ -527,7 +527,8 @@ a blank `No. __________` line. See the [synthetic Washington
 matter](../cli/tests/fixtures/synthetic_washington_matter/navigator.yaml).
 
 **The filing** is what differs per notation, in its frontmatter: `caption_title` (the full title in the right cell) and
-`footer_title` (the short title the footer prints) are required; `hearing_date` (`YYYY-MM-DD`), `hearing_time`,
+`footer_title` (the short title the footer prints) are required, except Washington may omit `footer_title`.
+`hearing_date` (`YYYY-MM-DD`), `hearing_time`,
 `reservation_id`, `document_code`, and `pleading_frame` are optional. Set `short_caption: true` on a California filing
 that permits a short case title. The caption prints the first party in each group and indicates additional parties. The
 default lists every party on a separate line. A notation declaring any hearing field prints all three lines, a blank
@@ -548,7 +549,7 @@ placeholders is refused (`N130`): move those facts to `matter:` and the frontmat
 
 **The footer** repeats `footer_title` on every page, below the page number and a printed rule, at 10pt (CRC 2.109 and
 2.110), cut at a word boundary with an ellipsis once it passes 90 characters so the footer stays one line. The body's
-`#` heading stands in when no `footer_title` is given to the renderer directly.
+`#` heading supplies the footer title when rendering Markdown directly.
 
 **A group that must stay whole** is wrapped in `<!-- keep -->` and `<!-- /keep -->` on their own lines: a request with
 its response, a verification with its date and signature. The PDF holds the group on one page when it fits on one and

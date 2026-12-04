@@ -479,13 +479,12 @@ same way as a `____`.
 
 `Y019` reads the `matter:` block of `navigator.yaml` (court, parties, counsel, and, once the court assigns them, the
 case number, judicial officer, department, and filing date) and, for each `kind: pleading` template, its `caption_title`
-and `footer_title`. A block that does not parse is an error. A missing field is a warning that names it as
+and `footer_title` (optional in Washington). A block that does not parse is an error. A missing field is a warning that names it as
 `matter.<path>` or by its frontmatter key, because a pleading in the repository is a draft; `notation pdf` and `notation
 word` refuse the same gap at the final render. See [Pleading paper](notation-authoring.md#pleading-paper). `navigator
 project sync` also stores the block with the Project as its [Matter Caption](glossary/matter-caption.md), which the
 `case_caption` and `party_roster` sections prefer over the stored case row. Many courts never assign a department or
-judicial officer: leave either out and the caption prints no line for it, and leave out `filed_on` until counsel has it,
-which drops the action-filed and trial lines. When an assignment is expected but not yet made, declare `department:
+judicial officer: leave either out and the caption prints no line for it, and leave out `filed_on` and `trial_on` until each date is known. When an assignment is expected but not yet made, declare `department:
 pending` or `judicial_officer: pending`: the caption prints "To be assigned", and final `notation pdf` and `notation
 word` exports refuse it until the court's assignment is recorded; use `--preview` to inspect a draft. A manifest with no
 `matter:` key leaves the stored caption alone; `matter: {}` clears it. Counsel's firm, address, telephone, and email

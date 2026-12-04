@@ -26,8 +26,8 @@ const RETIRED_PLACEHOLDERS: [&str; 5] = [
 ];
 
 const MIGRATION: &str = "declare the court, case number, judicial officer, parties, and counsel \
-     once under `matter:` in navigator.yaml, and the caption_title, footer_title, and optional \
-     hearing_date, hearing_time, and reservation_id in this notation\'s frontmatter; the body \
+     once under `matter:` in navigator.yaml, and the caption_title, footer_title (optional \
+     in Washington), hearing_date, hearing_time, and reservation_id in this notation\'s frontmatter; the body \
      starts at the document title";
 
 fn is_caption_fence(line: &str) -> bool {

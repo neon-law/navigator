@@ -358,7 +358,8 @@ pub fn caption_for(file: &Path, contents: &str) -> Result<String, String> {
 
 fn caption_for_export(file: &Path, contents: &str, final_export: bool) -> Result<String, String> {
     let filing = filing_from(contents);
-    let mut problems = filing.missing();
+    let jurisdiction = jurisdiction_of(contents);
+    let mut problems = filing.missing(&jurisdiction);
     let matter = match find_manifest(file).ok_or_else(|| {
         format!(
             "no {} found above this pleading; add one with a `{KEY}:` block",
@@ -380,7 +381,7 @@ fn caption_for_export(file: &Path, contents: &str, final_export: bool) -> Result
             if final_export {
                 model::pleading::require_assigned(&matter)?;
             }
-            let style = pleading_frame(file, contents)?.caption_style(&jurisdiction_of(contents));
+            let style = pleading_frame(file, contents)?.caption_style(&jurisdiction);
             Ok(word::matter::compose(&matter, &filing, style).to_fence())
         }
         _ => Err(format!(

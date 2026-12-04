@@ -36,8 +36,8 @@
 //! it from the Project's matter and the notation's frontmatter, and
 //! [`Caption::to_fence`] hands it to this reader.
 //!
-//! The paper's title is the document's one `#` heading; the footer carries
-//! it, abbreviated by [`footer_title`] when it would not fit one line.
+//! The document's `#` heading supplies the footer title unless the caption
+//! supplies its own title or explicitly suppresses it with `footer:`.
 //!
 //! A block that must stay whole is wrapped in `<!-- keep -->` and
 //! `<!-- /keep -->` comments, recognised by [`keep_marker`].
@@ -178,8 +178,8 @@ pub struct Caption {
     pub court: Vec<String>,
     pub parties: Vec<String>,
     pub case: Vec<String>,
-    /// The short title the footer prints (CRC 2.110); the paper's `#`
-    /// title stands in when it is absent.
+    /// The short title the footer prints. An explicit empty value suppresses
+    /// it, while a missing field uses the paper's `#` heading.
     pub footer: Option<String>,
     /// Counsel's office, one line each, printed in every page's footer
     /// beside the title and "Page N of M" — where a Washington paper puts
@@ -226,14 +226,15 @@ impl Caption {
 }
 
 impl Paper {
-    /// The title the footer prints: the caption's `footer`, else the
-    /// paper's `#` title.
+    /// The caption's footer title, or the heading if the caption leaves
+    /// the choice to the renderer. An explicit empty value prints no title.
     #[must_use]
     pub fn footer(&self) -> Option<&str> {
         self.caption
             .as_ref()
             .and_then(|caption| caption.footer.as_deref())
             .or(self.title.as_deref())
+            .filter(|title| !title.is_empty())
     }
 }
 
