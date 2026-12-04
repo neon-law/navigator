@@ -213,12 +213,29 @@ async fn connect_receipt_does_not_advance_the_poll_cursor_and_notices_are_thrott
                 .unwrap(),
             None
         );
+        let first = journal::claim_connect_notice(&pg, firm, account)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(journal::claim_connect_notice(&pg, firm, account)
             .await
-            .unwrap());
-        assert!(!journal::claim_connect_notice(&pg, firm, account)
+            .unwrap()
+            .is_none());
+        journal::release_connect_notice(&pg, firm, account, first)
             .await
-            .unwrap());
+            .unwrap();
+        let retry = journal::claim_connect_notice(&pg, firm, account)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(retry > first);
+        journal::release_connect_notice(&pg, firm, account, first)
+            .await
+            .unwrap();
+        assert!(journal::claim_connect_notice(&pg, firm, account)
+            .await
+            .unwrap()
+            .is_none());
 
         journal::checkpoint(&pg, firm, account, now).await.unwrap();
         assert!(journal::cursor(&pg, firm, account).await.unwrap().is_some());

@@ -152,24 +152,49 @@ pub async fn last_connect_received(
     .map(Option::flatten)
 }
 
-/// At most one worker attempts an operations notice per account per hour.
+/// Claim an operations notice in one account's hourly delivery window.
+///
+/// # Errors
+/// Returns the PostgreSQL error if the claim cannot be recorded.
 pub async fn claim_connect_notice(
     db: &PostgresDb,
     firm: Uuid,
     account: Uuid,
-) -> Result<bool, sqlx::Error> {
-    let claimed = sqlx::query(
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar(
         "INSERT INTO docusign_completion_cursor (firm_id, account_id, last_connect_notice_at)
          VALUES ($1, $2, now()) ON CONFLICT (firm_id, account_id) DO UPDATE SET
          last_connect_notice_at = excluded.last_connect_notice_at
          WHERE docusign_completion_cursor.last_connect_notice_at IS NULL
-            OR docusign_completion_cursor.last_connect_notice_at <= now() - interval '1 hour'",
+            OR docusign_completion_cursor.last_connect_notice_at <= now() - interval '1 hour'
+         RETURNING last_connect_notice_at",
     )
     .bind(firm)
     .bind(account)
+    .fetch_optional(db.pool())
+    .await
+}
+
+/// Release only this failed delivery's claim, preserving any newer delivery.
+///
+/// # Errors
+/// Returns the PostgreSQL error if the claim cannot be released.
+pub async fn release_connect_notice(
+    db: &PostgresDb,
+    firm: Uuid,
+    account: Uuid,
+    claimed_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE docusign_completion_cursor SET last_connect_notice_at = NULL
+         WHERE firm_id = $1 AND account_id = $2 AND last_connect_notice_at = $3",
+    )
+    .bind(firm)
+    .bind(account)
+    .bind(claimed_at)
     .execute(db.pool())
     .await?;
-    Ok(claimed.rows_affected() == 1)
+    Ok(())
 }
 
 /// Review data contains only provider IDs and the reason matching stopped.

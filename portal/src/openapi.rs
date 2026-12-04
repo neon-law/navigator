@@ -4775,15 +4775,16 @@ fn canonical_document(base: &str) -> Value {
           "get": {
             "operationId": "readFirmDocuSignConnectHealth",
             "summary": "Read Connect delivery health for a Firm",
-            "description": "A Firm administrator can read the configured subscription's active state, acknowledgement and logging settings, its 24-hour failure count, and the time of the last acknowledged callback for the account.",
+            "description": "A Firm administrator can read the expected Firm callback URL, the configured subscription's active state, acknowledgement and logging settings, its 24-hour failure count, and the time of the last acknowledged callback for the account.",
             "tags": ["Firms"],
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "responses": {
               "200": { "description": "Connect health report", "content": { "application/json": { "schema": {
                 "type": "object",
-                "required": ["checked_at", "active", "require_acknowledgement", "logging_enabled", "recent_failures", "last_received_at"],
+                "required": ["checked_at", "expected_endpoint_url", "active", "require_acknowledgement", "logging_enabled", "recent_failures", "last_received_at"],
                 "properties": {
                   "checked_at": { "type": "string", "format": "date-time" },
+                  "expected_endpoint_url": { "type": ["string", "null"], "format": "uri" },
                   "active": { "type": ["boolean", "null"] },
                   "require_acknowledgement": { "type": "boolean" },
                   "logging_enabled": { "type": "boolean" },
@@ -5467,10 +5468,12 @@ fn canonical_document(base: &str) -> Value {
                while the record is requested. Same \
                authorization as the dispatch `POST` (lawyer/admin + matter scope; out-of-scope or unknown \
                is 404). A notation that has never been prepared or sent answers 200 with nulls and an empty \
-               signer list — no envelope yet is an answer, not an error.",
+               signer list. With placements=true, an existing Firm DocuSign draft includes a separate \
+               read-only placement snapshot.",
             "parameters": [
               { "name": "id", "in": "path", "required": true,
-                "schema": { "type": "string", "format": "uuid" } }
+                "schema": { "type": "string", "format": "uuid" } },
+              { "name": "placements", "in": "query", "schema": { "type": "boolean", "default": false } }
             ],
             "responses": {
               "200": { "description": "The envelope's status (or its absence)", "content": { "application/json": {
@@ -7676,6 +7679,23 @@ fn canonical_document(base: &str) -> Value {
                                                      "role":   { "type": "string", "description": "The declared role (e.g. `client`, `firm`)." },
                                                      "signed": { "type": "boolean", "description": "The provider recorded this recipient's completion." }
                                                    } } },
+              "provider_placements": { "type": "object", "required": ["envelope_id", "fields"],
+                "description": "Present when the caller requests placement readback of a DocuSign draft.",
+                "properties": {
+                  "envelope_id": { "type": "string" },
+                  "fields": { "type": "array", "items": { "type": "object",
+                    "properties": {
+                      "role": { "type": ["string", "null"] },
+                      "field": { "type": "string" },
+                      "anchor": { "type": ["string", "null"] },
+                      "document_id": { "type": ["string", "null"] },
+                      "page": { "type": ["integer", "null"] },
+                      "x": { "type": ["integer", "null"] },
+                      "y": { "type": ["integer", "null"] }
+                    }
+                  } }
+                }
+              },
               "updated_at":           { "type": "string", "nullable": true,
                                         "description": "RFC 3339 timestamp of the durable record's last movement." }
             }

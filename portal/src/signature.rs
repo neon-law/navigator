@@ -1943,6 +1943,65 @@ impl DocuSignSignatureProvider {
             .map_err(|_| SignatureError::Provider("Invalid DocuSign envelope response".into()))
     }
 
+    pub(crate) async fn notation_tab_placements(
+        &self,
+        request_id: &SignatureRequestId,
+        roles: &std::collections::BTreeMap<u32, String>,
+    ) -> Result<Vec<store::documents::ProviderSignaturePlacement>, SignatureError> {
+        use store::documents::ProviderSignaturePlacement;
+
+        let response = self
+            .notation_envelope_json(
+                request_id,
+                "/recipients?include_tabs=true&include_anchor_tab_locations=true",
+            )
+            .await?;
+        let signers = response["signers"]
+            .as_array()
+            .ok_or_else(|| SignatureError::Provider("Invalid DocuSign signers response".into()))?;
+        let number =
+            |value: &serde_json::Value| value.as_i64().or_else(|| value.as_str()?.parse().ok());
+        let order = |signer: &serde_json::Value| {
+            number(&signer["routingOrder"]).and_then(|value| u32::try_from(value).ok())
+        };
+        let mut fields = Vec::new();
+        for signer in signers {
+            let role = order(signer)
+                .filter(|n| {
+                    signers
+                        .iter()
+                        .filter(|other| order(other) == Some(*n))
+                        .count()
+                        == 1
+                })
+                .and_then(|n| roles.get(&n));
+            for (field, key) in [
+                ("signature", "signHereTabs"),
+                ("initials", "initialHereTabs"),
+                ("date", "dateSignedTabs"),
+            ] {
+                if let Some(tabs) = signer["tabs"][key].as_array() {
+                    fields.extend(tabs.iter().map(|tab| {
+                        ProviderSignaturePlacement {
+                            role: role.cloned(),
+                            field: field.to_owned(),
+                            anchor: tab["anchorString"]
+                                .as_str()
+                                .filter(|anchor| anchor.starts_with("nlsig-"))
+                                .map(str::to_owned),
+                            document_id: tab["documentId"].as_str().map(str::to_owned),
+                            page: number(&tab["pageNumber"])
+                                .and_then(|value| u32::try_from(value).ok()),
+                            x: number(&tab["xPosition"]),
+                            y: number(&tab["yPosition"]),
+                        }
+                    }));
+                }
+            }
+        }
+        Ok(fields)
+    }
+
     async fn post_envelope(
         &self,
         notation_id: Uuid,
@@ -2865,6 +2924,62 @@ mod tests {
             .unwrap(),
             SignatureProviderKind::DocuSign
         );
+    }
+
+    #[tokio::test]
+    async fn docusign_reads_anchored_tabs_from_the_authenticated_draft() {
+        use wiremock::{
+            matchers::{header, method, path, query_param},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let provider = docusign(server.uri());
+        let envelope = uuid::Uuid::now_v7().to_string();
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v2.1/accounts/{}/envelopes/{envelope}/recipients",
+                provider.account_id()
+            )))
+            .and(header("authorization", "Bearer TOKEN"))
+            .and(query_param("include_tabs", "true"))
+            .and(query_param("include_anchor_tab_locations", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "signers": [
+                    {"routingOrder": "1", "tabs": {
+                        "signHereTabs": [{
+                            "anchorString": "nlsig-client-signature-1",
+                            "pageNumber": "1", "documentId": "1",
+                            "xPosition": "80", "yPosition": "180", "value": "private"
+                        }],
+                        "dateSignedTabs": [{
+                            "anchorString": "nlsig-client-date-1",
+                            "pageNumber": "1", "documentId": "1",
+                            "xPosition": "190", "yPosition": "180"
+                        }]
+                    }},
+                    {"routingOrder": "2", "tabs": {
+                        "signHereTabs": [{"anchorString": "nlsig-firm-signature-1","pageNumber": "2","documentId": "1"}],
+                        "dateSignedTabs": [{"anchorString": "nlsig-firm-date-1","pageNumber": "2","documentId": "1"}]
+                    }}
+                ]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let roles = [(1, "client".into()), (2, "firm".into())].into();
+        let fields = provider
+            .notation_tab_placements(&super::SignatureRequestId(envelope), &roles)
+            .await
+            .unwrap();
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields[0].role.as_deref(), Some("client"));
+        assert_eq!(
+            (fields[0].page, fields[0].x, fields[0].y),
+            (Some(1), Some(80), Some(180))
+        );
+        assert_eq!(fields[2].role.as_deref(), Some("firm"));
+        assert_eq!(fields[2].page, Some(2));
+        assert!(!serde_json::to_string(&fields).unwrap().contains("private"));
     }
 
     #[tokio::test]

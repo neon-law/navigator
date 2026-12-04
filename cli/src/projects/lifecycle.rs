@@ -91,7 +91,11 @@ async fn run_open(
     if let Some(row) = remote::notation_rows(host, &project.code)
         .await?
         .into_iter()
-        .find(|row| row.template_code == code && row.notation_id.is_some())
+        .find(|row| {
+            row.template_code == code
+                && row.notation_id.is_some()
+                && (kind != ONBOARDING || row.signature_state.as_deref() != Some("voided"))
+        })
     {
         let notation_id = row.notation_id.as_deref().unwrap_or_default();
         if let Some(path) = answers_from {
@@ -1594,6 +1598,47 @@ The Firm will represent the client.
             let _open = board(serde_json::json!([row])).await;
             assert_eq!(open().await, ExitCode::SUCCESS);
         }
+    }
+
+    #[tokio::test]
+    async fn onboarding_opens_a_replacement_after_confirmed_void() {
+        use wiremock::matchers::{method, path};
+        let project = uuid::Uuid::now_v7();
+        let old = uuid::Uuid::now_v7();
+        let replacement = uuid::Uuid::now_v7();
+        let inventory = serde_json::json!([{"id": project, "code": "acme"}]);
+        let (server, _login) = crate::projects::test_login::site(inventory).await;
+        wiremock::Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{project}/notation-inventory"
+            )))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "template_code": template_code(ONBOARDING),
+                    "notation_id": old,
+                    "current_state": "END",
+                    "workflow_states": ["END"],
+                    "state_entered_at": {},
+                    "signature_state": "voided",
+                }])),
+            )
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/app/projects/acme/notations/new"))
+            .respond_with(wiremock::ResponseTemplate::new(303).append_header(
+                "location",
+                format!("/app/lawyer/notations/{replacement}/step"),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let root = tempfile::tempdir().unwrap();
+        init_project_repository(root.path(), ONBOARDING);
+        assert_eq!(
+            super::onboard(Some(&server.uri()), root.path(), None, None).await,
+            ExitCode::SUCCESS
+        );
     }
 
     #[test]

@@ -219,7 +219,11 @@ async fn notify_connect_health(
         (Some(true), _) => "DocuSign Connect reports delivery failures. Check the Connect failure log and reconcile missed completions.",
         _ => "DocuSign Connect is inactive or its configured subscription could not be found. Check the Firm's Connect settings.",
     };
-    if journal::claim_connect_notice(db, firm, provider.account_id().parse()?).await? {
+    let account = provider.account_id().parse()?;
+    let Some(claimed_at) = journal::claim_connect_notice(db, firm, account).await? else {
+        return Ok(());
+    };
+    let delivered = async {
         let bot = workflows::firm_slack::firm_bot(
             &state.application_store,
             firm,
@@ -228,7 +232,13 @@ async fn notify_connect_health(
         )
         .await?;
         workflows::SlackBot::post_message(&bot, channel, message).await?;
+        anyhow::Ok(())
     }
+    .await;
+    if delivered.is_err() {
+        journal::release_connect_notice(db, firm, account, claimed_at).await?;
+    }
+    delivered?;
     Ok(())
 }
 
@@ -634,59 +644,195 @@ async fn onboarding_notation(
 
 #[cfg(test)]
 mod tests {
+    use crate::signature::{
+        CompletedDocuments, RecipientView, SendMode, SignatureError, SignatureManifest,
+        SignatureRequestId,
+    };
+    use store::application_store::ApplicationStore;
+
+    struct RecoveryConnection {
+        firm: Uuid,
+        account: Uuid,
+        provider: super::DocuSignSignatureProvider,
+    }
+
+    #[async_trait::async_trait]
+    impl super::SignatureProvider for RecoveryConnection {
+        async fn for_firm(
+            &self,
+            _: &ApplicationStore,
+            firm: Uuid,
+        ) -> Result<Option<super::DocuSignSignatureProvider>, SignatureError> {
+            Ok((firm == self.firm).then(|| self.provider.clone()))
+        }
+
+        async fn verify_firm_connect(
+            &self,
+            _: &ApplicationStore,
+            firm: Uuid,
+            signature: &str,
+            _: &[u8],
+        ) -> Option<Uuid> {
+            (firm == self.firm && signature == "synthetic").then_some(self.account)
+        }
+
+        async fn send_for_signature(
+            &self,
+            _: Uuid,
+            _: &[u8],
+            _: &SignatureManifest,
+            _: SendMode,
+        ) -> Result<SignatureRequestId, SignatureError> {
+            panic!("recovery must not prepare or send")
+        }
+
+        async fn dispatch_prepared(&self, _: &SignatureRequestId) -> Result<(), SignatureError> {
+            panic!("recovery must not dispatch")
+        }
+
+        async fn create_recipient_view(
+            &self,
+            _: &SignatureRequestId,
+            _: &RecipientView,
+        ) -> Result<String, SignatureError> {
+            panic!("recovery must not open a recipient view")
+        }
+
+        async fn create_sender_view(
+            &self,
+            _: &SignatureRequestId,
+            _: &str,
+        ) -> Result<String, SignatureError> {
+            panic!("recovery must not open a sender view")
+        }
+
+        async fn fetch_completed_documents(
+            &self,
+            _: &SignatureRequestId,
+        ) -> Result<CompletedDocuments, SignatureError> {
+            panic!("recovery must use the resolved Firm adapter")
+        }
+    }
+
     #[tokio::test]
-    async fn docusign_recovery_requeues_three_missed_completions_once() {
-        use super::{journal, queue_window, DocuSignSignatureProvider, PostgresDb, Utc};
+    #[allow(clippy::too_many_lines)] // One callback and recovery sequence against the same Firm provider.
+    async fn docusign_recovery_files_three_missed_completions_once() {
+        use super::{
+            drain, journal, queue_window, webhook, DocuSignSignatureProvider, PostgresDb, Utc,
+        };
+        use axum::{
+            body::Bytes,
+            extract::{Path, State},
+            http::{HeaderMap, StatusCode},
+        };
+        use serde_json::json;
+        use std::sync::Arc;
         use wiremock::{
-            matchers::{method, path, query_param},
+            matchers::{header, method, path, query_param},
             Mock, MockServer, ResponseTemplate,
         };
 
         store::test_support::with_required_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
+            let db = ApplicationStore::uninitialized();
             let (firm, _) =
                 store::test_support::seed_firm_with_new_brand(&db, "docusign-example").await;
+            let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic recovery").await;
+            let client = store::persons::create(
+                &db, &store::persons::NewPerson::new("Synthetic Client", "recovery-client@example.test"),
+            ).await.unwrap();
+            store::projects::add_participation(&db, project.id, client.id, "client").await.unwrap();
+            store::projects::designate_dri(&db, project.id, client.id, store::projects::DriSide::Client)
+                .await.unwrap();
             let pg = PostgresDb::application().await.unwrap();
             let server = MockServer::start().await;
             let account = Uuid::new_v4();
-            let provider = DocuSignSignatureProvider::new(
-                server.uri(),
-                account.to_string(),
-                "synthetic-token",
-                "signer@example.test",
-                "Example Signer",
+            let mut provider = DocuSignSignatureProvider::new(
+                server.uri(), account.to_string(), "synthetic-token",
+                "signer@example.test", "Example Signer",
             );
+            provider.connect_configuration_id = Some(42);
+            let mut state = crate::test_support::app_state(db.clone()).await;
+            let directory = tempfile::tempdir().unwrap();
+            state.storage = Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
+            state.signature_provider = Arc::new(RecoveryConnection { firm, account, provider: provider.clone() });
             let through = Utc::now();
             let from = through - chrono::Duration::days(2);
-            let envelopes: Vec<_> = (0..3)
-                .map(|_| {
-                    serde_json::json!({
-                        "envelopeId": Uuid::new_v4(), "status": "completed"
-                    })
-                })
-                .collect();
+            let missed = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+            let api = format!("/v2.1/accounts/{account}");
+            let callback = |envelope: Uuid, event: &'static str| {
+                Bytes::from(serde_json::to_vec(&json!({
+                    "event": event,
+                    "data": {"accountId": account, "envelopeId": envelope}
+                })).unwrap())
+            };
+            for envelope in missed {
+                assert_eq!(
+                    webhook(State(state.clone()), Path(firm), HeaderMap::new(), callback(envelope, "envelope-completed")).await,
+                    Err(StatusCode::UNAUTHORIZED)
+                );
+            }
+            assert!(journal::last_connect_received(&pg, firm, account).await.unwrap().is_none());
+            let before_success: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(pg.pool()).await.unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert("x-docusign-signature-1", "synthetic".parse().unwrap());
+            assert_eq!(
+                webhook(State(state.clone()), Path(firm), headers, callback(Uuid::now_v7(), "envelope-created")).await,
+                Ok(StatusCode::OK)
+            );
+            let last_success = journal::last_connect_received(&pg, firm, account)
+                .await.unwrap().unwrap();
+            assert!(last_success >= before_success);
+            for (suffix, response) in [
+                ("connect", json!({"configurations": [{"connectId": "42", "allowEnvelopePublish": "true"}]})),
+                ("connect/failures", json!({"failures": missed.map(|id| json!({"connectId": "42", "envelopeId": id}))})),
+            ] {
+                Mock::given(method("GET")).and(path(format!("{api}/{suffix}")))
+                    .and(header("authorization", "Bearer synthetic-token"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                    .expect(1).mount(&server).await;
+            }
+            assert_eq!(provider.connect_health(through).await.unwrap().recent_failures, 3);
             Mock::given(method("GET"))
-                .and(path(format!("/v2.1/accounts/{account}/envelopes")))
+                .and(path(format!("{api}/envelopes")))
                 .and(query_param("from_date", from.to_rfc3339()))
                 .and(query_param("to_date", through.to_rfc3339()))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "envelopes": envelopes
-                })))
-                .expect(2)
-                .mount(&server)
-                .await;
-            assert_eq!(
-                queue_window(&pg, firm, &provider, from, through)
-                    .await
-                    .unwrap(),
-                (3, 3)
-            );
-            assert_eq!(
-                queue_window(&pg, firm, &provider, from, through)
-                    .await
-                    .unwrap(),
-                (3, 0)
-            );
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "envelopes": missed.map(|id| json!({"envelopeId": id, "status": "completed"}))
+                }))).expect(2).mount(&server).await;
+            let signed = pdf::render("Synthetic signed document").unwrap();
+            let certificate = pdf::render("Synthetic certificate").unwrap();
+            for envelope in missed {
+                let base = format!("{api}/envelopes/{envelope}");
+                let names = json!([{"name": "Synthetic form.pdf"}]);
+                for (suffix, response) in [
+                    ("", json!({"envelopeId":envelope, "status":"completed", "completedDateTime":through, "envelopeDocuments":names})),
+                    ("/recipients", json!({"signers":[{"name":"Synthetic Client","email":client.email,"status":"completed","routingOrder":"1"}]})),
+                    ("/custom_fields", json!({"textCustomFields":[{"name":"project_code","value":project.code}]})),
+                    ("/documents", json!({"envelopeDocuments": names})),
+                ] {
+                    Mock::given(method("GET")).and(path(format!("{base}{suffix}")))
+                        .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                        .expect(2).mount(&server).await;
+                }
+                for (suffix, bytes) in [("combined", &signed), ("certificate", &certificate)] {
+                    Mock::given(method("GET")).and(path(format!("{base}/documents/{suffix}")))
+                        .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.clone()))
+                        .expect(1).mount(&server).await;
+                }
+            }
+            assert_eq!(queue_window(&pg, firm, &provider, from, through).await.unwrap(), (3, 3));
+            drain(&state, &pg).await.unwrap();
+            assert_eq!(queue_window(&pg, firm, &provider, from, through).await.unwrap(), (3, 0));
+            drain(&state, &pg).await.unwrap();
+            let recorded = store::project_envelopes::for_project(&pg, project.id).await.unwrap();
+            assert_eq!(recorded.len(), 3);
+            for envelope in missed {
+                assert!(recorded.iter().any(|row| row.envelope_id == envelope));
+                let files = store::assets::for_docusign_envelope(&db, project.id, envelope).await.unwrap();
+                assert_eq!(files.len(), 2);
+                assert!(files.iter().all(|asset| asset.slug.is_some()));
+            }
             assert_eq!(journal::cursor(&pg, firm, account).await.unwrap(), None);
         })
         .await;
