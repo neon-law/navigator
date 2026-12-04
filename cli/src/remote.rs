@@ -1389,6 +1389,21 @@ pub fn authenticated_client_builder(base: &str) -> Result<reqwest::ClientBuilder
         .redirect(reqwest::redirect::Policy::none()))
 }
 
+/// A write ingress requires an explicit length even when the caller sends no body.
+pub(crate) fn empty_write_request(
+    method: &reqwest::Method,
+    request: reqwest::RequestBuilder,
+) -> reqwest::RequestBuilder {
+    if matches!(
+        *method,
+        reqwest::Method::POST | reqwest::Method::PATCH | reqwest::Method::PUT
+    ) {
+        request.header(reqwest::header::CONTENT_LENGTH, "0")
+    } else {
+        request
+    }
+}
+
 /// The chain-head triple a conditional append expects (LAW-284): the
 /// asset id, one-based version, and digest of the head the caller read
 /// before uploading. The doors answer a stale triple with
@@ -1718,6 +1733,8 @@ impl DocumentClient {
             .bearer_auth(&self.token);
         if let Some(body) = body {
             request = request.json(&body);
+        } else {
+            request = empty_write_request(&method, request);
         }
         let response = request
             .send()
@@ -12819,13 +12836,43 @@ mod tests {
             refusal,
             "document hold failed: 409 Conflict: chain is not held"
         );
-        // The restore door carries no body at all.
+        // A body-less write must still advertise its size to the ingress.
         let requests = server.received_requests().await.unwrap();
         let restore = requests
             .iter()
             .find(|request| request.url.path() == door("restore"))
             .unwrap();
         assert!(restore.body.is_empty());
+        assert_eq!(restore.headers.get("content-length").unwrap(), "0");
+    }
+
+    #[tokio::test]
+    async fn bodyless_document_writes_declare_zero_length() {
+        let server = MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let client = DocumentClient::for_check_tests(server.uri(), project_id);
+        let route = format!("/app/api/projects/{project_id}/empty-write");
+        for verb in [
+            reqwest::Method::POST,
+            reqwest::Method::PATCH,
+            reqwest::Method::PUT,
+        ] {
+            Mock::given(method(verb.as_str()))
+                .and(path(&route))
+                .and(wiremock::matchers::header("content-length", "0"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+            Mock::given(method(verb.as_str()))
+                .and(path(&route))
+                .respond_with(ResponseTemplate::new(411))
+                .mount(&server)
+                .await;
+            client
+                .door(verb, "empty-write", None, "fixture write")
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]

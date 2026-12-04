@@ -102,13 +102,14 @@ async fn change(
     suffix: &str,
 ) -> Result<()> {
     let (base, token, id) = coordinates(host, project).await?;
-    let response = reqwest::Client::new()
+    let request = reqwest::Client::new()
         .request(
-            method,
+            method.clone(),
             format!("{base}/app/api/projects/{id}/participants/{row}{suffix}"),
         )
         .timeout(Duration::from_secs(30))
-        .bearer_auth(token)
+        .bearer_auth(token);
+    let response = remote::empty_write_request(&method, request)
         .send()
         .await
         .context("change Project participation")?;
