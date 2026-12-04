@@ -487,7 +487,11 @@ fn add_relationship_log_operation(document: &mut Value) {
         "description":"The session supplies the author. Observations are recorded on a Project; the lawyer and Firm graphs derive from Project rows.",
         "requestBody":{"required":true,"content":{"application/json":{"schema":{
             "type":"object","additionalProperties":false,
-            "required":["request_id","scope","project_id","subject","subject_id","action","detail"],
+            "required":["request_id","scope","project_id","subject","action","detail"],
+            "oneOf": [
+                {"required": ["subject_id"]},
+                {"required": ["person_email"], "properties": {"subject": {"const": "person"}}}
+            ],
             "properties":{
                 "request_id":{"type":"string","format":"uuid"},
                 "scope":{"type":"string","enum":["project"]},
@@ -495,6 +499,7 @@ fn add_relationship_log_operation(document: &mut Value) {
                 "project_id":{"type":"string","format":"uuid"},
                 "subject":{"type":"string","enum":["person","entity"]},
                 "subject_id":{"type":"string","format":"uuid"},
+                "person_email":{"type":"string","format":"email"},
                 "action":{"type":"string","maxLength":48},
                 "detail":{"type":"string","maxLength":8192}
             }

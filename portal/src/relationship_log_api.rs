@@ -19,7 +19,8 @@ pub(super) struct RecordRelationshipObservation {
     firm_id: Option<Uuid>,
     project_id: Option<Uuid>,
     subject: graph_logs::Subject,
-    subject_id: Uuid,
+    subject_id: Option<Uuid>,
+    person_email: Option<String>,
     action: String,
     detail: String,
 }
@@ -67,6 +68,26 @@ pub(super) async fn record_relationship_observation(
     if !has_relationship_log_membership(&state, &lawyer, firm_id).await {
         return Err(ApiError::NotFound);
     }
+    let subject_id = match (
+        input.subject,
+        input.subject_id,
+        input.person_email.as_deref(),
+    ) {
+        (_, Some(id), None) => id,
+        (graph_logs::Subject::Person, None, Some(email)) if !email.trim().is_empty() => {
+            store::persons::find_by_any_email(&state.application_store, email.trim())
+                .await
+                .map_err(|_| ApiError::Db("Person lookup failed".into()))?
+                .ok_or(ApiError::NotFound)?
+                .id
+        }
+        _ => {
+            return Ok(bad_request(
+                "invalid_relationship_subject",
+                "Supply a subject id or, for a Person, one email address.",
+            ));
+        }
+    };
     let pg = match graph_store().await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),
@@ -79,7 +100,7 @@ pub(super) async fn record_relationship_observation(
             project_id,
             actor_id,
             subject: input.subject,
-            subject_id: input.subject_id,
+            subject_id,
             action: &input.action,
             detail: &input.detail,
         },

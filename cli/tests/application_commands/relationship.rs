@@ -56,3 +56,40 @@ async fn relationship_add_records_one_observation_on_a_project() {
         }))
     );
 }
+
+#[tokio::test]
+async fn relationship_add_accepts_a_person_email_without_a_directory_search() {
+    let site = Site::start().await;
+    let request = Uuid::now_v7();
+    let request_id = request.to_string();
+    let endpoint = "/app/api/graph/relationship-log";
+    site.answer("POST", endpoint, 201, json!({ "id": request }))
+        .await;
+    let email = "observer@example.com";
+    let args = add(&[
+        "--person-email",
+        email,
+        "--project",
+        "sample",
+        "--request-id",
+        &request_id,
+    ]);
+    let result = site.navigator(&args).await;
+    assert_eq!(
+        result.succeeded().trim(),
+        format!("Recorded Relationship Log {request}")
+    );
+    let (_, _, body) = site.last_request().await;
+    assert_eq!(
+        body,
+        Some(json!({
+            "request_id": request, "scope": "project", "project_id": site.project,
+            "subject": "person", "person_email": email, "action": "witness",
+            "detail": "Observed the signing",
+        }))
+    );
+
+    site.navigator(&add(&["--person-email", email, "--person", &request_id]))
+        .await
+        .refused(2, "cannot be used with");
+}
