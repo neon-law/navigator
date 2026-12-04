@@ -230,7 +230,7 @@ fn transaction_id(text: &str) -> Option<String> {
 }
 
 /// Every `Label: value` line, label lowercased and trimmed.
-fn labelled_fields(text: &str) -> Vec<(String, String)> {
+pub(super) fn labelled_fields(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|line| {
             let (label, value) = line.split_once(':')?;

@@ -10468,17 +10468,20 @@ async fn populate_docket_name_checks(
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .unwrap_or("pdf");
-                store::cases::filing_name(&entry.entry_number, &entry.title, ext).is_ok_and(
-                    |expected| {
+                entry.entry_number.as_deref().is_some_and(|number| {
+                    store::cases::filing_name(number, &entry.title, ext).is_ok_and(|expected| {
                         path.file_name()
                             .is_some_and(|name| name == expected.as_str())
-                    },
-                )
+                    })
+                })
             })
         };
         let (matches, link) = match linked.as_slice() {
             [entry] if name_matches(entry) => {
                 (true, store::document_pointers::DocketLink::Verified)
+            }
+            [entry] if entry.entry_number.is_none() => {
+                (false, store::document_pointers::DocketLink::NumberPending)
             }
             [] => (false, store::document_pointers::DocketLink::Unresolved),
             _ => (false, store::document_pointers::DocketLink::Disagrees),

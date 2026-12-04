@@ -1289,6 +1289,84 @@ async fn accepted_plan_notices_open_one_pitch_per_provider_case() {
 }
 
 #[tokio::test]
+async fn a_pending_docket_number_can_be_replayed_and_assigned_to_the_same_appearance() {
+    use crate::cases;
+
+    let (pg, _, _, project_id, _) = application_fixture().await;
+    PostgresDb::with_test_db(pg, async {
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        let case = cases::open_case(
+            &db,
+            &cases::NewCase {
+                project_id,
+                caption: "Synthetic Case",
+                forum: None,
+                jurisdiction: Some("NV"),
+                docket_number: Some("D-26-000001-D"),
+                judge: None,
+                posture: "plaintiff",
+            },
+        )
+        .await
+        .unwrap();
+        let when = "2099-12-04T18:00:00Z".parse().unwrap();
+        let pending = cases::NewDocketEntry {
+            case_id: case.id,
+            entry_number: None,
+            kind: cases::EntryKind::Hearing,
+            title: "Synthetic Hearing",
+            party: Some("Court"),
+            filed_or_served_on: None,
+            scheduled_on: Some(when),
+            supersedes: None,
+            document_asset_id: Some(uuid::Uuid::new_v4()),
+            notation_id: None,
+        };
+        let recorded = cases::ensure_entry(&db, &pending).await.unwrap();
+        assert_eq!(
+            cases::ensure_entry(&db, &pending).await.unwrap().id,
+            recorded.id
+        );
+        assert_eq!(recorded.entry_number, None);
+        let docket = cases::docket(&db, case.id).await.unwrap();
+        let appearance = cases::calendar_docket_entries(&docket).next().unwrap();
+        assert_eq!(appearance.scheduled_on, Some(when));
+
+        let separate = cases::NewDocketEntry {
+            scheduled_on: Some("2099-12-05T18:00:00Z".parse().unwrap()),
+            ..pending
+        };
+        let separate_id = cases::ensure_entry(&db, &separate).await.unwrap().id;
+        let numbered_separate = cases::ensure_entry(
+            &db,
+            &cases::NewDocketEntry {
+                entry_number: Some("30"),
+                ..separate
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(numbered_separate.id, separate_id);
+
+        let numbered = cases::ensure_entry(
+            &db,
+            &cases::NewDocketEntry {
+                entry_number: Some("29-1"),
+                ..pending
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(numbered.id, recorded.id);
+        assert_eq!(numbered.entry_number.as_deref(), Some("29-1"));
+        assert_eq!(numbered.document_asset_id, recorded.document_asset_id);
+        assert_eq!(numbered.scheduled_on, Some(when));
+        assert_eq!(cases::docket(&db, case.id).await.unwrap().len(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_project_override_and_governing_jurisdiction_precede_the_venue() {
     use crate::projects::calendar_timezone;
     use crate::{cases, jurisdictions, projects};

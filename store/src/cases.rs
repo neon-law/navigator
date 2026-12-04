@@ -232,7 +232,8 @@ pub struct DocketEntry {
     pub id: Uuid,
     pub case_id: Uuid,
     /// Per-case ordinal as text, so `29-1` round-trips exactly.
-    pub entry_number: String,
+    /// A court entry whose number is still pending has no ordinal yet.
+    pub entry_number: Option<String>,
     /// The closed, code-extended entry type.
     pub kind: String,
     pub title: String,
@@ -402,7 +403,7 @@ impl From<PgCaseRow> for Case {
 struct PgDocketEntryRow {
     id: Uuid,
     case_id: Uuid,
-    entry_number: String,
+    entry_number: Option<String>,
     kind: String,
     title: String,
     party: Option<String>,
@@ -667,7 +668,7 @@ pub async fn supersede(
         db,
         &NewDocketEntry {
             case_id: prior.case_id,
-            entry_number: continuance.entry_number,
+            entry_number: Some(continuance.entry_number),
             kind,
             title: continuance.title.unwrap_or(&prior.title),
             party: continuance.party,
@@ -699,7 +700,7 @@ pub async fn delete_for_project(_db: &ApplicationStore, project_id: Uuid) -> Res
 pub struct NewDocketEntry<'a> {
     pub case_id: Uuid,
     /// Text, so a court's attachment sub-number (`29-1`) round-trips.
-    pub entry_number: &'a str,
+    pub entry_number: Option<&'a str>,
     pub kind: EntryKind,
     pub title: &'a str,
     pub party: Option<&'a str>,
@@ -823,6 +824,15 @@ fn is_appearance_kind(kind: &str) -> bool {
 }
 
 impl DocketEntry {
+    /// A verified court number or the current pending state.
+    #[must_use]
+    pub fn court_reference(&self) -> String {
+        self.entry_number.as_deref().map_or_else(
+            || "Court entry number pending".into(),
+            |number| format!("D.I. {number}"),
+        )
+    }
+
     /// Whether this entry records a hearing or trial.
     #[must_use]
     pub fn is_appearance(&self) -> bool {
@@ -1203,6 +1213,53 @@ async fn pg_persist_entry(
         .bind(new.case_id)
         .execute(&mut *tx)
         .await?;
+    if new.entry_number.is_none() {
+        let existing = sqlx::query(
+            "SELECT to_jsonb(r) AS row FROM case_docket_entry r
+             WHERE case_id = $1 AND entry_number IS NULL
+               AND document_asset_id IS NOT DISTINCT FROM $2 AND kind = $3 AND title = $4
+               AND scheduled_on IS NOT DISTINCT FROM $5 AND filed_or_served_on IS NOT DISTINCT FROM $6",
+        )
+        .bind(new.case_id)
+        .bind(new.document_asset_id)
+        .bind(new.kind.as_str())
+        .bind(new.title)
+        .bind(new.scheduled_on)
+        .bind(new.filed_or_served_on)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(existing) = existing {
+            return Ok(authority::decode::<PgDocketEntryRow>(&existing)?.into());
+        }
+    } else if let Some(document) = new.document_asset_id {
+        // The same filed copy can acquire its number once the court's
+        // register is read. Keep the original entry and its appearance.
+        let promoted = sqlx::query(
+            "UPDATE case_docket_entry AS d SET entry_number = $3, updated_at = now()
+             WHERE d.id = (SELECT id FROM case_docket_entry
+                            WHERE case_id = $1 AND document_asset_id = $2 AND entry_number IS NULL
+                              AND kind = $4 AND title = $5
+                              AND scheduled_on IS NOT DISTINCT FROM $6
+                              AND filed_or_served_on IS NOT DISTINCT FROM $7
+                            ORDER BY id LIMIT 1)
+               AND NOT EXISTS (SELECT 1 FROM case_docket_entry WHERE case_id = $1 AND entry_number = $3)
+             RETURNING to_jsonb(d) AS row",
+        )
+        .bind(new.case_id)
+        .bind(document)
+        .bind(new.entry_number)
+        .bind(new.kind.as_str())
+        .bind(new.title)
+        .bind(new.scheduled_on)
+        .bind(new.filed_or_served_on)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(promoted) = promoted {
+            let entry = authority::decode::<PgDocketEntryRow>(&promoted)?.into();
+            tx.commit().await?;
+            return Ok(entry);
+        }
+    }
     let written = sqlx::query(
         "INSERT INTO case_docket_entry AS d SELECT * FROM \
          jsonb_populate_record(NULL::case_docket_entry, \

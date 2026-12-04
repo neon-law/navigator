@@ -54,6 +54,10 @@ fn extension(slug: &str) -> &str {
         .unwrap_or("pdf")
 }
 
+fn number_pending(entry: &Value) -> bool {
+    entry.get("entry_number").is_some_and(Value::is_null)
+}
+
 /// The complete listing, in slug order, one row per filing.
 #[must_use]
 pub fn manifest(filings: &[Filing], entries: &[Value]) -> Vec<Row> {
@@ -67,6 +71,15 @@ pub fn manifest(filings: &[Filing], entries: &[Value]) -> Vec<Row> {
     let mut rows: Vec<Row> = filings
         .iter()
         .map(|filing| {
+            let linked = by_asset.get(&filing.asset_id.to_ascii_lowercase());
+            if linked.is_some_and(|entry| number_pending(entry)) {
+                return Row {
+                    old_slug: filing.slug.clone(),
+                    new_name: None,
+                    reason: Some("court entry number pending".into()),
+                    exempt: true,
+                };
+            }
             let named = by_asset
                 .get(&filing.asset_id.to_ascii_lowercase())
                 .and_then(|entry| {
@@ -115,8 +128,12 @@ pub fn manifest(filings: &[Filing], entries: &[Value]) -> Vec<Row> {
 fn name_check_accepts(row: &Value, slug: &str) -> bool {
     row["slug"].as_str() == Some(slug)
         && (row["docket_name_matches"].as_bool() == Some(true)
-            || row["docket_link"].as_str()
-                == Some(model::document_pointers::DocketLink::Unresolved.as_str()))
+            || [
+                model::document_pointers::DocketLink::Unresolved.as_str(),
+                model::document_pointers::DocketLink::NumberPending.as_str(),
+            ]
+            .iter()
+            .any(|link| row["docket_link"].as_str() == Some(*link)))
 }
 
 /// Refuse a filing whose linked court entry does not supply its exact name.
@@ -235,6 +252,9 @@ pub async fn name_linked_document(
     let Some(asset) = row["document_asset_id"].as_str() else {
         return Ok(());
     };
+    if number_pending(row) {
+        return Ok(());
+    }
     let client = crate::remote::DocumentClient::with_credential(
         c.base.clone(),
         c.token.clone(),
@@ -407,6 +427,9 @@ async fn apply_names(
             assets.insert(asset.to_ascii_lowercase()),
             "multiple Docket Entries link one document; no names changed"
         );
+        if number_pending(entry) {
+            continue;
+        }
         let number = entry["entry_number"]
             .as_str()
             .context("Docket Entry has no number")?;
@@ -461,6 +484,34 @@ pub async fn run(host: Option<&str>, project: Option<&str>, apply: bool) -> Exit
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_linked_filing_with_a_pending_number_does_not_block_other_renames() {
+        let filings = [
+            Filing {
+                slug: "2026.12.04_notice-of-hearing.pdf".into(),
+                asset_id: "pending".into(),
+                docket_exempt: false,
+            },
+            Filing {
+                slug: "2026.12.04_order.pdf".into(),
+                asset_id: "numbered".into(),
+                docket_exempt: false,
+            },
+        ];
+        let rows = manifest(
+            &filings,
+            &[
+                json!({"entry_number": null, "title": "Notice of Hearing", "document_asset_id": "pending"}),
+                json!({"entry_number": "4", "title": "Order", "document_asset_id": "numbered"}),
+            ],
+        );
+        assert_eq!(
+            rows[0].reason.as_deref(),
+            Some("court entry number pending")
+        );
+        assert!(rows[0].exempt);
+        assert_eq!(rows[1].new_name.as_deref(), Some("DKT 0004 - Order.pdf"));
+    }
     use super::*;
     use serde_json::json;
 

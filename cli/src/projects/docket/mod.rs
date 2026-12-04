@@ -8,6 +8,7 @@
 
 pub mod case_timeline;
 pub mod claims_agent;
+mod efilenv;
 pub mod entries;
 pub mod ingest;
 // CLI docket ingestion and Inbox processing share one notice parser.

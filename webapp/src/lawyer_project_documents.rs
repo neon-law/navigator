@@ -74,7 +74,7 @@ pub(crate) async fn service_lines(
             if let Some(document) = entry.document_asset_id {
                 entries
                     .entry(document)
-                    .or_insert_with(|| format!("D.I. {}", entry.entry_number));
+                    .or_insert_with(|| entry.court_reference());
             }
         }
     }

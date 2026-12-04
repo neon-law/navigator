@@ -21,6 +21,8 @@ use uuid::Uuid;
 pub enum DocketLink {
     /// No Docket Entry links the document.
     Unresolved,
+    /// The linked filing is present; its court number is still pending.
+    NumberPending,
     /// One numbered entry links it, and the filename is that entry's DKT name.
     Verified,
     /// A linked entry's DKT name disagrees, or more than one entry links it.
@@ -28,12 +30,13 @@ pub enum DocketLink {
 }
 
 impl DocketLink {
-    /// The integrity value. The Project gate accepts [`Self::Unresolved`] and
-    /// requires a DKT name for every other value.
+    /// The integrity value. The Project gate requires a DKT name when a
+    /// numbered entry links the filing.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unresolved => "unresolved",
+            Self::NumberPending => "number_pending",
             Self::Verified => "verified",
             Self::Disagrees => "disagrees",
         }
@@ -656,6 +659,7 @@ mod tests {
     fn docket_link_names_match_the_integrity_values() {
         for link in [
             DocketLink::Unresolved,
+            DocketLink::NumberPending,
             DocketLink::Verified,
             DocketLink::Disagrees,
         ] {

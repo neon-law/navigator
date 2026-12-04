@@ -2052,8 +2052,11 @@ pub enum DocketCmd {
     Add {
         /// The court's entry number, as text (`29` or `29-1`), or `E1`, `E2`,
         /// ... for an entry that is not on the court's docket.
-        #[arg(long)]
-        entry_number: String,
+        #[arg(long, required_unless_present = "number_pending")]
+        entry_number: Option<String>,
+        /// Record a court entry whose number is still pending.
+        #[arg(long, conflicts_with = "entry_number")]
+        number_pending: bool,
         /// `pleading`, `motion`, `opposition`, `reply`, `order`, `notice`,
         /// `stipulation`, `discovery_request`, `discovery_response`,
         /// `subpoena`, `expert_disclosure`, `hearing`, `trial`, `appeal`,
@@ -3129,6 +3132,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             action:
                 DocketCmd::Add {
                     entry_number,
+                    number_pending: _,
                     kind,
                     title,
                     party,
