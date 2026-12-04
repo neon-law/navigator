@@ -822,11 +822,12 @@ fn plain_comments_outside_the_clap_surface_are_not_scanned() {
 fn a_moved_verb_under_the_lean_navigator_is_refused() {
     let path = |literal| subcommand_path(literal).expect("an invocation");
     assert!(lean_verb("navigator ops ship", &path("navigator ops ship")).is_err());
+    assert!(lean_verb("navigator site seed", &path("navigator site seed")).is_err());
     assert!(lean_verb(
         "navigator site blog publish",
         &path("navigator site blog publish")
     )
-    .is_err());
+    .is_ok());
     assert!(lean_verb(
         "navigator site document log",
         &path("navigator site document log")

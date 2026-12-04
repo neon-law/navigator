@@ -11,6 +11,7 @@ pub mod atomic_directory;
 pub mod attorney_rates;
 pub mod authorities;
 pub mod billing;
+pub mod blog;
 pub mod closing_trailer;
 pub mod commands;
 mod counsel;
@@ -40,9 +41,11 @@ pub mod release_pins;
 pub mod release_version;
 pub mod remote;
 pub mod scraper_config;
+pub mod site_asset;
 pub mod slugless_mail_repair;
 pub mod snapshot_audit;
 pub mod upload_slug;
+mod video_prepare;
 
 pub use commands::{
     append_skill_pin_findings, cli_version, diagnostic_line, fix_directory, gate_root,

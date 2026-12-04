@@ -10,7 +10,6 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 mod assets;
 use cli::assumptions;
-mod blog;
 mod clauses;
 mod cut_release;
 mod devx;
@@ -45,9 +44,7 @@ mod same_day_preview;
 mod sas;
 mod scraper;
 mod sendgrid_openapi;
-mod site_asset;
 mod ssh_keys;
-mod video_prepare;
 
 use cli::commands::{
     cli_version, concise_help, fix_directory, parse_answer, print_license,
@@ -1167,7 +1164,7 @@ enum SiteCmd {
         #[arg(long, global = true)]
         host: Option<String>,
         #[command(subcommand)]
-        action: BlogCmd,
+        action: cli::blog::BlogCmd,
     },
     /// Import a seed-shaped YAML document through the logged-in deployment.
     ///
@@ -1241,7 +1238,7 @@ enum SiteCmd {
     /// no bucket name or GCP credential — only a `navigator site login`.
     Asset {
         #[command(subcommand)]
-        action: AssetAction,
+        action: cli::site_asset::AssetAction,
     },
     /// Deprecated alias for `navigator site mail`.
     Mail {
@@ -2855,42 +2852,6 @@ enum FormsAction {
 }
 
 #[derive(Subcommand)]
-enum BlogCmd {
-    /// Record an already-published website Post without sending to social providers.
-    Record { file: std::path::PathBuf },
-    /// Check stored destinations and server configuration without uploading or sending.
-    Preflight {
-        brand: String,
-        slug: String,
-        /// Requested providers, separated by commas (only these destinations are checked).
-        #[arg(long, value_delimiter = ',', required = true, num_args = 1..)]
-        providers: Vec<String>,
-    },
-    /// Publish or schedule a Post from a YAML file.
-    Publish { file: std::path::PathBuf },
-    /// Read the Post and its provider publication receipts.
-    Status { brand: String, slug: String },
-    /// Record the public handle a Brand holds on a social provider.
-    Handle {
-        /// The registered Brand key, e.g. `neon`.
-        brand: String,
-        /// `facebook`, `instagram`, `threads`, `youtube`, `linkedin`, `x`, or `tiktok`.
-        provider: String,
-        /// The provider's own public name, without the leading `@`.
-        handle: String,
-    },
-    /// Encode a Post's link to a provider after the fact.
-    Link {
-        brand: String,
-        /// The Post's slug.
-        slug: String,
-        provider: String,
-        /// The public provider post URL.
-        url: String,
-    },
-}
-
-#[derive(Subcommand)]
 enum ClauseCmd {
     /// List pinned Clause sources and their notation kinds.
     List,
@@ -2920,45 +2881,11 @@ enum LspAction {
     },
 }
 
-/// `hudson site asset upload` — the OAuth-backed sibling of the
-/// ADC-backed `hudson ops assets upload` batch command (`ops assets`
-/// above): one asset, one or more deployments, no bucket credential.
-#[derive(Subcommand)]
-enum AssetAction {
-    /// Prepare a separate upload-ready MP4 locally. Requires ffmpeg and ffprobe.
-    /// Keeps the original, refuses output replacement, and verifies decoding.
-    PrepareVideo {
-        /// Original local MP4, up to 2 GiB and 3–600 seconds.
-        input: PathBuf,
-        /// New MP4 path; inspect the result before uploading it separately.
-        output: PathBuf,
-    },
-    /// Upload one local public-safe asset to one or more logged-in hosts,
-    /// through `POST /app/api/assets`. `ASSET_NAME` is the local path to
-    /// read; when it lives under `server/public/`, its relative path is
-    /// also the bucket key it is stored — and served back — under, e.g.
-    /// `img/vesta-home/logo.svg` or `brand/rabbit.svg`. Content type is
-    /// always derived from the key's extension.
-    Upload {
-        /// Target host. Repeatable — pass `--host` once per deployment
-        /// (e.g. staging and production) to publish to each independently.
-        /// Each host's result is reported on its own line; the command
-        /// exits non-zero if any requested host fails.
-        #[arg(long = "host", required = true)]
-        hosts: Vec<String>,
-        /// Local path to the asset. Under `server/public/`, or paired with
-        /// `--key`.
-        asset_name: PathBuf,
-        /// Explicit bucket key. Required when `ASSET_NAME` lives outside
-        /// `server/public/`; overrides the default relative-path key.
-        #[arg(long)]
-        key: Option<String>,
-    },
-}
-
 /// The matter-work verbs `navigator` carries. `hudson` keeps each as a hidden
 /// alias for one release so a pinned Project repository keeps working.
 const MOVED_TO_NAVIGATOR: &[&str] = &[
+    "site asset",
+    "site blog",
     "glossary",
     "site document",
     "site mail",
@@ -3208,49 +3135,10 @@ fn run() -> ExitCode {
                 runtime().block_on(login::run_login(&host, no_browser))
             }
             SiteCmd::Seed { dir } => runtime().block_on(run_catalog_seed(&dir)),
-            SiteCmd::Blog { host, action } => match action {
-                BlogCmd::Preflight {
-                    brand,
-                    slug,
-                    providers,
-                } => runtime().block_on(blog::run_preflight(
-                    host.as_deref(),
-                    &brand,
-                    &slug,
-                    &providers,
-                )),
-                BlogCmd::Record { file } => {
-                    runtime().block_on(blog::run_record(host.as_deref(), &file))
-                }
-                BlogCmd::Publish { file } => {
-                    runtime().block_on(blog::run_publish(host.as_deref(), &file))
-                }
-                BlogCmd::Status { brand, slug } => {
-                    runtime().block_on(blog::run_status(host.as_deref(), &brand, &slug))
-                }
-                BlogCmd::Handle {
-                    brand,
-                    provider,
-                    handle,
-                } => runtime().block_on(blog::run_handle(
-                    host.as_deref(),
-                    &brand,
-                    &provider,
-                    &handle,
-                )),
-                BlogCmd::Link {
-                    brand,
-                    slug,
-                    provider,
-                    url,
-                } => runtime().block_on(blog::run_link(
-                    host.as_deref(),
-                    &brand,
-                    &slug,
-                    &provider,
-                    &url,
-                )),
-            },
+            SiteCmd::Blog { host, action } => {
+                moved_to_navigator("site blog");
+                runtime().block_on(cli::blog::run_as("hudson", host.as_deref(), action))
+            }
             SiteCmd::SyntheticPortfolio { target, apply } => {
                 runtime().block_on(run_synthetic_portfolio(target, apply))
             }
@@ -3272,16 +3160,10 @@ fn run() -> ExitCode {
                 moved_to_navigator("site authorities");
                 authorities::run(action)
             }
-            SiteCmd::Asset { action } => match action {
-                AssetAction::PrepareVideo { input, output } => {
-                    runtime().block_on(video_prepare::run_prepare(&input, &output))
-                }
-                AssetAction::Upload {
-                    hosts,
-                    asset_name,
-                    key,
-                } => runtime().block_on(site_asset::upload(&hosts, &asset_name, key.as_deref())),
-            },
+            SiteCmd::Asset { action } => {
+                moved_to_navigator("site asset");
+                runtime().block_on(cli::site_asset::run(action))
+            }
         },
         Command::Lsp { dir } => lsp_download::run_download(cli_version(), dir),
         Command::SameDay { action } => match action {
@@ -3752,7 +3634,7 @@ mod command_boundary_tests {
     ];
 
     /// Hidden site spellings awaiting their application API boundary.
-    const PENDING_SITE_VERBS: &[&str] = &["asset", "blog", "help", "seed", "synthetic-portfolio"];
+    const PENDING_SITE_VERBS: &[&str] = &["help", "seed", "synthetic-portfolio"];
 
     /// Matter-work verbs that still link the store, Typst, or the web
     /// renderer, which the lean `navigator` leaves out. Each moves once it

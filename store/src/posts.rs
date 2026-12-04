@@ -9,6 +9,8 @@
 //! themselves survive an edit. [`publish_scheduled`] records worker completion through the same PostgreSQL authority.
 
 use chrono::{DateTime, SubsecRound, Utc};
+use model::social::validate_provider_link;
+pub use model::social::validate_publication_link;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -579,36 +581,6 @@ fn validate_copy(post: &SourcePost<'_>) -> Result<(), PostError> {
     Ok(())
 }
 
-/// The hosts each provider's permalinks live on.
-const SOCIAL_LINK_HOSTS: &[(&str, &[&str])] = &[
-    (
-        "facebook",
-        &[
-            "www.facebook.com",
-            "facebook.com",
-            "m.facebook.com",
-            "fb.watch",
-        ],
-    ),
-    ("instagram", &["www.instagram.com", "instagram.com"]),
-    (
-        "threads",
-        &[
-            "www.threads.net",
-            "threads.net",
-            "www.threads.com",
-            "threads.com",
-        ],
-    ),
-    ("tiktok", &["www.tiktok.com", "tiktok.com"]),
-    ("youtube", &["www.youtube.com", "youtube.com", "youtu.be"]),
-    ("linkedin", &["www.linkedin.com", "linkedin.com"]),
-    (
-        "x",
-        &["x.com", "www.x.com", "twitter.com", "www.twitter.com"],
-    ),
-];
-
 /// Check the shape of one link, without consulting the database: a known
 /// provider, a valid handle, and, when present, a safe post id and an HTTPS
 /// permalink on that provider's own host. `post_id` and `permalink` may both
@@ -625,57 +597,6 @@ pub fn validate_social_link(link: &SocialLink) -> Result<(), String> {
     )?;
     if !crate::social_handles::is_valid_handle(&link.account) {
         return Err(format!("the {} link has an invalid handle", link.provider));
-    }
-    Ok(())
-}
-
-/// Validate a provider receipt and its returned public URL without inventing an account handle.
-///
-/// # Errors
-///
-/// An unknown provider, unsafe receipt identity, or URL outside that provider's HTTPS hosts.
-pub fn validate_publication_link(
-    provider: &str,
-    post_id: &str,
-    permalink: &str,
-) -> Result<(), String> {
-    validate_provider_link(provider, Some(post_id), Some(permalink))
-}
-
-fn validate_provider_link(
-    provider: &str,
-    post_id: Option<&str>,
-    permalink: Option<&str>,
-) -> Result<(), String> {
-    let hosts = SOCIAL_LINK_HOSTS
-        .iter()
-        .find(|(name, _)| *name == provider)
-        .map(|(_, hosts)| *hosts)
-        .ok_or_else(|| format!("unknown social provider `{provider}`"))?;
-    if let Some(post_id) = post_id {
-        let safe = !post_id.is_empty()
-            && post_id.len() <= 128
-            && post_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
-        if !safe {
-            return Err(format!("the {provider} link has an unsafe post_id"));
-        }
-    }
-    if let Some(permalink) = permalink {
-        let rest = permalink
-            .strip_prefix("https://")
-            .ok_or_else(|| format!("the {provider} permalink must use https"))?;
-        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        let safe_chars = permalink
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c));
-        if !safe_chars || !hosts.contains(&host) {
-            return Err(format!(
-                "the {provider} permalink must be an HTTPS link on {}",
-                hosts.join(", ")
-            ));
-        }
     }
     Ok(())
 }

@@ -5,8 +5,73 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use clap::Subcommand;
+use model::social::{validate_publication_link, SocialProvider, TokenRenewal};
 use reqwest::Method;
 use serde_json::{json, Value};
+
+#[derive(Subcommand)]
+pub enum BlogCmd {
+    /// Record an already-published website Post without sending to social providers.
+    Record { file: std::path::PathBuf },
+    /// Check stored destinations and server configuration without uploading or sending.
+    Preflight {
+        brand: String,
+        slug: String,
+        /// Requested providers, separated by commas (only these destinations are checked).
+        #[arg(long, value_delimiter = ',', required = true, num_args = 1..)]
+        providers: Vec<String>,
+    },
+    /// Publish or schedule a Post from a YAML file.
+    Publish { file: std::path::PathBuf },
+    /// Read the Post and its provider publication receipts.
+    Status { brand: String, slug: String },
+    /// Record the public handle a Brand holds on a social provider.
+    Handle {
+        /// The registered Brand key, e.g. `neon`.
+        brand: String,
+        /// `facebook`, `instagram`, `threads`, `youtube`, `linkedin`, `x`, or `tiktok`.
+        provider: String,
+        /// The provider's own public name, without the leading `@`.
+        handle: String,
+    },
+    /// Encode a Post's link to a provider after the fact.
+    Link {
+        brand: String,
+        /// The Post's slug.
+        slug: String,
+        provider: String,
+        /// The public provider post URL.
+        url: String,
+    },
+}
+
+/// Run a Brand Post command with the existing authenticated site session.
+///
+/// `binary` names the invoking command for errors from a compatibility alias.
+pub async fn run_as(binary: &str, host: Option<&str>, action: BlogCmd) -> ExitCode {
+    match action {
+        BlogCmd::Preflight {
+            brand,
+            slug,
+            providers,
+        } => run_preflight(binary, host, &brand, &slug, &providers).await,
+        BlogCmd::Record { file } => run_source(binary, host, &file, "/app/api/blog/record").await,
+        BlogCmd::Publish { file } => run_source(binary, host, &file, "/app/api/blog").await,
+        BlogCmd::Status { brand, slug } => run_status(binary, host, &brand, &slug).await,
+        BlogCmd::Handle {
+            brand,
+            provider,
+            handle,
+        } => run_handle(binary, host, &brand, &provider, &handle).await,
+        BlogCmd::Link {
+            brand,
+            slug,
+            provider,
+            url,
+        } => run_link(binary, host, &brand, &slug, &provider, &url).await,
+    }
+}
 
 async fn send(
     base: &str,
@@ -59,14 +124,14 @@ async fn request(
     send(&base, &token, method, path, body).await
 }
 
-fn report(result: Result<Value>) -> ExitCode {
+fn report(binary: &str, result: Result<Value>) -> ExitCode {
     match result {
         Ok(value) => {
             println!("{value}");
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("navigator: blog: {error:#}");
+            eprintln!("{binary}: blog: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -79,7 +144,7 @@ fn segment(value: &str) -> String {
 #[derive(serde::Deserialize)]
 struct PreflightAccount {
     brand_key: String,
-    provider: store::social_accounts::SocialProvider,
+    provider: SocialProvider,
     provider_account_id: String,
     display_name: Option<String>,
     scopes: Vec<String>,
@@ -115,7 +180,7 @@ fn preflight(
         }
     }
     for name in providers {
-        let provider: store::social_accounts::SocialProvider = serde_json::from_value(json!(name))
+        let provider: SocialProvider = serde_json::from_value(json!(name))
             .with_context(|| format!("unknown social provider `{name}`"))?;
         if destinations
             .iter()
@@ -145,9 +210,7 @@ fn preflight(
                     missing.join(", ")
                 ));
             }
-            if provider.token_renewal(account.expires_at, now)
-                == store::social_accounts::TokenRenewal::Reconnect
-            {
+            if provider.token_renewal(account.expires_at, now) == TokenRenewal::Reconnect {
                 blockers.push(format!(
                     "{name}: authorization expired; reconnect this Brand's account."
                 ));
@@ -172,7 +235,8 @@ fn preflight(
     ))
 }
 
-pub async fn run_preflight(
+async fn run_preflight(
+    binary: &str,
     host: Option<&str>,
     brand: &str,
     slug: &str,
@@ -200,12 +264,13 @@ pub async fn run_preflight(
                 ExitCode::FAILURE
             }
         }
-        Err(error) => report(Err(error)),
+        Err(error) => report(binary, Err(error)),
     }
 }
 
-async fn run_source(host: Option<&str>, file: &Path, path: &str) -> ExitCode {
+async fn run_source(binary: &str, host: Option<&str>, file: &Path, path: &str) -> ExitCode {
     report(
+        binary,
         async {
             let source = std::fs::read_to_string(file)
                 .with_context(|| format!("read {}", file.display()))?;
@@ -216,16 +281,9 @@ async fn run_source(host: Option<&str>, file: &Path, path: &str) -> ExitCode {
     )
 }
 
-pub async fn run_record(host: Option<&str>, file: &Path) -> ExitCode {
-    run_source(host, file, "/app/api/blog/record").await
-}
-
-pub async fn run_publish(host: Option<&str>, file: &Path) -> ExitCode {
-    run_source(host, file, "/app/api/blog").await
-}
-
-pub async fn run_status(host: Option<&str>, brand: &str, slug: &str) -> ExitCode {
+async fn run_status(binary: &str, host: Option<&str>, brand: &str, slug: &str) -> ExitCode {
     report(
+        binary,
         request(
             host,
             Method::GET,
@@ -236,8 +294,15 @@ pub async fn run_status(host: Option<&str>, brand: &str, slug: &str) -> ExitCode
     )
 }
 
-pub async fn run_handle(host: Option<&str>, brand: &str, provider: &str, handle: &str) -> ExitCode {
+async fn run_handle(
+    binary: &str,
+    host: Option<&str>,
+    brand: &str,
+    provider: &str,
+    handle: &str,
+) -> ExitCode {
     report(
+        binary,
         request(
             host,
             Method::PUT,
@@ -288,17 +353,12 @@ fn link_body(provider: &str, permalink: &str) -> Result<Value> {
                 .map(str::to_string)
         })
         .context("provider URL has no post identifier")?;
-    store::posts::validate_social_link(&store::posts::SocialLink {
-        provider: provider.into(),
-        account: "validation".into(),
-        post_id: Some(post_id.clone()),
-        permalink: Some(url.to_string()),
-    })
-    .map_err(anyhow::Error::msg)?;
+    validate_publication_link(provider, &post_id, url.as_str()).map_err(anyhow::Error::msg)?;
     Ok(json!({"post_id":post_id,"permalink":url.as_str()}))
 }
 
-pub async fn run_link(
+async fn run_link(
+    binary: &str,
     host: Option<&str>,
     brand: &str,
     slug: &str,
@@ -306,6 +366,7 @@ pub async fn run_link(
     permalink: &str,
 ) -> ExitCode {
     report(
+        binary,
         async {
             request(
                 host,
@@ -327,7 +388,6 @@ pub async fn run_link(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
     use wiremock::{
         matchers::{bearer_token, body_json, method, path},
         Mock, MockServer, ResponseTemplate,
@@ -339,8 +399,7 @@ mod tests {
     }
 
     fn account(provider: &str) -> Value {
-        let provider_kind: store::social_accounts::SocialProvider =
-            serde_json::from_value(json!(provider)).unwrap();
+        let provider_kind: SocialProvider = serde_json::from_value(json!(provider)).unwrap();
         json!({"brand_key":"vesta","provider":provider,"provider_account_id":"synthetic-account",
             "display_name":"Sample Brand","status":"connected","scopes":provider_kind.required_scopes(),
             "expires_at":null})
@@ -489,40 +548,56 @@ mod tests {
 
     #[test]
     fn preflight_parses_explicit_provider_selection() {
-        let cli = crate::Cli::try_parse_from([
-            "navigator",
-            "site",
-            "blog",
-            "preflight",
-            "vesta",
-            "example",
-            "--providers",
-            "facebook,instagram,tiktok",
-            "--host",
-            "https://publisher.example",
-        ])
-        .unwrap();
-        assert!(
-            matches!(cli.command, Some(crate::Command::Site { action: crate::SiteCmd::Blog {
-            action: crate::BlogCmd::Preflight { providers, .. }, .. } }) if providers.len() == 3)
+        let cli = crate::navigator_command()
+            .try_get_matches_from([
+                "navigator",
+                "site",
+                "blog",
+                "preflight",
+                "vesta",
+                "example",
+                "--providers",
+                "facebook,instagram,tiktok",
+                "--host",
+                "https://publisher.example",
+            ])
+            .unwrap();
+        let preflight = cli
+            .subcommand_matches("site")
+            .unwrap()
+            .subcommand_matches("blog")
+            .unwrap()
+            .subcommand_matches("preflight")
+            .unwrap();
+        assert_eq!(
+            preflight.get_many::<String>("providers").unwrap().count(),
+            3
         );
     }
 
     #[test]
     fn publication_needs_only_a_source_file_and_site_selection() {
-        let cli = crate::Cli::try_parse_from([
-            "navigator",
-            "site",
-            "blog",
-            "publish",
-            "post.yaml",
-            "--host",
-            "https://publisher.example",
-        ])
-        .unwrap();
-        assert!(
-            matches!(cli.command, Some(crate::Command::Site { action: crate::SiteCmd::Blog { host: Some(host), action: crate::BlogCmd::Publish { .. } } }) if host == "https://publisher.example")
+        let cli = crate::navigator_command()
+            .try_get_matches_from([
+                "navigator",
+                "site",
+                "blog",
+                "publish",
+                "post.yaml",
+                "--host",
+                "https://publisher.example",
+            ])
+            .unwrap();
+        let blog = cli
+            .subcommand_matches("site")
+            .unwrap()
+            .subcommand_matches("blog")
+            .unwrap();
+        assert_eq!(
+            blog.get_one::<String>("host").unwrap(),
+            "https://publisher.example"
         );
+        assert_eq!(blog.subcommand_name(), Some("publish"));
     }
 
     #[test]

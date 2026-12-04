@@ -273,7 +273,7 @@ checks.
 hudson ops assets build --src /path/to/source-jpegs
 hudson ops assets upload
 hudson ops assets fonts upload --family eb-garamond --dir /path/to/woff2
-hudson site asset upload --host "$NAVIGATOR_PUBLIC_HOST" "$ASSET_PATH"
+navigator site asset upload --host "$NAVIGATOR_PUBLIC_HOST" "$ASSET_PATH"
 ```
 
 `assets build` then `assets upload` publishes the gallery variants. `assets fonts upload` publishes one licensed family.
