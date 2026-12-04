@@ -2234,7 +2234,16 @@ async fn inject_intake_review(
         axum::extract::Query::<std::collections::HashMap<String, String>>::try_from_uri(req.uri())
             .ok()
             .and_then(|query| query.0.get("format").cloned());
-    match crate::retainer_walk::resolve_intake_review(&state, notation_id, format.as_deref()).await
+    let Some(session) = req.extensions().get::<crate::session::SessionData>() else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match crate::retainer_walk::resolve_intake_review(
+        &state,
+        notation_id,
+        format.as_deref(),
+        session,
+    )
+    .await
     {
         Ok(data) => {
             req.extensions_mut()

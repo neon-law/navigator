@@ -76,6 +76,71 @@ pub struct DraftingDecision {
     pub value: Option<String>,
 }
 
+/// The latest Answer for one questionnaire step, shown with its provenance.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct NotationAnswerRow {
+    pub notation_id: String,
+    pub notation: String,
+    pub respondent: String,
+    pub question: String,
+    pub step: Option<String>,
+    pub value: String,
+    pub source: String,
+    pub author: Option<String>,
+    pub recorded_at: String,
+}
+
+#[cfg(feature = "server")]
+impl From<store::answers::MatterAnswer> for NotationAnswerRow {
+    fn from(row: store::answers::MatterAnswer) -> Self {
+        Self {
+            notation_id: row.notation_id.to_string(),
+            notation: row.notation,
+            respondent: row.respondent,
+            question: row.question,
+            step: row.step,
+            value: row.value,
+            source: row.source,
+            author: row.author,
+            recorded_at: row.recorded_at.to_rfc3339(),
+        }
+    }
+}
+
+pub(crate) fn answer_table(rows: &[NotationAnswerRow], reask: &[ReaskQuestion]) -> Element {
+    rsx! {
+        div { class: "nav-table-wrap",
+            table { class: "nav-table",
+                thead { tr {
+                    for heading in ["Question", "Answer", "Respondent", "Source", "Author", "Recorded"] {
+                        th { scope: "col", "{heading}" }
+                    }
+                    if !reask.is_empty() { th { scope: "col", "Correction" } }
+                } }
+                tbody {
+                    for answer in rows {
+                        tr {
+                            td { "{answer.question}" if let Some(step) = &answer.step { small { " ({step})" } } }
+                            td { "{answer.value}" }
+                            td { "{answer.respondent}" }
+                            td { "{answer.source}" }
+                            td { {answer.author.as_deref().unwrap_or("Not recorded")} }
+                            td { time { datetime: "{answer.recorded_at}", "{answer.recorded_at}" } }
+                            if !reask.is_empty() {
+                                td {
+                                    if let Some(question) = reask.iter().find(|q| Some(&q.code) == answer.step.as_ref()) {
+                                        a { href: "#q-{question.code}", "Flag answer" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The review screen, resolved by the portal pre-layer.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct IntakeReviewData {
@@ -96,6 +161,8 @@ pub struct IntakeReviewData {
     #[serde(default)]
     pub drafting_decisions: Vec<DraftingDecision>,
     pub reask_questions: Vec<ReaskQuestion>,
+    #[serde(default)]
+    pub answers: Vec<NotationAnswerRow>,
     /// The envelope status card — `None` until a prepare or send
     /// persisted an envelope.
     #[serde(default)]
@@ -258,6 +325,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
             if let Some(card) = &data.envelope {
                 { envelope_card(card) }
             }
+            {review_answers(data, can_approve)}
             if phase == Phase::AwaitingReview && !data.drafting_decisions.is_empty() {
                 section { "aria-labelledby": "drafting-decisions",
                     h2 { id: "drafting-decisions", "Drafting decision summary" }
@@ -313,6 +381,23 @@ fn review_body(view: &IntakeReviewView) -> Element {
                 a { href: "/app/lawyer/retainers/new", "Start another intake" }
             }
         }
+        }
+    }
+}
+
+fn review_answers(data: &IntakeReviewData, can_approve: bool) -> Element {
+    if data.answers.is_empty() {
+        return rsx! {};
+    }
+    let reask = if can_approve {
+        data.reask_questions.as_slice()
+    } else {
+        &[]
+    };
+    rsx! {
+        section { "aria-labelledby": "notation-answers",
+            h2 { id: "notation-answers", "Answers" }
+            {answer_table(&data.answers, reask)}
         }
     }
 }
@@ -454,6 +539,7 @@ mod tests {
                 rendered_html: "<article class=\"notation\"><p>body</p></article>".to_string(),
                 governing_law_defaulted: false,
                 drafting_decisions: Vec::new(),
+                answers: Vec::new(),
                 reask_questions: vec![ReaskQuestion {
                     code: "person__client".to_string(),
                     label: "Client name".to_string(),
@@ -468,6 +554,26 @@ mod tests {
 
     fn render(view: &IntakeReviewView) -> String {
         dioxus_ssr::render_element(review_body(view))
+    }
+
+    #[test]
+    fn answers_show_author_source_time_and_the_existing_reask_action() {
+        let mut review = view("lawyer_review", None);
+        review.data.answers.push(NotationAnswerRow {
+            notation_id: NOTATION.into(),
+            notation: "Synthetic Notation".into(),
+            respondent: "Synthetic respondent".into(),
+            question: "Client name".into(),
+            step: Some("person__client".into()),
+            value: "Recorded value".into(),
+            source: "client".into(),
+            author: Some("Synthetic author".into()),
+            recorded_at: "2026-12-03T18:00:00Z".into(),
+        });
+        let html = render(&review);
+        assert!(html.contains("Recorded value") && html.contains("Synthetic author"));
+        assert!(html.contains(">client</td>") && html.contains("2026-12-03T18:00:00Z"));
+        assert!(html.contains(r##"href="#q-person__client""##));
     }
 
     #[test]

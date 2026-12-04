@@ -76,6 +76,10 @@ The Project description is a short, client-safe scope summary of about 200 words
 <code>`. The [Nightly Project Update](nightly-project-update.md) copies an excerpt to the internal Slack channel
 description and puts the full text in the channel canvas.
 
+Use `navigator project list` to scan the Projects visible to the signed-in session. The list shows the lifecycle,
+opening date, one-line summary, and whether the configured workspace holds a checkout. Use `--query` to filter by code
+or summary, `--status` to filter by lifecycle, and `--json` for structured output.
+
 The Project calendar uses an explicit IANA time zone when the lawyer sets one with `navigator project set --timezone`.
 Otherwise it uses the governing jurisdiction when that jurisdiction has a single identified zone, then the zone shared
 by the current case venues. The fallback is Eastern Time (`America/New_York`), including daylight saving time. Changing

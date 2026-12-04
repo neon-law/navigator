@@ -2687,6 +2687,25 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/clauses/{code}/usage": {
+          "get": {
+            "summary": "Read Clause version usage across participating Projects",
+            "description": "Lists Project Templates and Notations that pin each version and open Project onboarding with no library Clause beyond arbitration.",
+            "parameters": [
+              { "name": "code", "in": "path", "required": true, "schema": { "type": "string" } }
+            ],
+            "responses": {
+              "200": { "description": "Participation-scoped Clause usage", "content": { "application/json": {
+                "schema": { "type": "object", "required": ["versions", "arbitration_only", "unreadable_templates"],
+                  "properties": { "versions": { "type": "object" }, "arbitration_only": { "type": "array", "items": { "type": "object" } },
+                                  "unreadable_templates": { "type": "integer" } } }
+              } } },
+              "401": { "description": "Authentication required" },
+              "403": { "description": "Lawyer session required" },
+              "404": { "description": "No such Clause" }
+            }
+          }
+        },
         "/app/api/onboarding-agreements": {
           "get": {
             "summary": "List existing onboarding agreements across the lawyer's participating Projects",

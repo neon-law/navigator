@@ -7,14 +7,18 @@
 //! stay in the library YAML as a new version; nothing here writes.
 //!
 //! The catalog comes from `store::clauses::catalog`, the one read path the CLI
-//! shares. Usage is read from each shared Template's compiled `clause_sources:`
-//! frontmatter (`store::seed::seeded_clause_sources` for a seeded body stored
-//! without it), so a Project's own Templates never appear here.
+//! shares. The detail page also reads the compiled provenance of Project Templates
+//! and Notations visible through firm-side participation.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::people::ViewerRole;
+
+#[cfg(feature = "server")]
+mod project_usage;
+#[cfg(feature = "server")]
+pub use project_usage::read as read_project_usage;
 
 /// The list page.
 pub const CLAUSES_PATH: &str = "/app/admin/clauses";
@@ -77,6 +81,30 @@ pub struct VersionView {
     pub templates: Vec<PinningTemplate>,
 }
 
+/// A Project Template or the Notation that pins its version.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub struct ProjectClausePin {
+    pub project: String,
+    pub title: String,
+    pub template: String,
+    pub notation: Option<String>,
+}
+
+/// Project Templates and Notations pinning one Clause version.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default, Debug)]
+pub struct ProjectClauseVersion {
+    pub templates: Vec<ProjectClausePin>,
+    pub notations: Vec<ProjectClausePin>,
+}
+
+/// The participation-scoped result shared by the page and CLI.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default, Debug)]
+pub struct ProjectClauseUsage {
+    pub versions: std::collections::BTreeMap<i32, ProjectClauseVersion>,
+    pub arbitration_only: Vec<ProjectClausePin>,
+    pub unreadable_templates: usize,
+}
+
 /// The page chrome every state of both pages carries.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default, Debug)]
 pub struct Chrome {
@@ -110,6 +138,8 @@ pub struct ClauseDetailView {
     pub code: String,
     /// Newest version first. Empty when no such Clause exists.
     pub versions: Vec<VersionView>,
+    #[serde(default)]
+    pub project_usage: ProjectClauseUsage,
     pub failed: bool,
 }
 
@@ -306,10 +336,33 @@ pub async fn get_clause_detail() -> Result<ClauseDetailView, ServerFnError> {
             None,
         );
     }
+    let project_usage = if versions.is_empty() {
+        ProjectClauseUsage::default()
+    } else {
+        let person = dioxus_fullstack_core::FullstackContext::extract::<
+            axum::Extension<crate::portal_project_list::PersonId>,
+            _,
+        >()
+        .await?
+        .0
+         .0
+        .and_then(|id| id.parse().ok());
+        let application_store = consume_context::<store::application_store::ApplicationStore>();
+        let storage = consume_context::<std::sync::Arc<dyn cloud::StorageService>>();
+        let role = match chrome.role {
+            ViewerRole::Owner => store::persons::Role::Owner,
+            ViewerRole::Admin => store::persons::Role::Admin,
+            _ => store::persons::Role::Lawyer,
+        };
+        read_project_usage(&application_store, &storage, person, role, &code)
+            .await
+            .map_err(ServerFnError::new)?
+    };
     Ok(ClauseDetailView {
         chrome,
         code,
         versions,
+        project_usage,
         failed: false,
     })
 }
@@ -490,7 +543,7 @@ pub fn ClauseDetail() -> Element {
                             }
                         }
                     }
-                    h3 { "Pinned by" }
+                    h3 { "Pinned by shared Templates" }
                     if version.templates.is_empty() {
                         p { "No Template pins this version." }
                     } else {
@@ -500,9 +553,39 @@ pub fn ClauseDetail() -> Element {
                             }
                         }
                     }
+                    if let Some(usage) = view.project_usage.versions.get(&version.version) {
+                        {pinning_projects("Project Templates", &usage.templates)}
+                        {pinning_projects("Notations", &usage.notations)}
+                    }
                 }
             }
+            {pinning_projects("Open Project onboarding with no library Clause beyond arbitration", &view.project_usage.arbitration_only)}
+            if view.project_usage.unreadable_templates > 0 {
+                p { class: "nav-muted", "Some Template sources could not be verified." }
+            }
         }
+        }
+    }
+}
+
+fn pinning_projects(heading: &str, pins: &[ProjectClausePin]) -> Element {
+    if pins.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        h3 { "{heading}" }
+        ul {
+            for pin in pins {
+                li {
+                    a { href: "/app/projects/{pin.project}", "{pin.project}" }
+                    " · "
+                    if let Some(id) = &pin.notation {
+                        a { href: "/app/lawyer/notations/{id}/review", "{pin.title} ({pin.template})" }
+                    } else {
+                        "{pin.title} ({pin.template})"
+                    }
+                }
+            }
         }
     }
 }

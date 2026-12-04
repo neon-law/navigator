@@ -577,6 +577,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             get(reconcile_private_terms_door),
         ),
         ("GET", "/app/api/onboarding-agreements", get(onboarding_agreements)),
+        ("GET", "/app/api/clauses/{code}/usage", get(clause_usage_door)),
         (
             "GET",
             "/app/api/lawyer/deadline-projects",
@@ -3198,6 +3199,33 @@ fn linked_drive_folder(project: &store::projects::Project) -> Option<&str> {
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
+}
+
+/// Read compiled Clause usage only from the caller's firm-side Projects.
+async fn clause_usage_door(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(code): Path<String>,
+) -> Result<Response, ApiError> {
+    if lawyer.0.scope.is_some() {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let catalog = store::clauses::catalog()
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    if !catalog.iter().any(|clause| clause.code == code) {
+        return Err(ApiError::NotFound);
+    }
+    let usage = webapp::clause_library::read_project_usage(
+        &state.application_store,
+        &state.storage,
+        lawyer.0.person_id,
+        lawyer.0.role,
+        &code,
+    )
+    .await
+    .map_err(ApiError::Db)?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(usage)).into_response())
 }
 
 async fn onboarding_agreements(

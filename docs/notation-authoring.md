@@ -402,7 +402,10 @@ caption described under [Pleading paper](#pleading-paper). Both commands validat
 `navigator project gate`, fill placeholders through the same notation evaluator, and produce byte-identical output when
 the source revision and all resolved values are unchanged.
 
-The `{{firm.portal_url}}` binding supplies the web app sign-in URL for the Project's Brand.
+The `{{firm.portal_url}}` binding supplies the web app sign-in URL for the Project's Brand. A filed Notation can use
+`{{project.matter_page_url}}` to link to its Matter Page and `{{project.host}}` to print the host. Both come from the
+Project's verified Brand origin, using the same resolver as client invitations. Rendering a document that uses either
+binding requires a verified origin.
 
 **The Firm's legal name and office fill from the Brand.** `{{firm.legal_name}}` prints the legal name of the Firm behind
 the Project's Brand. `{{firm.office.address}}` , `{{firm.office.phone}}` , and `{{firm.office.email}}` print the office

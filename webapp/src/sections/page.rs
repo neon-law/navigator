@@ -252,7 +252,7 @@ impl MatterTab {
             Self::Docket => "Court docket",
             Self::Notes => "Matter notes",
             Self::Calendar => "Matter calendar",
-            Self::Fields => "Custom fields",
+            Self::Fields => "Answers",
             Self::TimeExpenses => "Time & expenses",
             Self::Transactions => "Invoices & transactions",
         }

@@ -1946,6 +1946,26 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# The Clause usage read is lawyer-only; the handler scopes it by Project participation.
+route_allow if {
+    count(input.path) == 5
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "clauses"
+    input.path[4] == "usage"
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    count(input.path) == 5
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "clauses"
+    input.path[4] == "usage"
+}
+
 # Read the signed-in lawyer dashboard's Firm-scoped open Project inventory.
 route_allow if {
     input.path == ["app", "api", "lawyer", "deadline-projects"]

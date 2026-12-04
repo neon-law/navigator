@@ -88,6 +88,27 @@ pub(crate) async fn list(
         .bind(kind).bind(id).fetch_all(pg.pool()).await?)
 }
 
+pub(crate) async fn list_project_usage(
+    pg: &PostgresDb,
+    project_ids: &[Uuid],
+) -> Result<Vec<Template>, TemplateError> {
+    decode_all(
+        sqlx::query_scalar(
+            "SELECT to_jsonb(t) FROM template t
+             WHERE (t.is_current AND t.project_id = ANY($1))
+                OR EXISTS (
+                    SELECT 1 FROM notation n JOIN project p ON p.id = n.project_id
+                     WHERE n.template_id = t.id AND n.project_id = ANY($1)
+                       AND (t.project_id IS NULL OR t.project_id = n.project_id)
+                       AND (t.firm_id IS NULL OR t.firm_id = p.firm_id)
+                )",
+        )
+        .bind(project_ids)
+        .fetch_all(pg.pool())
+        .await?,
+    )
+}
+
 pub(crate) async fn exists_for_project(
     pg: &PostgresDb,
     project: Uuid,

@@ -42,6 +42,8 @@ pub const MAX_SLUG_LEN: usize = 48;
 /// two identical tabs side by side, so `Y021` refuses it.
 pub const SHOW_PAGE_TITLE: &str = "Overview";
 
+const ANSWERS_TAB_TITLE: &str = "Answers";
+
 /// The labels of the matter's core tabs, which follow Overview and precede
 /// declared pages in the same strip. A declared page titled the same would put two
 /// identically named tabs side by side, so `Y021` refuses it.
@@ -59,7 +61,7 @@ pub const BUILTIN_TAB_TITLES: &[&str] = &[
     "Court docket",
     "Matter notes",
     "Matter calendar",
-    "Custom fields",
+    ANSWERS_TAB_TITLE,
     "Time & expenses",
     "Invoices & transactions",
 ];
@@ -503,7 +505,7 @@ fn is_revision_id(id: &str) -> bool {
 }
 
 /// A page title's problem, if any: missing, the show page's own tab label,
-/// or one an earlier entry already took (each case-insensitively). The first
+/// a built-in label, or one an earlier entry already took (case-insensitively). The first
 /// line each title appeared on is recorded in `seen`.
 fn title_problem(
     title: Option<String>,
@@ -519,9 +521,16 @@ fn title_problem(
              for what it shows"
         ));
     }
+    // Keep the former title reserved for the same built-in route.
     if let Some(builtin) = BUILTIN_TAB_TITLES
         .iter()
+        .copied()
         .find(|builtin| title.eq_ignore_ascii_case(builtin))
+        .or_else(|| {
+            title
+                .eq_ignore_ascii_case("Custom fields")
+                .then_some(ANSWERS_TAB_TITLE)
+        })
     {
         return Some(format!(
             "`pages:` title `{title}` is a built-in tab, `{builtin}`; name the page for what it \
@@ -694,10 +703,22 @@ lenses:\n      lawyer: [whatsapp_timeline, boundary_note, provenance_statement]\
 
     #[test]
     fn a_built_in_tab_title_is_refused() {
-        let yaml = VALID.replace("title: Engagement", "title: finances");
-        let problems = shape_problems(&yaml);
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].1.contains("built-in tab"), "{}", problems[0].1);
+        for (title, reserved) in [
+            ("finances", "Finances"),
+            ("answers", "Answers"),
+            ("CuSToM FiELDs", "Answers"),
+        ] {
+            let yaml = VALID.replace("title: Engagement", &format!("title: {title}"));
+            let problems = shape_problems(&yaml);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(
+                problems[0]
+                    .1
+                    .contains(&format!("built-in tab, `{reserved}`")),
+                "{}",
+                problems[0].1
+            );
+        }
     }
 
     #[test]

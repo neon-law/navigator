@@ -255,6 +255,7 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "invoice",
             "labels",
             "lifecycle",
+            "list",
             "migrate-letter",
             "mirror-status",
             "notations",
