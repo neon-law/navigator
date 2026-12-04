@@ -7,6 +7,7 @@
 //! deployment refs (`remote::CiForge`). Both paths are
 //! read-only, and an unavailable or refused read fails as inconclusive.
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -412,10 +413,13 @@ pub(super) fn check_manifest_handles(
     ) {
         differing.push("private_slack_channel");
     }
-    if !handle_matches_live(
-        manifest.private_notion_page.as_deref(),
-        live.private_notion_page.as_deref(),
-    ) {
+    let notion = manifest.private_notion_page.as_deref();
+    let live_notion = live
+        .private_notion_page
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let notion_drift = !handle_matches_live(notion, live_notion);
+    if notion_drift {
         differing.push("private_notion_page");
     }
     // Optional: a manifest that names no calendar makes no claim about one.
@@ -439,10 +443,29 @@ pub(super) fn check_manifest_handles(
     if differing.is_empty() {
         Ok(())
     } else {
-        Err(anyhow!(
+        let mut message = format!(
             "navigator.yaml coordinates differ from the live Project: {}",
             differing.join(", ")
-        ))
+        );
+        if notion_drift {
+            let local = match notion {
+                Some(value) if manifest::is_not_provisioned(value) => "records not provisioned",
+                Some(_) => "records a URL",
+                None => "has no value",
+            };
+            let remote = match (notion, live_notion) {
+                (_, None) => "has no page",
+                (Some(value), Some(_)) if !manifest::is_not_provisioned(value) => {
+                    "has a different URL"
+                }
+                _ => "has a page",
+            };
+            let _ = write!(message, " (manifest {local}. Live Project {remote})");
+            if live.notion_collaboration == Some(false) {
+                message.push_str(". The owning Firm has no Notion collaboration connection");
+            }
+        }
+        Err(anyhow!("{message}"))
     }
 }
 
@@ -458,7 +481,7 @@ pub(super) fn check_manifest_handles(
 /// updated. A missing manifest value never agrees: `Y016` already requires
 /// one of a URL or the sentinel, so `None` only reaches here for a manifest
 /// this gate does not otherwise trust.
-fn handle_matches_live(manifest_value: Option<&str>, live_value: Option<&str>) -> bool {
+pub(super) fn handle_matches_live(manifest_value: Option<&str>, live_value: Option<&str>) -> bool {
     match manifest_value {
         None => false,
         Some(value) if manifest::is_not_provisioned(value) => live_value.is_none(),
