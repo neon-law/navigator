@@ -381,8 +381,9 @@ impl MatterFolder {
     }
 
     /// The kind a file dropped into this folder is uploaded with when its
-    /// path names no more specific one. The inverse of [`Self::for_kind`]
-    /// where a kind names exactly one folder; `unclassified` where none does.
+    /// path names no more specific one. Draft motions upload as filings with
+    /// their folder recorded explicitly. Other uncategorized files upload as
+    /// `unclassified`.
     #[must_use]
     pub const fn default_kind(self) -> &'static str {
         match self {
@@ -392,7 +393,7 @@ impl MatterFolder {
             Self::DocketFilings => "pleading",
             Self::ClientCallsWorkProduct => "transcript",
             Self::ResearchWorkProduct => "memo",
-            Self::MotionsWorkProduct => "motion",
+            Self::MotionsWorkProduct => "filing",
             Self::StipulationsWorkProduct => "stipulation",
             Self::Engagement => "onboarding",
             _ => "unclassified",

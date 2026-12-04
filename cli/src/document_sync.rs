@@ -443,8 +443,13 @@ async fn resolve_pointer_for_binary(
     let metadata = existing_pointer
         .and_then(|pointer| pointer.receipt.as_ref())
         .map(|receipt| serde_json::json!({ "receipt": receipt }));
+    let execution = crate::remote::DocumentExecution {
+        folder: dropped_into
+            .filter(|folder| *folder == model::document_pointers::MatterFolder::MotionsWorkProduct),
+        ..Default::default()
+    };
     let uploaded_pointer = client
-        .upload_bytes(
+        .upload_bytes_with_details(
             filename,
             bytes,
             kind,
@@ -453,6 +458,10 @@ async fn resolve_pointer_for_binary(
             Some(content_type(path)),
             Some(slug),
             metadata,
+            None,
+            None,
+            &execution,
+            None,
         )
         .await?;
     validate_upload_receipt(&uploaded_pointer, bytes)?;
