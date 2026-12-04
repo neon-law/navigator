@@ -1875,35 +1875,42 @@ fn a_project_brand_fills_the_signature_and_the_letterhead_from_one_resolution() 
 }
 
 #[test]
-fn a_synthetic_rename_never_splits_between_letterhead_and_body() {
+fn an_explicit_off_brand_firm_refuses_letterhead_without_replacing_the_export() {
     let key = other_brand();
-    let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
     let work = TempDir::new().unwrap();
     let src = firm_name_letter_in_project(&work, &format!("  host: {}\n", key.hosts()[1]));
     let out = work.path().join("demand.pdf");
-    let result = render_pdf(&[
-        src.as_os_str(),
-        "--out".as_ref(),
-        out.as_os_str(),
-        "--answer".as_ref(),
-        "amount=5000 USD".as_ref(),
-        "--answer".as_ref(),
-        "firm.legal_name=Other Name PC".as_ref(),
-    ]);
+    let previous = b"previous export";
+    fs::write(&out, previous).unwrap();
+    let render = || {
+        render_pdf(&[
+            src.as_os_str(),
+            "--out".as_ref(),
+            out.as_os_str(),
+            "--answer".as_ref(),
+            "amount=5000 USD".as_ref(),
+            "--answer".as_ref(),
+            "firm.legal_name=Other Name PC".as_ref(),
+        ])
+    };
+    let refused = render();
+    assert!(!refused.status.success());
     assert!(
-        result.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&refused.stderr).contains("firm.legal_name disagrees"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
     );
+    assert_eq!(fs::read(&out).unwrap(), previous);
 
-    let text = pdf_text(&out);
-    assert_eq!(
-        text.matches("Other Name PC").count(),
-        2,
-        "the answered name drives the letterhead entity and the signature alike: {text}"
-    );
+    let client_letter = fs::read_to_string(&src)
+        .unwrap()
+        .replace("output: letter", "output: client_letter");
+    fs::write(&src, client_letter).unwrap();
+    let accepted = render();
     assert!(
-        !text.contains(branding.firm.legal_entity),
-        "the renamed document never carries the registry name too: {text}"
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
     );
+    assert_eq!(pdf_text(&out).matches("Other Name PC").count(), 1);
 }

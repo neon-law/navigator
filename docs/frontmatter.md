@@ -251,6 +251,8 @@ such as a `letter` sent in the client's own name (`output: client_letter`).
   `project.host` belongs to; one the registry does not know refuses the render. This is the dressing we use for the
   documents that go out under the firm's name, such as engagement letters and demand letters. It is typeset airily, for
   a document someone reads once before deciding to sign it.
+  An explicit `firm.legal_name` answer must agree with the Firm on the Project’s letterhead. `client_letter` keeps the
+  declared Firm name in the body and prints without a letterhead.
 - **`output: client_letter`** is the `letter` frame with the letterhead left out, for a letter the client sends in their
   own name. Declare it on a `kind: letter` template; without it a letter always gets the firm letterhead. A `kind:
   declaration` or `kind: affidavit` template needs no `output:` at all — it is the party's own voice, so it derives

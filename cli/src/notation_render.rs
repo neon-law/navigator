@@ -243,6 +243,11 @@ fn run_render_with_sources(
         return ExitCode::from(2);
     };
     report_sources(identity.legal_name.is_some());
+    if matches!(format, pdf::OutputFormat::Letter(_)) {
+        // The letter body uses the authoritative name even when the template's
+        // display labels or whitespace would transform an explicit answer.
+        answer_context.remove("firm.legal_name");
+    }
     fill_firm_legal_name(identity.legal_name, &mut answer_context);
     fill_firm_office(file, &contents, &mut answer_context);
     let Ok(body) = pleading_body(file, &contents, &profile, &answer_context, preview)
@@ -536,9 +541,9 @@ fn compiled_legal_name(letterhead: &pdf::Letterhead) -> Option<String> {
 /// body still binds the name, from the same manifest read. A template
 /// outside any Project names the default Brand's Firm.
 ///
-/// An explicit `firm.legal_name` answer wins on both surfaces at once
-/// (LAW-466): a letter may name a matter-specific signing entity, but its
-/// letterhead then names the same entity, so the two can never split.
+/// A letter's explicit `firm.legal_name` answer asserts the same identity
+/// as the Project's letterhead (LAW-279). Other frames can still use an
+/// explicit answer for the document body.
 ///
 /// The fallback asymmetry is deliberate, not unified: an unresolvable
 /// Brand refuses a letter (the letterhead would name the wrong firm) and
@@ -547,7 +552,8 @@ fn compiled_legal_name(letterhead: &pdf::Letterhead) -> Option<String> {
 ///
 /// # Errors
 /// A letter whose manifest cannot be read or parsed, or whose Brand does
-/// not resolve, or whose letterhead row cannot be read under `--ci`.
+/// not resolve, whose letterhead row cannot be read under `--ci`, or whose
+/// explicit Firm name disagrees with the resolved one.
 fn resolve_firm_identity(
     file: &Path,
     contents: &str,
@@ -568,7 +574,7 @@ fn resolve_firm_identity(
         },
         None => None,
     };
-    let mut identity = match manifest.as_ref() {
+    let identity = match manifest.as_ref() {
         Some(manifest) if letter => {
             let key =
                 letterhead::resolve_brand(manifest.brand.as_deref(), manifest.host.as_deref())
@@ -611,8 +617,18 @@ fn resolve_firm_identity(
             }
         }
     };
-    if let Some((_, answered)) = answers.iter().find(|(key, _)| key == "firm.legal_name") {
-        identity.letterhead.entity.clone_from(answered);
+    if letter
+        && answers
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "firm.legal_name")
+            .is_some_and(|(_, answered)| identity.legal_name.as_deref() != Some(answered.trim()))
+    {
+        return Err(
+            "firm.legal_name disagrees with the Firm on the Project's letterhead; \
+                    correct the answer or select output: client_letter"
+                .into(),
+        );
     }
     Ok(identity)
 }
