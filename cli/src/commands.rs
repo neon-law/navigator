@@ -1081,7 +1081,7 @@ pub enum ProjectsCmd {
     },
     /// List, create, update, or delete Project Tasks. Prints JSON.
     Task {
-        /// Project code or UUID. Defaults to the checkout.
+        /// Project code or UUID. Writes and individual Task reads default to the checkout.
         #[arg(long, global = true)]
         project: Option<String>,
         /// Navigator site. Defaults to the active session or checkout.
@@ -2591,8 +2591,15 @@ pub enum DeadlineCmd {
     },
     /// Set status to complete and print the stored row.
     Complete {
-        /// Deadline id from project deadline list.
-        id: uuid::Uuid,
+        /// Deadline IDs or unambiguous short IDs from deadline list.
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Show the changes for overdue rows without making them.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm status changes for court-order or contract Deadlines.
+        #[arg(long)]
+        confirm: bool,
         /// Project code. Defaults to project.name in navigator.yaml.
         #[arg(long)]
         project: Option<String>,
@@ -2601,8 +2608,15 @@ pub enum DeadlineCmd {
     },
     /// Set status to cancelled and print the stored row.
     Cancel {
-        /// Deadline id from project deadline list.
-        id: uuid::Uuid,
+        /// Deadline IDs or unambiguous short IDs from deadline list.
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Show the changes for overdue rows without making them.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm status changes for court-order or contract Deadlines.
+        #[arg(long)]
+        confirm: bool,
         /// Project code. Defaults to project.name in navigator.yaml.
         #[arg(long)]
         project: Option<String>,
@@ -3499,11 +3513,39 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
-            DeadlineCmd::Complete { host, project, id } => {
-                projects::deadline::complete(host.host.as_deref(), project.as_deref(), id).await
+            DeadlineCmd::Complete {
+                host,
+                project,
+                ids,
+                dry_run,
+                confirm,
+            } => {
+                projects::deadline::triage::run(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    &ids,
+                    dry_run,
+                    confirm,
+                    projects::deadline::triage::Action::Complete,
+                )
+                .await
             }
-            DeadlineCmd::Cancel { host, project, id } => {
-                projects::deadline::cancel(host.host.as_deref(), project.as_deref(), id).await
+            DeadlineCmd::Cancel {
+                host,
+                project,
+                ids,
+                dry_run,
+                confirm,
+            } => {
+                projects::deadline::triage::run(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    &ids,
+                    dry_run,
+                    confirm,
+                    projects::deadline::triage::Action::Cancel,
+                )
+                .await
             }
             DeadlineCmd::Ics { host, project } => {
                 projects::deadline::ics(host.host.as_deref(), project.as_deref()).await

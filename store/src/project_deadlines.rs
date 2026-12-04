@@ -1307,6 +1307,7 @@ async fn transition(
     project_id: Uuid,
     id: Uuid,
     next: &str,
+    confirm_overdue: Option<bool>,
 ) -> Result<Deadline, DeadlineError> {
     let existing = find(application_store, project_id, id)
         .await?
@@ -1343,6 +1344,20 @@ async fn transition(
     }
     if existing.status == next {
         return Ok(existing);
+    }
+    if let Some(confirmed) = confirm_overdue {
+        if !existing
+            .due_at
+            .parse::<DateTime<FixedOffset>>()
+            .is_ok_and(|due| due < Utc::now())
+        {
+            return Err(DeadlineError::Invalid("the Deadline is not overdue".into()));
+        }
+        if matches!(existing.authority_kind.as_str(), "court_order" | "contract") && !confirmed {
+            return Err(DeadlineError::Invalid(
+                "confirm the court-order or contract Deadline before changing its status".into(),
+            ));
+        }
     }
     let normalized = deadline_schedule(&existing)?;
     persist(
@@ -1383,7 +1398,7 @@ pub async fn complete(
     project_id: Uuid,
     id: Uuid,
 ) -> Result<Deadline, DeadlineError> {
-    transition(application_store, project_id, id, STATUS_COMPLETE).await
+    transition(application_store, project_id, id, STATUS_COMPLETE, None).await
 }
 
 pub async fn cancel(
@@ -1391,7 +1406,23 @@ pub async fn cancel(
     project_id: Uuid,
     id: Uuid,
 ) -> Result<Deadline, DeadlineError> {
-    transition(application_store, project_id, id, STATUS_CANCELLED).await
+    transition(application_store, project_id, id, STATUS_CANCELLED, None).await
+}
+
+/// Complete or cancel an overdue Deadline with the report's confirmation guard.
+pub async fn triage_overdue(
+    application_store: &ApplicationStore,
+    project_id: Uuid,
+    id: Uuid,
+    cancel: bool,
+    confirmed: bool,
+) -> Result<Deadline, DeadlineError> {
+    let next = if cancel {
+        STATUS_CANCELLED
+    } else {
+        STATUS_COMPLETE
+    };
+    transition(application_store, project_id, id, next, Some(confirmed)).await
 }
 
 /// Restore the same cancelled row to open. Open rows are unchanged; complete
@@ -1401,7 +1432,7 @@ pub async fn reopen(
     project_id: Uuid,
     id: Uuid,
 ) -> Result<Deadline, DeadlineError> {
-    transition(application_store, project_id, id, STATUS_OPEN).await
+    transition(application_store, project_id, id, STATUS_OPEN, None).await
 }
 
 #[cfg(test)]

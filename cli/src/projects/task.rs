@@ -1,20 +1,21 @@
 //! Operate on the same Project Tasks as the Navigator portal.
 
-use std::{process::ExitCode, time::Duration};
+use std::{path::Path, process::ExitCode, time::Duration};
 
 use anyhow::{bail, Context, Result};
-use chrono::NaiveDate;
-use clap::Subcommand;
+use chrono::{NaiveDate, Utc};
+use clap::{Args, Subcommand};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::{deadline_brief, manifest};
 use crate::{commands::parse_calendar_date, legal_plans, remote};
 
 #[derive(Subcommand)]
 pub enum TaskCmd {
-    /// List Tasks on the Project, including completed work.
-    List,
+    /// List Tasks across visible open Projects, or on one Project with --project.
+    List(TaskList),
     /// Read one Task by UUID.
     Show { id: Uuid },
     /// Create a Task in todo.
@@ -71,10 +72,76 @@ pub enum TaskCmd {
     },
 }
 
+#[derive(Args, Default)]
+pub struct TaskList {
+    /// Task state to include.
+    #[arg(long, value_parser = ["todo", "in_progress", "done"], conflicts_with = "open")]
+    state: Option<String>,
+    /// Include only todo and in-progress Tasks.
+    #[arg(long)]
+    open: bool,
+    #[command(flatten)]
+    date: TaskDateFilter,
+    /// IANA time zone for today's date. Defaults to the local zone.
+    #[arg(long)]
+    timezone: Option<String>,
+    /// Read all hosts with stored Navigator sessions.
+    #[arg(long, conflicts_with = "host")]
+    all_hosts: bool,
+}
+
+#[derive(Args, Default)]
+struct TaskDateFilter {
+    /// Include only Tasks due on or before this date (YYYY-MM-DD).
+    #[arg(long, value_parser = parse_calendar_date)]
+    due_by: Option<NaiveDate>,
+    /// Include only open Tasks due before today.
+    #[arg(long)]
+    overdue: bool,
+    /// Include only Tasks without a due date.
+    #[arg(long, conflicts_with_all = ["due_by", "overdue"])]
+    no_due_date: bool,
+}
+
+impl TaskList {
+    fn includes(&self, row: &Value, today: NaiveDate) -> bool {
+        if (self.open || self.date.overdue) && !is_open(row) {
+            return false;
+        }
+        if self
+            .state
+            .as_deref()
+            .is_some_and(|state| row["state"] != state)
+        {
+            return false;
+        }
+        self.date.includes(row, today)
+    }
+}
+
+impl TaskDateFilter {
+    fn includes(&self, row: &Value, today: NaiveDate) -> bool {
+        let due = due_date(row);
+        (!self.no_due_date || row["due_on"].is_null())
+            && self
+                .due_by
+                .is_none_or(|limit| due.is_some_and(|date| date <= limit))
+            && (!self.overdue || due.is_some_and(|date| date < today))
+    }
+}
+
+pub(super) fn is_open(row: &Value) -> bool {
+    matches!(row["state"].as_str(), Some("todo" | "in_progress"))
+}
+
+pub(super) fn due_date(row: &Value) -> Option<NaiveDate> {
+    row["due_on"].as_str()?.parse().ok()
+}
+
 impl TaskCmd {
     fn request(self) -> (Method, String, Option<Value>) {
         match self {
-            Self::List => (Method::GET, "tasks".into(), None),
+            Self::List(_) => (Method::GET, "tasks".into(), None),
             Self::Show { id } => (Method::GET, format!("tasks/{id}"), None),
             Self::Create {
                 title,
@@ -132,10 +199,30 @@ impl TaskCmd {
 }
 
 pub async fn run(host: Option<&str>, project: Option<&str>, action: TaskCmd) -> ExitCode {
-    crate::billing::finish("project task", execute(host, project, action).await)
+    let report = match action {
+        TaskCmd::List(options) => list(host, project, options).await,
+        action => execute(host, project, action)
+            .await
+            .map(|value| (value, true)),
+    };
+    match report.and_then(|(value, complete)| Ok((serde_json::to_string_pretty(&value)?, complete)))
+    {
+        Ok((value, complete)) => {
+            println!("{value}");
+            if complete {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("navigator project task: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
-async fn execute(host: Option<&str>, project: Option<&str>, action: TaskCmd) -> Result<String> {
+async fn execute(host: Option<&str>, project: Option<&str>, action: TaskCmd) -> Result<Value> {
     let (route, token, _) = legal_plans::project_route(host, project).await?;
     let (method, path, body) = action.request();
     let url = format!("{route}/{path}");
@@ -153,7 +240,7 @@ async fn execute(host: Option<&str>, project: Option<&str>, action: TaskCmd) -> 
         .context("send the Project Task request")?;
     let status = response.status();
     if status == StatusCode::NO_CONTENT {
-        return Ok("null".into());
+        return Ok(Value::Null);
     }
     let body = response
         .text()
@@ -162,6 +249,155 @@ async fn execute(host: Option<&str>, project: Option<&str>, action: TaskCmd) -> 
     if !status.is_success() {
         bail!("{}", remote::server_error(status, &body));
     }
-    let value: Value = serde_json::from_str(&body).context("parse the Project Task response")?;
-    Ok(serde_json::to_string_pretty(&value)?)
+    serde_json::from_str(&body).context("parse the Project Task response")
+}
+
+#[derive(serde::Deserialize)]
+struct TaskRows {
+    tasks: Vec<serde_json::Map<String, Value>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ProjectInventory {
+    scope: String,
+    projects: Vec<deadline_brief::Project>,
+}
+
+#[derive(Default)]
+pub(super) struct HostTasks {
+    pub rows: Vec<Value>,
+    expected: usize,
+    failures: Vec<Value>,
+}
+
+impl HostTasks {
+    pub(super) fn coverage(&self) -> Value {
+        json!({"expected": self.expected, "read": self.expected - self.failures.len(),
+            "failed": self.failures.len(), "failed_projects": self.failures,
+            "complete": self.failures.is_empty()})
+    }
+}
+
+pub(super) async fn read_host(base: &str, token: &str, project: Option<&str>) -> Result<HostTasks> {
+    let client = remote::authenticated_client_builder(base)?.build()?;
+    // This lightweight view uses the same open, Firm-side participation set
+    // as the dated Deadline agenda. The Task door rechecks participation.
+    let ProjectInventory {
+        scope,
+        mut projects,
+    } = deadline_brief::list(
+        &client,
+        format!(
+            "{base}{}?scope=participating",
+            deadline_brief::INVENTORY_PATH
+        ),
+        token,
+    )
+    .await
+    .context("read the participating Project inventory")?;
+    anyhow::ensure!(
+        scope == "participating",
+        "the site did not confirm participation-wide Task coverage"
+    );
+    projects.retain(|row| {
+        row.status == "open"
+            && project.is_none_or(|selector| row.code == selector || row.id.to_string() == selector)
+    });
+    let mut report = HostTasks {
+        expected: projects.len(),
+        ..HostTasks::default()
+    };
+    for batch in projects.chunks(deadline_brief::READ_CONCURRENCY) {
+        let mut reads = tokio::task::JoinSet::new();
+        for project in batch {
+            let client = client.clone();
+            let token = token.to_owned();
+            let url = format!("{base}/app/api/projects/{}/tasks", project.id);
+            let code = project.code.clone();
+            reads.spawn(async move {
+                let result = deadline_brief::list::<TaskRows>(&client, url, &token).await;
+                (code, result)
+            });
+        }
+        while let Some(result) = reads.join_next().await {
+            let (code, result) = result.context("join Project Task read")?;
+            match result {
+                Ok(rows) => report.rows.extend(rows.tasks.into_iter().map(|mut row| {
+                    row.insert("project_code".into(), json!(code));
+                    row.insert("host".into(), json!(base));
+                    Value::Object(row)
+                })),
+                Err(error) => report
+                    .failures
+                    .push(json!({"host": base, "project_code": code, "error": error.to_string()})),
+            }
+        }
+    }
+    report.rows.sort_by_cached_key(|row| {
+        (
+            due_date(row).is_none(),
+            due_date(row),
+            row["project_code"].to_string(),
+            row["id"].to_string(),
+        )
+    });
+    report
+        .failures
+        .sort_by_cached_key(|row| row["project_code"].to_string());
+    Ok(report)
+}
+
+async fn list(
+    host: Option<&str>,
+    project: Option<&str>,
+    options: TaskList,
+) -> Result<(Value, bool)> {
+    let zone = deadline_brief::local_zone(options.timezone.as_deref())?;
+    let as_of = Utc::now();
+    let today = as_of.with_timezone(&zone).date_naive();
+    if project.is_some() && !options.all_hosts {
+        let mut report = execute(host, project, TaskCmd::List(TaskList::default())).await?;
+        report["tasks"]
+            .as_array_mut()
+            .context("the Project response has no Task array")?
+            .retain(|row| options.includes(row, today));
+        return Ok((report, true));
+    }
+
+    let local = manifest::read(Path::new("."));
+    let mut report = HostTasks::default();
+    let mut failed_hosts = Vec::new();
+    if options.all_hosts {
+        for host in super::deadline::stored_hosts()? {
+            let result = async {
+                let (base, token) = remote::resolve(Some(&host))?;
+                read_host(&base, &token, project).await
+            }
+            .await;
+            match result {
+                Ok(batch) => {
+                    report.expected += batch.expected;
+                    report.rows.extend(batch.rows);
+                    report.failures.extend(batch.failures);
+                }
+                Err(error) => {
+                    failed_hosts.push(json!({"host": host, "error": format!("{error:#}")}));
+                }
+            }
+        }
+    } else {
+        let (base, token) =
+            remote::resolve(host.or_else(|| local.as_ref().and_then(|row| row.host.as_deref())))?;
+        report = read_host(&base, &token, None).await?;
+    }
+    let mut coverage = report.coverage();
+    let complete = report.failures.is_empty() && failed_hosts.is_empty();
+    coverage["complete"] = json!(complete);
+    coverage["failed_hosts"] = json!(failed_hosts);
+    report.rows.retain(|row| options.includes(row, today));
+    Ok((
+        json!({"as_of": as_of, "timezone": zone.name(), "coverage": coverage,
+        "complete": complete, "tasks": report.rows}),
+        complete,
+    ))
 }

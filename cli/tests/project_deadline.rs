@@ -612,6 +612,139 @@ async fn mount_mirror(server: &MockServer, body: Value, status: u16) {
         .await;
 }
 
+#[tokio::test]
+async fn batch_deadline_triage_previews_and_validates_every_target_before_writing() {
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let credentials = credentials(root.path(), &host);
+    let first = Uuid::now_v7();
+    let second = Uuid::now_v7();
+    let internal = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+    let contract = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+    let contract_id = contract.to_string();
+    let inventory = json!({
+        "scope": "participating",
+        "projects": [
+            {"id": first, "code": "first", "name": "First", "status": "open"},
+            {"id": second, "code": "second", "name": "Second", "status": "open"}
+        ],
+        "project_scheduling_policies": {(first.to_string()): [15, "17:00:00"], (second.to_string()): [15, "17:00:00"]},
+        "deadlines": [
+            {"id": internal, "project_id": first, "authority_kind": "internal", "status": "open", "due_at": "2020-01-01T00:00:00Z"},
+            {"id": contract, "project_id": second, "authority_kind": "contract", "status": "open", "due_at": "2020-01-01T00:00:00Z"}
+        ]
+    });
+    Mock::given(method("GET"))
+        .and(path("/app/api/lawyer/deadline-projects"))
+        .and(wiremock::matchers::query_param("scope", "participating"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(inventory))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/api/projects/{first}/deadlines/{internal}/triage"
+        )))
+        .and(body_json(json!({"action": "complete", "confirmed": true})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id": internal, "status": "complete"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/api/projects/{second}/deadlines/{contract}/triage"
+        )))
+        .and(body_json(json!({"action": "complete", "confirmed": true})))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let run = |flag: Option<&str>| {
+        Command::cargo_bin("navigator")
+            .unwrap()
+            .current_dir(root.path())
+            .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+            .args([
+                "project",
+                "deadline",
+                "complete",
+                "111111111111",
+                &contract_id,
+                "--host",
+                &host,
+            ])
+            .args(flag)
+            .output()
+            .unwrap()
+    };
+    let dry = run(Some("--dry-run"));
+    assert!(dry.status.success(), "{dry:?}");
+    let plan: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(plan["results"][0]["outcome"], "planned");
+    assert_eq!(plan["results"][1]["confirmation_needed"], true);
+    let denied = run(None);
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(String::from_utf8(denied.stderr)
+        .unwrap()
+        .contains("requires --confirm"));
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|req| req.method.as_str() == "GET"));
+
+    let applied = run(Some("--confirm"));
+    assert_eq!(applied.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(report["results"][0]["outcome"], "applied");
+    assert_eq!(report["results"][1]["outcome"], "failed");
+    assert_eq!(report["complete"], false);
+}
+
+#[tokio::test]
+async fn deadline_sync_names_the_firm_calendar_owner_setup_gap_once() {
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let credentials = credentials(root.path(), &host);
+    let message =
+        "Firm \"Synthetic Practice\" has no Workspace calendar owner. Choose one in Firm Settings.";
+    mount_mirror(
+        &server,
+        json!({"error": "calendar_owner_missing", "message": message}),
+        422,
+    )
+    .await;
+
+    let output = Command::cargo_bin("navigator")
+        .unwrap()
+        .current_dir(root.path())
+        .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+        .args([
+            "project",
+            "deadline",
+            "sync",
+            "--dry-run",
+            "--project",
+            "acme",
+            "--host",
+            &host,
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!("navigator project deadline: {message}\n")
+    );
+}
+
 /// `sync` prints one line per matter the door reports, with the detail
 /// sentence where the door supplied one.
 #[tokio::test]

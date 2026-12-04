@@ -1026,6 +1026,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::deadlines_api::reopen_deadline),
         ),
         (
+            "POST",
+            "/app/api/projects/{id}/deadlines/{deadline_id}/triage",
+            post(crate::deadlines_api::triage_deadline),
+        ),
+        (
             "GET",
             "/app/api/projects/{id}/docket",
             get(crate::docket_api::read_docket),
@@ -3157,12 +3162,6 @@ impl DeadlineProjectQuery {
                 _ => {}
             }
         }
-        if query.participating && !query.include_deadlines {
-            return Err(bad_request(
-                "invalid_scope",
-                "participating scope requires include_deadlines=true",
-            ));
-        }
         Ok(query)
     }
 }
@@ -3286,6 +3285,11 @@ async fn lawyer_deadline_projects(
             };
         }
         return Ok(Json(response).into_response());
+    }
+    if query.participating {
+        return Ok(
+            Json(serde_json::json!({"projects": rows, "scope": "participating"})).into_response(),
+        );
     }
     if query.include_pitch {
         return Ok(Json(serde_json::json!({"projects": rows})).into_response());

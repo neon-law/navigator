@@ -2419,7 +2419,7 @@ fn canonical_document(base: &str) -> Value {
           "post": {
             "summary": "Reconcile Deadline events against the stored Project rows",
             "description":
-              "Reconciles the Project's shared Google Calendar against its Deadline rows. The applied pass ensures the calendar before reconciling events. A dry run reads provider state and plans writes without making them. After a lost response, use a dry run to verify whether the calendar is recorded and how many event changes remain. Mirrored events carry the Deadline id so a retry can resume from provider state. An incomplete or unavailable result can follow partial writes. Calendar provider refusals include a sanitized reason and the action when available. A participating lawyer with Firm calendar access may sync one Project. With no recorded calendar or shared owner, an individual sync targets the signed-in attorney’s primary Workspace calendar. Bulk sync requires the admin tier and uses shared calendars.",
+              "Reconciles the Project's shared Google Calendar against its Deadline rows. The applied pass ensures the calendar before reconciling events. A dry run reads provider state and plans writes without making them. After a lost response, use a dry run to verify whether the calendar is recorded and how many event changes remain. Mirrored events carry the Deadline id so a retry can resume from provider state. An incomplete or unavailable result can follow partial writes. Calendar provider refusals include a sanitized reason and the action when available. A participating lawyer with Firm calendar access may sync one Project. A single-Project request returns calendar_owner_missing before calling Google when the owning Firm has no Workspace calendar owner. Bulk sync requires the admin tier and reports one outcome per Project.",
             "requestBody": { "required": true, "content": { "application/json": {
               "schema": { "$ref": "#/components/schemas/DeadlineMirrorRequest" }
             } } },
@@ -2435,6 +2435,9 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
               "404": { "description": "No Project with that code is visible to the caller, or the caller may not use its Firm's integrations — the two answer identically on purpose", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "422": { "description": "The selected Project's Firm has no Workspace calendar owner", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } }
             }
@@ -2636,10 +2639,10 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/lawyer/deadline-projects": {
           "get": {
             "summary": "List open Projects for the signed-in lawyer's Deadline reports",
-            "description": "Defaults to the serving Firm's dashboard inventory. The readiness inventory includes pitches and Project Skill practice area where known. With include_deadlines, returns the Projects and their Deadlines in one authorized read. Use scope=participating with include_deadlines to include the lawyer’s Firm-side Project participation across Firms on this deployment. The response confirms that scope and includes scheduling policies by Project ID. Supply deadline_schedule_timezone for the signed-in attorney’s availability and work plan. Every read works without a checkout.",
-            "parameters": [{ "name": "include_pitch", "in": "query", "schema": { "type": "boolean", "default": false } }, { "name": "include_deadlines", "in": "query", "schema": { "type": "boolean", "default": false } }, { "name": "scope", "in": "query", "schema": { "type": "string", "enum": ["dashboard", "participating"], "default": "dashboard" }, "description": "Participating scope requires include_deadlines." }, { "name": "deadline_schedule_timezone", "in": "query", "schema": { "type": "string" }, "description": "IANA time zone for the attorney’s working hours." }],
+            "description": "Defaults to the serving Firm's dashboard inventory. The readiness inventory includes pitches and Project Skill practice area where known. With include_deadlines, returns the Projects and their Deadlines in one authorized read. Use scope=participating to include the lawyer’s Firm-side Project participation across Firms on this deployment. The response confirms that scope and includes scheduling policies by Project ID when it also includes Deadlines. Supply deadline_schedule_timezone for the signed-in attorney’s availability and work plan. Every read works without a checkout.",
+            "parameters": [{ "name": "include_pitch", "in": "query", "schema": { "type": "boolean", "default": false } }, { "name": "include_deadlines", "in": "query", "schema": { "type": "boolean", "default": false } }, { "name": "scope", "in": "query", "schema": { "type": "string", "enum": ["dashboard", "participating"], "default": "dashboard" }, "description": "Participating scope returns an object with a scope marker and the authorized Projects." }, { "name": "deadline_schedule_timezone", "in": "query", "schema": { "type": "string" }, "description": "IANA time zone for the attorney’s working hours." }],
             "responses": {
-              "200": { "description": "Authorized Projects in the requested scope. With include_pitch, returns the Projects with practice area. With include_deadlines, returns Projects and their recorded Deadlines.", "content": { "application/json": { "schema": { "oneOf": [{ "type": "array", "items": { "type": "object", "required": ["id", "code", "name", "status"], "properties": { "id": { "type": "string", "format": "uuid" }, "code": { "type": "string" }, "name": { "type": "string" }, "status": { "type": "string", "const": "open" } } } }, { "type": "object", "required": ["projects"], "not": { "required": ["deadlines"] }, "properties": { "projects": { "type": "array", "items": { "type": "object", "required": ["id", "code", "name", "status", "practice_area"], "properties": { "id": { "type": "string", "format": "uuid" }, "code": { "type": "string" }, "name": { "type": "string" }, "status": { "type": "string", "enum": ["open", "pitch"] }, "practice_area": { "type": ["string", "null"] } } } } } }, { "type": "object", "required": ["projects", "deadlines"], "properties": { "projects": { "type": "array", "items": { "type": "object" } }, "deadlines": { "type": "array", "items": { "type": "object", "required": ["id", "project_id", "due_at", "status"] } }, "scope": { "type": "string", "const": "participating", "description": "Confirms participation-wide coverage." }, "project_scheduling_policies": { "type": "object", "description": "Scheduling policies keyed by Project ID for participation-wide coverage." } } }] } } } },
+              "200": { "description": "Authorized Projects in the requested scope. With include_pitch, returns Projects with practice area. Participating scope without Deadlines returns the Project inventory with a scope marker. With include_deadlines, returns Projects and their recorded Deadlines.", "content": { "application/json": { "schema": { "oneOf": [{ "type": "array", "items": { "type": "object", "required": ["id", "code", "name", "status"], "properties": { "id": { "type": "string", "format": "uuid" }, "code": { "type": "string" }, "name": { "type": "string" }, "status": { "type": "string", "const": "open" } } } }, { "type": "object", "required": ["projects"], "not": { "required": ["deadlines"] }, "properties": { "scope": { "type": "string", "const": "participating" }, "projects": { "type": "array", "items": { "type": "object", "required": ["id", "code", "name", "status"], "properties": { "id": { "type": "string", "format": "uuid" }, "code": { "type": "string" }, "name": { "type": "string" }, "status": { "type": "string", "enum": ["open", "pitch"] }, "practice_area": { "type": ["string", "null"] } } } } } }, { "type": "object", "required": ["projects", "deadlines"], "properties": { "projects": { "type": "array", "items": { "type": "object" } }, "deadlines": { "type": "array", "items": { "type": "object", "required": ["id", "project_id", "due_at", "status"] } }, "scope": { "type": "string", "const": "participating", "description": "Confirms participation-wide coverage." }, "project_scheduling_policies": { "type": "object", "description": "Scheduling policies keyed by Project ID for participation-wide coverage." } } }] } } } },
               "401": { "description": "Authentication required" },
               "403": { "description": "Lawyer session required" },
               "400": { "description": "Invalid scope, deadline filter, or time zone" },
@@ -4160,6 +4163,27 @@ fn canonical_document(base: &str) -> Value {
               "400": { "description": "The status cannot move", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such deadline, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
+        "/app/api/projects/{id}/deadlines/{deadline_id}/triage": {
+          "post": {
+            "summary": "Complete or cancel an overdue Deadline",
+            "description": "Changes one overdue row's status. A court-order or contract Deadline requires confirmation. Repeating a transition to the same status returns the saved row.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "deadline_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["action"], "additionalProperties": false,
+              "properties": { "action": { "type": "string", "enum": ["complete", "cancel"] }, "confirmed": { "type": "boolean", "default": false } }
+            } } } },
+            "responses": {
+              "200": { "description": "The stored Deadline", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "The Deadline is ineligible for the requested transition", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such Deadline, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "409": { "description": "The Deadline changed during the attempted transition", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
             }
           }
         },

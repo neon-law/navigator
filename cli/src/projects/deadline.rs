@@ -13,6 +13,8 @@ use comfy_table::{presets::UTF8_FULL, Cell, ContentArrangement, Table};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+pub(crate) mod triage;
+
 use super::deadline_brief::{self, Deadline, DeadlineBatch, Project, INVENTORY_PATH};
 use crate::{
     projects::{ics, manifest, surfaces},
@@ -247,9 +249,10 @@ fn render_list_table(rows: &[ListRow]) -> String {
     table
         .load_style(UTF8_FULL)
         .set_content_arrangement(ContentArrangement::Dynamic);
-    table.set_header(["Project", "Due (local)", "Category", "Title"]);
+    table.set_header(["ID", "Project", "Due (local)", "Category", "Title"]);
     for row in rows {
         table.add_row([
+            Cell::new(triage::short_id(row.id)),
             Cell::new(&row.project_code),
             Cell::new(&row.due_local),
             Cell::new(&row.category),
@@ -261,6 +264,8 @@ fn render_list_table(rows: &[ListRow]) -> String {
 
 fn list_row_value(row: &ListRow) -> Value {
     json!({
+        "id": row.id,
+        "short_id": triage::short_id(row.id),
         "project_code": row.project_code,
         "due_at": row.due_at,
         "due_local": row.due_local,
@@ -310,7 +315,7 @@ async fn read_host_batch(
 }
 
 /// The stored hosts the lawyer is signed in to.
-fn stored_hosts() -> Result<Vec<String>> {
+pub(super) fn stored_hosts() -> Result<Vec<String>> {
     let credentials = crate::credentials::load(&crate::credentials::default_credentials_path())?;
     anyhow::ensure!(
         !credentials.hosts.is_empty(),
@@ -523,7 +528,7 @@ pub async fn ics(host: Option<&str>, project: Option<&str>) -> ExitCode {
 /// rows through the portal door — the portal owns the Firm's calendar
 /// credential. `dry_run` plans the same writes without making them.
 pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> ExitCode {
-    let mirrored: anyhow::Result<()> = async {
+    let mirrored: anyhow::Result<ExitCode> = async {
         let (base, token, code) = project_context(host, project)?;
         let client = reqwest::Client::new();
         let request = |dry_run| {
@@ -540,16 +545,36 @@ pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> E
             .await
         {
             Ok(response) if !dry_run && matches!(response.status().as_u16(), 502..=504) => {
-                return verify_mirror(request(true), &code).await;
+                return verify_mirror(request(true), &code)
+                    .await
+                    .map(|()| ExitCode::SUCCESS);
+            }
+            Ok(response) if response.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY => {
+                let body = response.text().await.context("read deadline response")?;
+                if let Ok(gap) = serde_json::from_str::<Value>(&body) {
+                    if gap["error"] == "calendar_owner_missing" {
+                        if let Some(message) = gap["message"].as_str() {
+                            eprintln!("navigator project deadline: {message}");
+                            return Ok(ExitCode::from(2));
+                        }
+                    }
+                }
+                return Err(anyhow!(
+                    "deadline sync refused: 422 Unprocessable Entity {body}"
+                ));
             }
             Ok(response) => match deadline_response(response, "sync").await {
                 Err(error) if !dry_run && timed_out(&error) => {
-                    return verify_mirror(request(true), &code).await;
+                    return verify_mirror(request(true), &code)
+                        .await
+                        .map(|()| ExitCode::SUCCESS);
                 }
                 result => result?,
             },
             Err(error) if !dry_run && error.is_timeout() => {
-                return verify_mirror(request(true), &code).await;
+                return verify_mirror(request(true), &code)
+                    .await
+                    .map(|()| ExitCode::SUCCESS);
             }
             Err(error) => return Err(error).context("sync deadline"),
         };
@@ -588,11 +613,11 @@ pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> E
             accepted,
             "calendar mirror did not report a successful outcome"
         );
-        Ok(())
+        Ok(ExitCode::SUCCESS)
     }
     .await;
     match mirrored {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("navigator project deadline: {error:#}");
             ExitCode::FAILURE
@@ -1940,13 +1965,18 @@ mod tests {
         for expected in [
             "Coverage: 1 Projects read across 1/2 hosts; 0 with no matching deadlines.",
             "  FAILED https://two.example: HTTP 503 Service Unavailable",
-            "│ Project", // the comfy-table header made it through
         ] {
             assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
         }
-        assert!(text.contains("Due (local)"));
-        assert!(text.contains("Category"));
-        assert!(text.contains("Title"));
+        assert!(
+            text.lines().any(|line| {
+                line.split(['│', '┆'])
+                    .map(str::trim)
+                    .filter(|cell| !cell.is_empty())
+                    .eq(["ID", "Project", "Due (local)", "Category", "Title"])
+            }),
+            "missing deadline columns in:\n{text}"
+        );
     }
 
     #[tokio::test]
