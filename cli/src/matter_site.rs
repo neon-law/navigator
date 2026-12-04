@@ -495,6 +495,13 @@ pub enum SiteMailAction {
 
 #[derive(Subcommand)]
 pub enum NotationAction {
+    /// List bundled Drafts with their template codes, titles, and kinds.
+    Catalog,
+    /// Show a bundled Draft's questions, answer shapes, and signer roles.
+    Inspect {
+        /// Template code from `navigator site notation catalog`.
+        template_code: String,
+    },
     /// List the private notation inventory for one matter. The output includes
     /// the template code, workflow state, and respondent so an author can
     /// check for an existing instrument before opening another one.
@@ -517,6 +524,7 @@ pub enum NotationAction {
     /// Project's git repo when authored there, else from the bundled firm
     /// catalog; the notation opens pinned to it
     /// (`POST /app/api/projects/<id>/notations`).
+    #[command(after_help = "Find bundled Draft codes with navigator site notation catalog.")]
     Create {
         /// Template code, e.g. `onboarding__letter`,
         /// `offboarding__letter`, or `nv__llc_formation`.
@@ -646,9 +654,95 @@ pub enum NotationAction {
     },
 }
 
+fn bundled_drafts(code: Option<&str>) -> ExitCode {
+    match describe_bundled_drafts(code) {
+        Ok(description) => {
+            print!("{description}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("navigator: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn describe_bundled_drafts(requested: Option<&str>) -> anyhow::Result<String> {
+    use std::fmt::Write as _;
+
+    let mut drafts: Vec<_> = rules::template_catalog::SEEDED_TEMPLATES
+        .iter()
+        .filter_map(|template| {
+            let code = Path::new(template.label).file_stem()?.to_str()?;
+            requested
+                .is_none_or(|requested| code == requested)
+                .then_some((code, template.markdown))
+        })
+        .collect();
+    anyhow::ensure!(
+        !drafts.is_empty(),
+        "unknown bundled Draft; see navigator site notation catalog"
+    );
+    drafts.sort_unstable_by_key(|(code, _)| *code);
+    let mut output = String::new();
+    for (code, markdown) in drafts {
+        let frontmatter = rules::frontmatter::extract(markdown)
+            .ok_or_else(|| anyhow::anyhow!("bundled Draft {code} has no frontmatter"))?;
+        let title = rules::frontmatter::field(frontmatter, "title").unwrap_or_default();
+        let kind = rules::frontmatter::field(frontmatter, "kind").unwrap_or_default();
+        writeln!(output, "{code}  {title}  {kind}")?;
+        if requested.is_some() {
+            describe_bundled_questions(&mut output, frontmatter)?;
+            let signers = rules::f107::signer_set(markdown).map_err(anyhow::Error::msg)?;
+            writeln!(output, "Signer roles: {}", signers.joined())?;
+        }
+    }
+    Ok(output)
+}
+
+fn describe_bundled_questions(output: &mut String, frontmatter: &str) -> anyhow::Result<()> {
+    use model::question_registry::{Cardinality, QuestionType};
+    use std::fmt::Write as _;
+
+    let document: serde_yaml::Value =
+        rules::questionnaire::deserialize_frontmatter(frontmatter).map_err(anyhow::Error::msg)?;
+    let Some(states) = document["questionnaire"].as_mapping() else {
+        return Ok(());
+    };
+    writeln!(output, "Questions:")?;
+    for state in states.keys().filter_map(serde_yaml::Value::as_str) {
+        let Some(kind) = QuestionType::from_state_name(state) else {
+            continue;
+        };
+        write!(output, "  {state}  {}", kind.as_str())?;
+        if !kind.row_parts().is_empty() {
+            write!(
+                output,
+                " (list of rows with {})",
+                kind.row_parts().join(", ")
+            )?;
+        } else if kind.cardinality() == Cardinality::Aggregate {
+            write!(output, " (list)")?;
+        } else if kind == QuestionType::Person {
+            write!(output, " (Person id, email, or map with name and email)")?;
+        }
+        let role = state.split_once("__").map_or(state, |(_, role)| role);
+        if let Some(prompt) = document["prompts"][state]
+            .as_str()
+            .or_else(|| document["prompts"][role].as_str())
+        {
+            write!(output, "  {prompt}")?;
+        }
+        writeln!(output)?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 pub async fn run_notation(action: NotationAction) -> ExitCode {
     match action {
+        NotationAction::Catalog => bundled_drafts(None),
+        NotationAction::Inspect { template_code } => bundled_drafts(Some(&template_code)),
         NotationAction::List {
             host,
             project,

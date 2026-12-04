@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use cloud::StorageService;
+use cloud::{forge::ForgeService, StorageService};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -63,6 +63,8 @@ pub enum TemplateSourceError {
     },
     #[error("Clause composition: {0}")]
     Composition(String),
+    #[error("published Project Drafts are unavailable from the authoritative forge")]
+    PublicationUnavailable,
     #[error("template `{0}` body is not valid UTF-8")]
     NotUtf8(String),
     #[error("repo: {0}")]
@@ -144,6 +146,104 @@ pub(crate) fn selected_blueprint(
     let contents =
         String::from_utf8(bytes).map_err(|_| TemplateSourceError::NotUtf8(code.to_string()))?;
     Ok(contents)
+}
+
+/// The Draft files and the single revision from which they were read.
+pub struct PublishedDraftTree {
+    pub revision: String,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+impl PublishedDraftTree {
+    /// Resolve one Draft from this verified Project revision.
+    ///
+    /// # Errors
+    /// The Draft could be absent or the Project's source layout invalid.
+    pub fn draft(self, code: &str) -> Result<(String, String), TemplateSourceError> {
+        Ok((selected_blueprint(self.files, code)?, self.revision))
+    }
+}
+
+/// Read Drafts at the tip of a Project's verified Forgejo `main`.
+/// `None` means the Project has no source on this deployment's Forgejo.
+///
+/// # Errors
+/// A configured but unreadable Project source yields an availability error.
+pub async fn forgejo_draft_tree(
+    application_store: &crate::application_store::ApplicationStore,
+    project: &crate::projects::Project,
+) -> Result<Option<PublishedDraftTree>, TemplateSourceError> {
+    use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
+    let Some((root, repository)) = std::env::var(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+        .ok()
+        .and_then(|root| url::Url::parse(&root).ok())
+        .zip(
+            project
+                .repository_url
+                .as_deref()
+                .and_then(|url| url::Url::parse(url).ok()),
+        )
+    else {
+        return Ok(None);
+    };
+    if root.origin() != repository.origin() {
+        return Ok(None);
+    }
+    let forge = crate::project_surfaces::forgejo_for_firm_from_projection(
+        application_store,
+        project.firm_id,
+        |key| std::env::var(key).ok(),
+    )
+    .await
+    .map_err(|_| TemplateSourceError::PublicationUnavailable)?;
+    read_forgejo_drafts(&forge, &project.code, repository.as_str()).await
+}
+
+async fn read_forgejo_drafts(
+    forge: &cloud::ForgejoForge,
+    code: &str,
+    repository: &str,
+) -> Result<Option<PublishedDraftTree>, TemplateSourceError> {
+    let unavailable = |_| TemplateSourceError::PublicationUnavailable;
+    if !forge.verify_repository_url(code, repository) {
+        return Err(TemplateSourceError::PublicationUnavailable);
+    }
+    let private = forge.lookup(code, false).await.map_err(unavailable)?;
+    if !private.is_some_and(|repo| forge.verify_repository_url(code, &repo.url)) {
+        return Err(TemplateSourceError::PublicationUnavailable);
+    }
+    let Some(revision) = forge.head_commit_sha(code).await.map_err(unavailable)? else {
+        return Ok(None);
+    };
+    let mut files = Vec::new();
+    for directory in ["drafts", "templates"] {
+        let entries = forge
+            .directory_entries_at(code, directory, &revision)
+            .await
+            .map_err(unavailable)?;
+        for (name, regular_file) in entries {
+            let valid_file = regular_file
+                && name.strip_suffix(".md").is_some_and(|stem| {
+                    !stem.is_empty()
+                        && stem
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+                });
+            if !valid_file {
+                return Err(TemplateSourceError::InvalidLayout(format!(
+                    "`{directory}/` must contain direct Markdown Drafts"
+                )));
+            }
+            let path = format!("{directory}/{name}");
+            let source = forge
+                .read_file_at(code, &path, Some(&revision))
+                .await
+                .map_err(unavailable)?
+                .ok_or(TemplateSourceError::PublicationUnavailable)?;
+            files.push((path, source.into_bytes()));
+        }
+    }
+    Ok(Some(PublishedDraftTree { revision, files }))
 }
 
 /// Read `<code>.md` from the Project repo's chosen blueprint directory at HEAD, validate it
@@ -240,32 +340,7 @@ pub async fn persist_contents_in(
     commit_sha: String,
 ) -> Result<Persisted, TemplateSourceError> {
     crate::templates::write_authority().await?;
-    // Validate with the same rule set `navigator project gate` runs for a
-    // template — the notation set over the canonical question registry, less
-    // the rules that need a checkout on disk (`rules::CHECKOUT_ONLY_RULE_CODES`, which
-    // the gate runs locally). Refuse on any blocking violation — a notation
-    // must never open from bad paper.
-    //
-    // The file is presented under the bare `<code>.md` name, not its
-    // `<blueprint-directory>/<code>.md` repo path: a Project repo template is a
-    // standalone blueprint, not a file in the workspace catalog tree, so the
-    // catalog-*location* rules (N110's `neon_law/`/`forms/` shelves +
-    // jurisdiction taxonomy) go correctly inert — they key on a `templates/`
-    // path segment. Every *content* rule still fires, including N116's
-    // load-bearing "a `lawyer_review` precedes each outbound step".
-    let source = rules::SourceFile {
-        path: std::path::PathBuf::from(format!("{code}.md")),
-        contents: contents.clone(),
-    };
-    let violations = rules::blocking_violations_without_checkout(&source);
-    if !violations.is_empty() {
-        return Err(TemplateSourceError::Invalid {
-            code: code.to_string(),
-            violations,
-        });
-    }
-
-    let contents = rules::clauses::compile(&contents).map_err(TemplateSourceError::Composition)?;
+    let contents = validate_draft(code, contents)?;
     let fm: Frontmatter = rules::frontmatter::extract(&contents)
         .and_then(|f| rules::deserialize_frontmatter(f).ok())
         .unwrap_or_default();
@@ -305,6 +380,39 @@ pub async fn persist_contents_in(
     })
 }
 
+/// Validate and compose a Project Draft without registering it.
+///
+/// # Errors
+/// The Draft has a blocking rule violation or cannot compose its Clauses.
+pub fn validate_draft(code: &str, contents: String) -> Result<String, TemplateSourceError> {
+    // Validate with the same rule set `navigator project gate` runs for a
+    // template — the notation set over the canonical question registry, less
+    // the rules that need a checkout on disk (`rules::CHECKOUT_ONLY_RULE_CODES`, which
+    // the gate runs locally). Refuse on any blocking violation — a notation
+    // must never open from bad paper.
+    //
+    // The file is presented under the bare `<code>.md` name, not its
+    // `<blueprint-directory>/<code>.md` repo path: a Project repo template is a
+    // standalone blueprint, not a file in the workspace catalog tree, so the
+    // catalog-*location* rules (N110's `neon_law/`/`forms/` shelves +
+    // jurisdiction taxonomy) go correctly inert — they key on a `templates/`
+    // path segment. Every *content* rule still fires, including N116's
+    // load-bearing "a `lawyer_review` precedes each outbound step".
+    let source = rules::SourceFile {
+        path: std::path::PathBuf::from(format!("{code}.md")),
+        contents,
+    };
+    let violations = rules::blocking_violations_without_checkout(&source);
+    if !violations.is_empty() {
+        return Err(TemplateSourceError::Invalid {
+            code: code.to_string(),
+            violations,
+        });
+    }
+
+    rules::clauses::compile(&source.contents).map_err(TemplateSourceError::Composition)
+}
+
 /// Register every question code referenced by the `questionnaire:` and
 /// `workflow:` maps as a `questions` row, creating each on first sight.
 /// State keys may carry a `__label` suffix; the question code is the
@@ -339,4 +447,77 @@ async fn register_questions(
         .map_err(|error| TemplateSourceError::Store(error.to_string()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn read_forgejo_drafts_pins_directory_and_content_to_verified_private_main() {
+        let server = MockServer::start().await;
+        let sha = "a".repeat(40);
+        let repo = "/api/v1/repos/synthetic-firm/example-project";
+        let public_url = format!("{}/synthetic-firm/example-project", server.uri());
+        let forge =
+            cloud::ForgejoForge::new(&server.uri(), "synthetic-firm", "synthetic-token").unwrap();
+        Mock::given(method("GET"))
+            .and(path(repo))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "name": "example-project", "html_url": public_url,
+                "private": true, "owner": { "login": "synthetic-firm" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/branches/main")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "commit": { "id": sha } })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/contents/drafts")))
+            .and(query_param("ref", &sha))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!([{ "name": "declaration.md", "type": "file" }]),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/contents/templates")))
+            .and(query_param("ref", &sha))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let draft = "---\nkind: declaration\n---\nExample.\n";
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/raw/drafts/declaration.md")))
+            .and(query_param("ref", &sha))
+            .respond_with(ResponseTemplate::new(200).set_body_string(draft))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let tree = super::read_forgejo_drafts(&forge, "example-project", &public_url)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tree.files.len(), 1);
+        assert_eq!(tree.draft("declaration").unwrap(), (draft.into(), sha));
+        assert!(super::read_forgejo_drafts(
+            &forge,
+            "example-project",
+            "https://another.example.com/synthetic-firm/example-project"
+        )
+        .await
+        .is_err());
+    }
 }

@@ -210,7 +210,11 @@ enum Command {
     /// Prepare or send a Notation's rendered document envelope on the
     /// deployment. The Project — host and code — comes from the
     /// `navigator.yaml` in the current checkout.
-    #[command(name = "notation", visible_aliases = ["drafts", "templates"])]
+    #[command(
+        name = "notation",
+        visible_aliases = ["drafts", "templates"],
+        after_help = "Open a Notation on a Project with navigator site notation create."
+    )]
     Notation {
         #[command(subcommand)]
         action: NotationCmd,

@@ -10,6 +10,54 @@ use include_dir::{include_dir, Dir};
 /// dir so it tracks the tree at the workspace root.
 pub static TEMPLATES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../templates");
 
+/// One bundled Draft that the canonical seed installs as a shared Template.
+#[derive(Debug, Clone, Copy)]
+pub struct SeededTemplate {
+    pub label: &'static str,
+    pub markdown: &'static str,
+}
+
+macro_rules! seeded_templates {
+    ($($path:literal),* $(,)?) => {
+        &[$(SeededTemplate {
+            label: $path,
+            markdown: include_str!(concat!("../../templates/", $path)),
+        }),*]
+    };
+}
+
+/// The shared catalog, in seed insertion order. The CLI uses this same list
+/// to advertise Drafts that a deployment seeds for Notation creation.
+pub const SEEDED_TEMPLATES: &[SeededTemplate] = seeded_templates![
+    "notations/neon_law/mutual_nda.md",
+    "notations/neon_law/one_way_nda.md",
+    "notations/neon_law/advisor_agreement.md",
+    "notations/neon_law/master_services_agreement.md",
+    "notations/neon_law/employee_offer_letter.md",
+    "notations/neon_law/business_associate_agreement.md",
+    "notations/neon_law/dpa_us.md",
+    "notations/neon_law/dpa_global.md",
+    "notations/neon_law/privacy_policy.md",
+    "notations/neon_law/basic_will.md",
+    "notations/neon_law/firm/civil_complaint__california.md",
+    "notations/neon_law/firm/motion_and_memorandum__california.md",
+    "notations/neon_law/onboarding__letter.md",
+    "notations/neon_law/firm/onboarding__arag.md",
+    "notations/neon_law/firm/onboarding__legalease.md",
+    "notations/neon_law/firm/engagement_scope_amendment.md",
+    "notations/neon_law/offboarding__letter.md",
+    "notations/forms/united_states/nevada/state/nv__annual_report.md",
+    "notations/forms/united_states/nevada/state/nv__dissolution.md",
+    "notations/forms/united_states/federal/irs/us__form_990.md",
+    "notations/forms/united_states/nevada/state/nv__nonprofit_501c3_formation.md",
+    "notations/forms/united_states/nevada/state/nv__charitable_solicitation_registration.md",
+    "notations/forms/united_states/nevada/state/nv__modified_business_tax.md",
+    "notations/forms/united_states/nevada/state/nv__llc_formation.md",
+    "notations/forms/united_states/nevada/state/nv__profit_corp_formation.md",
+    "notations/forms/united_states/nevada/state/nv__business_trust_formation.md",
+    "notations/forms/united_states/federal/uscis/us__naturalization.md",
+];
+
 /// Whether a catalog path belongs to the Firm workflow templates.
 #[must_use]
 pub fn is_firm_template_path(path: &std::path::Path) -> bool {

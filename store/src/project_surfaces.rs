@@ -755,6 +755,14 @@ pub async fn forgejo_for_firm(
     _kms: &dyn cloud::RuntimeKms,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<cloud::ForgejoForge, SurfaceError> {
+    forgejo_for_firm_from_projection(application_store, firm_id, lookup).await
+}
+
+pub(crate) async fn forgejo_for_firm_from_projection(
+    application_store: &ApplicationStore,
+    firm_id: Option<Uuid>,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<cloud::ForgejoForge, SurfaceError> {
     let root = lookup(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
         .filter(|value| !value.trim().is_empty());
     let firm = match firm_id {

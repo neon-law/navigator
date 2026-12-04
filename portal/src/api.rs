@@ -12484,6 +12484,17 @@ impl IntoResponse for ApiError {
                 })),
             )
                 .into_response(),
+            Self::CreateNotation(crate::project_notation::CreateProjectNotationError::Session(
+                workflows::NotationSessionError::TemplateSource(
+                    store::template_source::TemplateSourceError::PublicationUnavailable,
+                ),
+            )) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "error": "draft_source_unavailable",
+                    "message": "Published Drafts could not be read from the Project's authoritative Forgejo repository. Check Project source access and retry navigator site notation create."
+                })),
+            ).into_response(),
             // The matter's first notation must be the engagement that opens it.
             Self::CreateNotation(crate::project_notation::CreateProjectNotationError::Session(
                 workflows::NotationSessionError::EngagementMustBeFirst { code, kind },

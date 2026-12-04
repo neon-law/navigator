@@ -4887,6 +4887,11 @@ fn saved_step_fields(
         }
         return Ok(fields);
     }
+    if question.answer_type == model::question_registry::QuestionType::Person.as_str() {
+        if let Some(id) = saved_person_selection(question, answer)? {
+            return Ok(vec![("id".into(), id.to_string())]);
+        }
+    }
     if let Some(id) = answer.get("id") {
         return picker_selection_fields(question, &crate::answers_file::saved_scalar(id)?);
     }
@@ -4897,6 +4902,62 @@ fn saved_step_fields(
         return picker_selection_fields(question, &raw);
     }
     Ok(vec![("value".to_string(), raw)])
+}
+
+/// The step supplies only Person candidates in the Notation's Project scope.
+/// Post their id so the server records the current Person name and identity.
+fn saved_person_selection(
+    question: &StepQuestion,
+    answer: &serde_yaml::Value,
+) -> Result<Option<Uuid>> {
+    let record = answer.get("value").unwrap_or(answer);
+    let matches: Vec<_> = if let Some(value) = answer.get("id").or_else(|| record.get("id")) {
+        let id = crate::answers_file::saved_scalar(value)?;
+        let id = Uuid::parse_str(id.trim()).context("Person id must be a UUID")?;
+        question
+            .candidates
+            .iter()
+            .filter(|person| person.id == id)
+            .collect()
+    } else if let Some(value) = record.get("email").or_else(|| answer.get("email")) {
+        let email = crate::answers_file::saved_scalar(value)?;
+        anyhow::ensure!(!email.trim().is_empty(), "Person email must be present");
+        question
+            .candidates
+            .iter()
+            .filter(|person| person.email.eq_ignore_ascii_case(email.trim()))
+            .collect()
+    } else if let Some(value) = record.get("name").or_else(|| answer.get("name")) {
+        let name = crate::answers_file::saved_scalar(value)?;
+        anyhow::ensure!(!name.trim().is_empty(), "Person name must be present");
+        question
+            .candidates
+            .iter()
+            .filter(|person| person.name.eq_ignore_ascii_case(name.trim()))
+            .collect()
+    } else if let Some(value) = record.as_str().map(str::trim) {
+        if let Ok(id) = Uuid::parse_str(value) {
+            question
+                .candidates
+                .iter()
+                .filter(|person| person.id == id)
+                .collect()
+        } else if value.contains('@') {
+            question
+                .candidates
+                .iter()
+                .filter(|person| person.email.eq_ignore_ascii_case(value))
+                .collect()
+        } else {
+            return Ok(None);
+        }
+    } else {
+        return Ok(None);
+    };
+    let [person] = matches.as_slice() else {
+        anyhow::bail!("expected one matching Person on this Project; provide an unambiguous Person id or email");
+    };
+    Ok(Some(person.id))
 }
 
 /// Server response to a notation-draft POST: the draft's path on the
@@ -5088,10 +5149,11 @@ impl ProjectNotationRow {
     /// Display the reason this row has no Notation UUID.
     #[must_use]
     pub fn unopened_label(&self) -> &'static str {
-        if self.current_state.as_deref() == Some("creation_failed") {
-            "creation failed"
-        } else {
-            "never started"
+        match self.current_state.as_deref() {
+            Some("creation_failed") => "creation failed",
+            Some("published_draft_invalid") => "published Draft failed validation",
+            Some("published_draft_unsupported_kind") => "published Draft has an unsupported kind",
+            _ => "never started",
         }
     }
 }
@@ -6109,8 +6171,6 @@ pub async fn notation_adopt_envelope(
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
             })
             .context("expected a Draft path such as drafts/onboarding__letter.md")?;
-        crate::projects::lifecycle::git_text(root, &["fetch", "origin", "main"])
-            .context("refresh the published Draft")?;
         let published = crate::projects::lifecycle::published_draft(root, draft)?;
         let (base, token) = resolve(host)?;
         let project_id =
@@ -6387,6 +6447,10 @@ impl StepQuestion {
 #[derive(Debug, serde::Deserialize)]
 struct StepCandidate {
     id: Uuid,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    email: String,
 }
 
 /// GET the current questionnaire step as JSON.
@@ -10605,6 +10669,45 @@ mod tests {
         assert_eq!(fields["p0_name"], "Avery Example");
         assert_eq!(fields["p1_email"], "jordan@example.com");
         assert_eq!(fields["_nav_question_code"], "people__signatories");
+    }
+
+    #[test]
+    fn saved_person_answers_post_the_scoped_candidate_id() {
+        use super::{saved_step_fields, StepCandidate, StepQuestion};
+
+        let person = Uuid::new_v4();
+        let outside = Uuid::new_v4();
+        let question = StepQuestion {
+            code: "person__client".into(),
+            prompt: "Who is the client?".into(),
+            answer_type: "person".into(),
+            candidates: vec![StepCandidate {
+                id: person,
+                name: "Current Name".into(),
+                email: "client@example.com".into(),
+            }],
+        };
+        for yaml in [
+            "CLIENT@example.com".to_owned(),
+            person.to_string(),
+            "{name: Previous Name, email: client@example.com}".to_owned(),
+            "{name: Current Name}".to_owned(),
+            format!("{{id: {person}, value: Previous Name}}"),
+        ] {
+            let value = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(
+                saved_step_fields(&question, &value).unwrap(),
+                [("id".into(), person.to_string())]
+            );
+        }
+        for yaml in [outside.to_string(), "unrelated@example.com".to_owned()] {
+            let value = serde_yaml::from_str(&yaml).unwrap();
+            let error = saved_step_fields(&question, &value)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("one matching Person on this Project"));
+            assert!(!error.contains(&yaml));
+        }
     }
 
     /// The answer round trip: save a notation's filed answers with

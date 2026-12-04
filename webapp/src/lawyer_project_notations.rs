@@ -28,15 +28,18 @@ pub struct ProjectNotationRow {
 }
 
 const CREATION_FAILED: &str = "creation_failed";
+const INVALID_PUBLISHED_DRAFT: &str = "published_draft_invalid";
+const UNSUPPORTED_PUBLISHED_DRAFT: &str = "published_draft_unsupported_kind";
 
 impl ProjectNotationRow {
     /// Display the reason this row has no Notation UUID.
     #[must_use]
     pub fn unopened_label(&self) -> &'static str {
-        if self.current_state.as_deref() == Some(CREATION_FAILED) {
-            "creation failed"
-        } else {
-            "never started"
+        match self.current_state.as_deref() {
+            Some(CREATION_FAILED) => "creation failed",
+            Some(INVALID_PUBLISHED_DRAFT) => "published Draft failed validation",
+            Some(UNSUPPORTED_PUBLISHED_DRAFT) => "published Draft has an unsupported kind",
+            _ => "never started",
         }
     }
 }
@@ -58,7 +61,7 @@ pub async fn project_notation_board(
     let repository_templates = project_repository_templates(application_store, project_id).await?;
     let mut rows =
         Vec::with_capacity(templates.len() + notations.len() + repository_templates.len());
-    let mut started_sources = std::collections::BTreeSet::new();
+    let mut listed_sources = std::collections::BTreeSet::new();
     let mut started = std::collections::BTreeSet::new();
 
     for notation in notations {
@@ -67,7 +70,7 @@ pub async fn project_notation_board(
             .map_err(|error| error.to_string())?;
         let Some(template) = template else { continue };
         if let Some(hash) = &template.body_sha256 {
-            started_sources.insert((template.code.clone(), hash.clone()));
+            listed_sources.insert((template.code.clone(), hash.clone()));
         }
         let workflow_states =
             match store::templates::body(application_store, storage, &template).await {
@@ -130,22 +133,16 @@ pub async fn project_notation_board(
                 Err(store::templates::TemplateBodyError::MissingBody(_)) => Vec::new(),
                 Err(error) => return Err(error.to_string()),
             };
+        if let Some(hash) = template.body_sha256 {
+            listed_sources.insert((template.code.clone(), hash));
+        }
         rows.push(ProjectNotationRow {
             template_code: template.code,
             workflow_states,
             ..ProjectNotationRow::default()
         });
     }
-    for (code, source) in repository_templates {
-        if started_sources.contains(&(code.clone(), source.body_sha256)) {
-            continue;
-        }
-        rows.push(ProjectNotationRow {
-            template_code: code,
-            workflow_states: source.workflow_states,
-            ..ProjectNotationRow::default()
-        });
-    }
+    add_repository_rows(&mut rows, repository_templates, &listed_sources);
     add_creation_failures(&mut rows, project_id).await?;
     rows.sort_by(|a, b| {
         a.template_code
@@ -153,6 +150,25 @@ pub async fn project_notation_board(
             .then(a.notation_id.cmp(&b.notation_id))
     });
     Ok(rows)
+}
+
+#[cfg(feature = "server")]
+fn add_repository_rows(
+    rows: &mut Vec<ProjectNotationRow>,
+    repository_templates: std::collections::BTreeMap<String, RepositoryTemplate>,
+    listed_sources: &std::collections::BTreeSet<(String, String)>,
+) {
+    rows.extend(
+        repository_templates
+            .into_iter()
+            .filter_map(|(code, source)| {
+                let already_listed = source
+                    .body_sha256
+                    .as_ref()
+                    .is_some_and(|hash| listed_sources.contains(&(code.clone(), hash.clone())));
+                (!already_listed).then(|| source.unopened_row(code))
+            }),
+    );
 }
 
 #[cfg(feature = "server")]
@@ -172,7 +188,8 @@ async fn add_creation_failures(
                 .iter_mut()
                 .find(|row| row.template_code == code && row.notation_id.is_none())
             {
-                row.current_state = Some(CREATION_FAILED.into());
+                row.current_state
+                    .get_or_insert_with(|| CREATION_FAILED.into());
                 row.last_transition_at = Some(failed_at.to_rfc3339());
             } else {
                 rows.push(ProjectNotationRow {
@@ -189,8 +206,21 @@ async fn add_creation_failures(
 
 #[cfg(feature = "server")]
 struct RepositoryTemplate {
-    body_sha256: String,
+    body_sha256: Option<String>,
     workflow_states: Vec<String>,
+    publication_issue: Option<&'static str>,
+}
+
+#[cfg(feature = "server")]
+impl RepositoryTemplate {
+    fn unopened_row(self, code: String) -> ProjectNotationRow {
+        ProjectNotationRow {
+            template_code: code,
+            current_state: self.publication_issue.map(str::to_owned),
+            workflow_states: self.workflow_states,
+            ..ProjectNotationRow::default()
+        }
+    }
 }
 
 /// The run's staleness verdict against the template's current source
@@ -211,7 +241,7 @@ fn notation_run_is_stale(
         pinned_sha.as_deref(),
         repository_templates
             .get(&template.code)
-            .map(|source| source.body_sha256.as_str()),
+            .and_then(|source| source.body_sha256.as_deref()),
     )
 }
 
@@ -225,6 +255,12 @@ async fn project_repository_templates(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Project not found".to_string())?;
+    if let Some(published) = store::template_source::forgejo_draft_tree(application_store, &project)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return repository_templates_from_tree(published.files);
+    }
     let repo = match repos::RepoStore::from_env() {
         Ok(repo) => repo,
         // Deployments without a configured bare repository still serve their
@@ -273,27 +309,74 @@ fn repository_templates_from_tree(
             .strip_suffix(".md")
             .filter(|code| !code.is_empty() && !code.contains('/'))
             .ok_or_else(|| "Project blueprints must be direct Markdown files".to_string())?;
-        let source =
-            String::from_utf8(bytes).map_err(|_| "Project blueprint is not UTF-8".to_string())?;
-        let compiled = rules::clauses::compile(&source)
-            .map_err(|_| "Project blueprint clauses could not be composed".to_string())?;
-        let frontmatter = rules::frontmatter::extract(&compiled)
-            .ok_or_else(|| "Project blueprint has no frontmatter".to_string())?;
-        let document = serde_yaml::from_str::<serde_yaml::Value>(frontmatter)
-            .map_err(|_| "Project blueprint frontmatter is malformed".to_string())?;
-        if document.get("workflow").is_some() {
-            workflows::workflow_spec_from_template(&compiled)
-                .map_err(|_| "Project blueprint workflow is malformed".to_string())?;
-        }
-        templates.insert(
-            code.to_string(),
-            RepositoryTemplate {
-                body_sha256: store::assets::sha256_hex(compiled.as_bytes()),
-                workflow_states: workflow_state_order(&compiled),
-            },
-        );
+        let source = inspect_repository_template(code, bytes);
+        templates.insert(code.to_string(), source);
     }
     Ok(templates)
+}
+
+#[cfg(feature = "server")]
+fn inspect_repository_template(code: &str, bytes: Vec<u8>) -> RepositoryTemplate {
+    let refused = |reason| RepositoryTemplate {
+        body_sha256: None,
+        workflow_states: Vec::new(),
+        publication_issue: Some(reason),
+    };
+    let Ok(source) = String::from_utf8(bytes) else {
+        return refused(INVALID_PUBLISHED_DRAFT);
+    };
+    let kind = rules::frontmatter::extract(&source)
+        .and_then(|frontmatter| rules::frontmatter::field(frontmatter, "kind"));
+    if kind.is_some_and(|kind| {
+        !rules::kind::Kind::parse(&kind).is_some_and(rules::kind::Kind::is_notation)
+    }) {
+        return refused(UNSUPPORTED_PUBLISHED_DRAFT);
+    }
+    let (compiled, publication_issue) =
+        match store::template_source::validate_draft(code, source.clone()) {
+            Ok(compiled) => (compiled, None),
+            Err(_) => match rules::clauses::compile(&source) {
+                Ok(compiled) => (compiled, Some(INVALID_PUBLISHED_DRAFT)),
+                Err(_) => return refused(INVALID_PUBLISHED_DRAFT),
+            },
+        };
+    let authored_workflow = rules::frontmatter::extract(&compiled)
+        .and_then(|frontmatter| serde_yaml::from_str::<serde_yaml::Value>(frontmatter).ok())
+        .is_some_and(|frontmatter| frontmatter.get("workflow").is_some());
+    if authored_workflow && workflows::workflow_spec_from_template(&compiled).is_err() {
+        return refused(INVALID_PUBLISHED_DRAFT);
+    }
+    RepositoryTemplate {
+        body_sha256: Some(store::assets::sha256_hex(compiled.as_bytes())),
+        workflow_states: workflow_state_order(&compiled),
+        publication_issue,
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+#[test]
+fn published_draft_refusals_leave_other_inventory_rows_readable() {
+    let tree = vec![
+        (
+            "drafts/unsupported.md".into(),
+            b"---\nkind: post\n---\n".to_vec(),
+        ),
+        ("drafts/invalid.md".into(), b"No frontmatter".to_vec()),
+        (
+            "drafts/onboarding__letter.md".into(),
+            include_bytes!("../../templates/notations/neon_law/onboarding__letter.md").to_vec(),
+        ),
+    ];
+    let rows = repository_templates_from_tree(tree).unwrap();
+    assert_eq!(
+        rows["unsupported"].publication_issue,
+        Some(UNSUPPORTED_PUBLISHED_DRAFT)
+    );
+    assert_eq!(
+        rows["invalid"].publication_issue,
+        Some(INVALID_PUBLISHED_DRAFT)
+    );
+    assert_eq!(rows["onboarding__letter"].publication_issue, None);
 }
 
 #[cfg(feature = "server")]

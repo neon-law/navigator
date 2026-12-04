@@ -90,6 +90,19 @@ pub async fn create_project_notation(
 
     let project =
         scoped_project(application_store, acting_person_id, acting_role, project_id).await?;
+    let checkout =
+        match store::template_source::forgejo_draft_tree(application_store, &project).await {
+            Ok(Some(tree)) => match tree.draft(code) {
+                Ok((contents, commit_sha)) => Some(workflows::CheckoutDraft {
+                    contents,
+                    commit_sha,
+                }),
+                Err(TemplateSourceError::TemplateNotFound { .. }) if checkout.is_none() => None,
+                Err(error) => return Err(CreateProjectNotationError::Session(error.into())),
+            },
+            Ok(None) => checkout,
+            Err(error) => return Err(CreateProjectNotationError::Session(error.into())),
+        };
     let person_id = find_or_create_client(application_store, email, project_id).await?;
 
     let database = attempts::database()
@@ -333,6 +346,14 @@ impl CreateProjectNotationError {
                 ),
             )
                 .into_response(),
+            Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::PublicationUnavailable)) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Published Drafts could not be read from the Project's authoritative Forgejo repository. Check Project source access and retry navigator site notation create.",
+            ).into_response(),
+            Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::TemplateNotFound { code })) => (
+                StatusCode::NOT_FOUND,
+                format!("no Draft `{code}` on the Project's authoritative main; publish the Draft and retry navigator site notation create"),
+            ).into_response(),
             Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::Invalid {
                 code,
                 violations,
