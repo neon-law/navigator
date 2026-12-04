@@ -1398,6 +1398,93 @@ async fn a_client_project_payload_redacts_the_firm_private_coordinates() {
 }
 
 #[tokio::test]
+async fn document_revisions_keep_deleted_history_without_an_operative_revision() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let slug = "research-note.txt";
+        let args = store::documents::IngestArgs {
+            project_id: fx.project_id,
+            source: store::documents::source::UPLOAD,
+            filename: slug,
+            kind: "memo",
+            content_type: "text/plain",
+            description: None,
+            secondary_storage_key: None,
+            visibility: store::documents::visibility::CLIENT,
+        };
+        let identity = store::documents::DocumentIdentity {
+            slug: Some(slug),
+            published_at: Some("2026-09-04T12:00:00Z"),
+            ..Default::default()
+        };
+        let mut latest = Uuid::nil();
+        for bytes in [b"Synthetic draft 1.", b"Synthetic draft 2."] {
+            let store::assets::Filed::Revision(document) = store::assets::file_revision(
+                &fx.application_store,
+                &fx.storage,
+                &args,
+                &identity,
+                bytes,
+            )
+            .await
+            .unwrap() else {
+                panic!("expected a new revision");
+            };
+            latest = document.asset_id;
+        }
+
+        let path = format!(
+            "/app/api/projects/{}/documents/revisions?slug={slug}",
+            fx.project_id
+        );
+        let response = get(&fx, &path, Some(&fx.client)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let client: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let visible = client["revisions"].as_array().unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0]["version"], 1);
+        assert_eq!(visible[0]["operative"], true);
+        assert_eq!(visible[0]["asset_id"], latest.to_string());
+
+        let lawyer = store::persons::find_by_email_ci(&fx.application_store, "lawyer@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        store::assets::soft_delete(
+            &fx.application_store,
+            fx.project_id,
+            latest,
+            lawyer.id,
+            None,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+
+        let response = get(&fx, &path, Some(&fx.lawyer)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let lawyer: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let history = lawyer["revisions"].as_array().unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["asset_id"], latest.to_string());
+        assert_eq!(history[0]["version"], 2);
+        assert_eq!(history[1]["version"], 1);
+        assert!(history
+            .iter()
+            .all(|row| row["deleted_at"].is_string() && row["operative"] == false));
+        for auth in [&fx.client, &fx.outsider] {
+            assert_eq!(
+                get(&fx, &path, Some(auth)).await.status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn matter_reads_are_scoped() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;

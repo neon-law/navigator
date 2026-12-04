@@ -10044,8 +10044,8 @@ struct RevisionSummary {
     /// `internal` or `client` on this revision.
     visibility: String,
     /// Whether this is the operative revision for the caller's lens — the
-    /// lawyer's newest row, or the client's newest published+client-visible
-    /// row. At most one `true` per response.
+    /// lawyer's newest live row, or the client's newest published and visible
+    /// live row. At most one `true` per response.
     operative: bool,
     /// How this revision was signed, when that was recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -10114,12 +10114,15 @@ async fn list_document_revisions_door(
     }
     let kind = revisions[0].kind.clone().unwrap_or_default();
     let total = revisions.len();
+    let operative = revisions
+        .iter()
+        .position(|asset| asset.deleted_at.is_none());
     let body = DocumentRevisionsResponse {
         kind,
         revisions: revisions
             .into_iter()
             .enumerate()
-            .map(|(index, asset)| revision_summary(&asset, total - index, index == 0))
+            .map(|(index, asset)| revision_summary(&asset, total - index, operative == Some(index)))
             .collect(),
     };
     Ok((StatusCode::OK, Json(body)).into_response())

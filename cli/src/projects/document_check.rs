@@ -28,6 +28,7 @@ use crate::remote::{DocumentClient, IntegrityAsset, RevisionSummary, RevisionsRe
 
 const REWRITE: &str = "rewrite the drifted pointer";
 const WRITE_POINTER: &str = "write the missing pointer";
+const NO_LIVE_DOCUMENT: &str = "no live document for this pointer; run `navigator project sync` to upload it or remove the pointer";
 const MOVE_LEGACY_POINTERS: &str = "move the legacy pointers from documents/ to blobs/";
 
 /// The Case Timeline drift gate: every record file in
@@ -488,6 +489,22 @@ pub async fn check_with(
             &removed,
         )?;
     }
+    report_unclaimed_pointers(dir, &session, &locals, &claimed, &unread, &mut errors).await;
+    Ok(Outcome {
+        errors,
+        fixes,
+        warnings,
+    })
+}
+
+async fn report_unclaimed_pointers(
+    dir: &Path,
+    session: &LiveSession<'_>,
+    locals: &BTreeMap<String, Local>,
+    claimed: &BTreeSet<String>,
+    unread: &BTreeSet<String>,
+    errors: &mut Vec<CheckFailure>,
+) {
     let unclaimed = locals.iter().filter(|(slug, local)| {
         // A live slug whose revisions could not be read already carries
         // that failure; it is not a missing document.
@@ -503,22 +520,39 @@ pub async fn check_with(
     let unclaimed: BTreeMap<&String, &Local> = unclaimed.collect();
     for (slug, read) in session.list_each(unclaimed.keys().copied()).await {
         let message = match read {
-            Ok(live) if live.revisions.iter().any(|revision| revision.operative) => {
+            Ok(live)
+                if live
+                    .revisions
+                    .iter()
+                    .any(|revision| revision.operative && revision.deleted_at.is_none()) =>
+            {
                 "the live chain is missing from the integrity report".to_string()
             }
+            Ok(live)
+                if live
+                    .revisions
+                    .iter()
+                    .all(|revision| revision.deleted_at.is_some()) =>
+            {
+                if let Some(latest) = live.revisions.first() {
+                    let code =
+                        read_manifest(dir).map_or_else(|_| "<code>".to_string(), |(code, _)| code);
+                    format!(
+                        "the live chain is soft-deleted. Run `navigator site document restore --project {code} {}` or remove the pointer",
+                        latest.asset_id
+                    )
+                } else {
+                    NO_LIVE_DOCUMENT.to_string()
+                }
+            }
             Err(error) if is_session_failure(&error) => format!("{error:#}"),
-            _ => "no live document for this pointer; run `navigator project sync` to upload it or remove the pointer".to_string(),
+            _ => NO_LIVE_DOCUMENT.to_string(),
         };
         errors.push(CheckFailure {
             location: unclaimed[slug].relative().to_string(),
             message,
         });
     }
-    Ok(Outcome {
-        errors,
-        fixes,
-        warnings,
-    })
 }
 
 fn transcript_source_problem(asset: &IntegrityAsset, assets: &[IntegrityAsset]) -> Option<String> {
@@ -1933,6 +1967,53 @@ mod tests {
             value["sha256_matches"] = serde_json::json!(matches);
         }
         value
+    }
+
+    #[tokio::test]
+    async fn a_deleted_chain_names_restore_or_pointer_removal_in_the_gate() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        write_tree(dir.path(), "navigator.yaml", "project: synthetic-project\n");
+        write_tree(
+            dir.path(),
+            "blobs/draft.pdf.yaml",
+            &pointer_yaml(asset_id, SHA),
+        );
+        gitignore(dir.path());
+        mount_integrity(&server, project_id, serde_json::json!({"assets": []})).await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project_id}/documents/revisions")))
+            .and(query_param("slug", "draft.pdf"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "kind": "filing",
+                "revisions": [{
+                    "version": 1, "asset_id": asset_id, "created_at": "2026-09-05T12:00:00Z",
+                    "sha256": SHA, "size_bytes": 18, "filename": "draft.pdf",
+                    "visibility": "internal", "operative": true, "deleted_at": "2026-09-06T12:00:00Z"
+                }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let outcome = check(dir.path(), &client(&server, project_id), true, false)
+            .await
+            .unwrap();
+        assert_eq!(outcome.errors.len(), 1, "{:?}", outcome.errors);
+        let failure = &outcome.errors[0];
+        assert_eq!(failure.location, "blobs/draft.pdf.yaml");
+        assert!(failure.message.contains("soft-deleted"), "{failure:?}");
+        assert!(
+            failure.message.contains(&format!(
+                "navigator site document restore --project synthetic-project {asset_id}"
+            )),
+            "{failure:?}"
+        );
+        assert!(
+            failure.message.contains("remove the pointer"),
+            "{failure:?}"
+        );
+        assert!(outcome.fixes.is_empty(), "{:?}", outcome.fixes);
     }
 
     #[tokio::test]

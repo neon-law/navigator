@@ -103,9 +103,8 @@ fn pointer_yaml_path(root: &Path, pointer: &Path) -> Result<PathBuf> {
 /// 2. That row's `sha256` and `size_bytes` must match the pointer's — a
 ///    disagreement means the object storage bytes are not what the checked-in
 ///    index claims.
-/// 3. That row must be the chain's own operative (newest) revision — a
-///    pointer left pointing at a superseded revision, because a browser
-///    upload landed a newer one without a re-sync, is drift too.
+/// 3. On a live chain, that row must be the operative revision. A matching
+///    pointer can still identify a revision of a soft-deleted chain in history.
 ///
 /// Named explicitly rather than silently falling back to whatever the live
 /// chain's own newest row is.
@@ -149,9 +148,12 @@ pub fn check_pointer_drift(
             found.size_bytes
         ));
     }
+    if found.deleted_at.is_some() && live.iter().all(|revision| revision.deleted_at.is_some()) {
+        return Ok(());
+    }
     let operative = live
         .iter()
-        .find(|revision| revision.operative)
+        .find(|revision| revision.operative && revision.deleted_at.is_none())
         .ok_or_else(|| anyhow!("drift: the live chain names no operative revision"))?;
     if operative.asset_id != pointer.current_version.asset_id {
         return Err(anyhow!(
@@ -216,7 +218,13 @@ pub async fn log(pointer: &Path) -> ExitCode {
         for revision in &live.revisions {
             table.add_row(vec![
                 Cell::new(revision.version),
-                Cell::new(if revision.operative { "*" } else { "" }),
+                Cell::new(if revision.deleted_at.is_some() {
+                    "deleted"
+                } else if revision.operative {
+                    "*"
+                } else {
+                    ""
+                }),
                 Cell::new(&revision.filename),
                 Cell::new(&revision.created_at),
                 Cell::new(revision.size_bytes),
@@ -251,7 +259,7 @@ fn select_version(live: &RevisionsResponse, version: Option<usize>) -> Result<&R
         None => live
             .revisions
             .iter()
-            .find(|revision| revision.operative)
+            .find(|revision| revision.operative && revision.deleted_at.is_none())
             .ok_or_else(|| anyhow!("no revision is visible under your lens")),
     }
 }
