@@ -2588,11 +2588,14 @@ async fn project_view_as_client(
         let authority = headers
             .get(header::HOST)
             .and_then(|host| host.to_str().ok());
-        let base = crate::openapi::base_url_for(authority);
-        let Some(origin) = crate::client_portal::project_origin(&project.brand, &base) else {
+        let Some(origin) = views::brand::project_origin_for_request(&project.brand, authority)
+        else {
             return (
                 StatusCode::CONFLICT,
-                "Open this Project on its Brand's portal to preview it as a client.",
+                webapp::error_pages::client_preview_unavailable(
+                    &webapp::brand_website::brand_label(&project.brand),
+                    &format!("/app/projects/{}", project.code),
+                ),
             )
                 .into_response();
         };

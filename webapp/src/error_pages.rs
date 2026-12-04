@@ -84,6 +84,18 @@ pub fn sign_in_not_provisioned() -> Html<String> {
     Html(render(Kind::SignInNotProvisioned, Viewer::Anonymous))
 }
 
+/// `409` — a client preview that lives on another brand's portal, one this
+/// deployment can't reach. Names the brand and leads back to the matter, so
+/// the reviewer is never left on a dead end.
+pub fn client_preview_unavailable(brand: &str, matter_href: &str) -> Html<String> {
+    Html(render_with(
+        Kind::ClientPreview,
+        Viewer::SignedIn,
+        brand,
+        matter_href,
+    ))
+}
+
 /// `500` — deliberately generic. The underlying error never reaches the
 /// browser.
 pub fn server_error() -> Html<String> {
@@ -96,6 +108,7 @@ enum Kind {
     Forbidden,
     SignInNotProvisioned,
     ServerError,
+    ClientPreview,
 }
 
 impl Kind {
@@ -105,12 +118,18 @@ impl Kind {
             Self::Forbidden => "Forbidden",
             Self::SignInNotProvisioned => "Portal access",
             Self::ServerError => "Server error",
+            Self::ClientPreview => "Client preview",
         }
     }
 }
 
 /// Render one error page into a complete HTML document.
 fn render(kind: Kind, viewer: Viewer) -> String {
+    render_with(kind, viewer, "", "")
+}
+
+/// [`render`], with the brand and matter link the client-preview page names.
+fn render_with(kind: Kind, viewer: Viewer, brand: &str, matter_href: &str) -> String {
     // The sign-in-denied page drops the utility group entirely. Its visitor
     // *just* authenticated, so the provider's SSO session is still live and a
     // "Sign in" link would carry them straight back to this same page — the
@@ -134,6 +153,8 @@ fn render(kind: Kind, viewer: Viewer) -> String {
             chrome,
             firm_name,
             support_email,
+            brand: brand.to_string(),
+            matter_href: matter_href.to_string(),
         },
     );
     dom.rebuild_in_place();
@@ -202,6 +223,8 @@ struct ErrorPageProps {
     chrome: PublicChrome,
     firm_name: String,
     support_email: String,
+    brand: String,
+    matter_href: String,
 }
 
 #[component]
@@ -211,6 +234,8 @@ fn ErrorPage(props: ErrorPageProps) -> Element {
         chrome,
         firm_name,
         support_email,
+        brand,
+        matter_href,
     } = props;
     let header = rsx! {
         PublicHeader { chrome: chrome.clone() }
@@ -253,8 +278,18 @@ fn ErrorPage(props: ErrorPageProps) -> Element {
                         h1 { "Something went wrong" }
                         p { "We hit an unexpected error. The team has been notified." }
                     },
+                    Kind::ClientPreview => rsx! {
+                        h1 { "Client preview isn't available here" }
+                        p {
+                            "This matter belongs to {brand}, and its client preview opens on the {brand} portal, "
+                            "which isn't available from this site. Open the matter from the {brand} portal to preview it as the client sees it."
+                        }
+                    },
                 }
                 p {
+                    if kind == Kind::ClientPreview {
+                        a { class: "nav-btn nav-btn--primary", href: "{matter_href}", "Back to the matter" }
+                    }
                     if kind == Kind::SignInNotProvisioned {
                         a { class: "nav-btn nav-btn--primary", href: "/contact", "Contact us" }
                     }
@@ -306,6 +341,22 @@ mod tests {
         ] {
             assert!(html.contains(">Return home<"), "escape hatch: {html}");
         }
+    }
+
+    #[test]
+    fn a_preview_on_another_brands_portal_explains_itself_and_leads_back_to_the_matter() {
+        let html = body_of(super::client_preview_unavailable(
+            "Daybridge",
+            "/app/projects/sample-divorce",
+        ));
+        assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+        assert!(html.contains("| Client preview</title>"), "{html}");
+        assert!(html.contains("Daybridge"), "{html}");
+        assert!(
+            html.contains(r#"href="/app/projects/sample-divorce""#),
+            "{html}"
+        );
+        assert!(html.contains(">Back to the matter<"), "{html}");
     }
 
     #[test]

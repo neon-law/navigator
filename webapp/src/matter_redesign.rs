@@ -119,6 +119,9 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
         .as_ref()
         .is_some_and(|t| t.on_this_matter);
     let (strip, extras) = matter_strip(&code, &view.page_tabs, &view.pinned_tabs);
+    let preview_out_of_reach = view.client_preview_unavailable.as_ref().map(|brand| {
+        format!("Client preview opens on the {brand} portal, which isn't available from here")
+    });
     rsx! {
         div { class: "matter-head",
             div { class: "crumb", a { href: "/app/projects", "Matters" } " / {code}" }
@@ -140,10 +143,18 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
                     }
                 }
                 div { class: "actions",
-                    form { method: "post", action: "/app/projects/{code}/view-as-client", style: "display:contents",
-                        target: if view.client_preview_new_tab { "_blank" },
-                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                        button { class: "btn", r#type: "submit", {ic("eye")} span { class: "hide-sm", "View as client" } }
+                    // Out of reach, the form posts nowhere and its button is disabled with the reason, so the
+                    // reviewer never lands on the handler's 409.
+                    span { style: "display:contents", title: preview_out_of_reach.clone(),
+                        form { method: "post", action: preview_out_of_reach.is_none().then(|| format!("/app/projects/{code}/view-as-client")),
+                            style: "display:contents",
+                            target: if view.client_preview_new_tab { "_blank" },
+                            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                            button { class: "btn", r#type: "submit", disabled: preview_out_of_reach.is_some(),
+                                "aria-description": preview_out_of_reach.clone(),
+                                {ic("eye")} span { class: "hide-sm", "View as client" }
+                            }
+                        }
                     }
                     if !timer_here {
                         form { method: "post", action: "/app/projects/{code}/timer/start", style: "display:contents",
@@ -995,7 +1006,10 @@ mod tests {
         let view = LawyerDetailView {
             code: "m".into(),
             name: "Tansy v. Tansy".into(),
-            deadlines: vec![row("Answer filed", "2026-11-20"), row("Pretrial memo due", "2026-12-08")],
+            deadlines: vec![
+                row("Answer filed", "2026-11-20"),
+                row("Pretrial memo due", "2026-12-08"),
+            ],
             today: "2026-12-03".into(),
             ..Default::default()
         };
@@ -1003,12 +1017,50 @@ mod tests {
         assert!(!html.contains("tl-track"), "no drawn line: {html}");
         assert!(!html.contains("In date order"), "{html}");
         assert!(html.contains("<h2>Case timeline</h2>"), "{html}");
-        assert!(html.contains(r#"id="tl-f-docket""#), "the chips still filter: {html}");
-        let today = html.find(r#"id="today""#).expect("a Today divider to open at");
+        assert!(
+            html.contains(r#"id="tl-f-docket""#),
+            "the chips still filter: {html}"
+        );
+        let today = html
+            .find(r#"id="today""#)
+            .expect("a Today divider to open at");
         let before = html.find("Answer filed").unwrap();
         let after = html.find("Pretrial memo due").unwrap();
-        assert!(before < today && today < after, "Today sits between past and ahead: {html}");
+        assert!(
+            before < today && today < after,
+            "Today sits between past and ahead: {html}"
+        );
         assert!(html.contains(r#"data-open-at="today""#), "{html}");
+    }
+
+    /// A matter whose brand portal can't be reached from here offers no dead-end preview: the button is
+    /// disabled and says where the preview lives.
+    #[test]
+    fn view_as_client_is_disabled_when_the_brand_portal_is_out_of_reach() {
+        let view = LawyerDetailView {
+            code: "m".into(),
+            name: "Tansy v. Tansy".into(),
+            client_preview_unavailable: Some("Daybridge".into()),
+            ..Default::default()
+        };
+        let html = dioxus_ssr::render_element(matter_head(&view, "/app/projects/m"));
+        assert!(!html.contains("/view-as-client"), "{html}");
+        assert!(html.contains("disabled"), "{html}");
+        assert!(
+            html.contains("Client preview opens on the Daybridge portal"),
+            "{html}"
+        );
+        let reachable = dioxus_ssr::render_element(matter_head(
+            &LawyerDetailView {
+                code: "m".into(),
+                ..Default::default()
+            },
+            "/app/projects/m",
+        ));
+        assert!(
+            reachable.contains(r#"action="/app/projects/m/view-as-client""#),
+            "{reachable}"
+        );
     }
 
     #[test]
