@@ -46,6 +46,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/client-update-email/SKILL.md"),
     ),
     (
+        "cowlitz-county-wa-district-filing",
+        include_str!("../../.agents/skills/cowlitz-county-wa-district-filing/SKILL.md"),
+    ),
+    (
         "delaware-bankruptcy-ecf",
         include_str!("../../.agents/skills/delaware-bankruptcy-ecf/SKILL.md"),
     ),
