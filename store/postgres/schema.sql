@@ -7505,3 +7505,6 @@ CREATE TABLE plan_first_contact (
 CREATE INDEX plan_first_contact_follow_up
     ON plan_first_contact (actor_person_id, follow_up_at)
     WHERE calendar_event_id IS NULL;
+
+-- Migration: 20261204163300_docket_entry_number_pending.sql
+ALTER TABLE case_docket_entry ALTER COLUMN entry_number DROP NOT NULL;

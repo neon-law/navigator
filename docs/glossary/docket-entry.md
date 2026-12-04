@@ -1,13 +1,13 @@
 ---
 title: "Docket Entry"
 description: >-
-  One typed, numbered entry on a litigation case's docket — the court's own record of what was filed or served.
+  One typed entry on a litigation case's docket — the court's own record of what was filed or served.
 ---
 
-One typed, numbered entry on a litigation case's docket — the court's own record of what was filed or served. The
-generic spine every case record hangs off, mirroring how a court docket actually works: a numbered list of typed entries
-rather than a table per instrument. A new niche instrument type is one value in the closed, code-extended `kind` set,
-never a migration.
+One typed entry on a litigation case's docket — the court's own record of what was filed or served. The generic spine
+every case record hangs off, mirroring how a court docket actually works: a numbered list of typed entries rather than a
+table per instrument. A new niche instrument type is one value in the closed, code-extended `kind` set, never a
+migration.
 
 **The docket is the court's docket.** An entry the court has on its docket (a filing, an order, a notice, a hearing or
 trial it set) carries the court's own entry number, exactly as the court's website shows it, and renders as `D.I. n`.
@@ -18,6 +18,11 @@ the Case Timeline and carries no D.I. number.
 
 The entry number is **text, not an integer**. Real dockets use attachment sub-numbers such as `29-1`, and an entry list
 has to reference them exactly.
+
+An eFileNV service notice can link a filed PDF while its court entry number is pending. Use `navigator project docket
+add --number-pending` when the number is missing and supply the date the court set for a hearing. A pending entry
+retains its filing and remains visible on the timeline. Renumber leaves its filename in place until a known number is
+recorded against the same document.
 
 A filed document is named for the entry's [DKT Number](dkt-number.md).
 

@@ -41,7 +41,9 @@ pub(crate) struct RecordEntryRequest {
     judge: Option<String>,
     /// Which side the client is on when a case is opened here.
     posture: Option<String>,
-    entry_number: String,
+    entry_number: Option<String>,
+    #[serde(default)]
+    number_pending: bool,
     kind: String,
     title: String,
     party: Option<String>,
@@ -280,7 +282,15 @@ pub(crate) async fn record_entry(
             kinds()
         ))
     })?;
-    let entry_number = non_blank(&input.entry_number, "entry_number")?;
+    let entry_number = match (input.entry_number.as_deref(), input.number_pending) {
+        (Some(number), false) => Some(non_blank(number, "entry_number")?),
+        (None, true) => None,
+        _ => {
+            return Err(ApiError::DocketInvalid(
+                "set entry_number or mark number_pending".into(),
+            ))
+        }
+    };
     let title = non_blank(&input.title, "title")?;
     let scheduled_on = match (kind.is_appearance(), input.scheduled_on.as_deref()) {
         (true, Some(value)) => Some(parse_instant(value, "scheduled_on")?),
@@ -307,15 +317,27 @@ pub(crate) async fn record_entry(
         .await
         .map_err(map_case)?
         .into_iter()
-        .find(|entry| entry.entry_number == entry_number)
+        .find(|entry| {
+            entry_number
+                .as_deref()
+                .is_some_and(|number| entry.entry_number.as_deref() == Some(number))
+                || (entry_number.is_none()
+                    && entry.entry_number.is_none()
+                    && entry.document_asset_id == document_asset_id
+                    && entry.kind == kind.as_str()
+                    && entry.title == title
+                    && entry.scheduled_on == scheduled_on
+                    && entry.filed_or_served_on.as_deref()
+                        == input.filed_or_served_on.as_deref().map(str::trim))
+        })
     {
         return Ok((StatusCode::OK, Json(existing)).into_response());
     }
-    let row = store::cases::record_entry(
+    let row = store::cases::ensure_entry(
         &state.application_store,
         &store::cases::NewDocketEntry {
             case_id: case.id,
-            entry_number: &entry_number,
+            entry_number: entry_number.as_deref(),
             kind,
             title: &title,
             party: input.party.as_deref().map(str::trim),

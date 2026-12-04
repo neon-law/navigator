@@ -254,7 +254,7 @@ pub async fn list_rows(c: &Coordinates) -> Result<Vec<Value>> {
 #[derive(Debug, Clone, Default)]
 pub struct NewEntry {
     pub docket: Option<String>,
-    pub entry_number: String,
+    pub entry_number: Option<String>,
     pub kind: String,
     pub title: String,
     pub party: Option<String>,
@@ -266,7 +266,11 @@ pub struct NewEntry {
 
 fn entry_body(root: &Path, new: &NewEntry) -> Result<Value> {
     let mut body = case_coordinates(root, new.docket.as_deref())?;
-    body["entry_number"] = json!(new.entry_number);
+    if let Some(number) = &new.entry_number {
+        body["entry_number"] = json!(number);
+    } else {
+        body["number_pending"] = json!(true);
+    }
     body["kind"] = json!(new.kind);
     body["title"] = json!(new.title);
     let optional = [
@@ -443,7 +447,7 @@ mod tests {
         let body = entry_body(
             dir.path(),
             &NewEntry {
-                entry_number: "12".into(),
+                entry_number: Some("12".into()),
                 kind: "motion".into(),
                 title: "Motion".into(),
                 slug: Some("pleadings/motion.pdf".into()),

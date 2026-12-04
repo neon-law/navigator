@@ -1575,6 +1575,7 @@ mod tests {
             ("20261203143000_communication_retirement.sql", include_str!("../postgres/migrations/20261203143000_communication_retirement.sql")),
             ("20261203213000_create_conflict_check.sql", include_str!("../postgres/migrations/20261203213000_create_conflict_check.sql")),
             ("20261203213100_create_plan_first_contact.sql", include_str!("../postgres/migrations/20261203213100_create_plan_first_contact.sql")),
+            ("20261204163300_docket_entry_number_pending.sql", include_str!("../postgres/migrations/20261204163300_docket_entry_number_pending.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

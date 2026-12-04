@@ -847,7 +847,9 @@ fn folder_reconcile(plan: &ProjectSyncPlan) -> Option<FolderChange> {
         return None;
     }
     let committed = plan.committed.as_ref()?;
-    if committed.current_version.asset_id != plan.pointer.current_version.asset_id {
+    if committed.current_version.asset_id != plan.pointer.current_version.asset_id
+        || committed.current_version.sha256 != plan.pointer.current_version.sha256
+    {
         return None;
     }
     let target = committed.folder.as_ref().map(|folder| folder.as_str());
@@ -2411,6 +2413,48 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
         println!("{}", dropped_keys_note(plan));
     }
 
+    // A matching pointer authorizes the Folder change even when the optional
+    // local copy cannot be retrieved. Finish the metadata write before staging
+    // any copies so a slow download does not hold up the refile.
+    for (plan, step) in &steps {
+        if matches!(
+            step,
+            Step::Delete | Step::Unreconciled | Step::Refused | Step::Declined
+        ) {
+            continue;
+        }
+        let (target, note) = match folder_reconcile(plan) {
+            Some(FolderChange::Set(folder)) => (Some(folder), folder),
+            Some(FolderChange::Clear) => (None, "where its kind's default placement puts it"),
+            None => {
+                if mode.scope.0.is_some()
+                    && plan.committed.as_ref().is_some_and(|committed| {
+                        committed.current_version.asset_id == plan.pointer.current_version.asset_id
+                            && committed.current_version.sha256
+                                == plan.pointer.current_version.sha256
+                            && committed.folder.as_ref().map(|folder| folder.as_str())
+                                == plan.live_folder.as_deref()
+                    })
+                {
+                    println!("{}: Folder already reconciled", plan.label);
+                }
+                continue;
+            }
+        };
+        match client
+            .set_folder(plan.pointer.current_version.asset_id, target)
+            .await
+        {
+            Ok(()) => {
+                tally.refiled += 1;
+                println!("filed {} in {note}", plan.label);
+            }
+            Err(error) => tally
+                .failures
+                .push(format!("{}: could not refile: {error:#}", plan.label)),
+        }
+    }
+
     let fetches: Vec<(&ProjectSyncPlan, bool)> = steps
         .iter()
         .filter_map(|(plan, step)| match step {
@@ -2487,32 +2531,6 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
             Err(error) => tally
                 .failures
                 .push(format!("{}: could not write: {error:#}", plan.label)),
-        }
-    }
-
-    for (plan, step) in &steps {
-        if matches!(
-            step,
-            Step::Delete | Step::Unreconciled | Step::Refused | Step::Declined
-        ) {
-            continue;
-        }
-        let (target, note) = match folder_reconcile(plan) {
-            Some(FolderChange::Set(folder)) => (Some(folder), folder),
-            Some(FolderChange::Clear) => (None, "where its kind's default placement puts it"),
-            None => continue,
-        };
-        match client
-            .set_folder(plan.pointer.current_version.asset_id, target)
-            .await
-        {
-            Ok(()) => {
-                tally.refiled += 1;
-                println!("filed {} in {note}", plan.label);
-            }
-            Err(error) => tally
-                .failures
-                .push(format!("{}: could not refile: {error:#}", plan.label)),
         }
     }
 

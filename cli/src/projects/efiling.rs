@@ -15,6 +15,7 @@
 //! status — records `unknown`, never `accepted`. Every write goes through the
 //! portal API and prints the row the store read back.
 
+use std::io::Read as _;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -230,7 +231,7 @@ fn transaction_id(text: &str) -> Option<String> {
 }
 
 /// Every `Label: value` line, label lowercased and trimmed.
-fn labelled_fields(text: &str) -> Vec<(String, String)> {
+pub(super) fn labelled_fields(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|line| {
             let (label, value) = line.split_once(':')?;
@@ -357,6 +358,156 @@ async fn coordinates(host: Option<&str>, project: Option<&str>) -> Result<Coordi
         code,
         project_id,
     })
+}
+
+#[derive(serde::Deserialize)]
+struct FilingDeadline {
+    id: Uuid,
+    description: Option<String>,
+    status: String,
+    client_lead_days: Option<i64>,
+}
+
+fn filing_conditions(rows: &[FilingDeadline]) -> impl Iterator<Item = (&FilingDeadline, &str)> {
+    rows.iter().filter_map(|row| {
+        let (label, condition) = row.description.as_deref()?.trim().split_once(':')?;
+        (row.status == "open"
+            && row.client_lead_days.is_none()
+            && label.trim().eq_ignore_ascii_case("before filing"))
+        .then_some((row, condition.trim()))
+    })
+}
+
+fn dated_line(line: &str) -> Option<&str> {
+    let (label, value) = line.trim().split_once(':')?;
+    matches!(
+        label.trim().to_ascii_lowercase().as_str(),
+        "date"
+            | "dated"
+            | "signed on"
+            | "signature date"
+            | "declaration date"
+            | "date of service"
+            | "served on"
+    )
+    .then_some(value.trim())
+}
+
+fn filing_text_findings(pages: &[String], submission: NaiveDate) -> Vec<String> {
+    let mut findings = Vec::new();
+    let mut date_fields = 0;
+    for (index, page) in pages.iter().enumerate() {
+        let page_number = index + 1;
+        if page.trim().is_empty() {
+            findings.push(format!(
+                "page {page_number}: no extractable text; review the image"
+            ));
+        }
+        findings.extend(
+            rules::final_document::scan(page)
+                .iter()
+                .map(|finding| format!("page {page_number}: {finding}")),
+        );
+        for (index, line) in page.lines().enumerate() {
+            let line_number = index + 1;
+            if line.trim().eq_ignore_ascii_case("draft") {
+                findings.push(format!(
+                    "page {page_number}, line {line_number}: draft marker"
+                ));
+            }
+            let Some(value) = dated_line(line) else {
+                continue;
+            };
+            date_fields += 1;
+            let date = ["%Y-%m-%d", "%m/%d/%Y", "%B %e, %Y", "%b %e, %Y"]
+                .iter()
+                .find_map(|format| NaiveDate::parse_from_str(value, format).ok());
+            if let Some(date) = date {
+                if date != submission {
+                    findings.push(format!(
+                        "page {page_number}, line {line_number}: date {date} differs from {submission}"
+                    ));
+                }
+            } else {
+                findings.push(format!(
+                    "page {page_number}, line {line_number}: review the unrecognized date"
+                ));
+            }
+        }
+    }
+    if date_fields == 0 {
+        findings.push("no labeled signature or service date found; review the dates".into());
+    }
+    findings
+}
+
+/// Read the PDF and fresh Project prerequisites without preparing, filing, or
+/// completing an obligation.
+pub async fn check(
+    host: Option<&str>,
+    project: Option<&str>,
+    file: &Path,
+    submission: NaiveDate,
+) -> ExitCode {
+    let result = async {
+        let mut bytes = Vec::new();
+        std::fs::File::open(file)
+            .with_context(|| format!("open {}", file.display()))?
+            .take((pdf::DEFAULT_MAX_PDF_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("read {}", file.display()))?;
+        pdf::validate_pdf(&bytes)?;
+        let pages = pdf_extract::extract_text_from_mem_by_pages(&bytes)
+            .map_err(|error| anyhow!("extract PDF text: {error}"))?;
+        println!(
+            "{} page(s) · SHA-256 {}",
+            pages.len(),
+            model::documents::sha256_hex(&bytes)
+        );
+
+        let mut findings = filing_text_findings(&pages, submission);
+        let filename = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if !rules::c004::is_conventional_filename(filename) {
+            findings.push("C004: name the filing YYYY.MM.DD_short-name.pdf".into());
+        }
+        let at = coordinates(host, project).await?;
+        let rows = super::deadline::call(
+            reqwest::Client::new()
+                .get(format!(
+                    "{}/app/api/projects/{}/deadlines",
+                    at.base, at.project_id
+                ))
+                .bearer_auth(&at.token),
+            "list",
+        )
+        .await?;
+        let rows: Vec<FilingDeadline> =
+            serde_json::from_value(rows).context("parse Project Deadlines")?;
+        for (row, condition) in filing_conditions(&rows) {
+            findings.push(format!("open filing prerequisite {}: {condition}", row.id));
+        }
+        for finding in &findings {
+            println!("{finding}");
+        }
+        println!("Review the complete filing before submitting it.");
+        anyhow::ensure!(
+            findings.is_empty(),
+            "{} filing preflight finding(s)",
+            findings.len()
+        );
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator project efiling check: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 async fn call(request: reqwest::RequestBuilder, action: &str) -> Result<Value> {

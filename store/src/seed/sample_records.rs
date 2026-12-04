@@ -422,7 +422,7 @@ async fn open_docket(
             application_store,
             &crate::cases::NewDocketEntry {
                 case_id: case.id,
-                entry_number: &number,
+                entry_number: Some(&number),
                 kind: entry.kind,
                 title: entry.title,
                 party: entry.party,
@@ -1067,10 +1067,14 @@ mod tests {
         let mut court: Vec<u32> = Vec::new();
         let mut ours: Vec<u32> = Vec::new();
         for entry in &docket {
+            let number = entry
+                .entry_number
+                .as_deref()
+                .expect("numbered sample entry");
             if crate::cases::is_on_court_docket(entry) {
-                court.push(entry.entry_number.parse().expect("a court number"));
+                court.push(number.parse().expect("a court number"));
             } else {
-                let n = entry.entry_number.strip_prefix('E').expect("an E number");
+                let n = number.strip_prefix('E').expect("an E number");
                 ours.push(n.parse().expect("an E number"));
             }
         }

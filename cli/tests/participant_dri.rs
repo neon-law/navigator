@@ -68,11 +68,15 @@ async fn participant_dri_designates_and_clears_through_the_authenticated_door() 
         );
     }
     for verb in ["PUT", "DELETE"] {
-        Mock::given(method(verb))
+        let mut request = Mock::given(method(verb))
             .and(path(format!(
                 "/app/api/projects/{id}/participants/{row}/dri"
             )))
-            .and(header("authorization", "Bearer test-token"))
+            .and(header("authorization", "Bearer test-token"));
+        if verb == "PUT" {
+            request = request.and(header("content-length", "0"));
+        }
+        request
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
             .mount(&server)

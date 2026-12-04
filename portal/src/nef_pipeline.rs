@@ -131,7 +131,7 @@ pub(crate) async fn process_nef(
             .await
             .map_err(|error| case_error(&error))?
             .into_iter()
-            .any(|entry| entry.entry_number == doc_no)
+            .any(|entry| entry.entry_number.as_deref() == Some(doc_no))
     } else {
         false
     };
@@ -160,7 +160,7 @@ pub(crate) async fn process_nef(
         &state.application_store,
         &store::cases::NewDocketEntry {
             case_id: case.id,
-            entry_number: &doc_no,
+            entry_number: Some(&doc_no),
             kind,
             title: &notice.docket_text,
             party: notice.filed_by.as_deref(),
@@ -178,14 +178,14 @@ pub(crate) async fn process_nef(
         return Ok(NefOutcome::AlreadyRecorded {
             case_id: case.id,
             entry_id: entry.id,
-            entry_number: entry.entry_number,
+            entry_number: doc_no,
         });
     }
 
     Ok(NefOutcome::Filed {
         case_id: case.id,
         entry_id: entry.id,
-        entry_number: entry.entry_number,
+        entry_number: doc_no,
         filed_documents,
         document_asset_id: entry.document_asset_id,
     })

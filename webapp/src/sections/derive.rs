@@ -517,15 +517,15 @@ fn entry_rows(inputs: &DocketInputs<'_>) -> Vec<Dated> {
             let mut chain = Vec::new();
             if let Some(next) = successor.get(&entry.id) {
                 let when = next.scheduled_on.map(instant).unwrap_or_default();
-                chain.push(format!("Continued to {when} (D.I. {})", next.entry_number));
+                chain.push(format!("Continued to {when} ({})", next.court_reference()));
             }
             if let Some(prior) = entry.supersedes.and_then(|id| by_id.get(&id)) {
-                chain.push(format!("Continues D.I. {}", prior.entry_number));
+                chain.push(format!("Continues {}", prior.court_reference()));
             }
             let item = TimelineItem {
                 key: entry.id.to_string(),
                 number: if store::cases::is_on_court_docket(entry) {
-                    entry.entry_number.clone()
+                    entry.entry_number.clone().unwrap_or_default()
                 } else {
                     String::new()
                 },
@@ -539,7 +539,11 @@ fn entry_rows(inputs: &DocketInputs<'_>) -> Vec<Dated> {
                 superseded: successor.contains_key(&entry.id),
                 chain: chain.join(" · "),
                 deadline: false,
-                state: String::new(),
+                state: if entry.entry_number.is_none() {
+                    entry.court_reference()
+                } else {
+                    String::new()
+                },
                 category: String::new(),
             };
             Dated { at, item }
@@ -635,7 +639,7 @@ mod tests {
         DocketEntry {
             id: Uuid::now_v7(),
             case_id: Uuid::nil(),
-            entry_number: number.to_string(),
+            entry_number: Some(number.to_string()),
             kind: kind.to_string(),
             title: format!("Synthetic entry {number}"),
             party: party.map(str::to_string),

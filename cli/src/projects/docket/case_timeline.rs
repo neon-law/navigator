@@ -25,7 +25,7 @@ pub struct Record {
 /// Keys serialize in declaration order, so the bytes are stable.
 #[derive(Serialize)]
 struct Fields {
-    number: String,
+    number: Option<String>,
     kind: String,
     title: String,
     party: Option<String>,
@@ -33,6 +33,8 @@ struct Fields {
     scheduled_on: Option<String>,
     supersedes: Option<String>,
     document: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_asset_id: Option<String>,
 }
 
 fn text(row: &Value, key: &str) -> Option<String> {
@@ -65,11 +67,23 @@ pub fn parse_filing_name(file_name: &str) -> Option<(String, Option<u32>)> {
 
 /// Render one Docket Entry row into its Case Timeline file.
 pub fn render(row: &Value) -> Result<Record, String> {
-    let entry_number = text(row, "entry_number").ok_or("entry has no entry_number")?;
+    let entry_number = text(row, "entry_number");
+    let pending = row.get("entry_number").is_some_and(Value::is_null);
     let title = text(row, "title").ok_or("entry has no title")?;
     let kind = text(row, "kind").ok_or("entry has no kind")?;
-    let file_name =
-        filing_name(&entry_number, &title, "yaml").map_err(|error| error.to_string())?;
+    let file_name = if pending {
+        let id = text(row, "id")
+            .and_then(|id| id.parse::<uuid::Uuid>().ok())
+            .ok_or("pending entry has no valid id")?;
+        format!("pending-{id}.yaml")
+    } else {
+        filing_name(
+            entry_number.as_deref().ok_or("entry has no entry_number")?,
+            &title,
+            "yaml",
+        )
+        .map_err(|error| error.to_string())?
+    };
     let fields = Fields {
         number: entry_number,
         kind,
@@ -79,6 +93,7 @@ pub fn render(row: &Value) -> Result<Record, String> {
         scheduled_on: text(row, "scheduled_on"),
         supersedes: text(row, "supersedes"),
         document: text(row, "document_slug"),
+        document_asset_id: pending.then(|| text(row, "document_asset_id")).flatten(),
     };
     let yaml = serde_yaml::to_string(&fields).map_err(|error| error.to_string())?;
     Ok(Record { file_name, yaml })

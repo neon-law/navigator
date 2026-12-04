@@ -86,7 +86,7 @@ pub fn timeline_events(
                 date: date.clone(),
                 sort_date: sort_date.map(|when| when.to_rfc3339()),
                 event: if store::cases::is_on_court_docket(entry) {
-                    format!("D.I. {} · {}", entry.entry_number, entry.title)
+                    format!("{} · {}", entry.court_reference(), entry.title)
                 } else {
                     entry.title.clone()
                 },
@@ -239,7 +239,7 @@ mod tests {
         DocketEntry {
             id: Uuid::now_v7(),
             case_id: Uuid::nil(),
-            entry_number: number.to_string(),
+            entry_number: Some(number.to_string()),
             kind: kind.to_string(),
             title: format!("Entry {number}"),
             party: None,

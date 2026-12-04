@@ -82,7 +82,7 @@ async fn references(
     for entry in entries {
         if let Some(document) = entry.document_asset_id {
             out.entry(document)
-                .or_insert_with(|| format!("D.I. {}", entry.entry_number));
+                .or_insert_with(|| entry.court_reference());
         }
     }
     let unresolved: Vec<Uuid> = rows

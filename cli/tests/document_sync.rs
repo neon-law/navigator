@@ -2337,6 +2337,73 @@ async fn project_sync_uploads_a_file_dropped_into_a_matter_folder_with_its_kind(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn scoped_sync_refiles_before_attempting_the_missing_local_copy() {
+    let fx = checkout().await;
+    let asset = Uuid::now_v7();
+    let slug = "folder-only.pdf";
+    let folder = "Work Product/Motions (Work Product)";
+    let mut pointer = committed_pointer(asset, FILED, 1, None, "internal");
+    pointer["folder"] = folder.into();
+    write_pair(fx.root.path(), slug, None, &pointer);
+
+    let inventory_route = format!("/app/api/projects/{}/documents", fx.project_id);
+    let mut row = live_document(asset, FILED, slug);
+    row["folder"] = "Docket Filings".into();
+    Mock::given(method("GET"))
+        .and(path(&inventory_route))
+        .respond_with(ResponseTemplate::new(200).set_body_json([&row]))
+        .up_to_n_times(1)
+        .mount(&fx.server)
+        .await;
+    row["folder"] = folder.into();
+    mount_inventory(&fx.server, fx.project_id, vec![row]).await;
+
+    let folder_route = format!("{inventory_route}/{asset}");
+    Mock::given(method("PATCH"))
+        .and(path(&folder_route))
+        .and(wiremock::matchers::body_json(
+            serde_json::json!({"folder": folder}),
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&fx.server)
+        .await;
+    let download_route = format!("/app/projects/acme/documents/{asset}/download");
+    Mock::given(method("GET"))
+        .and(path(&download_route))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(2)
+        .mount(&fx.server)
+        .await;
+
+    let scope = format!("blobs/{slug}.yaml");
+    let (output, stdout, stderr) = fx.sync(&["--only", &scope, "--yes"]).await;
+    assert!(!output.status.success());
+    assert!(stdout.contains("1 refiled"), "{stdout}");
+    assert!(stderr.contains("could not read"), "{stderr}");
+    let requests = fx.server.received_requests().await.unwrap();
+    let patch = requests
+        .iter()
+        .position(|r| r.url.path() == folder_route)
+        .unwrap();
+    let download = requests
+        .iter()
+        .position(|r| r.url.path() == download_route)
+        .unwrap();
+    assert!(patch < download, "refile must run before the byte download");
+    let after = fx.pointer(slug);
+    assert_eq!(after.current_version.asset_id, asset);
+    assert_eq!(after.current_version.sha256, sha256(FILED));
+    assert_eq!(after.visibility, "internal");
+
+    let (output, stdout, stderr) = fx.sync(&["--only", &scope, "--yes"]).await;
+    assert!(!output.status.success());
+    assert!(!stdout.contains("refiled"), "{stdout}");
+    assert!(stdout.contains("Folder already reconciled"), "{stdout}");
+    assert!(stderr.contains("could not read"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn project_sync_files_draft_motions_with_an_accepted_document_kind() {
     let fx = checkout().await;
     let folder = "Work Product/Motions (Work Product)";

@@ -21,6 +21,7 @@ use anyhow::{anyhow, Context, Result};
 
 use super::case_timeline;
 use super::claims_agent::{self, AgentFetch, ClaimsNotice};
+use super::efilenv::{self, ServiceNotice};
 use super::nef::{self, entry_kind, Notice};
 use crate::projects::manifest;
 
@@ -351,6 +352,7 @@ struct Filed {
     /// Lowercased document filename → slug, for a filing uploaded from the
     /// drafts lane under its own name.
     named: BTreeMap<String, String>,
+    slugs: BTreeSet<String>,
 }
 
 impl Filed {
@@ -370,6 +372,7 @@ impl Filed {
     }
 
     fn record(&mut self, slug: &str) {
+        self.slugs.insert(slug.to_string());
         let mut parts = slug.rsplit('/');
         let Some(filename) = parts.next() else {
             return;
@@ -399,6 +402,9 @@ impl Filed {
     }
 
     fn existing(&self, item: &Item) -> Option<&str> {
+        if item.embedded_pdf.is_some() {
+            return self.slugs.get(&item.slug()).map(String::as_str);
+        }
         let doc_no = unpadded(&item.doc_no);
         self.keyed
             .get(&(Some(item.folder.clone()), doc_no.clone(), item.attachment))
@@ -413,7 +419,7 @@ impl Filed {
 }
 
 /// One document a notice points at.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Item {
     case_no: String,
     folder: String,
@@ -428,6 +434,7 @@ struct Item {
     agent_url: Option<String>,
     original_filename: Option<String>,
     description: String,
+    embedded_pdf: Option<std::sync::Arc<[u8]>>,
 }
 
 impl Item {
@@ -436,11 +443,55 @@ impl Item {
     }
 
     fn label(&self) -> String {
+        if self.embedded_pdf.is_some() {
+            return "court entry number pending".to_string();
+        }
         match self.attachment {
             Some(number) => format!("D.I. {}-{number}", self.doc_no),
             None => format!("D.I. {}", self.doc_no),
         }
     }
+}
+
+fn service_items(notice: &ServiceNotice, docket: &str, kind_override: Option<&str>) -> Vec<Item> {
+    let Some(date) = notice.received_on else {
+        return Vec::new();
+    };
+    let folder = case_folder(docket);
+    notice
+        .attachments
+        .iter()
+        .map(|bytes| {
+            let digest = model::documents::sha256_hex(bytes);
+            let filename = format!(
+                "{}_{}-{}.pdf",
+                date.format("%Y.%m.%d"),
+                text_slug(&notice.title),
+                &digest[..12]
+            );
+            Item {
+                case_no: notice.case_number.clone(),
+                folder: folder.clone(),
+                doc_no: digest,
+                attachment: None,
+                filename,
+                title: notice.title.clone(),
+                kind: kind_override.unwrap_or("filing").to_string(),
+                free_look_url: None,
+                agent_url: None,
+                original_filename: None,
+                description: format!("eFileNV service notice: {}", truncate(&notice.title, 400)),
+                embedded_pdf: Some(bytes.clone()),
+            }
+        })
+        .collect()
+}
+
+fn entry_label(row: &serde_json::Value) -> String {
+    row["entry_number"].as_str().map_or_else(
+        || "court entry number pending".into(),
+        |number| format!("D.I. {number}"),
+    )
 }
 
 /// The documents one notice points at.
@@ -462,6 +513,7 @@ fn items_for(notice: &Notice, docket: &str, kind_override: Option<&str>) -> Vec<
         free_look_url: notice.free_look_url.clone(),
         agent_url: None,
         original_filename: notice.original_filename.clone(),
+        embedded_pdf: None,
         description: format!(
             "D.I. {doc_no} in {}: {}",
             notice.case_no,
@@ -484,6 +536,7 @@ fn items_for(notice: &Notice, docket: &str, kind_override: Option<&str>) -> Vec<
             free_look_url: attachment.free_look_url.clone(),
             agent_url: None,
             original_filename: attachment.original_filename.clone(),
+            embedded_pdf: None,
             description: format!(
                 "D.I. {doc_no}-{} in {}: {}",
                 attachment.number, notice.case_no, attachment.description
@@ -525,6 +578,7 @@ fn items_for_claims(claims: &ClaimsNotice, docket: &str, kind_override: Option<&
                 free_look_url: None,
                 agent_url: Some(link.url.clone()),
                 original_filename: None,
+                embedded_pdf: None,
                 description: format!("D.I. {doc_no} in {case_no}: {}", truncate(&title, 400)),
             })
         })
@@ -552,13 +606,14 @@ enum Handoff {
 enum ParsedNotice {
     Nef(Notice),
     Claims(ClaimsNotice),
+    Service(ServiceNotice),
 }
 
 impl ParsedNotice {
     fn nef(&self) -> Option<&Notice> {
         match self {
             Self::Nef(notice) => Some(notice),
-            Self::Claims(_) => None,
+            Self::Claims(_) | Self::Service(_) => None,
         }
     }
 
@@ -567,6 +622,7 @@ impl ParsedNotice {
         match self {
             Self::Nef(notice) => Some(notice.case_no.as_str()),
             Self::Claims(claims) => claims.case_no.as_deref(),
+            Self::Service(notice) => Some(&notice.case_number),
         }
     }
 
@@ -581,6 +637,7 @@ impl ParsedNotice {
                 .map(|link| link.label.as_str())
                 .collect::<Vec<_>>()
                 .join(" "),
+            Self::Service(notice) => notice.title.clone(),
         }
     }
 
@@ -588,6 +645,7 @@ impl ParsedNotice {
         match self {
             Self::Nef(notice) => items_for(notice, docket, kind_override),
             Self::Claims(claims) => items_for_claims(claims, docket, kind_override),
+            Self::Service(notice) => service_items(notice, docket, kind_override),
         }
     }
 }
@@ -620,10 +678,12 @@ fn accept(scope: &ProjectScope, options: &Options, report: &mut Report) -> Vec<A
         };
         let parsed = if let Ok(notice) = nef::parse_eml(&bytes).map_err(anyhow::Error::from) {
             ParsedNotice::Nef(notice)
+        } else if let Some(notice) = efilenv::parse(&bytes) {
+            ParsedNotice::Service(notice)
         } else {
             let Some(claims) = claims_agent::parse(&bytes) else {
                 println!(
-                    "skipped {}: not a CM/ECF notice or a claims-agent notice",
+                    "skipped {}: not a CM/ECF, eFileNV, or claims-agent notice",
                     path.display()
                 );
                 report.skipped_notices += 1;
@@ -639,7 +699,16 @@ fn accept(scope: &ProjectScope, options: &Options, report: &mut Report) -> Vec<A
             report.skipped_notices += 1;
             continue;
         };
-        let Some(docket) = docket_for(&case_no, &scope.dockets) else {
+        let docket = if matches!(&parsed, ParsedNotice::Service(_)) {
+            scope
+                .dockets
+                .iter()
+                .find(|docket| docket.eq_ignore_ascii_case(&case_no))
+                .map(String::as_str)
+        } else {
+            docket_for(&case_no, &scope.dockets)
+        };
+        let Some(docket) = docket else {
             println!("skipped {}: not a docket of this Project", path.display());
             report.skipped_notices += 1;
             continue;
@@ -687,6 +756,15 @@ fn accept(scope: &ProjectScope, options: &Options, report: &mut Report) -> Vec<A
                     continue;
                 }
             }
+            ParsedNotice::Service(_) if !options.only.is_empty() => {
+                report.skipped_notices += 1;
+                continue;
+            }
+            ParsedNotice::Service(_) if items.is_empty() => {
+                println!("{case_no} · no dated PDF attached; review and link the court's copy");
+                report.manual += 1;
+            }
+            ParsedNotice::Service(_) => {}
         }
         accepted.push(Accepted {
             parsed,
@@ -747,7 +825,11 @@ pub async fn ingest(
             let on_disk = docket_bytes(root, &item.slug()).is_file()
                 || crate::document_sync::document_path_for_slug(root, Path::new(&item.slug()))
                     .is_file();
-            if item.free_look_url.is_none() && item.agent_url.is_none() && !on_disk {
+            if item.free_look_url.is_none()
+                && item.agent_url.is_none()
+                && item.embedded_pdf.is_none()
+                && !on_disk
+            {
                 println!(
                     "{} · {} · no free-look link in the notice; download it from {}'s document page",
                     item.case_no,
@@ -786,9 +868,9 @@ pub async fn ingest(
     let entries = entry_bodies(&accepted, &filed);
     for entry in &entries {
         println!(
-            "{} · D.I. {} · docket entry · {}",
+            "{} · {} · docket entry · {}",
             entry["docket_number"].as_str().unwrap_or_default(),
-            entry["entry_number"].as_str().unwrap_or_default(),
+            entry_label(entry),
             entry["kind"].as_str().unwrap_or_default()
         );
     }
@@ -914,6 +996,22 @@ fn entry_bodies(accepted: &[Accepted], filed: &Filed) -> Vec<serde_json::Value> 
             ParsedNotice::Claims(_) => {
                 claims_entry_bodies(&accepted.items, &accepted.docket, filed)
             }
+            ParsedNotice::Service(_) => accepted
+                .items
+                .iter()
+                .map(|item| {
+                    let mut body = serde_json::json!({
+                        "docket_number": accepted.docket,
+                        "number_pending": true,
+                        "kind": entry_kind(&item.title),
+                        "title": item.title,
+                    });
+                    if let Some(slug) = filed.existing(item) {
+                        body["slug"] = serde_json::json!(slug);
+                    }
+                    body
+                })
+                .collect(),
         })
         .collect()
 }
@@ -994,16 +1092,13 @@ async fn record_entries(
             Ok(row) => {
                 report.entries += 1;
                 println!(
-                    "recorded docket entry D.I. {} ({})",
-                    row["entry_number"].as_str().unwrap_or_default(),
+                    "recorded docket entry {} ({})",
+                    entry_label(&row),
                     row["id"].as_str().unwrap_or_default()
                 );
             }
             Err(error) => {
-                eprintln!(
-                    "docket entry D.I. {}: {error:#}",
-                    entry["entry_number"].as_str().unwrap_or_default()
-                );
+                eprintln!("docket entry {}: {error:#}", entry_label(entry));
                 report.failures += 1;
             }
         }
@@ -1180,6 +1275,9 @@ async fn fetch_document(
     free_looks: &BTreeMap<String, String>,
     item: &Item,
 ) -> Result<(Vec<u8>, &'static str)> {
+    if let Some(bytes) = &item.embedded_pdf {
+        return Ok((bytes.to_vec(), "attached to the eFileNV notice"));
+    }
     if let Some(agent_url) = item.agent_url.as_deref() {
         match agent.fetch(agent_url).await {
             Ok(bytes) => return Ok((bytes, "from the claims agent")),
@@ -1261,14 +1359,20 @@ async fn file_one(
         println!("saved {} ({source})", target.display());
         bytes
     };
+    anyhow::ensure!(
+        item.embedded_pdf.is_none() || model::documents::sha256_hex(&bytes) == item.doc_no,
+        "local PDF differs from the copy attached to the eFileNV notice"
+    );
     let metadata = serde_json::json!({
-        "source": if item.agent_url.is_some() {
+        "source": if item.embedded_pdf.is_some() {
+            "efilenv_service_notice"
+        } else if item.agent_url.is_some() {
             "claims_agent_notice"
         } else {
             "cm_ecf_notice"
         },
         "case_number": item.case_no,
-        "docket_entry": item.doc_no,
+        "docket_entry": item.embedded_pdf.is_none().then_some(&item.doc_no),
         "attachment": item.attachment,
         "original_filename": item.original_filename,
     });
@@ -1313,6 +1417,39 @@ mod tests {
 
     /// The flat Docket Filings name the bankruptcy fixture files under.
     const FILED: &str = "DKT 0029 - Transfer of Claim. Transfer Agreement 3001 (e) 2 Transferor- Acme Lending Co (Claim No. 7) To Harbor Recovery Fund. File.pdf";
+
+    #[test]
+    fn an_efilenv_attachment_is_linked_as_number_pending_in_its_declared_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let notice_path = dir.path().join("notice.eml");
+        std::fs::write(&notice_path, super::efilenv::tests::NOTICE).unwrap();
+        let options = Options {
+            notices: vec![notice_path],
+            ..Default::default()
+        };
+        let mut scope = super::ProjectScope {
+            code: "acme".into(),
+            host: None,
+            dockets: vec!["D-26-000001".into()],
+        };
+        let mut report = Report::default();
+        assert!(super::accept(&scope, &options, &mut report).is_empty());
+        scope.dockets = vec!["D-26-000001-D".into()];
+        let accepted = super::accept(&scope, &options, &mut report);
+        let item = &accepted[0].items[0];
+        assert!(item.embedded_pdf.is_some());
+        assert_eq!(item.label(), "court entry number pending");
+        assert!(rules::c004::is_conventional_filename(&item.filename));
+        let mut filed = super::Filed::default();
+        let slug = item.slug();
+        filed.record(&slug);
+        let rows = super::entry_bodies(&accepted, &filed);
+        assert_eq!(rows[0]["docket_number"], "D-26-000001-D");
+        assert_eq!(rows[0]["number_pending"], true);
+        assert!(rows[0].get("entry_number").is_none());
+        assert_eq!(rows[0]["slug"], slug);
+        assert!(rows[0].get("scheduled_on").is_none());
+    }
 
     /// Serves fixed bytes for any link and counts how often it was asked.
     struct FakeFreeLook {
