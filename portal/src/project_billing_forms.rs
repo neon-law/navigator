@@ -2061,6 +2061,7 @@ mod tests {
             actor_person_id: Some(Uuid::now_v7()),
             target_name: "Client DRI".to_string(),
             target_email: "dri@example.com".to_string(),
+            project_code: None,
         });
         session
     }

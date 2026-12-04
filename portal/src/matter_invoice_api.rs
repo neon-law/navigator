@@ -1497,6 +1497,7 @@ mod tests {
                 actor_person_id: None,
                 target_name: "Client".into(),
                 target_email: "client@example.com".into(),
+                project_code: None,
             });
         }
         LawyerSession(session)

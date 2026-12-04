@@ -2698,6 +2698,7 @@ async fn project_view_as_client(
         actor_person_id: session.person_id,
         target_name: target.name,
         target_email: target.email,
+        project_code: Some(project.code.clone()),
     });
     cookies.add(crate::oauth::session_cookie(
         state.sessions.encode(&effective),
@@ -2728,10 +2729,11 @@ async fn stop_viewing_as_dri(
         )
             .into_response();
     };
-    let Some(viewing_as_dri) = session.viewing_as_dri else {
+    let Some(viewing_as_dri) = session.viewing_as_dri.clone() else {
         // Nothing to stop: bounce the firm person back to their own home.
         return Redirect::to("/app/team").into_response();
     };
+    let back = viewing_as_dri.return_to();
     let (person_id, email, role) = match viewing_as_dri.actor_person_id {
         Some(id) => match store::persons::find_by_id(&state.application_store, id).await {
             Ok(Some(actor)) => (Some(actor.id), Some(actor.email), actor.role),
@@ -2764,11 +2766,10 @@ async fn stop_viewing_as_dri(
         state.sessions.encode(&restored),
         state.secure_cookies,
     ));
-    // Every firm tier that can start a DRI view — Clerk, Lawyer, Admin, or
-    // Owner — lands on the shared team home on exit, the same destination
-    // `oauth::post_login_landing` sends every firm tier to. `/app/admin` is
-    // Owner/Admin only and would 403 a restored Clerk or Lawyer.
-    Redirect::to("/app/team").into_response()
+    // Back to the matter the preview started from: the firm tier that started
+    // it was admitted to that matter's workbench. A view that predates the
+    // field lands on the shared team home, as every firm tier's sign-in does.
+    Redirect::to(&back).into_response()
 }
 
 // ---- Entities ----

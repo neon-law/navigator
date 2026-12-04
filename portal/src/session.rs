@@ -149,6 +149,24 @@ pub struct DriView {
     pub actor_person_id: Option<Uuid>,
     pub target_name: String,
     pub target_email: String,
+    /// The matter the preview was started from, so stopping it returns there.
+    #[serde(default)]
+    pub project_code: Option<String>,
+}
+
+impl DriView {
+    /// Where stopping the preview lands: the matter it was started from, or the
+    /// firm's team home for a preview that predates the field.
+    #[must_use]
+    pub fn return_to(&self) -> String {
+        self.project_code
+            .as_deref()
+            .filter(|code| !code.is_empty())
+            .map_or_else(
+                || "/app/team".to_string(),
+                |code| format!("/app/projects/{code}"),
+            )
+    }
 }
 
 /// Payload encoded into the session cookie. Signed HMAC-SHA256 by
@@ -367,6 +385,22 @@ pub fn now_unix_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    /// Waleed (2026-12-03): stopping a client preview dropped him on Team, not the matter he was previewing.
+    #[test]
+    fn stopping_a_preview_returns_to_the_matter_it_started_from() {
+        let mut view = super::DriView {
+            actor_sub: "lawyer".into(),
+            actor_email: None,
+            actor_person_id: None,
+            target_name: "Cleo Client".into(),
+            target_email: "client@example.com".into(),
+            project_code: Some("sample-litigation".into()),
+        };
+        assert_eq!(view.return_to(), "/app/projects/sample-litigation");
+        view.project_code = None;
+        assert_eq!(view.return_to(), "/app/team");
+    }
+
     use super::{
         now_unix, random_token_32, Role, SessionData, SessionSource, SessionStore,
         DEFAULT_SESSION_TTL_SECS,

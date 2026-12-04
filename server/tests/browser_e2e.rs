@@ -1206,7 +1206,7 @@ async fn project_show_opens_and_exits_the_client_preview() {
     click_and_reach(
         &browser,
         "button[aria-label='Stop viewing as client']",
-        "/app/team",
+        "/app/projects/sample-litigation",
         Duration::from_secs(20),
     )
     .await;
