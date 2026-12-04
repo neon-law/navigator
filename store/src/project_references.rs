@@ -32,7 +32,7 @@
 //! [`crate::entity_roles::grant`] established.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -95,6 +95,196 @@ pub struct ProjectReference {
     pub reason: String,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// A change to an existing reference. The party's identity and Project remain fixed.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReferenceChange {
+    Remove,
+    Retype { new_reason: String },
+    CorrectEntityType { entity_type: String },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReferenceChangeError {
+    #[error("the Project does not have that reference")]
+    NotFound,
+    #[error("the Project already references this party with that reason")]
+    Duplicate,
+    #[error("an Entity with that name and type already exists")]
+    EntityTypeConflict,
+    #[error("only an Entity may have its Entity type corrected")]
+    PersonHasNoEntityType,
+    #[error("the Entity is shared outside the Project's Firm or is a Firm anchor")]
+    SharedEntity,
+    #[error("unknown entity type {0:?}")]
+    UnknownEntityType(String),
+    #[error(transparent)]
+    Reference(#[from] ProjectReferenceError),
+    #[error(transparent)]
+    Postgres(#[from] sqlx::Error),
+}
+
+/// Change one reference and append the matching Relationship Log in the same
+/// transaction. The caller authorizes the Project and supplies the actor.
+pub async fn change(
+    project_id: Uuid,
+    actor_id: Uuid,
+    party: Party,
+    reason: &str,
+    change: &ReferenceChange,
+) -> Result<bool, ReferenceChangeError> {
+    let pg = authority().await?;
+    let mut tx = pg.pool().begin().await?;
+    let firm_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT firm_id FROM project WHERE id = $1 FOR SHARE")
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    let Some(firm_id) = firm_id else {
+        return Err(ReferenceChangeError::NotFound);
+    };
+    let key = format!(
+        "project_id = $1 AND {} = $2 AND reason = $3",
+        party.column()
+    );
+    let selected = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT true FROM project_reference WHERE {key} FOR UPDATE"
+    )))
+    .bind(project_id)
+    .bind(party.id)
+    .bind(reason)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if selected.is_none() {
+        return Err(ReferenceChangeError::NotFound);
+    }
+
+    let (action, detail) = match change {
+        ReferenceChange::Remove => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM project_reference WHERE {key}"
+            )))
+            .bind(project_id)
+            .bind(party.id)
+            .bind(reason)
+            .execute(&mut *tx)
+            .await?;
+            ("project_reference_removed", reason.to_owned())
+        }
+        ReferenceChange::Retype { new_reason } => {
+            let new_reason = new_reason.trim();
+            if !is_reason(new_reason) {
+                return Err(ProjectReferenceError::UnknownReason(new_reason.to_owned()).into());
+            }
+            if new_reason == reason {
+                return Ok(false);
+            }
+            let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE project_reference SET reason = $4, updated_at = now() WHERE {key}"
+            )))
+            .bind(project_id)
+            .bind(party.id)
+            .bind(reason)
+            .bind(new_reason)
+            .execute(&mut *tx)
+            .await;
+            match updated {
+                Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                    return Err(ReferenceChangeError::Duplicate);
+                }
+                result => {
+                    result?;
+                }
+            }
+            (
+                "project_reference_retyped",
+                format!("{reason} to {new_reason}"),
+            )
+        }
+        ReferenceChange::CorrectEntityType { entity_type } => {
+            let Some(detail) = correct_entity_type(&mut tx, firm_id, party, entity_type).await?
+            else {
+                return Ok(false);
+            };
+            ("project_reference_entity_type_corrected", detail)
+        }
+    };
+    crate::relationship_logs::record_on(
+        &mut *tx,
+        Uuid::now_v7(),
+        &crate::relationship_logs::NewRelationshipLog {
+            actor_person_id: Some(actor_id),
+            subject_type: party.kind.table().to_owned(),
+            subject_id: party.id,
+            action: action.to_owned(),
+            detail,
+            project_id: Some(project_id),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn correct_entity_type(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    firm_id: Uuid,
+    party: Party,
+    entity_type: &str,
+) -> Result<Option<String>, ReferenceChangeError> {
+    if party.kind != Endpoint::Entity {
+        return Err(ReferenceChangeError::PersonHasNoEntityType);
+    }
+    let (old_id, old_name, anchored) = sqlx::query_as::<_, (Uuid, String, bool)>(
+        "SELECT t.id, t.name, e.firm_anchor_key IS NOT NULL
+         FROM entity e JOIN entity_type t ON t.id = e.entity_type_id
+         WHERE e.id = $1 FOR UPDATE OF e",
+    )
+    .bind(party.id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let shared: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM firm_visible_entity
+         WHERE entity_id = $1 AND firm_id <> $2)
+         OR EXISTS (SELECT 1 FROM firm WHERE entity_id = $1)
+         OR EXISTS (SELECT 1 FROM project WHERE entity_id = $1 AND firm_id IS NULL)
+         OR EXISTS (SELECT 1 FROM project_reference r JOIN project p ON p.id = r.project_id
+                    WHERE r.entity_id = $1 AND p.firm_id IS NULL)",
+    )
+    .bind(party.id)
+    .bind(firm_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if anchored || shared {
+        return Err(ReferenceChangeError::SharedEntity);
+    }
+    let entity_type = entity_type.trim();
+    let new_id: Uuid = sqlx::query_scalar("SELECT id FROM entity_type WHERE name = $1")
+        .bind(entity_type)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| ReferenceChangeError::UnknownEntityType(entity_type.to_owned()))?;
+    if new_id == old_id {
+        return Ok(None);
+    }
+    let updated =
+        sqlx::query("UPDATE entity SET entity_type_id = $2, updated_at = now() WHERE id = $1")
+            .bind(party.id)
+            .bind(new_id)
+            .execute(&mut **tx)
+            .await;
+    match updated {
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            return Err(ReferenceChangeError::EntityTypeConflict);
+        }
+        result => {
+            result?;
+        }
+    }
+    Ok(Some(format!("{old_name} to {entity_type}")))
 }
 
 const PG_SELECT: &str = "project_id, person_id, entity_id, reason, inserted_at, updated_at";

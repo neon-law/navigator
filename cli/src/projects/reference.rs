@@ -71,6 +71,156 @@ pub async fn add_reference(
     }
 }
 
+/// A reference's natural key within the Project.
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("reference_party").args(["person_id", "entity_id"]).required(true)))]
+pub struct ReferenceSelection {
+    /// Person id from project reference list.
+    #[arg(long)]
+    person_id: Option<uuid::Uuid>,
+    /// Entity id from project reference list.
+    #[arg(long)]
+    entity_id: Option<uuid::Uuid>,
+    /// Current reason from project reference list.
+    #[arg(long)]
+    reason: String,
+    #[arg(long)]
+    project: Option<String>,
+    #[command(flatten)]
+    host: crate::HostOpt,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum Change {
+    Remove,
+    Retype { new_reason: String },
+    CorrectEntityType { entity_type: String },
+}
+
+pub async fn change(reference: ReferenceSelection, change: Change) -> ExitCode {
+    let result = async {
+        let (base, token, project_id) =
+            coordinates(reference.host.host.as_deref(), reference.project.as_deref()).await?;
+        let party = match (reference.person_id, reference.entity_id) {
+            (Some(id), None) => serde_json::json!({ "kind": "person", "id": id }),
+            (None, Some(id)) => serde_json::json!({ "kind": "entity", "id": id }),
+            _ => anyhow::bail!("pass exactly one of --person-id or --entity-id"),
+        };
+        let response = reqwest::Client::new()
+            .patch(format!("{base}/app/api/projects/{project_id}/references"))
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "party": party,
+                "reason": reference.reason,
+                "change": change,
+            }))
+            .send()
+            .await
+            .context("change Project reference")?;
+        json_response(response).await
+    }
+    .await;
+    print_result(result)
+}
+
+pub async fn list(host: Option<&str>, project: Option<&str>) -> ExitCode {
+    let result = async {
+        let (base, token, project_id) = coordinates(host, project).await?;
+        let response = reqwest::Client::new()
+            .get(format!("{base}/app/api/projects/{project_id}/references"))
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(token)
+            .send()
+            .await
+            .context("list Project references")?;
+        json_response(response).await
+    }
+    .await;
+    print_result(result)
+}
+
+pub async fn types(host: Option<&str>, jurisdiction: &str) -> ExitCode {
+    #[derive(serde::Deserialize)]
+    struct Name {
+        name: String,
+    }
+
+    let result = async {
+        let host = host_from_manifest(host);
+        let (base, token) = remote::resolve(host.as_deref())?;
+        let client = reqwest::Client::new();
+        let jurisdictions = client
+            .get(format!("{base}/app/api/jurisdictions"))
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<Name>>()
+            .await?;
+        let jurisdiction = jurisdictions
+            .into_iter()
+            .find(|item| item.name.eq_ignore_ascii_case(jurisdiction.trim()))
+            .ok_or_else(|| anyhow!("unknown jurisdiction {jurisdiction:?}"))?;
+        // Jurisdiction belongs to the Entity, so all catalog types are selectable.
+        let response = client
+            .get(format!("{base}/app/api/entity-types"))
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(token)
+            .send()
+            .await
+            .context("list Entity types")?;
+        Ok(serde_json::json!({
+            "jurisdiction": jurisdiction.name,
+            "entity_types": json_response(response).await?,
+        }))
+    }
+    .await;
+    print_result(result)
+}
+
+async fn coordinates(
+    host: Option<&str>,
+    project: Option<&str>,
+) -> Result<(String, String, uuid::Uuid)> {
+    let project = project_code(project)?;
+    let host = host_from_manifest(host);
+    let (base, token) = remote::resolve(host.as_deref())?;
+    let project_id = surfaces::resolve_project_id(&base, &token, &project).await?;
+    Ok((base, token, project_id))
+}
+
+async fn json_response(response: reqwest::Response) -> Result<serde_json::Value> {
+    let status = response.status();
+    if !status.is_success() {
+        let document = response.json::<serde_json::Value>().await.ok();
+        let message = document
+            .as_ref()
+            .and_then(|document| document["message"].as_str())
+            .unwrap_or("Project reference request refused");
+        anyhow::bail!("{message} (HTTP {status})");
+    }
+    response
+        .json()
+        .await
+        .context("read Project reference response")
+}
+
+fn print_result(result: Result<serde_json::Value>) -> ExitCode {
+    match result {
+        Ok(body) => {
+            println!("{body}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("navigator project reference: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Send one reference record through the seed door, which creates a new
 /// Person or Entity from it and leaves an existing reference unchanged.
 async fn send_reference(session: &(String, String), record: serde_json::Value) -> Result<String> {

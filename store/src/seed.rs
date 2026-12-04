@@ -1333,16 +1333,24 @@ async fn resolve_reference_party(
             }
         }
         (None, Some(entity)) => {
-            let entity_type =
+            let jurisdiction_name = declared_jurisdiction_name(&entity.name, &entity.entity_type)?;
+            let Some(entity_type) =
                 crate::entity_types::find_by_name(application_store, &entity.entity_type.name)
                     .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "project_reference seed references unknown entity type {:?}",
-                            entity.entity_type.name
-                        )
-                    })?;
-            let jurisdiction_name = declared_jurisdiction_name(&entity.name, &entity.entity_type)?;
+            else {
+                let names = crate::entity_types::list(application_store, &[])
+                    .await?
+                    .into_iter()
+                    .map(|entity_type| entity_type.name)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                anyhow::bail!(
+                    "project_reference seed references unknown entity type {:?}; accepted for {}: {}",
+                    entity.entity_type.name,
+                    jurisdiction_name,
+                    names
+                );
+            };
             let jurisdiction = jurisdictions::find_by_name(application_store, jurisdiction_name)
                 .await?
                 .ok_or_else(|| {
@@ -5990,6 +5998,218 @@ records:
         format!(
             "lookup_fields:\n  - project_id\n  - reason\nrecords:\n  - reason: counterparty_entity\n    entity:\n      name: {name}\n      entity_type:\n        name: LLC\n        jurisdiction:\n          name: Nevada\n{project}"
         )
+    }
+
+    #[tokio::test]
+    async fn a_government_agency_can_be_an_adverse_project_reference() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let mut report = SeedReport::default();
+            super::seed_jurisdictions(&db, &mut report).await.unwrap();
+            super::seed_entity_types(&db, &mut report).await.unwrap();
+            let project = project_fixture(&db, "sample-agency-reference").await;
+            let yaml = reference_entity_yaml("Synthetic Agency", None)
+                .replace("name: LLC", "name: Government Agency")
+                .replace("counterparty_entity", "adverse_party");
+
+            let result = reconcile_yaml(
+                &db,
+                SeedModel::ProjectReference,
+                &yaml,
+                "Firm",
+                false,
+                &scoped_actor("sample-agency-reference"),
+            )
+            .await
+            .expect("the catalog admits the agency as a referenced Entity");
+            assert_eq!(result.created, 1);
+            let references = crate::project_references::for_project(&db, project.id)
+                .await
+                .unwrap();
+            assert_eq!(references.len(), 1);
+            assert_eq!(references[0].reason, "adverse_party");
+            let entity = entities::find_by_id(&db, references[0].party.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let government_type = crate::entity_types::find_by_name(&db, "Government Agency")
+                .await
+                .unwrap()
+                .unwrap();
+            let nevada = jurisdictions::find_by_name(&db, "Nevada")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(entity.entity_type_id, government_type.id);
+            assert_eq!(entity.jurisdiction_id, nevada.id);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_project_can_correct_and_remove_a_business_reference_with_audit() {
+        use crate::project_references::{self, Party, ReferenceChange};
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let (project, entity) = seed_business_reference(&db).await;
+            let party = Party::entity(entity.id);
+            let actor = persons::create(
+                &db,
+                &NewPerson::with_role("Synthetic Actor", "actor@example.com", Role::Lawyer),
+            )
+            .await
+            .unwrap();
+            let correction = ReferenceChange::CorrectEntityType {
+                entity_type: "Business Corporation".into(),
+            };
+            for expected in [true, false] {
+                assert_eq!(
+                    project_references::change(
+                        project.id,
+                        actor.id,
+                        party,
+                        "counterparty_entity",
+                        &correction,
+                    )
+                    .await
+                    .unwrap(),
+                    expected,
+                );
+            }
+            let updated = entities::find_by_id(&db, entity.id).await.unwrap().unwrap();
+            assert_eq!(updated.jurisdiction_id, entity.jurisdiction_id);
+            assert_ne!(updated.entity_type_id, entity.entity_type_id);
+            assert_eq!(
+                entity_types::find_by_id(&db, updated.entity_type_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .name,
+                "Business Corporation"
+            );
+            assert_shared_entity_is_protected(&db, &project, actor.id, party).await;
+            for (reason, change) in [
+                (
+                    "counterparty_entity",
+                    ReferenceChange::Retype {
+                        new_reason: "adverse_party".into(),
+                    },
+                ),
+                ("adverse_party", ReferenceChange::Remove),
+            ] {
+                assert!(
+                    project_references::change(project.id, actor.id, party, reason, &change)
+                        .await
+                        .unwrap()
+                );
+            }
+            assert!(project_references::for_project(&db, project.id)
+                .await
+                .unwrap()
+                .is_empty());
+            let logs = crate::relationship_logs::for_subject(&db, "entity", entity.id)
+                .await
+                .unwrap();
+            assert_eq!(logs.len(), 3);
+            assert!(logs.iter().all(|log| log.actor_person_id == Some(actor.id)));
+        })
+        .await;
+    }
+
+    async fn seed_business_reference(
+        db: &crate::application_store::ApplicationStore,
+    ) -> (projects::Project, entities::Entity) {
+        let mut report = SeedReport::default();
+        super::seed_jurisdictions(db, &mut report).await.unwrap();
+        super::seed_entity_types(db, &mut report).await.unwrap();
+        crate::test_support::seed_compiled_brands_postgres(db).await;
+        let (firm, _) =
+            crate::test_support::seed_firm_with_new_brand(db, "synthetic-ref-one").await;
+        let project = crate::test_support::seed_project_on_firm(
+            db,
+            Some(firm),
+            "Synthetic Reference Correction",
+        )
+        .await;
+        let wrong = reference_entity_yaml("Synthetic Vendor", None)
+            .replace("name: LLC", "name: Professional Corporation")
+            .replace("name: Nevada", "name: New York");
+        let scoped = scoped_actor(&project.code);
+        let unknown = wrong.replace("Professional Corporation", "Absent Catalog Entry");
+        let error = reconcile_yaml(
+            db,
+            SeedModel::ProjectReference,
+            &unknown,
+            "Firm",
+            false,
+            &scoped,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("accepted for New York"));
+        assert!(error.contains("Business Corporation"));
+        reconcile_yaml(
+            db,
+            SeedModel::ProjectReference,
+            &wrong,
+            "Firm",
+            false,
+            &scoped,
+        )
+        .await
+        .unwrap();
+        let entity = entities::find_by_name(db, "Synthetic Vendor")
+            .await
+            .unwrap()
+            .unwrap();
+        (project, entity)
+    }
+
+    async fn assert_shared_entity_is_protected(
+        db: &crate::application_store::ApplicationStore,
+        project: &projects::Project,
+        actor: uuid::Uuid,
+        party: crate::project_references::Party,
+    ) {
+        use crate::project_references::{self, ReferenceChange, ReferenceChangeError};
+
+        let (other_firm, _) =
+            crate::test_support::seed_firm_with_new_brand(db, "synthetic-ref-two").await;
+        let outside = crate::test_support::seed_project_on_firm(
+            db,
+            Some(other_firm),
+            "Synthetic Outside Reference",
+        )
+        .await;
+        assert!(matches!(
+            project_references::change(
+                outside.id,
+                actor,
+                party,
+                "counterparty_entity",
+                &ReferenceChange::Remove,
+            )
+            .await,
+            Err(ReferenceChangeError::NotFound)
+        ));
+        project_references::reference(db, outside.id, party, "counterparty_entity")
+            .await
+            .unwrap();
+        let other_type = ReferenceChange::CorrectEntityType {
+            entity_type: "Professional Corporation".into(),
+        };
+        assert!(matches!(
+            project_references::change(
+                project.id,
+                actor,
+                party,
+                "counterparty_entity",
+                &other_type,
+            )
+            .await,
+            Err(ReferenceChangeError::SharedEntity)
+        ));
     }
 
     fn reference_person_yaml(email: &str, reason: &str) -> String {

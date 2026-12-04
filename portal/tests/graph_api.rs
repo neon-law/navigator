@@ -153,6 +153,57 @@ async fn a_matter_outside_the_callers_scope_is_a_bare_404() {
 }
 
 #[tokio::test]
+async fn reference_changes_require_firm_side_project_participation() {
+    use store::project_references::{reference, Party};
+
+    store::test_support::with_required_postgres(async {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let insider = lawyer(&db, "Reference Lawyer").await;
+        let outsider = lawyer(&db, "Unrelated Lawyer").await;
+        let (firm, _) =
+            store::test_support::seed_firm_with_new_brand(&db, "reference-synthetic").await;
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic Reference").await;
+        store::projects::add_participation(&db, project.id, insider.id, "lawyer")
+            .await
+            .unwrap();
+        let party = store::test_support::seed_entity(&db).await;
+        reference(&db, project.id, Party::entity(party), "counterparty_entity")
+            .await
+            .unwrap();
+        let app = graph_app(db).await;
+        let path = format!("/app/api/projects/{}/references", project.id);
+        let body = serde_json::json!({
+            "party": {"kind": "entity", "id": party},
+            "reason": "counterparty_entity",
+            "change": {"operation": "remove"},
+        });
+
+        for (person, expected) in [
+            (outsider.id, StatusCode::NOT_FOUND),
+            (insider.id, StatusCode::OK),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::patch(&path)
+                        .header(header::AUTHORIZATION, bearer(person, Role::Lawyer))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        let (status, body) = get(&app, &path, &bearer(insider.id, Role::Lawyer)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!([]));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_firm_view_outside_the_callers_directory_is_a_bare_404() {
     store::test_support::with_required_postgres(async {
         let db = store::application_store::ApplicationStore::uninitialized();
@@ -332,4 +383,134 @@ async fn unavailable_identity_store_refuses_graph_reads() {
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body:?}");
     assert!(body.is_null());
+}
+
+async fn post(
+    app: &axum::Router,
+    path: &str,
+    token: &str,
+    body: &serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(path)
+                .header(header::AUTHORIZATION, token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+async fn mailbox_lawyer(
+    db: &store::application_store::ApplicationStore,
+    name: &str,
+    brand: &str,
+) -> (store::persons::Person, Uuid) {
+    let person = lawyer(db, name).await;
+    let (firm, _) = store::test_support::seed_firm_with_new_brand(db, brand).await;
+    store::firms::add_membership(
+        db,
+        &store::firms::NewPersonFirmRole {
+            person_id: person.id,
+            firm_id: firm,
+            membership: FirmMembership::Lawyer,
+            is_dri: false,
+        },
+    )
+    .await
+    .unwrap();
+    (person, firm)
+}
+
+#[tokio::test]
+async fn lawyer_asserted_secondary_email_resolves_without_changing_primary() {
+    store::test_support::with_required_postgres(async {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let primary = "primary@example.com";
+        let secondary = "secondary@example.com";
+        let contact = store::persons::create(
+            &db,
+            &NewPerson::with_role("Synthetic Contact", primary, Role::Client),
+        )
+        .await
+        .unwrap();
+        let (actor, firm) = mailbox_lawyer(&db, "Mailbox Lawyer", "mailbox-synthetic").await;
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic Contact Project")
+                .await;
+        store::projects::add_participation(&db, project.id, contact.id, "client")
+            .await
+            .unwrap();
+        store::projects::add_participation(&db, project.id, actor.id, "lawyer")
+            .await
+            .unwrap();
+
+        let (stranger, _) =
+            mailbox_lawyer(&db, "Unrelated Mailbox Lawyer", "other-mailbox-synthetic").await;
+        let claimed_email = "taken@example.com";
+        store::persons::create(&db, &NewPerson::new("Existing Contact", claimed_email))
+            .await
+            .unwrap();
+
+        let app = graph_app(db.clone()).await;
+        let token = bearer(actor.id, Role::Lawyer);
+        let unrelated = bearer(stranger.id, Role::Lawyer);
+        let add = format!("/app/api/people/{}/emails", contact.id);
+        let lookup = "/app/api/people/resolve";
+        let address = serde_json::json!({"email": secondary});
+        assert_eq!(
+            post(&app, &add, &unrelated, &address).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            post(&app, lookup, &token, &address).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            post(
+                &app,
+                &add,
+                &token,
+                &serde_json::json!({"email": claimed_email})
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        for _ in 0..2 {
+            let (status, body) = post(&app, &add, &token, &address).await;
+            assert_eq!(status, StatusCode::OK, "{body:?}");
+            assert_eq!(body["email"], primary);
+            assert_eq!(body["secondary_emails"], serde_json::json!([secondary]));
+        }
+        for email in [primary, "SECONDARY@example.com"] {
+            let request = serde_json::json!({"email": email});
+            let (status, body) = post(&app, lookup, &token, &request).await;
+            assert_eq!(status, StatusCode::OK, "{body:?}");
+            assert_eq!(body["id"], serde_json::json!(contact.id));
+            assert_eq!(body["email"], primary);
+            assert_eq!(
+                post(&app, lookup, &unrelated, &request).await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            store::persons::find_by_id(&db, contact.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .email,
+            primary
+        );
+    })
+    .await;
 }

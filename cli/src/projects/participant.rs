@@ -51,6 +51,41 @@ struct Participant {
     fields: serde_json::Map<String, serde_json::Value>,
 }
 
+pub async fn add(host: Option<&str>, project: Option<&str>, person_id: Uuid) -> ExitCode {
+    let result: Result<Participant> = async {
+        let (base, token, id) = coordinates(host, project).await?;
+        let response = reqwest::Client::new()
+            .post(format!("{base}/app/api/projects/{id}/participants"))
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"person_id": person_id}))
+            .send()
+            .await
+            .context("add Project participant")?;
+        let status = response.status();
+        if status != reqwest::StatusCode::CREATED {
+            let body = response.json::<serde_json::Value>().await.ok();
+            let message = body
+                .as_ref()
+                .and_then(|body| body["message"].as_str())
+                .unwrap_or("participant add refused");
+            return Err(anyhow!("{message} (HTTP {status})"));
+        }
+        response.json().await.context("parse Project participation")
+    }
+    .await;
+    match result {
+        Ok(row) => {
+            println!("{}", serde_json::json!(row));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("navigator project participant add: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub async fn list(host: Option<&str>, project: Option<&str>, person_id: Option<Uuid>) -> ExitCode {
     let result = async {
         let (base, token, id) = coordinates(host, project).await?;

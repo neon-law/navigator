@@ -521,7 +521,7 @@ pub enum SiteCmd {
         #[command(subcommand)]
         action: crate::firm_admin::SiteBrandCmd,
     },
-    /// Create or merge People through the existing Navigator session.
+    /// Manage People and their email addresses.
     Person {
         #[command(subcommand)]
         action: crate::person::PersonCmd,
@@ -1063,7 +1063,7 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: EfilingCmd,
     },
-    /// List participants or change their DRI accountability markers.
+    /// Manage Project participation and DRI designations.
     Participant {
         #[command(subcommand)]
         action: ParticipantCmd,
@@ -2798,6 +2798,16 @@ impl EfilingDetails {
 
 #[derive(Subcommand)]
 pub enum ParticipantCmd {
+    /// Add an existing Person to the Project using their existing role.
+    Add {
+        /// Person id returned by site person create.
+        person_id: uuid::Uuid,
+        /// Project code. Defaults to the current Project checkout.
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List participation rows, including their identifiers and DRI flags.
     List {
         /// Show only this Person's assignments on the Project.
@@ -2871,6 +2881,36 @@ impl PartyOpt {
 
 #[derive(Subcommand)]
 pub enum ReferenceCmd {
+    /// List this Project's references with their party identifiers and reasons.
+    List {
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// List accepted Entity types for a named jurisdiction.
+    Types {
+        #[arg(long)]
+        jurisdiction: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Remove a Project reference and record the change in the Relationship Log.
+    Remove(projects::reference::ReferenceSelection),
+    /// Change the reason on an existing Project reference.
+    Retype {
+        #[command(flatten)]
+        reference: projects::reference::ReferenceSelection,
+        #[arg(long)]
+        new_reason: String,
+    },
+    /// Correct the catalog type on a referenced Entity belonging to this Firm.
+    CorrectEntityType {
+        #[command(flatten)]
+        reference: projects::reference::ReferenceSelection,
+        #[arg(long)]
+        entity_type: String,
+    },
     /// Reference a party, through the `project_reference` seed model.
     Add {
         /// Why the Project names them: `counterparty_officer`,
@@ -3674,6 +3714,35 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         },
         ProjectsCmd::Reference { action } => match action {
+            ReferenceCmd::List { project, host } => {
+                projects::reference::list(host.host.as_deref(), project.as_deref()).await
+            }
+            ReferenceCmd::Types { jurisdiction, host } => {
+                projects::reference::types(host.host.as_deref(), &jurisdiction).await
+            }
+            ReferenceCmd::Remove(reference) => {
+                projects::reference::change(reference, projects::reference::Change::Remove).await
+            }
+            ReferenceCmd::Retype {
+                reference,
+                new_reason,
+            } => {
+                projects::reference::change(
+                    reference,
+                    projects::reference::Change::Retype { new_reason },
+                )
+                .await
+            }
+            ReferenceCmd::CorrectEntityType {
+                reference,
+                entity_type,
+            } => {
+                projects::reference::change(
+                    reference,
+                    projects::reference::Change::CorrectEntityType { entity_type },
+                )
+                .await
+            }
             ReferenceCmd::Add {
                 reason,
                 party,
@@ -3740,6 +3809,14 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         },
         ProjectsCmd::Participant { action } => match action {
+            ParticipantCmd::Add {
+                person_id,
+                project,
+                host,
+            } => {
+                projects::participant::add(host.host.as_deref(), project.as_deref(), person_id)
+                    .await
+            }
             ParticipantCmd::List {
                 host,
                 project,

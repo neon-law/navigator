@@ -12,6 +12,8 @@ mod firm_journal_api;
 mod legal_plans_api;
 #[path = "plan_claims_api.rs"]
 mod plan_claims_api;
+#[path = "project_reference_api.rs"]
+mod project_reference_api;
 #[path = "relationship_log_api.rs"]
 mod relationship_log_api;
 
@@ -177,6 +179,8 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("GET", "/app/api/counsel/{state}", get(crate::counsel_api::block)),
         ("PATCH", "/app/api/people/{id}/credentials/{state}", patch(crate::counsel_api::edit)),
         ("GET", "/app/api/people", get(list_people)),
+        ("POST", "/app/api/people/resolve", post(resolve_person_mailbox)),
+        ("POST", "/app/api/people/{id}/emails", post(assert_person_mailbox)),
         ("GET", "/app/api/ephemeris/sources", get(crate::ephemeris_reference::sources)),
         (
             "POST",
@@ -1231,6 +1235,8 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "/app/api/projects/{id}/relationships/adverse",
             post(record_adversity),
         ),
+        ("GET", "/app/api/projects/{id}/references", get(project_reference_api::list)),
+        ("PATCH", "/app/api/projects/{id}/references", patch(project_reference_api::change)),
         ("POST", "/app/api/graph/relationship-log", post(record_relationship_observation)),
         ("GET", "/app/api/graph/project/{id}", get(project_graph)),
         ("GET", "/app/api/graph/lawyer/{id}", get(lawyer_graph)),
@@ -2300,6 +2306,87 @@ async fn get_person(
         .map(directory_person)
         .map(Json)
         .ok_or(ApiError::NotFound)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonMailboxRequest {
+    email: String,
+}
+
+impl PersonMailboxRequest {
+    fn address(&self) -> Option<&str> {
+        let email = self.email.trim();
+        let (local, domain) = email.split_once('@')?;
+        (!local.is_empty()
+            && !domain.is_empty()
+            && !domain.contains('@')
+            && email.len() <= 254
+            && !email
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control()))
+        .then_some(email)
+    }
+}
+
+async fn resolve_person_mailbox(
+    State(db): State<store::application_store::ApplicationStore>,
+    LawyerSession(caller): LawyerSession,
+    Json(input): Json<PersonMailboxRequest>,
+) -> Result<Response, ApiError> {
+    require_person_mailbox_session(&caller)?;
+    let Some(email) = input.address() else {
+        return Ok(bad_request("invalid_email", "Supply one email address."));
+    };
+    let firms = directory_firms(&db, &caller).await?;
+    let found = store::persons::find_by_any_email(&db, email)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let person = store::persons::directory_person_by_id(&db, found.id, firms.as_deref())
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    person_mailboxes(&db, &person).await
+}
+
+async fn assert_person_mailbox(
+    State(db): State<store::application_store::ApplicationStore>,
+    LawyerSession(caller): LawyerSession,
+    Path(id): Path<Uuid>,
+    Json(input): Json<PersonMailboxRequest>,
+) -> Result<Response, ApiError> {
+    require_person_mailbox_session(&caller)?;
+    let Some(email) = input.address() else {
+        return Ok(bad_request("invalid_email", "Supply one email address."));
+    };
+    let firms = directory_firms(&db, &caller).await?;
+    let person = store::persons::directory_person_by_id(&db, id, firms.as_deref())
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if caller.person_id != Some(id) && !may_create_person_role(caller.role, person.role) {
+        return Err(ApiError::Forbidden);
+    }
+    store::persons::add_alias(&db, id, email).await?;
+    person_mailboxes(&db, &person).await
+}
+
+fn require_person_mailbox_session(caller: &SessionData) -> Result<(), ApiError> {
+    if caller.person_id.is_none()
+        || caller.scope.is_some()
+        || caller.viewing_as_dri.is_some()
+        || caller.source == crate::session::SessionSource::Ci
+    {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
+}
+
+async fn person_mailboxes(
+    db: &store::application_store::ApplicationStore,
+    person: &store::persons::Person,
+) -> Result<Response, ApiError> {
+    let mut body = directory_person(person);
+    body["secondary_emails"] = serde_json::json!(store::persons::aliases(db, person.id).await?);
+    Ok(Json(body).into_response())
 }
 
 // --- Read clusters (#866) --------------------------------------------------

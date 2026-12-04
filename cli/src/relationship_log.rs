@@ -15,7 +15,7 @@ pub(super) enum Command {
 }
 
 #[derive(Args)]
-#[command(group(clap::ArgGroup::new("subject").args(["person", "entity"]).required(true)))]
+#[command(group(clap::ArgGroup::new("subject").args(["person", "person_email", "entity"]).required(true)))]
 pub(super) struct Add {
     /// Project code. Defaults to the current checkout's Project.
     #[arg(long)]
@@ -23,6 +23,9 @@ pub(super) struct Add {
     /// ID of an existing Person.
     #[arg(long)]
     person: Option<Uuid>,
+    /// Email address of an existing Person visible to the Project's Firm.
+    #[arg(long)]
+    person_email: Option<String>,
     /// ID of an existing Entity.
     #[arg(long)]
     entity: Option<Uuid>,
@@ -45,7 +48,10 @@ struct ObservationInput<'a> {
     scope: &'static str,
     project_id: Uuid,
     subject: &'static str,
-    subject_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subject_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    person_email: Option<&'a str>,
     action: &'a str,
     detail: &'a str,
 }
@@ -78,10 +84,11 @@ async fn add(args: Add) -> Result<Receipt> {
         .project
         .or_else(|| manifest.and_then(|m| m.project))
         .context("pass --project or run from a Project checkout")?;
-    let (subject, subject_id) = match (args.person, args.entity) {
-        (Some(id), None) => ("person", id),
-        (None, Some(id)) => ("entity", id),
-        _ => anyhow::bail!("pass exactly one of --person or --entity"),
+    let (subject, subject_id) = match (args.person, args.person_email.as_deref(), args.entity) {
+        (Some(id), None, None) => ("person", Some(id)),
+        (None, Some(_), None) => ("person", None),
+        (None, None, Some(id)) => ("entity", Some(id)),
+        _ => anyhow::bail!("pass exactly one of --person, --person-email or --entity"),
     };
     let (base, token) = remote::resolve(host.as_deref())?;
     let project_id = projects::surfaces::resolve_project_id(&base, &token, &project).await?;
@@ -91,6 +98,7 @@ async fn add(args: Add) -> Result<Receipt> {
         project_id,
         subject,
         subject_id,
+        person_email: args.person_email.as_deref(),
         action: &args.action,
         detail: &args.detail,
     };
@@ -135,7 +143,8 @@ mod tests {
             scope: "project",
             project_id: Uuid::now_v7(),
             subject: "person",
-            subject_id: Uuid::now_v7(),
+            subject_id: Some(Uuid::now_v7()),
+            person_email: None,
             action: "witness",
             detail: "Observed the signing",
         };

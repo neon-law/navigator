@@ -60,6 +60,14 @@ records:
     jurisdiction:
       name: Nevada
       jurisdiction_type: state
+  - name: Business Corporation
+    jurisdiction:
+      name: New York
+      jurisdiction_type: state
+  - name: Government Agency
+    jurisdiction:
+      name: Nevada
+      jurisdiction_type: state
   - name: Family Trust
     icon: "hero-user-group"
     jurisdiction:

@@ -16,7 +16,7 @@ ci_matter_content_denied if {
     input.path[0] == "app"
     input.path[1] == "api"
     input.path[2] == "projects"
-    input.path[4] in {"docket", "deadlines", "documents", "matter", "astrology-chart", "labels"}
+    input.path[4] in {"docket", "deadlines", "documents", "matter", "astrology-chart", "labels", "references"}
     count(input.path) == 5
 }
 
@@ -1564,6 +1564,7 @@ route_allow if {
     not project_claims_path
     not billing_report_path
     not input.path[4] == "labels"
+    not input.path[4] == "references"
     is_authenticated(input.session)
 }
 
@@ -2172,6 +2173,17 @@ route_allow if {
     input.path[6] == "dri"
     count(input.path) == 7
     input.method in {"PUT", "DELETE"}
+    is_lawyer(input.session)
+}
+
+# Read or correct Project References within a lawyer's firm-side participation.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "references"
+    count(input.path) == 5
+    input.method in {"GET", "PATCH"}
     is_lawyer(input.session)
 }
 
