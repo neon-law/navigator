@@ -51,6 +51,7 @@ const WORKSPACE_DEPENDENCIES: &[&str] = &[
     "csv",
     "cucumber",
     "dbos",
+    "deunicode",
     "dioxus",
     "dioxus-core",
     "dioxus-fullstack-core",

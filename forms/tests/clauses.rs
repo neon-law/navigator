@@ -42,7 +42,7 @@ fn remaining_agreement_clauses_preserve_the_compiled_body_bytes() {
         ),
         (
             include_str!("../../templates/notations/neon_law/master_services_agreement.md"),
-            "438f8633d7b469f252bd48984c3f473232c40848d07b7720d1f353a280715640",
+            "25553b2e7cce1efac6b04a9afe4b19a79ecd66f50a52a4470b7fa5c47d27a0de",
         ),
         (
             include_str!("../../templates/notations/neon_law/business_associate_agreement.md"),
@@ -252,6 +252,25 @@ fn privacy_policy_includes_each_supplement_only_when_its_answer_is_yes() {
     assert!(!us_only.contains("European, UK, and Swiss"));
     let neither = forms::notation::fill(body, &context("no", "no"));
     assert!(!neither.contains("Supplement:"));
+}
+
+#[test]
+fn msa_drafting_note_and_questionnaire_agree_with_the_rendered_forum() {
+    let source = include_str!("../../templates/notations/neon_law/master_services_agreement.md");
+    let snapshot = rules::clauses::compile(source).unwrap();
+    let (header, body) = rules::frontmatter::split(&snapshot).unwrap();
+    let (note, agreement) = body
+        .split_once("-->")
+        .expect("the MSA has an internal drafting note");
+    let rendered = forms::notation::fill(
+        agreement,
+        &BTreeMap::from([("jurisdiction__seat".into(), "Nevada".into())]),
+    );
+
+    assert!(note.contains("uses AAA arbitration"));
+    assert!(header.contains("Where is the arbitration seated?"));
+    assert!(rendered.contains("final and binding arbitration"));
+    assert!(rendered.contains("seated in Nevada"));
 }
 
 #[test]

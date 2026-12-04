@@ -2544,8 +2544,8 @@ pub(crate) async fn resolve_intake_review(
     .await;
     let envelope = envelope_card(&status, &notation_row);
 
-    let rendered_html = match render_assembled_document(&render_deps(state), notation_id).await {
-        Ok(html) => html,
+    let assembled = match assemble_document(&render_deps(state), notation_id).await {
+        Ok(document) => document,
         Err(WorkflowDriveError::Context(ContextError::Questionnaire(error))) => {
             let (status, message) = if matches!(
                 error.as_ref(),
@@ -2569,7 +2569,7 @@ pub(crate) async fn resolve_intake_review(
         }
         Err(error) => {
             tracing::warn!(error = %error, %notation_id, "review: render failed");
-            String::new()
+            AssembledDocument::default()
         }
     };
     // Offer the questionnaire's questions as flaggable in the "Request changes"
@@ -2579,17 +2579,6 @@ pub(crate) async fn resolve_intake_review(
         .into_iter()
         .map(|(code, label)| webapp::intake_review::ReaskQuestion { code, label })
         .collect();
-
-    let governing_law_defaulted = match render_context_from_answers(
-        &state.application_store,
-        Some(&state.storage),
-        notation_id,
-    )
-    .await
-    {
-        Ok(ctx) => ctx.get(GOVERNING_LAW_DEFAULTED_MARKER).map(String::as_str) == Some("true"),
-        Err(_) => false,
-    };
 
     Ok(webapp::intake_review::IntakeReviewData {
         notation_id: notation_id.to_string(),
@@ -2605,8 +2594,9 @@ pub(crate) async fn resolve_intake_review(
             _ => None,
         },
         signature_request_id,
-        rendered_html,
-        governing_law_defaulted,
+        rendered_html: assembled.html,
+        governing_law_defaulted: assembled.governing_law_defaulted,
+        drafting_decisions: assembled.drafting_decisions,
         reask_questions,
         envelope,
         approve_send_label: "Approve and render PDF".to_string(),
@@ -3155,6 +3145,22 @@ pub(crate) async fn render_assembled_document(
     deps: &RenderDeps<'_>,
     notation_id: Uuid,
 ) -> Result<String, WorkflowDriveError> {
+    assemble_document(deps, notation_id)
+        .await
+        .map(|document| document.html)
+}
+
+#[derive(Default)]
+struct AssembledDocument {
+    html: String,
+    governing_law_defaulted: bool,
+    drafting_decisions: Vec<webapp::intake_review::DraftingDecision>,
+}
+
+async fn assemble_document(
+    deps: &RenderDeps<'_>,
+    notation_id: Uuid,
+) -> Result<AssembledDocument, WorkflowDriveError> {
     let notation_row = store::notations::find_by_id(deps.application_store, notation_id)
         .await?
         .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?;
@@ -3173,11 +3179,72 @@ pub(crate) async fn render_assembled_document(
     // for both dropped every `{{#if state=KEY}}` branch on review and PDF.
     let (keys, labels) =
         build_answer_context(deps.application_store, Some(deps.storage), notation_id).await?;
-    Ok(views::notation::render_filled_in_with_display(
-        &template_body,
-        &keys,
-        &labels,
-    ))
+    let drafting_decisions = if notation_row.state == "lawyer_review"
+        && template_row.code == "master_services_agreement"
+        && template_row.project_id.is_none()
+        && template_row.firm_id.is_none()
+    {
+        msa_drafting_decisions(&raw_template_body, &labels)
+    } else {
+        Vec::new()
+    };
+    Ok(AssembledDocument {
+        html: views::notation::render_filled_in_with_display(&template_body, &keys, &labels),
+        governing_law_defaulted: labels
+            .get(GOVERNING_LAW_DEFAULTED_MARKER)
+            .map(String::as_str)
+            == Some("true"),
+        drafting_decisions,
+    })
+}
+
+fn msa_drafting_decisions(
+    template: &str,
+    answers: &BTreeMap<String, String>,
+) -> Vec<webapp::intake_review::DraftingDecision> {
+    use webapp::intake_review::DraftingDecision;
+
+    let dispute = rules::clauses::pinned_sources(template)
+        .into_iter()
+        .find(|source| source.starts_with("dispute_resolution@"))
+        .map(|source| match source.as_str() {
+            "dispute_resolution@1" | "dispute_resolution@2" => {
+                format!("AAA arbitration ({source})")
+            }
+            _ => source,
+        });
+    let mut decisions = vec![DraftingDecision {
+        label: "Dispute resolution".into(),
+        value: dispute,
+    }];
+    decisions.extend(
+        [
+            ("Arbitration seat", "jurisdiction__seat"),
+            ("Governing law", "jurisdiction__law"),
+            ("Provider", "entity__company.name"),
+            ("Customer", "entity__other_party.name"),
+            ("Effective date", "custom_datetime__effective_date"),
+            ("Services and orders", "custom_text__business_order"),
+            ("Fees", "custom_text__business_fees"),
+            ("Support and availability", "custom_text__business_support"),
+            (
+                "Deliverables and ownership",
+                "custom_text__business_deliverables",
+            ),
+            ("Liability", "custom_text__business_liability"),
+            ("Term and renewal", "custom_text__business_term"),
+            ("Exit and data return", "custom_text__business_exit"),
+        ]
+        .into_iter()
+        .map(|(label, code)| DraftingDecision {
+            label: label.into(),
+            value: answers
+                .get(code)
+                .filter(|answer| !answer.trim().is_empty())
+                .cloned(),
+        }),
+    );
+    decisions
 }
 
 /// Storage-key convention for the offboarding letter PDF of a notation.
@@ -3953,6 +4020,43 @@ mod tests {
             let spec = workflows::workflow_spec_from_yaml(yaml).unwrap();
             assert!(super::review_path(&spec).is_err(), "unsupported intake path must be refused before runtime start");
         }
+    }
+
+    #[test]
+    fn msa_summary_matches_the_pinned_render_and_exposes_unanswered_terms() {
+        let template = rules::clauses::compile(include_str!(
+            "../../templates/notations/neon_law/master_services_agreement.md"
+        ))
+        .unwrap();
+        let answers = std::collections::BTreeMap::from([
+            ("jurisdiction__seat".into(), "Nevada".into()),
+            (
+                "custom_text__business_fees".into(),
+                "Fixed monthly fee".into(),
+            ),
+            ("custom_text__business_liability".into(), " ".into()),
+        ]);
+        let decisions = super::msa_drafting_decisions(&template, &answers);
+        let value = |label: &str| {
+            decisions
+                .iter()
+                .find(|decision| decision.label == label)
+                .expect("decision must be present")
+                .value
+                .as_deref()
+        };
+
+        assert_eq!(
+            value("Dispute resolution"),
+            Some("AAA arbitration (dispute_resolution@1)")
+        );
+        assert_eq!(value("Arbitration seat"), Some("Nevada"));
+        assert_eq!(value("Fees"), Some("Fixed monthly fee"));
+        assert_eq!(value("Liability"), None);
+        let html = views::notation::render_filled_in_with_display(&template, &answers, &answers);
+        assert!(html.contains("final and binding arbitration"));
+        assert!(html.contains("seated in Nevada"));
+        assert!(html.contains("Fixed monthly fee"));
     }
 
     /// Build an answer row carrying `state_name` and a primitive value, as

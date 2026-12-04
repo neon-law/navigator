@@ -31,7 +31,7 @@ pub enum PlanProvider {
 }
 
 impl PlanProvider {
-    const ALL: [Self; 3] = [Self::Arag, Self::LegalEase, Self::LegalShield];
+    pub(crate) const ALL: [Self; 3] = [Self::Arag, Self::LegalEase, Self::LegalShield];
 
     /// The storage spelling recorded beside the parsed notice.
     #[must_use]
@@ -241,7 +241,7 @@ fn non_empty(value: &str) -> Option<String> {
 
 /// The first case number `provider` prints in `haystack`: a token holding a
 /// digit right after one of its markers.
-fn case_number(provider: PlanProvider, haystack: &str) -> Option<String> {
+pub(crate) fn case_number(provider: PlanProvider, haystack: &str) -> Option<String> {
     provider
         .case_markers()
         .iter()

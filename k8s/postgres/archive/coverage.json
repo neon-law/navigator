@@ -445,6 +445,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "conflict_check",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "contingency_term",
         "kind": "table",
         "accessible": true
@@ -1420,6 +1427,13 @@
         "action": "export",
         "schema": "public",
         "name": "plan_fee_schedule",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "plan_first_contact",
         "kind": "table",
         "accessible": true
       },

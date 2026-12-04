@@ -119,6 +119,7 @@ aws-sdk-s3 = { version = "1.138", default-features = false, features = ["default
 thiserror = "2"
 # `store::firms::slug` folds a Firm name to ASCII (NFKD, then drops combining marks).
 unicode-normalization = "0.1.25"
+deunicode = "1.6"
 clap = { version = "4", features = ["derive", "env"] }
 comfy-table = { version = "8", default-features = false, features = ["tty"] }
 owo-colors = { version = "4", features = ["supports-colors"] }

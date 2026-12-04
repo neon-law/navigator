@@ -69,6 +69,13 @@ pub enum ApprovalNotice {
     Failed,
 }
 
+/// A drafting decision on the pinned Template, with an open value when no answer was recorded.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct DraftingDecision {
+    pub label: String,
+    pub value: Option<String>,
+}
+
 /// The review screen, resolved by the portal pre-layer.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct IntakeReviewData {
@@ -86,6 +93,8 @@ pub struct IntakeReviewData {
     /// True when governing law was filled as Nevada because no answer was stored.
     #[serde(default)]
     pub governing_law_defaulted: bool,
+    #[serde(default)]
+    pub drafting_decisions: Vec<DraftingDecision>,
     pub reask_questions: Vec<ReaskQuestion>,
     /// The envelope status card — `None` until a prepare or send
     /// persisted an envelope.
@@ -248,6 +257,18 @@ fn review_body(view: &IntakeReviewView) -> Element {
             }
             if let Some(card) = &data.envelope {
                 { envelope_card(card) }
+            }
+            if phase == Phase::AwaitingReview && !data.drafting_decisions.is_empty() {
+                section { "aria-labelledby": "drafting-decisions",
+                    h2 { id: "drafting-decisions", "Drafting decision summary" }
+                    dl { class: "detail-dl",
+                        for decision in &data.drafting_decisions {
+                            dt { "{decision.label}" }
+                            dd { {decision.value.as_deref().unwrap_or("Open")} }
+                        }
+                    }
+                    p { "Confirm any required order form, statement of work, service-level agreement, and data processing addendum." }
+                }
             }
             if phase == Phase::SentBack {
                 p { class: "nav-muted",
@@ -432,6 +453,7 @@ mod tests {
                 signature_request_id: signature.map(str::to_string),
                 rendered_html: "<article class=\"notation\"><p>body</p></article>".to_string(),
                 governing_law_defaulted: false,
+                drafting_decisions: Vec::new(),
                 reask_questions: vec![ReaskQuestion {
                     code: "person__client".to_string(),
                     label: "Client name".to_string(),
@@ -446,6 +468,29 @@ mod tests {
 
     fn render(view: &IntakeReviewView) -> String {
         dioxus_ssr::render_element(review_body(view))
+    }
+
+    #[test]
+    fn drafting_decisions_show_recorded_and_open_terms_in_lawyer_review() {
+        let mut review = view("lawyer_review", None);
+        assert!(!render(&review).contains("Drafting decision summary"));
+        review.data.drafting_decisions = vec![
+            DraftingDecision {
+                label: "Dispute resolution".into(),
+                value: Some("AAA arbitration (dispute_resolution@1)".into()),
+            },
+            DraftingDecision {
+                label: "Liability".into(),
+                value: None,
+            },
+        ];
+
+        let html = render(&review);
+        assert!(html.contains("Drafting decision summary"));
+        assert!(html.contains("AAA arbitration (dispute_resolution@1)"));
+        assert!(html.contains("<dt>Liability</dt><dd>Open</dd>"));
+        review.data.workflow_state = "signed".into();
+        assert!(!render(&review).contains("Drafting decision summary"));
     }
 
     /// A resolved envelope card the way the portal pre-layer composes it:

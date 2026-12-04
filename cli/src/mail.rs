@@ -377,6 +377,7 @@ enum Operation {
     /// `GET users/me/settings/sendAs/{address}` — the sending account's
     /// default signature, the draft's last signature source (LAW-316).
     ReadSendAs,
+    SearchDrafts,
     CreateDraft,
     UpdateDraft,
     /// `POST users/me/messages/{id}/modify` — the label write behind
@@ -402,6 +403,7 @@ fn endpoint(
             vec!["users", "me", "settings", "sendAs"],
             id.map(str::to_owned),
         ),
+        Operation::SearchDrafts => ("GET", vec!["users", "me", "drafts"], None),
         Operation::CreateDraft => ("POST", vec!["users", "me", "drafts"], None),
         Operation::UpdateDraft => ("PUT", vec!["users", "me", "drafts"], id.map(str::to_owned)),
         Operation::ModifyMessage => (
@@ -422,6 +424,7 @@ fn endpoint_suffix(operation: Operation) -> Option<&'static str> {
         | Operation::ReadMessage
         | Operation::ReadProfile
         | Operation::ReadSendAs
+        | Operation::SearchDrafts
         | Operation::CreateDraft
         | Operation::UpdateDraft => None,
     }
@@ -816,6 +819,26 @@ struct SendAs {
 #[derive(Debug, Deserialize)]
 struct DraftResponse {
     id: String,
+}
+
+#[derive(Deserialize)]
+struct DraftSearch {
+    #[serde(default)]
+    drafts: Vec<DraftSearchResult>,
+    #[serde(rename = "nextPageToken")]
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DraftSearchResult {
+    id: String,
+    message: DraftSearchMessage,
+}
+
+#[derive(Deserialize)]
+struct DraftSearchMessage {
+    #[serde(rename = "threadId")]
+    thread_id: String,
 }
 
 struct DraftMessage {
@@ -1999,8 +2022,7 @@ const INBOX_LABEL: &str = "INBOX";
 struct ArchivedMessage {}
 
 /// Archive one Gmail message — a web URL or message id — by removing its
-/// INBOX label. Never a trash delete, and never a send. This is the only
-/// Gmail write `inbox process` performs.
+/// INBOX label after processing. Draft creation and archiving are separate operations.
 pub async fn archive(reference: &str) -> Result<()> {
     let id = gmail_message_id(reference).ok_or_else(|| {
         unresolved_reference_or(
@@ -2010,6 +2032,109 @@ pub async fn archive(reference: &str) -> Result<()> {
     })?;
     let client = client().await?;
     client.archive_message(&id).await
+}
+
+/// Save the lawyer's unsent first-contact reply on the exact inbound Gmail thread.
+/// The stable Message-ID lets a retry recover the provider receipt after a lost response.
+pub(crate) async fn save_plan_first_contact(
+    id: Uuid,
+    source: &str,
+    member: &str,
+    mailbox: &str,
+    body: &str,
+) -> Result<String> {
+    save_plan_first_contact_on(&client().await?, id, source, member, mailbox, body).await
+}
+
+async fn save_plan_first_contact_on(
+    gmail: &GmailClient,
+    id: Uuid,
+    source: &str,
+    member: &str,
+    mailbox: &str,
+    body: &str,
+) -> Result<String> {
+    let source = source.trim().trim_start_matches('<').trim_end_matches('>');
+    if source.is_empty()
+        || !source
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'<' | b'>' | b'"'))
+    {
+        return Err(anyhow!("first-contact Message-ID is unavailable"));
+    }
+    let profile = gmail.profile().await?;
+    if !profile.email_address.eq_ignore_ascii_case(mailbox) {
+        return Err(anyhow!(
+            "the connected Gmail account does not own this inbox message"
+        ));
+    }
+    let threads = gmail
+        .search(&format!("rfc822msgid:<{source}>"), false)
+        .await?;
+    let [thread] = threads.as_slice() else {
+        return Err(anyhow!(
+            "the first-contact message must resolve to one Gmail thread"
+        ));
+    };
+    let thread = gmail.thread(&thread.id).await?;
+    let recipient = [member.to_owned()];
+    let message_id = format!("<plan-first-contact.{id}@navigator.invalid>");
+    let query = format!("rfc822msgid:{message_id}");
+    let drafts: DraftSearch = gmail
+        .call(
+            Operation::SearchDrafts,
+            None,
+            &[("q", &query), ("maxResults", "2")],
+            None,
+        )
+        .await?;
+    match (drafts.drafts.as_slice(), drafts.next_page_token) {
+        ([draft], None) if draft.message.thread_id == thread.id => return Ok(draft.id.clone()),
+        ([], None) => {}
+        _ => {
+            return Err(anyhow!(
+                "the first-contact draft needs lawyer reconciliation"
+            ))
+        }
+    }
+    let latest = thread
+        .messages
+        .iter()
+        .rev()
+        .find(|message| !message.label_ids.iter().any(|label| label == "DRAFT"))
+        .ok_or_else(|| anyhow!("the Gmail thread has no inbound message"))?;
+    if header(latest, "Message-ID").map(|id| id.trim().trim_matches(['<', '>'])) != Some(source)
+        || !header(latest, "From")
+            .and_then(email_from_address)
+            .is_some_and(|email| email.eq_ignore_ascii_case(member))
+    {
+        return Err(anyhow!(
+            "the Gmail thread has changed or its sender needs lawyer review"
+        ));
+    }
+    let subject = header(latest, "Subject")
+        .map(reply_subject)
+        .ok_or_else(|| anyhow!("the Gmail thread has no subject"))?;
+    let signed = account_signed(gmail, &profile.email_address, body, None).await?;
+    let (body, _) = with_history(&signed, None, quoted_history(latest).as_ref());
+    let raw = draft_raw(
+        &recipient,
+        &[],
+        &[],
+        &subject,
+        &body,
+        None,
+        header(latest, "Message-ID"),
+        &[],
+    )?;
+    let saved = gmail
+        .save_draft(&DraftMessage {
+            id: None,
+            thread_id: Some(thread.id),
+            raw: format!("Message-ID: {message_id}\r\n{raw}"),
+        })
+        .await?;
+    Ok(saved.id)
 }
 
 #[allow(clippy::too_many_lines)] // one dispatch arm per verb; each arm delegates
@@ -8185,5 +8310,68 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             assert!(archive("message-01").await.is_err());
             assert!(provision_oauth_client_secret("client-id", "shh").is_err());
         }
+    }
+    #[tokio::test]
+    async fn plan_reply_retry_recovers_the_draft_without_another_provider_write() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let id = uuid::Uuid::new_v4();
+        let responses = [
+            (
+                "/users/me/profile",
+                serde_json::json!({ "emailAddress": "lawyer@example.test" }),
+            ),
+            (
+                "/users/me/threads",
+                serde_json::json!({ "threads": [{ "id": "synthetic-thread" }] }),
+            ),
+            (
+                "/users/me/threads/synthetic-thread",
+                serde_json::json!({ "id": "synthetic-thread", "messages": [] }),
+            ),
+        ];
+        for (route, body) in responses {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/users/me/drafts"))
+            .and(query_param(
+                "q",
+                format!("rfc822msgid:<plan-first-contact.{id}@navigator.invalid>"),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "drafts": [{ "id": "saved-draft", "message": { "threadId": "synthetic-thread" } }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let gmail = super::GmailClient::with_base_url(
+            "synthetic".into(),
+            url::Url::parse(&server.uri()).unwrap(),
+        );
+        let saved = super::save_plan_first_contact_on(
+            &gmail,
+            id,
+            "<synthetic@example.test>",
+            "member@example.test",
+            "lawyer@example.test",
+            "Book a time.",
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved, "saved-draft");
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
     }
 }

@@ -295,6 +295,14 @@ erDiagram
         string subject
         datetime updated_at
     }
+    conflict_check {
+        uuid actor_person_id
+        datetime checked_at
+        uuid firm_id
+        uuid id
+        json query
+        json report
+    }
     contingency_term {
         uuid author_person_id
         string costs_deducted
@@ -1762,6 +1770,23 @@ erDiagram
         int supplemental_flat_cents
         int supplemental_hourly_cents
     }
+    plan_first_contact {
+        datetime accepted_at
+        uuid actor_person_id
+        uuid assignment_id
+        datetime calendar_event_at
+        string calendar_event_id
+        uuid conflict_check_id
+        uuid draft_attempt
+        datetime draft_attempted_at
+        uuid firm_id
+        datetime follow_up_at
+        string gmail_draft_id
+        uuid id
+        uuid message_id
+        string reply_body
+        int reply_template_version
+    }
     plan_intake {
         uuid accepted_by
         datetime assigned_at
@@ -2596,6 +2621,8 @@ erDiagram
     communication }o--|| communication : references
     person }o--|| communication : references
     project }o--|| communication : references
+    firm }o--|| conflict_check : references
+    person }o--|| conflict_check : references
     person }o--|| contingency_term : references
     project }o--|| contingency_term : references
     contingency_term }o--|| contingency_term_tier : references
@@ -2765,6 +2792,11 @@ erDiagram
     project }o--|| person_project_role : references
     firm }o--|| plan_fee_schedule : references
     legal_plan }o--|| plan_fee_schedule : references
+    conflict_check }o--|| plan_first_contact : references
+    firm }o--|| plan_first_contact : references
+    message }o--|| plan_first_contact : references
+    person }o--|| plan_first_contact : references
+    plan_intake }o--|| plan_first_contact : references
     entity }o--|| playbook : references
     brand }o--|| post : references
     entity }o--|| project : references
