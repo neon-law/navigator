@@ -524,7 +524,11 @@ fn entry_rows(inputs: &DocketInputs<'_>) -> Vec<Dated> {
             }
             let item = TimelineItem {
                 key: entry.id.to_string(),
-                number: entry.entry_number.clone(),
+                number: if store::cases::is_on_court_docket(entry) {
+                    entry.entry_number.clone()
+                } else {
+                    String::new()
+                },
                 kind: label(&entry.kind),
                 title: entry.title.clone(),
                 filer: entry.party.clone().unwrap_or_default(),

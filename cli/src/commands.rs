@@ -2014,13 +2014,15 @@ pub enum DocketCmd {
     /// `dockets:` case numbers, and the only one is used when there is one.
     /// A Project with no case row yet gets one opened from that number.
     Add {
-        /// The court's entry number, as text (`29` or `29-1`).
+        /// The court's entry number, as text (`29` or `29-1`), or `E1`, `E2`,
+        /// ... for an entry that is not on the court's docket.
         #[arg(long)]
         entry_number: String,
         /// `pleading`, `motion`, `opposition`, `reply`, `order`, `notice`,
         /// `stipulation`, `discovery_request`, `discovery_response`,
         /// `subpoena`, `expert_disclosure`, `hearing`, `trial`, `appeal`,
-        /// `settlement`, or `other`.
+        /// `settlement`, `other`, or `event` (something on the matter that is
+        /// not on the court's docket; number it `E1`, `E2`, ...).
         #[arg(long)]
         kind: String,
         /// The entry's text as the docket prints it.

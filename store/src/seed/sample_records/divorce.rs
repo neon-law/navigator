@@ -49,7 +49,7 @@ const fn court(on: &'static str, kind: EntryKind, title: &'static str) -> Entry 
 /// The case history, 6 January 2025 to 25 November 2026, in date order.
 pub(super) const DOCKET: &[Entry] = &[
     // Pleadings and temporary orders.
-    ours("2025-01-06", EntryKind::Other, "Engagement letter signed with Daybridge Divorce Law"),
+    ours("2025-01-06", EntryKind::Event, "Engagement letter signed with Daybridge Divorce Law"),
     ours("2025-01-14", EntryKind::Pleading, "Complaint for Divorce (with minor children)"),
     court("2025-01-14", EntryKind::Other, "Summons and Joint Preliminary Injunction issued"),
     ours("2025-01-22", EntryKind::Notice, "Affidavit of service: summons, complaint, and Joint Preliminary Injunction served on Hollis Tansy"),
@@ -66,13 +66,13 @@ pub(super) const DOCKET: &[Entry] = &[
     court("2025-04-08", EntryKind::Hearing, "Case management conference; custody referred to the Family Mediation Center"),
     court("2025-04-10", EntryKind::Order, "Case Management Order: discovery closes December 31, 2025; trial set on the March 2026 stack"),
     // Discovery, and the first motion to compel.
-    ours("2025-04-22", EntryKind::Notice, "NRCP 16.2 initial disclosures served"),
+    ours("2025-04-22", EntryKind::Event, "NRCP 16.2 initial disclosures served"),
     ours("2025-04-29", EntryKind::DiscoveryRequest, "Plaintiff's First Requests for Production served"),
     ours("2025-04-29", EntryKind::DiscoveryRequest, "Plaintiff's First Set of Interrogatories served"),
-    theirs("2025-05-13", EntryKind::Notice, "NRCP 16.2 initial disclosures served, without any retirement plan statement"),
+    theirs("2025-05-13", EntryKind::Event, "NRCP 16.2 initial disclosures served, without any retirement plan statement"),
     theirs("2025-06-02", EntryKind::DiscoveryResponse, "Responses and objections to Plaintiff's First Requests for Production"),
     theirs("2025-06-02", EntryKind::DiscoveryResponse, "Answers to Plaintiff's First Set of Interrogatories"),
-    court("2025-06-10", EntryKind::Other, "Counsel confer in good faith on the deficient responses; no agreement"),
+    court("2025-06-10", EntryKind::Event, "Counsel confer in good faith on the deficient responses; no agreement"),
     ours("2025-06-19", EntryKind::Motion, "Motion to Compel Discovery Responses and for Attorney's Fees under NRCP 37"),
     theirs("2025-07-03", EntryKind::Opposition, "Opposition to Motion to Compel"),
     ours("2025-07-10", EntryKind::Reply, "Reply in Support of Motion to Compel"),
@@ -92,7 +92,7 @@ pub(super) const DOCKET: &[Entry] = &[
     court("2025-10-28", EntryKind::Order, "Order Finding Defendant in Contempt: the $38,000 loan and its interest charged against his share of the 401(k); $6,300 in support arrears due in 30 days; $3,500 in fees"),
     // Valuation, custody, and the run-up to trial.
     entry("2025-11-06", EntryKind::Stipulation, "Stipulation and Order Appointing a Joint Actuary to value the Driftwood Freight Lines Retirement Plan benefit", None),
-    court("2025-11-18", EntryKind::Other, "Mediation at the Family Mediation Center: parenting agreement reached"),
+    court("2025-11-18", EntryKind::Event, "Mediation at the Family Mediation Center: parenting agreement reached"),
     entry("2025-12-04", EntryKind::Stipulation, "Stipulated Parenting Agreement and Order: joint legal custody, primary physical custody to Plaintiff", None),
     ours("2025-12-16", EntryKind::ExpertDisclosure, "Expert disclosure: the joint actuary's report on the pension's community share"),
     theirs("2025-12-30", EntryKind::ExpertDisclosure, "Rebuttal expert disclosure of a second actuary, served after the December 23 rebuttal deadline"),
@@ -116,11 +116,11 @@ pub(super) const DOCKET: &[Entry] = &[
     court("2026-06-11", EntryKind::Order, "Order Denying Motion to Alter or Amend, decided on the papers"),
     ours("2026-06-16", EntryKind::Notice, "Notice of Entry of Order Denying Motion to Alter or Amend"),
     // The QDROs.
-    ours("2026-06-23", EntryKind::Other, "Draft QDROs submitted to both plan administrators for pre-approval"),
-    court("2026-07-16", EntryKind::Other, "Time to appeal runs with no notice of appeal filed"),
-    court("2026-07-21", EntryKind::Other, "The 401(k) plan administrator pre-approves the draft QDRO"),
-    court("2026-07-28", EntryKind::Other, "The pension plan administrator rejects the draft QDRO: the survivor annuity must be designated a qualified pre-retirement survivor annuity, and the time-rule fraction needs a fixed numerator"),
-    theirs("2026-08-11", EntryKind::Other, "Defendant's counsel declines to approve the revised QDROs as to form"),
+    ours("2026-06-23", EntryKind::Event, "Draft QDROs submitted to both plan administrators for pre-approval"),
+    court("2026-07-16", EntryKind::Event, "Time to appeal runs with no notice of appeal filed"),
+    court("2026-07-21", EntryKind::Event, "The 401(k) plan administrator pre-approves the draft QDRO"),
+    court("2026-07-28", EntryKind::Event, "The pension plan administrator rejects the draft QDRO: the survivor annuity must be designated a qualified pre-retirement survivor annuity, and the time-rule fraction needs a fixed numerator"),
+    theirs("2026-08-11", EntryKind::Event, "Defendant's counsel declines to approve the revised QDROs as to form"),
     ours("2026-08-20", EntryKind::Motion, "Motion to Enter Qualified Domestic Relations Orders, to Enforce the Decree, and for Attorney's Fees"),
     theirs("2026-09-03", EntryKind::Opposition, "Opposition and Countermotion under NRCP 60(b) to Set Aside the Survivor-Annuity Provision"),
     ours("2026-09-14", EntryKind::Reply, "Reply in Support of Motion to Enter QDROs and Opposition to Countermotion"),

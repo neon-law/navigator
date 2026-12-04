@@ -65,31 +65,31 @@ const DOCKET: &[Entry] = &[
     },
     Entry {
         on: "2026-04-14",
-        kind: EntryKind::Other,
+        kind: EntryKind::Event,
         title: "The rest of the doughnut is eaten",
         party: Some(PLAINTIFF),
     },
     Entry {
         on: "2026-04-15",
-        kind: EntryKind::Other,
+        kind: EntryKind::Event,
         title: "Dermot learns of the soul term",
         party: Some(PLAINTIFF),
     },
     Entry {
         on: "2026-04-20",
-        kind: EntryKind::Other,
+        kind: EntryKind::Event,
         title: "Engagement letter signed with Neon Law",
         party: Some(PLAINTIFF),
     },
     Entry {
         on: "2026-05-02",
-        kind: EntryKind::Notice,
+        kind: EntryKind::Event,
         title: "Notice of rescission served",
         party: Some(PLAINTIFF),
     },
     Entry {
         on: "2026-06-11",
-        kind: EntryKind::Other,
+        kind: EntryKind::Event,
         title: "Affidavit of Odile Cruller drafted",
         party: Some("Plaintiff witness Odile Cruller"),
     },
@@ -119,7 +119,7 @@ const DOCKET: &[Entry] = &[
     },
     Entry {
         on: "2026-08-12",
-        kind: EntryKind::Other,
+        kind: EntryKind::Event,
         title: "Counsel meet and confer about the deficient responses",
         party: None,
     },
@@ -395,8 +395,16 @@ async fn open_docket(
     )
     .await?;
     let mut served = Vec::new();
-    for (index, entry) in fixture.docket.iter().enumerate() {
-        let number = (index + 1).to_string();
+    // The court numbers only what is on its docket; the matter's own entries number E1, E2, ... beside them.
+    let (mut filed, mut own) = (0, 0);
+    for entry in fixture.docket {
+        let number = if entry.kind.on_court_docket() {
+            filed += 1;
+            filed.to_string()
+        } else {
+            own += 1;
+            format!("E{own}")
+        };
         // A hearing or a trial day is scheduled, not filed or served.
         // The fixture calls each one at 9:00 a.m. Pacific, recorded in UTC.
         let scheduled = matches!(entry.kind, EntryKind::Hearing | EntryKind::Trial);
@@ -1054,6 +1062,27 @@ mod tests {
             .await
             .expect("docket");
         assert_eq!(docket.len(), divorce::DOCKET.len());
+        // Only what is on the court's docket carries a D.I. number, and those run 1, 2, 3 without gaps; the rest
+        // (discovery served, the engagement letter, mediation) is the matter's own, numbered E1, E2, ...
+        let mut court: Vec<u32> = Vec::new();
+        let mut ours: Vec<u32> = Vec::new();
+        for entry in &docket {
+            if crate::cases::is_on_court_docket(entry) {
+                court.push(entry.entry_number.parse().expect("a court number"));
+            } else {
+                let n = entry.entry_number.strip_prefix('E').expect("an E number");
+                ours.push(n.parse().expect("an E number"));
+            }
+        }
+        court.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(court, (1..=u32::try_from(court.len()).unwrap()).collect::<Vec<_>>());
+        assert_eq!(ours, (1..=u32::try_from(ours.len()).unwrap()).collect::<Vec<_>>());
+        let engagement = docket
+            .iter()
+            .find(|e| e.title.starts_with("Engagement letter"))
+            .expect("the engagement letter");
+        assert!(!crate::cases::is_on_court_docket(engagement), "{engagement:?}");
         for kind in [
             EntryKind::Motion,
             EntryKind::Opposition,

@@ -17,6 +17,9 @@ fn entry_status(entry: &store::cases::DocketEntry, superseded: bool) -> String {
     if superseded {
         return "Superseded".to_string();
     }
+    if !store::cases::is_on_court_docket(entry) {
+        return "Activity".to_string();
+    }
     match entry.kind.as_str() {
         "hearing" => "Hearing".to_string(),
         "trial" => "Trial".to_string(),
@@ -82,7 +85,11 @@ pub fn timeline_events(
             let event = CalendarEvent {
                 date: date.clone(),
                 sort_date: sort_date.map(|when| when.to_rfc3339()),
-                event: format!("D.I. {} · {}", entry.entry_number, entry.title),
+                event: if store::cases::is_on_court_docket(entry) {
+                    format!("D.I. {} · {}", entry.entry_number, entry.title)
+                } else {
+                    entry.title.clone()
+                },
                 status: entry_status(entry, superseded.contains(&entry.id)),
                 project: project.to_string(),
                 entity: entity.to_string(),
@@ -313,6 +320,22 @@ mod tests {
         );
         assert_eq!(rows[0].event, "D.I. 12 · Entry 12");
         assert_eq!(rows[1].event, "Order setting briefing schedule");
+    }
+
+    #[test]
+    fn an_entry_off_the_courts_docket_is_activity_without_a_docket_number() {
+        let rows = timeline_events(
+            &[
+                entry("E1", "discovery_request", Some("2026-03-05"), None),
+                entry("12", "motion", Some("2026-03-06"), None),
+            ],
+            &[],
+            "Sample matter",
+            "Sample LLC",
+        );
+        assert_eq!(rows[0].event, "Entry E1");
+        assert_eq!(rows[0].status, "Activity");
+        assert_eq!(rows[1].event, "D.I. 12 · Entry 12");
     }
 
     #[tokio::test]
