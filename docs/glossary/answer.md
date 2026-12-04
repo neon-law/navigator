@@ -7,6 +7,9 @@ description: >-
 A response to a [Question](question.md), recording the respondent, author, and source. Corrections append another
 response; a Notation reads the latest response for its questionnaire state.
 
+Firm-side lawyers on the Project see the current Answers and their authorship on the Notation review page and in the
+Project's Answers tab. The tab groups Answers by Notation.
+
 The table is `answer`.
 
 Schema: [`answer`](../../store/postgres/schema.sql).

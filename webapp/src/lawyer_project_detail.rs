@@ -196,31 +196,6 @@ impl DeadlineTabView {
     }
 }
 
-/// The questionnaire value shown in the lawyer's matter fields table.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
-pub struct MatterAnswerRow {
-    pub notation: String,
-    pub respondent: String,
-    pub question: String,
-    pub step: Option<String>,
-    pub value: String,
-    pub source: String,
-}
-
-#[cfg(feature = "server")]
-impl From<store::answers::MatterAnswer> for MatterAnswerRow {
-    fn from(row: store::answers::MatterAnswer) -> Self {
-        Self {
-            notation: row.notation,
-            respondent: row.respondent,
-            question: row.question,
-            step: row.step,
-            value: row.value,
-            source: row.source,
-        }
-    }
-}
-
 /// The rendered lawyer workbench — every field wasm-safe (plain scalars; no
 /// `store`/`SeaORM`/`cloud`/`repos` type crosses to the client build).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
@@ -237,7 +212,7 @@ pub struct LawyerDetailView {
     #[serde(default)]
     pub record_dir: String,
     #[serde(default)]
-    pub matter_answers: Vec<MatterAnswerRow>,
+    pub matter_answers: Vec<crate::intake_review::NotationAnswerRow>,
     /// The matter's one tab strip: Overview, its synced `pages:` through the
     /// lawyer lens, then the workbench built-ins.
     pub page_tabs: Vec<crate::sections::page::PageTab>,
@@ -639,6 +614,9 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     let Some(viewer) = viewer else {
         return Ok(not_found(id, role, logo, csrf_token));
     };
+    if active_tab == MatterTab::Fields && !viewer.is_firm_side() {
+        return Ok(not_found(id, role, logo, csrf_token));
+    }
     let entity = store::entities::find_by_id(&application_store, project.entity_id)
         .await
         .map_err(server_error)?;
@@ -1137,7 +1115,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 .await
                 .map_err(server_error)?
                 .into_iter()
-                .map(MatterAnswerRow::from)
+                .map(crate::intake_review::NotationAnswerRow::from)
                 .collect()
         } else {
             Vec::new()
@@ -1448,28 +1426,13 @@ pub fn LawyerProjectDetail() -> Element {
                         }
                     },
                     MatterTab::Fields => rsx! {
-                        h2 { "Custom fields" }
+                        h2 { "Answers" }
                         if view.matter_answers.is_empty() {
                             p { "No questionnaire answers recorded for this Project." }
-                        } else {
-                            div { class: "nav-table-wrap",
-                                table { class: "nav-table",
-                                    thead { tr {
-                                        for heading in ["Notation", "Respondent", "Question", "Answer", "Source"] { th { scope: "col", "{heading}" } }
-                                    } }
-                                    tbody {
-                                        for answer in &view.matter_answers {
-                                            tr {
-                                                td { "{answer.notation}" }
-                                                td { "{answer.respondent}" }
-                                                td { "{answer.question}" if let Some(step) = &answer.step { small { " ({step})" } } }
-                                                td { "{answer.value}" }
-                                                td { "{answer.source}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        }
+                        for group in view.matter_answers.chunk_by(|a, b| a.notation_id == b.notation_id) {
+                            h3 { "{group[0].notation}" }
+                            {crate::intake_review::answer_table(group, &[])}
                         }
                     },
                     MatterTab::Documents => rsx! {

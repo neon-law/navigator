@@ -2018,8 +2018,12 @@ async fn private_notation_reads_require_participation_from_every_tier() {
         let fx = build_fixture().await;
         let inventory = format!("/app/api/projects/{}/notation-inventory", fx.project_id);
         let answers = format!("/app/api/notations/{}/answers", fx.notation_id);
+        let review = format!(
+            "/app/lawyer/notations/{}/review?format=json",
+            fx.notation_id
+        );
 
-        for path in [&inventory, &answers] {
+        for path in [&inventory, &answers, &review] {
             for (label, auth) in [
                 ("unassigned owner", &fx.unassigned_owner),
                 ("unassigned admin", &fx.unassigned_admin),

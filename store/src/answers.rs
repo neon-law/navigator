@@ -233,46 +233,97 @@ pub async fn latest_for_state(
     Ok(rows.into_iter().next())
 }
 
-/// A current questionnaire answer on a matter, with the respondent and
-/// questionnaire step that distinguish repeated uses of the same Question.
+/// A current questionnaire answer with its respondent and authorship.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatterAnswer {
+    pub notation_id: Uuid,
     pub notation: String,
     pub respondent: String,
     pub question: String,
     pub step: Option<String>,
     pub value: String,
     pub source: String,
+    pub author: Option<String>,
+    pub recorded_at: DateTime<Utc>,
 }
 
-/// Read the latest answer per respondent and questionnaire step through the
-/// Notation's Project. Person-scoped answers have no matter attribution.
+/// Read the latest answer per Notation and questionnaire step through the Project.
+/// Person-scoped answers have no matter attribution.
 pub async fn current_for_project(
     _db: &ApplicationStore,
     project_id: Uuid,
 ) -> Result<Vec<MatterAnswer>, AnswerError> {
+    current_answers(project_id, None).await
+}
+
+/// Read the same current answers for one Notation belonging to this Project.
+pub async fn current_for_notation(
+    _db: &ApplicationStore,
+    project_id: Uuid,
+    notation_id: Uuid,
+) -> Result<Vec<MatterAnswer>, AnswerError> {
+    current_answers(project_id, Some(notation_id)).await
+}
+
+async fn current_answers(
+    project_id: Uuid,
+    notation_id: Option<Uuid>,
+) -> Result<Vec<MatterAnswer>, AnswerError> {
+    type Row = (
+        Uuid,
+        String,
+        String,
+        String,
+        Option<String>,
+        Json,
+        String,
+        Option<String>,
+        DateTime<Utc>,
+    );
+
     let pg = matter::authority_for(TABLE).await?;
-    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, Json, String)>(
-        "SELECT t.title, p.name, q.prompt, a.state_name, a.value, a.source
+    let rows = sqlx::query_as::<_, Row>(
+        "SELECT n.id AS notation_id, t.title AS notation, p.name AS respondent, q.prompt AS question,
+                a.state_name AS step, a.value, a.source, author.name AS author, a.inserted_at AS recorded_at
          FROM (
-           SELECT DISTINCT ON (a.notation_id, a.person_id, a.question_id, a.state_name) a.*
-           FROM answer a JOIN notation n ON n.id=a.notation_id
-           WHERE n.project_id=$1
-           ORDER BY a.notation_id,a.person_id,a.question_id,a.state_name,a.inserted_at DESC,a.id DESC
-         ) a JOIN notation n ON n.id=a.notation_id JOIN template t ON t.id=n.template_id
-         JOIN person p ON p.id=a.person_id JOIN question q ON q.id=a.question_id
-         ORDER BY t.title,n.id,p.name,p.id,q.prompt,q.id,a.state_name"
-    ).bind(project_id).fetch_all(pg.pool()).await.map_err(matter::MatterAuthorityError::from)?;
+           SELECT DISTINCT ON (a.notation_id, a.state_name, CASE WHEN a.state_name IS NULL THEN a.question_id END) a.*
+           FROM answer a JOIN notation n ON n.id = a.notation_id
+           WHERE n.project_id = $1 AND ($2::uuid IS NULL OR n.id = $2)
+           ORDER BY a.notation_id, a.state_name, CASE WHEN a.state_name IS NULL THEN a.question_id END,
+                    a.inserted_at DESC, a.id DESC
+         ) a JOIN notation n ON n.id = a.notation_id JOIN template t ON t.id = n.template_id
+         JOIN person p ON p.id = a.person_id JOIN question q ON q.id = a.question_id
+         LEFT JOIN person author ON author.id = a.authored_by_person_id
+         ORDER BY t.title, n.id, q.prompt, q.id, a.state_name",
+    )
+    .bind(project_id)
+    .bind(notation_id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(matter::MatterAuthorityError::from)?;
     Ok(rows
         .into_iter()
         .map(
-            |(notation, respondent, question, step, value, source)| MatterAnswer {
+            |(
+                notation_id,
+                notation,
+                respondent,
+                question,
+                step,
+                value,
+                source,
+                author,
+                recorded_at,
+            )| MatterAnswer {
+                notation_id,
                 notation,
                 respondent,
                 question,
                 step,
                 value: display_value(&value),
                 source,
+                author,
+                recorded_at,
             },
         )
         .collect())
@@ -876,9 +927,38 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .project_id;
-            let rows = super::current_for_project(&db, project).await.unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].value, "Current");
+            let lawyer = a_person(&db).await;
+            let newest = record(
+                &db,
+                &NewAnswer::new(question, lawyer, primitive("Corrected by the lawyer"))
+                    .in_notation(notation, "name")
+                    .authored_by(SOURCE_LAWYER, Some(lawyer)),
+            )
+            .await
+            .unwrap();
+            let current = super::current_for_project(&db, project).await.unwrap();
+            assert_eq!(current.len(), 1);
+            assert_eq!(current[0].value, "Corrected by the lawyer");
+            assert_eq!(current[0].source, SOURCE_LAWYER);
+            assert_eq!(current[0].notation_id, notation);
+            assert_eq!(current[0].recorded_at, newest.inserted_at);
+            assert_eq!(
+                current[0].author,
+                crate::persons::find_by_id(&db, lawyer)
+                    .await
+                    .unwrap()
+                    .map(|row| row.name),
+            );
+            assert_eq!(
+                super::current_for_notation(&db, project, notation)
+                    .await
+                    .unwrap(),
+                current,
+            );
+            assert!(super::current_for_notation(&db, project, other)
+                .await
+                .unwrap()
+                .is_empty());
         })
         .await;
     }

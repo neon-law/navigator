@@ -2492,6 +2492,35 @@ fn envelope_card(
         })
 }
 
+async fn review_notation(
+    state: &AdminState,
+    notation_id: Uuid,
+    session: &crate::session::SessionData,
+) -> Result<store::notations::Notation, Response> {
+    if !session.role.is_lawyer_tier() || session.scope.is_some() {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some(notation_row) = store::notations::find_by_id(&state.application_store, notation_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Err((StatusCode::NOT_FOUND, "notation not found").into_response());
+    };
+    let viewer = store::access::matter_viewer(
+        &state.application_store,
+        session.person_id,
+        session.role,
+        notation_row.project_id,
+    )
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    if !viewer.is_some_and(store::access::MatterViewer::is_firm_side) {
+        return Err((StatusCode::NOT_FOUND, "notation not found").into_response());
+    }
+    Ok(notation_row)
+}
+
 /// Resolve the notation review screen for `GET /app/lawyer/notations/:id/review`, in
 /// the wasm-safe shape the Dioxus page renders (#956 Phase 4).
 ///
@@ -2507,14 +2536,9 @@ pub(crate) async fn resolve_intake_review(
     state: &AdminState,
     notation_id: Uuid,
     format: Option<&str>,
+    session: &crate::session::SessionData,
 ) -> Result<webapp::intake_review::IntakeReviewData, Response> {
-    let Some(notation_row) = store::notations::find_by_id(&state.application_store, notation_id)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return Err((StatusCode::NOT_FOUND, "notation not found").into_response());
-    };
+    let notation_row = review_notation(state, notation_id, session).await?;
     let signature_request_id =
         store::signatures::request_id_for_notation(&state.application_store, notation_id)
             .await
@@ -2580,7 +2604,19 @@ pub(crate) async fn resolve_intake_review(
         .map(|(code, label)| webapp::intake_review::ReaskQuestion { code, label })
         .collect();
 
+    let answers = store::answers::current_for_notation(
+        &state.application_store,
+        notation_row.project_id,
+        notation_id,
+    )
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+    .into_iter()
+    .map(webapp::intake_review::NotationAnswerRow::from)
+    .collect();
+
     Ok(webapp::intake_review::IntakeReviewData {
+        answers,
         notation_id: notation_id.to_string(),
         workflow_state: notation_row.state,
         document_ready,
