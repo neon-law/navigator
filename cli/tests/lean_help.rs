@@ -85,6 +85,37 @@ fn the_lean_navigator_names_only_its_own_verbs() {
 }
 
 #[test]
+fn notation_catalog_lists_and_inspects_a_bundled_draft() {
+    use predicates::prelude::*;
+
+    let help = help(&["site", "notation", "create", "--help"]);
+    assert!(help.contains("navigator site notation catalog"));
+    Command::cargo_bin("navigator")
+        .unwrap()
+        .args(["site", "notation", "catalog"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "mutual_nda  Mutual Non-Disclosure Agreement  agreement",
+        ));
+    Command::cargo_bin("navigator")
+        .unwrap()
+        .args(["site", "notation", "inspect", "mutual_nda"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "people__signatories  people (list of rows with name, email",
+        ))
+        .stdout(predicate::str::contains("Signer roles:"));
+    Command::cargo_bin("navigator")
+        .unwrap()
+        .args(["site", "notation", "inspect", "does_not_exist"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown bundled Draft"));
+}
+
+#[test]
 fn sync_help_documents_the_checkout_directory_override() {
     assert!(help(&["sync", "--help"]).contains("--dir"));
 }
