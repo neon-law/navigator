@@ -166,6 +166,31 @@ pub(crate) async fn reconcile(
     .into_response())
 }
 
+fn consultation<'a>(
+    events: &'a [cloud::ProjectCalendarEvent],
+    title: &str,
+    contact: &plan_first_contacts::PendingContact,
+) -> Option<(&'a cloud::ProjectCalendarEvent, chrono::DateTime<Utc>)> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let start = event
+                .start
+                .date_time
+                .as_deref()?
+                .parse::<chrono::DateTime<Utc>>()
+                .ok()?;
+            (start >= contact.accepted_at
+                && event
+                    .summary
+                    .as_deref()
+                    .is_some_and(|summary| summary.eq_ignore_ascii_case(title))
+                && event.is_own_confirmed_event_for(&contact.email, contact.accepted_at))
+            .then_some((event, start))
+        })
+        .min_by_key(|(_, start)| *start)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,29 +225,4 @@ mod tests {
             Some("synthetic-event")
         );
     }
-}
-
-fn consultation<'a>(
-    events: &'a [cloud::ProjectCalendarEvent],
-    title: &str,
-    contact: &plan_first_contacts::PendingContact,
-) -> Option<(&'a cloud::ProjectCalendarEvent, chrono::DateTime<Utc>)> {
-    events
-        .iter()
-        .filter_map(|event| {
-            let start = event
-                .start
-                .date_time
-                .as_deref()?
-                .parse::<chrono::DateTime<Utc>>()
-                .ok()?;
-            (start >= contact.accepted_at
-                && event
-                    .summary
-                    .as_deref()
-                    .is_some_and(|summary| summary.eq_ignore_ascii_case(title))
-                && event.is_own_confirmed_event_for(&contact.email, contact.accepted_at))
-            .then_some((event, start))
-        })
-        .min_by_key(|(_, start)| *start)
 }
