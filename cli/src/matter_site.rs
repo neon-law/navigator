@@ -100,6 +100,7 @@ pub(crate) fn read_receipt_metadata(
 impl ExecutionArgs {
     fn record(self) -> remote::DocumentExecution {
         remote::DocumentExecution {
+            folder: None,
             receipt: self.receipt,
             envelope_id: self.envelope_id,
             signing: self

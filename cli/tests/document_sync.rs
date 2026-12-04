@@ -846,6 +846,46 @@ async fn project_sync_downloads_absent_bytes_and_a_repeat_run_changes_nothing() 
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn project_sync_keeps_legacy_rooted_slugs_without_reuploading_them() {
+    let fx = checkout().await;
+    let legacy = [
+        ("Work Product/Research/analysis.pdf", "memo"),
+        ("Work Product/Client Letters/draft.pdf", "letter"),
+        ("Client Production/exhibit.pdf", "exhibit"),
+        ("Docket Filings/final.pdf", "filing"),
+        ("mail/message-one/attachment.pdf", "letter"),
+    ];
+    let mut inventory = Vec::new();
+    for (slug, kind) in legacy {
+        let id = Uuid::now_v7();
+        let mut row = live_document(id, FILED, slug);
+        row["kind"] = kind.into();
+        row["filename"] = slug.rsplit('/').next().unwrap().into();
+        inventory.push(row);
+        mount_download(&fx.server, id, FILED).await;
+    }
+    mount_inventory(&fx.server, fx.project_id, inventory).await;
+
+    let (first, stdout, stderr) = fx.sync(&[]).await;
+    assert!(first.status.success(), "{stdout}{stderr}");
+    for (slug, _) in legacy {
+        assert_eq!(
+            fs::read(fx.root.path().join("documents").join(slug)).unwrap(),
+            FILED,
+            "{slug}"
+        );
+        assert!(fx.root.path().join(format!("blobs/{slug}.yaml")).is_file());
+    }
+
+    let preview = migrate_folders(fx.root.path(), &["--dry-run"]);
+    assert!(preview.contains("0 file(s) moved"), "{preview}");
+    let (repeat, stdout, stderr) = fx.sync(&[]).await;
+    assert!(repeat.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("0 added, 0 updated, 5 skipped"), "{stdout}");
+    assert!(writes(&fx.server).await.is_empty(), "{stdout}");
+}
+
 /// Row 3: untouched bytes and a newer live revision. The overwrite needs a
 /// yes; `--yes` gives it, and the pointer follows the live revision.
 #[tokio::test(flavor = "multi_thread")]
@@ -2294,6 +2334,39 @@ async fn project_sync_uploads_a_file_dropped_into_a_matter_folder_with_its_kind(
     );
     assert_eq!(pointer.current_version.asset_id, created);
     assert_eq!(fx.local("set-one/responses.pdf"), bytes);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_sync_files_draft_motions_with_an_accepted_document_kind() {
+    let fx = checkout().await;
+    let folder = "Work Product/Motions (Work Product)";
+    let slug = "dismiss/draft.pdf";
+    mount_inventory(&fx.server, fx.project_id, Vec::new()).await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/api/projects/{}/documents",
+            fx.project_id
+        )))
+        .and(wiremock::matchers::body_partial_json(serde_json::json!({
+            "kind": "filing", "folder": folder, "slug": slug
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json({
+            let mut pointer = committed_pointer(Uuid::now_v7(), FILED, 1, None, "internal");
+            pointer["kind"] = "filing".into();
+            pointer["folder"] = folder.into();
+            pointer
+        }))
+        .mount(&fx.server)
+        .await;
+    write(fx.root.path(), &format!("documents/{folder}/{slug}"), FILED);
+
+    let (output, stdout, stderr) = fx.sync(&["--yes"]).await;
+
+    assert!(output.status.success(), "{stdout}{stderr}");
+    let pointer = fx.pointer(slug);
+    assert_eq!(pointer.kind, "filing");
+    assert_eq!(pointer.matter_folder().as_str(), folder);
+    assert_eq!(fx.local(slug), FILED);
 }
 
 /// A file dropped into Client Production is filed as an exhibit, and its

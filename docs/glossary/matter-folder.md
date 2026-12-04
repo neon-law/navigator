@@ -28,7 +28,8 @@ folder follows from `kind`: `exhibit` → Client Production, `letter` → Corres
 `stipulation` → Stipulations (Work Product), `transcript` → Client Calls (Work Product), `onboarding` → Engagement,
 `receipt` → Costs, and all other kinds → Work Product. The `Client Production/Agreements` and `Client
 Production/Screenshots` subfolders (LAW-215) hold their documents only where a pointer's `folder:` names them or a
-migration filed them there; no `kind` maps to them by default.
+migration filed them there; no `kind` maps to them by default. New files dropped into Motions (Work Product) upload as
+`filing` with their folder recorded explicitly.
 
 The `Mail (Correspondence)` folder holds original .eml messages.
 

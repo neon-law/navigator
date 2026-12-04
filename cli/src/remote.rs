@@ -1250,10 +1250,10 @@ pub struct LiveDocumentSummary {
     pub folder: Option<String>,
 }
 
-/// How an executed document was executed, as an upload records it. Empty for
-/// every upload that is not an executed document.
+/// Optional placement and execution metadata for a document upload.
 #[derive(Debug, Clone, Default)]
 pub struct DocumentExecution {
+    pub folder: Option<model::document_pointers::MatterFolder>,
     pub envelope_id: Option<Uuid>,
     pub receipt: Option<model::documents::ReceiptMetadata>,
     pub signing: Option<model::documents::Signing>,
@@ -1269,6 +1269,9 @@ impl DocumentExecution {
             self.envelope_id,
         )
         .map_err(anyhow::Error::msg)?;
+        if let Some(folder) = self.folder {
+            body["folder"] = serde_json::json!(folder.as_str());
+        }
         if let Some(id) = self.envelope_id {
             body["envelope_id"] = serde_json::json!(id);
         }
@@ -8459,6 +8462,7 @@ mod tests {
         .unwrap();
 
         let execution = DocumentExecution {
+            folder: None,
             envelope_id: Some(Uuid::from_u128(123)),
             receipt: None,
             signing: Some(store::documents::Signing {
@@ -13169,6 +13173,7 @@ mod tests {
             commission_expires: chrono::NaiveDate::from_ymd_opt(2029, 1, 1).unwrap(),
         };
         let execution = DocumentExecution {
+            folder: None,
             envelope_id: None,
             receipt: None,
             signing: Some(signing),

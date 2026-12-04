@@ -381,8 +381,9 @@ impl MatterFolder {
     }
 
     /// The kind a file dropped into this folder is uploaded with when its
-    /// path names no more specific one. The inverse of [`Self::for_kind`]
-    /// where a kind names exactly one folder; `unclassified` where none does.
+    /// path names no more specific one. Draft motions upload as filings with
+    /// their folder recorded explicitly. Other uncategorized files upload as
+    /// `unclassified`.
     #[must_use]
     pub const fn default_kind(self) -> &'static str {
         match self {
@@ -392,7 +393,7 @@ impl MatterFolder {
             Self::DocketFilings => "pleading",
             Self::ClientCallsWorkProduct => "transcript",
             Self::ResearchWorkProduct => "memo",
-            Self::MotionsWorkProduct => "motion",
+            Self::MotionsWorkProduct => "filing",
             Self::StipulationsWorkProduct => "stipulation",
             Self::Engagement => "onboarding",
             _ => "unclassified",
@@ -405,15 +406,26 @@ impl MatterFolder {
 /// captures) are keyed to that path.
 pub const SIBLING_FOLDERS: &[&str] = &["onboarding", "offboarding", "invoices", "cases", "rules"];
 
-/// Where a document named `slug` sits below a checkout's `documents/`
-/// (LAW-189): at the slug itself when its first component is one of the
-/// [`SIBLING_FOLDERS`], else under `folder` — a `Work Product` subfolder's
-/// name is its whole path below `documents/`, so its bytes nest
-/// `Work Product/Research (Work Product)/<slug>` (LAW-215).
+/// Whether an older slug already names its path below `documents/`.
+#[must_use]
+pub fn is_legacy_rooted_slug(slug: &std::path::Path) -> bool {
+    let mut components = slug.components();
+    let first = components.next().and_then(|part| part.as_os_str().to_str());
+    components.next().is_some()
+        && first.is_some_and(|first| {
+            first == "mail"
+                || MatterFolder::parse(first)
+                    .is_some_and(|folder| folder != MatterFolder::Discovery)
+        })
+}
+
+/// Where a document named `slug` sits below a checkout's `documents/`.
+/// Sibling folders and legacy rooted slugs keep their paths. Other slugs
+/// are relative to `folder`, including its full path for nested folders.
 #[must_use]
 pub fn documents_path(slug: &str, folder: MatterFolder) -> String {
     let first = slug.split('/').next().unwrap_or_default();
-    if SIBLING_FOLDERS.contains(&first) {
+    if SIBLING_FOLDERS.contains(&first) || is_legacy_rooted_slug(std::path::Path::new(slug)) {
         slug.to_string()
     } else {
         format!("{}/{slug}", folder.as_str())

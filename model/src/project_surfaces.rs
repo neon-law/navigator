@@ -89,6 +89,10 @@ pub struct ProjectHandles {
     pub client_dri: Vec<String>,
     pub private_slack_channel: Option<String>,
     pub private_notion_page: Option<String>,
+    /// Whether the owning Firm has an active Notion collaboration connection.
+    /// Absent when a deployment does not report connection status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notion_collaboration: Option<bool>,
     /// The Project's shared Google Calendar id. `#[serde(default)]` so a
     /// response from a server that predates the column still deserializes.
     #[serde(default)]

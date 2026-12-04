@@ -169,6 +169,7 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
     let live_plan = if from_live {
         fill_from_live(host, project, &mut values).await?
     } else {
+        verify_requested_notion_page(host, project, &parsed, values[3].as_deref()).await?;
         None
     };
     if clear_calendar {
@@ -488,6 +489,48 @@ fn apply_manifest_values(
     Ok((updated, changed))
 }
 
+async fn verify_requested_notion_page(
+    host: &str,
+    project: &str,
+    declared: &manifest::Manifest,
+    page: Option<&str>,
+) -> Result<()> {
+    let Some(page) = page else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        declared.project.as_deref() == Some(project),
+        "--private-notion-page must target the Project named in navigator.yaml"
+    );
+    let (base, token) = remote::resolve(Some(host))?;
+    let live_project = surfaces::resolve_visible_project(&base, &token, project).await?;
+    declared
+        .check_live_ownership(live_project.firm_id, live_project.brand.as_deref())
+        .map_err(anyhow::Error::msg)?;
+    let live = surfaces::get_handles(&base, &token, live_project.id).await?;
+    check_notion_coordinate(project, page, &live)
+}
+
+fn check_notion_coordinate(
+    project: &str,
+    page: &str,
+    live: &model::project_surfaces::ProjectHandles,
+) -> Result<()> {
+    anyhow::ensure!(
+        live.code == project,
+        "the site returned a different Project"
+    );
+    let live_page = live
+        .private_notion_page
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    anyhow::ensure!(
+        super::gate::handle_matches_live(Some(page), live_page),
+        "the supplied private Notion page disagrees with the live Project; use `navigator project set --from-live`"
+    );
+    Ok(())
+}
+
 /// Fill each coordinate not supplied by a flag from the live Project row.
 async fn fill_from_live(
     host: &str,
@@ -497,6 +540,13 @@ async fn fill_from_live(
     let (base, token) = remote::resolve(Some(host))?;
     let project_id = surfaces::resolve_project_id(&base, &token, project).await?;
     let live = surfaces::get_handles(&base, &token, project_id).await?;
+    anyhow::ensure!(
+        live.code == project,
+        "the site returned a different Project"
+    );
+    if let Some(page) = values[3].as_deref() {
+        check_notion_coordinate(project, page, &live)?;
+    }
     if !live.dangling_dri_person_ids.is_empty() {
         eprintln!(
             "navigator project set: {} DRI participation(s) on the live Project point to a \
@@ -508,7 +558,9 @@ async fn fill_from_live(
         live.lawyer_dri.first().cloned(),
         live.client_dri.first().cloned(),
         live.private_slack_channel,
-        live.private_notion_page,
+        live.private_notion_page
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| Some(manifest::NOT_PROVISIONED.to_string())),
         live.calendar_id,
         live.drive_folder_id,
     ];
@@ -1099,6 +1151,103 @@ mod tests {
         };
         let error = outcome(dir.path(), absent).await.unwrap_err();
         assert_eq!(error, "no live Project");
+    }
+
+    #[tokio::test]
+    async fn from_live_reconciles_an_unprovisioned_notion_page_and_gate_accepts_it() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) =
+            site(json!([{"id": id, "code": CODE, "firm_id": FIRM, "brand": "sample"}])).await;
+        let host = server.uri();
+        let original = format!(
+            "{}  firm: {FIRM}\n  brand: sample\n",
+            manifest_on("site.example.test")
+        );
+        let (dir, path) = checkout(&original);
+        let handles = json!({
+            "code": CODE, "repository_url": null,
+            "lawyer_dri": ["lawyer@example.com"], "client_dri": ["client@example.com"],
+            "private_slack_channel": "https://slack.example.com/private",
+            "private_notion_page": null, "notion_collaboration": false,
+            "calendar_id": "c_0123@group.calendar.example.com"
+        });
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/project-surfaces/{id}"),
+            200,
+            handles.clone(),
+        )
+        .await;
+        let handles = serde_json::from_value(handles).unwrap();
+        let stale = super::manifest::parse(&original).unwrap();
+        let mismatch = super::super::gate::check_manifest_handles(&stale, &handles)
+            .unwrap_err()
+            .to_string();
+        assert!(mismatch.contains("manifest records a URL"), "{mismatch}");
+        assert!(mismatch.contains("Live Project has no page"), "{mismatch}");
+        assert!(
+            mismatch.contains("Firm has no Notion collaboration"),
+            "{mismatch}"
+        );
+
+        let supplied = SetRequest {
+            supplied: [
+                None,
+                None,
+                None,
+                Some("https://notion.example.com/proposed"),
+            ],
+            ..request(&host)
+        };
+        let refusal = outcome(dir.path(), supplied).await.unwrap_err();
+        assert!(
+            refusal.contains("disagrees with the live Project"),
+            "{refusal}"
+        );
+
+        let preview = SetRequest {
+            from_live: true,
+            dry_run: true,
+            ..request(&host)
+        };
+        assert_eq!(
+            outcome(dir.path(), preview).await.unwrap(),
+            "private_notion_page"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let reconcile = || SetRequest {
+            from_live: true,
+            ..request(&host)
+        };
+        assert_eq!(
+            outcome(dir.path(), reconcile()).await.unwrap(),
+            "private_notion_page"
+        );
+        let updated = std::fs::read_to_string(&path).unwrap();
+        let reconciled = super::manifest::parse(&updated).unwrap();
+        assert_eq!(
+            reconciled.private_notion_page.as_deref(),
+            Some("not provisioned")
+        );
+        assert_eq!(
+            reconciled.private_slack_channel,
+            stale.private_slack_channel
+        );
+        assert_eq!(reconciled.firm, stale.firm);
+        assert_eq!(reconciled.brand, stale.brand);
+        super::super::gate::check_manifest_handles(&reconciled, &handles).unwrap();
+        assert_eq!(
+            outcome(dir.path(), reconcile()).await.unwrap(),
+            "coordinates already current"
+        );
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| { request.method == wiremock::http::Method::GET }));
     }
 
     #[tokio::test]

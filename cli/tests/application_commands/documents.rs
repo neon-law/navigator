@@ -602,6 +602,25 @@ async fn document_log_get_and_diff_read_the_revision_chain_a_pointer_names() {
 }
 
 #[tokio::test]
+async fn document_log_marks_a_deleted_revision_without_selecting_it_by_default() {
+    let site = checkout("sample").await;
+    let asset = Uuid::now_v7();
+    let blob = "blobs/memos/notes.txt.yaml";
+    put(&site, blob, pointer(asset, SECOND));
+    let mut deleted = revision(1, asset, SECOND, true);
+    deleted["deleted_at"] = json!("2026-09-06T12:00:00Z");
+    serve_chain(&site, "memos/notes.txt", json!([deleted])).await;
+
+    let log = site.navigator(&["site", "document", "log", blob]).await;
+    let printed = log.succeeded();
+    assert!(printed.contains("deleted"), "{printed}");
+    assert!(!printed.contains('*'), "{printed}");
+    site.navigator(&["site", "document", "get", blob, "--out", "fetched.txt"])
+        .await
+        .refused(2, "no revision is visible");
+}
+
+#[tokio::test]
 async fn document_get_refuses_bytes_that_miss_the_recorded_digest_or_size() {
     let site = checkout("sample").await;
     let (first, second, third) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());

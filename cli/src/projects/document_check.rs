@@ -28,6 +28,7 @@ use crate::remote::{DocumentClient, IntegrityAsset, RevisionSummary, RevisionsRe
 
 const REWRITE: &str = "rewrite the drifted pointer";
 const WRITE_POINTER: &str = "write the missing pointer";
+const NO_LIVE_DOCUMENT: &str = "no live document for this pointer; run `navigator project sync` to upload it or remove the pointer";
 const MOVE_LEGACY_POINTERS: &str = "move the legacy pointers from documents/ to blobs/";
 
 /// The Case Timeline drift gate: every record file in
@@ -265,7 +266,17 @@ impl<'a> LiveSession<'a> {
                     Box::pin(async move { client.integrity_page(deep, offset, limit).await })
                 })
                 .await?;
-            match crate::remote::integrity_advance(&mut merged, page, offset)? {
+            let next = crate::remote::integrity_advance(&mut merged, page, offset)?;
+            if offset > 0 || next.is_some() {
+                let read = merged.assets.len();
+                match merged.total {
+                    Some(total) => {
+                        eprintln!("document integrity: read {read} of {total} asset rows");
+                    }
+                    None => eprintln!("document integrity: read {read} asset rows"),
+                }
+            }
+            match next {
                 None => return Ok(merged),
                 Some(next) => offset = next,
             }
@@ -427,6 +438,12 @@ pub async fn check_with(
     let integrity = session.integrity(deep).await?;
     let mut errors = Vec::new();
     let mut locals = index_pointers(dir, &mut errors)?;
+    let assets_by_id: BTreeMap<_, _> = integrity
+        .assets
+        .iter()
+        .rev()
+        .map(|asset| (asset.asset_id, asset))
+        .collect();
 
     for asset in &integrity.assets {
         for message in row_problems(asset, deep) {
@@ -477,7 +494,7 @@ pub async fn check_with(
             &slug,
             key,
             &live,
-            &integrity.assets,
+            &assets_by_id,
             &mut locals,
             write,
             deep,
@@ -488,6 +505,22 @@ pub async fn check_with(
             &removed,
         )?;
     }
+    report_unclaimed_pointers(dir, &session, &locals, &claimed, &unread, &mut errors).await;
+    Ok(Outcome {
+        errors,
+        fixes,
+        warnings,
+    })
+}
+
+async fn report_unclaimed_pointers(
+    dir: &Path,
+    session: &LiveSession<'_>,
+    locals: &BTreeMap<String, Local>,
+    claimed: &BTreeSet<String>,
+    unread: &BTreeSet<String>,
+    errors: &mut Vec<CheckFailure>,
+) {
     let unclaimed = locals.iter().filter(|(slug, local)| {
         // A live slug whose revisions could not be read already carries
         // that failure; it is not a missing document.
@@ -503,22 +536,39 @@ pub async fn check_with(
     let unclaimed: BTreeMap<&String, &Local> = unclaimed.collect();
     for (slug, read) in session.list_each(unclaimed.keys().copied()).await {
         let message = match read {
-            Ok(live) if live.revisions.iter().any(|revision| revision.operative) => {
+            Ok(live)
+                if live
+                    .revisions
+                    .iter()
+                    .any(|revision| revision.operative && revision.deleted_at.is_none()) =>
+            {
                 "the live chain is missing from the integrity report".to_string()
             }
+            Ok(live)
+                if live
+                    .revisions
+                    .iter()
+                    .all(|revision| revision.deleted_at.is_some()) =>
+            {
+                if let Some(latest) = live.revisions.first() {
+                    let code =
+                        read_manifest(dir).map_or_else(|_| "<code>".to_string(), |(code, _)| code);
+                    format!(
+                        "the live chain is soft-deleted. Run `navigator site document restore --project {code} {}` or remove the pointer",
+                        latest.asset_id
+                    )
+                } else {
+                    NO_LIVE_DOCUMENT.to_string()
+                }
+            }
             Err(error) if is_session_failure(&error) => format!("{error:#}"),
-            _ => "no live document for this pointer; run `navigator project sync` to upload it or remove the pointer".to_string(),
+            _ => NO_LIVE_DOCUMENT.to_string(),
         };
         errors.push(CheckFailure {
             location: unclaimed[slug].relative().to_string(),
             message,
         });
     }
-    Ok(Outcome {
-        errors,
-        fixes,
-        warnings,
-    })
 }
 
 fn transcript_source_problem(asset: &IntegrityAsset, assets: &[IntegrityAsset]) -> Option<String> {
@@ -827,7 +877,7 @@ fn reconcile_slug(
     slug: &str,
     key: String,
     live: &RevisionsResponse,
-    assets: &[IntegrityAsset],
+    assets: &BTreeMap<Uuid, &IntegrityAsset>,
     locals: &mut BTreeMap<String, Local>,
     write: bool,
     deep: bool,
@@ -969,12 +1019,12 @@ fn local_pointer(local: Option<&Local>) -> Option<&DocumentPointer> {
 /// is its own error, and it blocks creating a pointer for a document the
 /// checkout does not already name.
 fn operative_storage_ok(
-    assets: &[IntegrityAsset],
+    assets: &BTreeMap<Uuid, &IntegrityAsset>,
     asset_id: Uuid,
     deep: bool,
     errors: &mut Vec<CheckFailure>,
 ) -> bool {
-    if let Some(asset) = assets.iter().find(|asset| asset.asset_id == asset_id) {
+    if let Some(asset) = assets.get(&asset_id) {
         return storage_problem(asset, deep).is_none();
     }
     errors.push(CheckFailure {
@@ -1933,6 +1983,53 @@ mod tests {
             value["sha256_matches"] = serde_json::json!(matches);
         }
         value
+    }
+
+    #[tokio::test]
+    async fn a_deleted_chain_names_restore_or_pointer_removal_in_the_gate() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        write_tree(dir.path(), "navigator.yaml", "project: synthetic-project\n");
+        write_tree(
+            dir.path(),
+            "blobs/draft.pdf.yaml",
+            &pointer_yaml(asset_id, SHA),
+        );
+        gitignore(dir.path());
+        mount_integrity(&server, project_id, serde_json::json!({"assets": []})).await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project_id}/documents/revisions")))
+            .and(query_param("slug", "draft.pdf"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "kind": "filing",
+                "revisions": [{
+                    "version": 1, "asset_id": asset_id, "created_at": "2026-09-05T12:00:00Z",
+                    "sha256": SHA, "size_bytes": 18, "filename": "draft.pdf",
+                    "visibility": "internal", "operative": true, "deleted_at": "2026-09-06T12:00:00Z"
+                }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let outcome = check(dir.path(), &client(&server, project_id), true, false)
+            .await
+            .unwrap();
+        assert_eq!(outcome.errors.len(), 1, "{:?}", outcome.errors);
+        let failure = &outcome.errors[0];
+        assert_eq!(failure.location, "blobs/draft.pdf.yaml");
+        assert!(failure.message.contains("soft-deleted"), "{failure:?}");
+        assert!(
+            failure.message.contains(&format!(
+                "navigator site document restore --project synthetic-project {asset_id}"
+            )),
+            "{failure:?}"
+        );
+        assert!(
+            failure.message.contains("remove the pointer"),
+            "{failure:?}"
+        );
+        assert!(outcome.fixes.is_empty(), "{:?}", outcome.fixes);
     }
 
     #[tokio::test]
@@ -2965,6 +3062,100 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["blobs/a.pdf.yaml", "blobs/b.pdf.yaml"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_large_ci_document_gate_resumes_at_the_expired_page_and_checks_every_pointer() {
+        const ROWS: usize = 1_053;
+        let (server, project_id, _) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        let limits = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let route = format!("/app/api/projects/{project_id}/documents/integrity");
+        let mut rows = Vec::new();
+        for index in 0..ROWS {
+            let filename = format!("{index:04}.pdf");
+            let slug = format!("d/{filename}");
+            let id = Uuid::now_v7();
+            write_tree(
+                dir.path(),
+                &format!("blobs/{slug}.yaml"),
+                &pointer_yaml(id, SHA),
+            );
+            let mut row = asset(id, Some(&slug), true, None);
+            row["kind"] = serde_json::json!("filing");
+            row["sha256"] = serde_json::json!(SHA);
+            row["filename"] = serde_json::json!(filename);
+            row["operative"] = serde_json::json!(true);
+            row["version"] = serde_json::json!(1);
+            row["revision"] = serde_json::json!({
+                "asset_id": id, "sha256": SHA, "filename": filename, "version": 1,
+                "size_bytes": 18, "operative": true, "visibility": "internal",
+                "created_at": "2026-09-05T12:00:00Z"
+            });
+            rows.push(row);
+        }
+        Mock::given(method("GET"))
+            .and(path(route.clone()))
+            .and(header("authorization", "Bearer test-token"))
+            .and(query_param("offset", "1000"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("session expired"))
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(route.clone()))
+            .and(header("authorization", "Bearer test-token"))
+            .respond_with(Paged {
+                rows: rows.clone(),
+                limits: limits.clone(),
+            })
+            .with_priority(2)
+            .expect(20)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(route.clone()))
+            .and(header("authorization", "Bearer fresh-token"))
+            .and(query_param("offset", "1000"))
+            .respond_with(Paged {
+                rows: rows.clone(),
+                limits: limits.clone(),
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(route))
+            .and(header("authorization", "Bearer fresh-token"))
+            .and(query_param("offset", "1050"))
+            .respond_with(Paged {
+                rows,
+                limits: limits.clone(),
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (remint, mints) = counting_remint();
+
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            check_with(
+                dir.path(),
+                &client(&server, project_id),
+                Some(&remint),
+                false,
+                false,
+            ),
+        )
+        .await
+        .expect("the batched gate stays within 30 seconds")
+        .unwrap();
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert!(outcome.fixes.is_empty(), "{:?}", outcome.fixes);
+        assert_eq!(mints.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(limits.lock().unwrap().as_slice(), &[50; 22]);
     }
 
     /// LAW-268: an integrity page the deployment keeps refusing after

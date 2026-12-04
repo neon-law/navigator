@@ -259,9 +259,16 @@ pub async fn read_handles(
         .await
         .map_err(|error| SurfaceError::Db(error.to_string()))?
         .ok_or(SurfaceError::NotFound)?;
-    crate::project_collaboration::CollaborationConnections::for_firm(project.firm_id)
-        .await
-        .redact(&mut project);
+    let connections = crate::project_collaboration::CollaborationConnections::for_firms(
+        project.firm_id.as_slice(),
+    )
+    .await
+    .map_err(|error| SurfaceError::Db(error.to_string()))?;
+    let collaboration = project
+        .firm_id
+        .and_then(|firm_id| connections.get(&firm_id).copied())
+        .unwrap_or_default();
+    collaboration.redact(&mut project);
     let participations = projects::participations_for_project(application_store, project_id)
         .await
         .map_err(|error| SurfaceError::Db(error.to_string()))?;
@@ -318,6 +325,7 @@ pub async fn read_handles(
         client_dri,
         private_slack_channel: project.internal_slack_channel_url,
         private_notion_page: project.private_notion_page_url,
+        notion_collaboration: project.firm_id.map(|_| collaboration.notion),
         calendar_id: project.calendar_id,
         drive_folder_id: project.drive_folder_id,
         legal_plan,
