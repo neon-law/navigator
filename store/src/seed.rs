@@ -5992,6 +5992,52 @@ records:
         )
     }
 
+    #[tokio::test]
+    async fn a_government_agency_can_be_an_adverse_project_reference() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let mut report = SeedReport::default();
+            super::seed_jurisdictions(&db, &mut report).await.unwrap();
+            super::seed_entity_types(&db, &mut report).await.unwrap();
+            let project = project_fixture(&db, "sample-agency-reference").await;
+            let yaml = reference_entity_yaml("Synthetic Agency", None)
+                .replace("name: LLC", "name: Government Agency")
+                .replace("counterparty_entity", "adverse_party");
+
+            let result = reconcile_yaml(
+                &db,
+                SeedModel::ProjectReference,
+                &yaml,
+                "Firm",
+                false,
+                &scoped_actor("sample-agency-reference"),
+            )
+            .await
+            .expect("the catalog admits the agency as a referenced Entity");
+            assert_eq!(result.created, 1);
+            let references = crate::project_references::for_project(&db, project.id)
+                .await
+                .unwrap();
+            assert_eq!(references.len(), 1);
+            assert_eq!(references[0].reason, "adverse_party");
+            let entity = entities::find_by_id(&db, references[0].party.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let government_type = crate::entity_types::find_by_name(&db, "Government Agency")
+                .await
+                .unwrap()
+                .unwrap();
+            let nevada = jurisdictions::find_by_name(&db, "Nevada")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(entity.entity_type_id, government_type.id);
+            assert_eq!(entity.jurisdiction_id, nevada.id);
+        })
+        .await;
+    }
+
     fn reference_person_yaml(email: &str, reason: &str) -> String {
         format!(
             "lookup_fields:\n  - project_id\n  - reason\nrecords:\n  - reason: {reason}\n    person:\n      email: {email}\n      name: Referenced Person\n"
