@@ -44,10 +44,10 @@ pub trait RepositoryGovernance: Send + Sync {
 pub const REQUIRED_CHECK_CONTEXT: &str = "gate / gate (pull_request)";
 
 /// What Forgejo said to a guarded merge request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeRequestOutcome {
     Accepted,
-    ConflictNeedsInspection,
+    ConflictNeedsInspection { detail: String },
 }
 
 /// The context must be observed from this installation's Actions runner.
@@ -584,8 +584,8 @@ impl Forgejo {
             .await?
         {
             MergeRequestOutcome::Accepted => Ok(()),
-            MergeRequestOutcome::ConflictNeedsInspection => {
-                bail!("Forgejo reports a merge conflict; inspect the pull request before retrying")
+            MergeRequestOutcome::ConflictNeedsInspection { detail } => {
+                bail!("{detail}; inspect the pull request before retrying")
             }
         }
     }
@@ -632,9 +632,8 @@ impl Forgejo {
         // review, or base push, so a head whose required check already passed
         // would wait indefinitely. Merge it now instead; Forgejo still checks
         // protection, and `head_commit_id` pins the verified head.
-        let green = self
-            .required_check_succeeded(repository, head, context)
-            .await?;
+        let check = self.required_check_state(repository, head, context).await?;
+        let green = check == "success";
         let body = json!({
             "Do": "squash", "merge_when_checks_succeed": !green,
             "delete_branch_after_merge": true, "force_merge": false,
@@ -649,7 +648,33 @@ impl Forgejo {
             )
             .await?;
         if response.status() == StatusCode::CONFLICT {
-            return Ok(MergeRequestOutcome::ConflictNeedsInspection);
+            // A conflict response can describe scheduling as well as Git merge
+            // state. Preserve the provider's message and the verified inputs.
+            let reason = response
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|body| body["message"].as_str().map(str::to_owned))
+                .map_or_else(
+                    || "no provider explanation".to_string(),
+                    |message| {
+                        message
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(240)
+                            .collect()
+                    },
+                );
+            let base_ref = pr["base"]["ref"].as_str().unwrap_or("unknown");
+            let base_sha = pr["base"]["sha"].as_str().unwrap_or("unknown");
+            let head_ref = pr["head"]["ref"].as_str().unwrap_or("unknown");
+            let detail = format!(
+                "Forgejo refused the governed merge (409): {reason}; base {base_ref} at {base_sha}, \
+                 head {head_ref} at {head}; required check {context}: {check}"
+            );
+            return Ok(MergeRequestOutcome::ConflictNeedsInspection { detail });
         }
         if !matches!(response.status(), StatusCode::OK | StatusCode::CREATED) {
             bail!(
@@ -661,21 +686,29 @@ impl Forgejo {
         Ok(MergeRequestOutcome::Accepted)
     }
 
-    /// Whether Forgejo's latest status for `context` on `head` is a success.
-    async fn required_check_succeeded(
+    /// Forgejo's latest status for the required context on the exact head.
+    async fn required_check_state(
         &self,
         repository: &str,
         head: &str,
         context: &str,
-    ) -> Result<bool> {
+    ) -> Result<String> {
         let combined = self
             .read(&format!("repos/{repository}/commits/{head}/status"))
             .await?;
+        ensure!(
+            combined["sha"].is_null() || combined["sha"] == head,
+            "required check belongs to a different review head"
+        );
         Ok(combined["statuses"]
             .as_array()
             .into_iter()
             .flatten()
-            .any(|status| status["context"] == context && status["status"] == "success"))
+            .filter(|item| item["context"] == context)
+            .max_by_key(|item| item["id"].as_u64())
+            .and_then(|item| item["status"].as_str().or_else(|| item["state"].as_str()))
+            .unwrap_or("missing")
+            .to_owned())
     }
 }
 
@@ -701,6 +734,7 @@ mod tests {
         writes: Vec<(Method, String, Value)>,
         accept_writes: bool,
         merge_response: Option<StatusCode>,
+        merge_reason: Option<&'static str>,
         extra_rule: bool,
         manual_controls: Value,
         reviews: Vec<Value>,
@@ -721,6 +755,7 @@ mod tests {
                 writes: Vec::new(),
                 accept_writes: true,
                 merge_response: None,
+                merge_reason: None,
                 extra_rule: false,
                 manual_controls: json!({"allow_manual_merge": true, "autodetect_manual_merge": true}),
                 reviews: Vec::new(),
@@ -832,7 +867,7 @@ mod tests {
         state.writes.push((method, path.to_owned(), body.clone()));
         if path.ends_with("/merge") {
             let status = state.merge_response.unwrap_or(StatusCode::CREATED);
-            return (status, Json(Value::Null)).into_response();
+            return (status, Json(json!({ "message": state.merge_reason }))).into_response();
         }
         if state.accept_writes {
             if path.contains("branch_protections") {
@@ -1468,6 +1503,11 @@ mod tests {
     async fn single_pull_request_conflict_requires_manual_inspection() {
         let server = serve(Fixture {
             merge_response: Some(StatusCode::CONFLICT),
+            merge_reason: Some("The review is already scheduled for automatic merging"),
+            statuses: json!([
+                {"id": 2, "context": "ci", "status": "pending"},
+                {"id": 1, "context": "ci", "status": "success"},
+            ]),
             ..Fixture::default()
         })
         .await;
@@ -1477,14 +1517,35 @@ mod tests {
             .await
             .unwrap();
 
+        {
+            let mut fixture = server.state.lock().unwrap();
+            fixture.pr["base"]["sha"] = "unchanged-base".into();
+            fixture.pr["head"]["ref"] = "release/sample".into();
+        }
         let error = server
             .client
             .schedule("example/sample", "ci", 7)
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("merge conflict"));
-        assert!(error.contains("inspect the pull request"));
+        for snippet in [
+            "already scheduled",
+            "base main at unchanged-base",
+            "head release/sample at synthetic-head",
+            "required check ci: pending",
+            "inspect the pull request",
+        ] {
+            assert!(error.contains(snippet), "{error}");
+        }
+        let state = server.state.lock().unwrap();
+        let writes: Vec<_> = state
+            .writes
+            .iter()
+            .filter(|write| write.1.ends_with("/merge"))
+            .collect();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].2["merge_when_checks_succeed"], true);
+        assert_eq!(writes[0].2["force_merge"], false);
     }
 
     #[test]
