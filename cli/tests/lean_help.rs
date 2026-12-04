@@ -139,3 +139,38 @@ fn mail_parse_help_states_the_document_lane_limits() {
     assert!(long.contains("1 GiB"), "{long}");
     assert!(long.contains("object storage"), "{long}");
 }
+
+#[test]
+fn notation_frame_shows_the_washington_calibration_and_warns_about_overrides() {
+    let work = tempfile::tempdir().unwrap();
+    let source = work.path().join("notice.md");
+    let frontmatter = "---\nkind: pleading\njurisdiction: WA\n";
+    std::fs::write(&source, format!("{frontmatter}---\n")).unwrap();
+    let frame = || {
+        Command::cargo_bin("navigator")
+            .unwrap()
+            .args(["notation", "frame"])
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+    let inferred = frame();
+    assert!(inferred.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&inferred.stdout).trim(),
+        "washington_limited"
+    );
+    assert!(inferred.stderr.is_empty());
+    std::fs::write(
+        &source,
+        format!("{frontmatter}pleading_frame: numbered_rail_trial\n---\n"),
+    )
+    .unwrap();
+    let declared = frame();
+    assert!(declared.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&declared.stdout).trim(),
+        "numbered_rail_trial"
+    );
+    assert!(String::from_utf8_lossy(&declared.stderr).contains("lacks the Washington GR 14"));
+}

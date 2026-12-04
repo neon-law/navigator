@@ -3122,7 +3122,8 @@ fn lint_project_template(
         // warns here and refuses at the final render (LAW-361).
         let caption = super::matter::caption_for(path, &contents).err();
         let office = super::matter::counsel_state_mismatch(path, &contents);
-        for message in caption.into_iter().chain(office) {
+        let margin = super::matter::pleading_margin_warning(&contents);
+        for message in caption.into_iter().chain(office).chain(margin) {
             warnings.push(Finding::at(
                 path,
                 format!("{}: {message}", super::matter::CODE),

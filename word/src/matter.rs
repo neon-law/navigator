@@ -75,7 +75,7 @@ pub struct Matter {
     /// `YYYY-MM-DD`; blank leaves the action-filed and trial lines out.
     #[serde(default)]
     pub filed_on: String,
-    /// `YYYY-MM-DD`; absent prints "None set" under a filed date.
+    /// `YYYY-MM-DD`; printed only when declared.
     #[serde(default)]
     pub trial_on: Option<String>,
     /// `YYYY-MM-DD`; the date the signature block's "Dated this …" line
@@ -307,12 +307,12 @@ impl Matter {
 impl Filing {
     /// Every required frontmatter field that is absent or malformed.
     #[must_use]
-    pub fn missing(&self) -> Vec<String> {
+    pub fn missing(&self, jurisdiction: &str) -> Vec<String> {
         let mut missing = Vec::new();
         if blank(&self.caption_title) {
             missing.push("caption_title".to_string());
         }
-        if blank(&self.footer_title) {
+        if jurisdiction != "WA" && blank(&self.footer_title) {
             missing.push("footer_title".to_string());
         }
         if let Some(date) = &self.hearing_date {
@@ -335,6 +335,10 @@ const FILL: &str = "__________";
 fn bar_label(jurisdiction: &str) -> String {
     if jurisdiction.eq_ignore_ascii_case("california") {
         "SBN".to_string()
+    } else if jurisdiction.eq_ignore_ascii_case("WA")
+        || jurisdiction.eq_ignore_ascii_case("Washington")
+    {
+        "WSBA No.".to_string()
     } else {
         format!("{jurisdiction} Bar No.")
     }
@@ -433,9 +437,8 @@ fn party_lines(parties: &[Party], versus: &str, short: bool) -> Vec<String> {
 /// case number — a blank fill line before the clerk assigns one —
 /// department, judicial officer, the filing's title, any hearing, then (in
 /// the trial style) the action-filed and trial dates. A department or
-/// judicial officer the matter leaves blank prints no line, and a blank
-/// filed date prints neither date line: many courts never assign the first
-/// two. A hearing prints when any of its three fields is declared, with
+/// judicial officer the matter leaves blank prints no line, and each date
+/// prints only when declared. A hearing prints when any of its three fields is declared, with
 /// each unset one a blank fill line; a filing declaring none prints no
 /// hearing lines.
 #[must_use]
@@ -463,7 +466,16 @@ pub fn compose(matter: &Matter, filing: &Filing, style: CaptionStyle) -> Caption
             case.push(filing.caption_title.clone());
         }
         if !blank(&matter.department) {
-            case.push(format!("Dept. {}", assignment(&matter.department)));
+            let department = assignment(&matter.department).trim();
+            if department
+                .split_whitespace()
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("courtroom"))
+            {
+                case.push(department.to_string());
+            } else {
+                case.push(format!("Dept. {department}"));
+            }
         }
         if !blank(&matter.judicial_officer) {
             case.push(format!("Judge: {}", assignment(&matter.judicial_officer)));
@@ -483,18 +495,13 @@ pub fn compose(matter: &Matter, filing: &Filing, style: CaptionStyle) -> Caption
         case.push(format!("Time: {}", shown(&filing.hearing_time)));
         case.push(format!("Reservation ID: {}", shown(&filing.reservation_id)));
     }
-    let filed = display_date(&matter.filed_on)
-        .filter(|_| matches!(style, CaptionStyle::California | CaptionStyle::Trial));
-    if let Some(filed) = filed {
-        case.push(format!("Action Filed: {filed}"));
-        case.push(format!(
-            "Trial Date: {}",
-            matter
-                .trial_on
-                .as_deref()
-                .and_then(display_date)
-                .unwrap_or_else(|| "None set".to_string())
-        ));
+    if matches!(style, CaptionStyle::California | CaptionStyle::Trial) {
+        if let Some(filed) = display_date(&matter.filed_on) {
+            case.push(format!("Action Filed: {filed}"));
+        }
+        if let Some(trial) = matter.trial_on.as_deref().and_then(display_date) {
+            case.push(format!("Trial Date: {trial}"));
+        }
     }
     let versus = if style == CaptionStyle::Nevada {
         "vs."
@@ -525,7 +532,7 @@ pub fn compose(matter: &Matter, filing: &Filing, style: CaptionStyle) -> Caption
         court: matter.court.clone(),
         parties,
         case,
-        footer: Some(filing.footer_title.clone()),
+        footer: Some(filing.footer_title.trim().to_string()),
         office,
         page_count: matter.page_count,
     }
@@ -670,15 +677,39 @@ mod tests {
                 "Case No. 00CV000000",
                 "NOTICE",
                 "Action Filed: February 2, 2026",
-                "Trial Date: None set",
             ]
         );
     }
 
     #[test]
+    fn a_washington_infraction_caption_keeps_only_the_declared_hearing_and_footer_details() {
+        let mut m = matter();
+        m.department = " Courtroom 8 ".into();
+        m.counsel.bar_jurisdiction = "WA".into();
+        let mut f = filing();
+        f.footer_title = " ".into();
+        f.hearing_date = Some("2026-03-02".into());
+        assert!(f.missing("WA").is_empty());
+        assert_eq!(f.missing("CA"), ["footer_title"]);
+        let caption = compose(&m, &f, CaptionStyle::Trial);
+        assert!(caption.case.iter().any(|line| line == "Courtroom 8"));
+        assert!(caption
+            .case
+            .iter()
+            .any(|line| line == "Hearing Date: March 2, 2026"));
+        assert!(caption
+            .case
+            .iter()
+            .all(|line| !line.starts_with("Trial Date")));
+        assert!(caption.counsel.iter().any(|line| line == "WSBA No. 000000"));
+        let paper = crate::paper::parse(&format!("{}# Notice\n", caption.to_fence())).unwrap();
+        assert_eq!(paper.footer(), None);
+    }
+
+    #[test]
     fn a_complete_matter_and_filing_miss_nothing() {
         assert!(matter().missing().is_empty());
-        assert!(filing().missing().is_empty());
+        assert!(filing().missing("CA").is_empty());
     }
 
     #[test]
@@ -692,7 +723,7 @@ mod tests {
             ["matter.filed_on", "matter.parties", "matter.counsel.email"]
         );
         let none = Filing::default();
-        assert_eq!(none.missing(), ["caption_title", "footer_title"]);
+        assert_eq!(none.missing("CA"), ["caption_title", "footer_title"]);
     }
 
     #[test]
@@ -799,7 +830,6 @@ mod tests {
                 "Time: __________",
                 "Reservation ID: __________",
                 "Action Filed: February 2, 2026",
-                "Trial Date: None set",
             ]
         );
         assert_eq!(caption.footer.as_deref(), Some("NOTICE"));

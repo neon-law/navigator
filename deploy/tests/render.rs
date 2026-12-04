@@ -889,8 +889,8 @@ fn a_california_pleading_word_render_carries_the_numbered_rail() {
 }
 
 /// LAW-435: a court with no verified calibration renders on the standard
-/// numbered pleading paper; `hudson notation frame` says so before any
-/// render, and `pleading_frame:` overrides the choice.
+/// numbered pleading paper. `pleading_frame:` overrides the choice, and
+/// Hudson's compatibility spelling still reports the selection.
 #[test]
 fn an_uncalibrated_court_renders_on_standard_numbered_paper() {
     let work = TempDir::new().unwrap();
@@ -902,6 +902,7 @@ fn an_uncalibrated_court_renders_on_standard_numbered_paper() {
         String::from_utf8_lossy(&frame.stdout).trim(),
         "numbered_rail_trial"
     );
+    assert!(String::from_utf8_lossy(&frame.stderr).contains("run `navigator notation frame`"));
     let out = work.path().join("motion.pdf");
     let result = render_pdf(&[src.as_os_str(), "--out".as_ref(), out.as_ref()]);
     assert!(
@@ -1526,14 +1527,30 @@ fn a_project_host_frames_the_letter_with_that_brands_letterhead() {
 }
 
 #[test]
-fn a_declared_project_brand_cannot_override_the_host() {
-    let key = other_brand();
-    let neon_host = views::brand::BrandKey::Neon.hosts()[1];
+fn the_general_host_prints_the_explicit_project_brand_in_word() {
+    let key = views::brand::BrandKey::Aegis;
+    let host = views::brand::BrandKey::Neon.hosts()[1];
+    let work = TempDir::new().unwrap();
+    let src = letter_in_project(
+        &work,
+        &format!("  host: {host}\n  brand: {}\n", key.as_str()),
+    );
+    let header = word_letterhead(&work, &src);
+    assert!(
+        header.contains(&format!("contact@{}", key.apex().unwrap())),
+        "{header}"
+    );
+}
+
+#[test]
+fn a_declared_project_brand_cannot_override_a_practice_host() {
+    let key = views::brand::BrandKey::Aegis;
+    let practice_host = views::brand::BrandKey::Vesta.hosts()[1];
     let work = TempDir::new().unwrap();
     let src = letter_in_project(
         &work,
         &format!(
-            "  host: {neon_host}\n  firm: 00000000-0000-0000-0000-000000000001\n  brand: {}\n",
+            "  host: {practice_host}\n  firm: 00000000-0000-0000-0000-000000000001\n  brand: {}\n",
             key.as_str()
         ),
     );
@@ -1858,35 +1875,42 @@ fn a_project_brand_fills_the_signature_and_the_letterhead_from_one_resolution() 
 }
 
 #[test]
-fn a_synthetic_rename_never_splits_between_letterhead_and_body() {
+fn an_explicit_off_brand_firm_refuses_letterhead_without_replacing_the_export() {
     let key = other_brand();
-    let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
     let work = TempDir::new().unwrap();
     let src = firm_name_letter_in_project(&work, &format!("  host: {}\n", key.hosts()[1]));
     let out = work.path().join("demand.pdf");
-    let result = render_pdf(&[
-        src.as_os_str(),
-        "--out".as_ref(),
-        out.as_os_str(),
-        "--answer".as_ref(),
-        "amount=5000 USD".as_ref(),
-        "--answer".as_ref(),
-        "firm.legal_name=Other Name PC".as_ref(),
-    ]);
+    let previous = b"previous export";
+    fs::write(&out, previous).unwrap();
+    let render = || {
+        render_pdf(&[
+            src.as_os_str(),
+            "--out".as_ref(),
+            out.as_os_str(),
+            "--answer".as_ref(),
+            "amount=5000 USD".as_ref(),
+            "--answer".as_ref(),
+            "firm.legal_name=Other Name PC".as_ref(),
+        ])
+    };
+    let refused = render();
+    assert!(!refused.status.success());
     assert!(
-        result.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&refused.stderr).contains("firm.legal_name disagrees"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
     );
+    assert_eq!(fs::read(&out).unwrap(), previous);
 
-    let text = pdf_text(&out);
-    assert_eq!(
-        text.matches("Other Name PC").count(),
-        2,
-        "the answered name drives the letterhead entity and the signature alike: {text}"
-    );
+    let client_letter = fs::read_to_string(&src)
+        .unwrap()
+        .replace("output: letter", "output: client_letter");
+    fs::write(&src, client_letter).unwrap();
+    let accepted = render();
     assert!(
-        !text.contains(branding.firm.legal_entity),
-        "the renamed document never carries the registry name too: {text}"
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
     );
+    assert_eq!(pdf_text(&out).matches("Other Name PC").count(), 1);
 }

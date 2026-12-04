@@ -920,6 +920,16 @@ impl Rule for F123HarvardOutlineRequired {
         };
 
         let headings = headings(&file.contents);
+        if frontmatter::is_nevada_stipulation(fm) {
+            if !headings.iter().any(|heading| heading.1 == 1) {
+                return vec![violation(
+                    file,
+                    1,
+                    "a stipulation needs a `# ` document title".into(),
+                )];
+            }
+            return title_violations(file, &kind, title_rule, &headings, headings.len());
+        }
         let numbered = |heading: &(usize, usize, &str)| heading_is_numbered(&kind, heading);
         // The caption's own title line is a preamble, not section one, so
         // the outline starts at the first heading that carries a marker.

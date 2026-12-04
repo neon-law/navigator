@@ -263,6 +263,54 @@ fn a_nevada_case_number_clears_n133_and_captions_preview_and_export() {
 }
 
 #[test]
+fn nevada_stipulation_formats_columns_and_an_order_in_pdf_and_word() {
+    let work = tree_of(NEVADA_FIXTURE);
+    let template = work.path().join("templates/nevada_notice_of_compliance.md");
+    edit(
+        template.clone(),
+        "jurisdiction: NV\n",
+        "jurisdiction: NV\ndocument_code: SAO\nsignatories:\n  - firm: Sample Counsel One\n    name: Pat Example\n    signed_on: 2026-11-11\n    signature: /s/ Pat Example\n  - firm: Sample Counsel Two\n    name: Alex Example\n    signed_on: 2026-11-12\norder: |\n  The synthetic schedule is approved.\n",
+    );
+    edit(
+        template.clone(),
+        "## 1. Notice\n\nPlaintiff gives notice",
+        "1. Plaintiff gives notice",
+    );
+    let bytes = pdf_of(&work, "nevada_notice_of_compliance.md");
+    let rect = |value| pdf::locate(&bytes, value, 1).unwrap().rects[0];
+    let first = rect("Sample Counsel One");
+    let second = rect("Sample Counsel Two");
+    assert_eq!(first.page_index, second.page_index);
+    assert!((first.rect.y - second.rect.y).abs() < 0.005);
+    assert!(first.rect.x < second.rect.x);
+    assert!(rect("[Proposed] Order").page_index > first.page_index);
+    assert_eq!(
+        rect("The synthetic schedule is approved.").page_index,
+        rect("[Proposed] Order").page_index
+    );
+    assert_eq!(pdf::occurrence_count(&bytes, "/s/ Pat Example").unwrap(), 1);
+    assert_eq!(
+        pdf::occurrence_count(&bytes, "/s/ Alex Example").unwrap(),
+        0
+    );
+
+    let path = work.path().join("stipulation.docx");
+    let output = render("word", &template, &path);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let document = docx_part(&fs::read(path).unwrap(), "word/document.xml");
+    for required in [
+        "Sample Counsel One",
+        "Sample Counsel Two",
+        "<w:pageBreakBefore/>",
+        "[Proposed] Order",
+        "<w:tab/>",
+        "w:val=\"both\"",
+    ] {
+        assert!(document.contains(required), "{required}");
+    }
+}
+
+#[test]
 fn a_nevada_docket_matches_case_insensitively_into_the_declared_spelling() {
     let work = tree_of(NEVADA_FIXTURE);
     edit(

@@ -18,16 +18,17 @@ pub(crate) async fn source(
             incomplete("Sync the Project's Matter Caption before approving the pleading")
         })?
         .matter;
+    let fm = rules::frontmatter::extract(draft).unwrap_or_default();
+    let field =
+        |key: &str| rules::frontmatter::field(fm, key).filter(|value| !value.trim().is_empty());
+    let jurisdiction = field("jurisdiction").unwrap_or_default();
     let filing = store::pleading::filing_from(draft);
     let mut missing = matter.missing();
-    missing.extend(filing.missing());
+    missing.extend(filing.missing(&jurisdiction));
     if !missing.is_empty() {
         return Err(WorkflowDriveError::Unfinished(missing));
     }
     store::pleading::require_assigned(&matter).map_err(|message| incomplete(&message))?;
-    let fm = rules::frontmatter::extract(draft).unwrap_or_default();
-    let field =
-        |key: &str| rules::frontmatter::field(fm, key).filter(|value| !value.trim().is_empty());
     if let Some(docket) =
         field("docket").filter(|value| !value.eq_ignore_ascii_case(&matter.case_number))
     {
@@ -50,6 +51,8 @@ pub(crate) async fn source(
             &matter.counsel.name,
         );
     }
+    let mut body = store::pleading::compose_stipulation(draft, body)
+        .map_err(|message| incomplete(&message))?;
     if let Some(slug) = field("served_document") {
         let slug = slug
             .strip_prefix("blobs/")
@@ -79,7 +82,7 @@ pub(crate) async fn source(
         &body,
         &matter,
         &filing,
-        field("jurisdiction").as_deref().unwrap_or_default(),
+        &jurisdiction,
         field("pleading_frame").as_deref(),
     )
 }

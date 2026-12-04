@@ -60,6 +60,7 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
     let mut authority: Option<String> = None;
     let contents = body.contains("<!-- table-of-contents -->");
     let authorities = body.contains("<!-- table-of-authorities -->");
+    let stipulation = body.trim_start().starts_with(word::paper::STIPULATION);
 
     let mut out = String::with_capacity(body.len() + body.len() / 8);
     // Ordered-list counters, one per nesting level. `None` marks an
@@ -135,7 +136,7 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
                     Tag::Paragraph if quote_depth > 0 => hang.begin(out.len()),
                     _ => {}
                 }
-                start_tag(&mut out, &tag, &mut list_stack);
+                start_tag(&mut out, &tag, &mut list_stack, stipulation);
             }
             Event::End(tag) => {
                 if closes_container(tag) {
@@ -146,7 +147,14 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
                     TagEnd::Paragraph => hang.end(&mut out),
                     _ => {}
                 }
-                end_tag(&mut out, tag, &mut list_stack);
+                if stipulation
+                    && tag == TagEnd::Item
+                    && list_stack.last().is_some_and(Option::is_some)
+                {
+                    out.push_str("\n\n");
+                } else {
+                    end_tag(&mut out, tag, &mut list_stack);
+                }
             }
             Event::Text(text) => {
                 if let Some(citation) = &mut authority {
@@ -203,6 +211,13 @@ fn to_typst_with_footnotes(body: &str, with_footnotes: bool) -> String {
                 if let Some(typst) = signature_marker_typst(&html, false) {
                     out.push_str(&typst);
                 }
+            }
+            Event::Html(html)
+                if stipulation
+                    && container_depth == 0
+                    && html.trim() == word::paper::PROPOSED_ORDER =>
+            {
+                out.push_str("\n#pagebreak()\n#align(center)[*\\[Proposed\\] Order*]\n\n");
             }
             // The one HTML token honored: a top-level `<!-- pagebreak -->`
             // comment forces a Typst page break (used to start a signature
@@ -351,7 +366,7 @@ fn split_marker(text: &str) -> Option<(&str, &str)> {
     Some((&text[..=dot], rest.trim_start()))
 }
 
-fn start_tag(out: &mut String, tag: &Tag, list_stack: &mut Vec<Option<u64>>) {
+fn start_tag(out: &mut String, tag: &Tag, list_stack: &mut Vec<Option<u64>>, stipulation: bool) {
     match tag {
         Tag::Heading { level, .. } => {
             out.push('\n');
@@ -380,8 +395,11 @@ fn start_tag(out: &mut String, tag: &Tag, list_stack: &mut Vec<Option<u64>>) {
             }
             match list_stack.last_mut() {
                 Some(Some(n)) => {
-                    out.push_str(&n.to_string());
-                    out.push_str(". ");
+                    if stipulation {
+                        let _ = write!(out, "#box(width: 0.28in)[{n}.]");
+                    } else {
+                        let _ = write!(out, "{n}. ");
+                    }
                     *n += 1;
                 }
                 _ => out.push_str("- "),

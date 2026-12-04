@@ -10951,7 +10951,7 @@ mod tests {
             mount_review_state(&server, notation, state).await;
             let dir = tempfile::tempdir().unwrap();
             let answers = dir.path().join("answers.yaml");
-            std::fs::write(&answers, "custom_single_choice__governing_law: nevada\n").unwrap();
+            std::fs::write(&answers, "{}\n").unwrap();
             let outcome = super::notation_prefill(Some(uri.as_str()), notation, &answers).await;
             if succeeds {
                 outcome.unwrap();

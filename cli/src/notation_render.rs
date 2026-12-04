@@ -69,7 +69,7 @@ fn render_validation_gate(
     None
 }
 
-/// `hudson notation frame`: print the pleading frame a render would use.
+/// Print the pleading frame a render would use.
 #[must_use]
 pub fn frame(file: &std::path::Path) -> ExitCode {
     let contents = match std::fs::read_to_string(file) {
@@ -84,6 +84,9 @@ pub fn frame(file: &std::path::Path) -> ExitCode {
     };
     match crate::projects::matter::pleading_frame(file, &contents) {
         Ok(variant) => {
+            if let Some(warning) = crate::projects::matter::pleading_margin_warning(&contents) {
+                eprintln!("navigator: warning: {warning}");
+            }
             println!("{}", variant.as_str());
             ExitCode::SUCCESS
         }
@@ -112,7 +115,12 @@ fn resolve_render_format(
     // sees.
     let format = if profile == PLEADING_PROFILE {
         match crate::projects::matter::pleading_frame(file, contents) {
-            Ok(variant) => pdf::OutputFormat::Pleading(variant),
+            Ok(variant) => {
+                if let Some(warning) = crate::projects::matter::pleading_margin_warning(contents) {
+                    eprintln!("navigator: warning: {warning}");
+                }
+                pdf::OutputFormat::Pleading(variant)
+            }
             Err(message) => {
                 eprintln!("navigator: {message}");
                 return Err(ExitCode::from(2));
@@ -235,6 +243,11 @@ fn run_render_with_sources(
         return ExitCode::from(2);
     };
     report_sources(identity.legal_name.is_some());
+    if matches!(format, pdf::OutputFormat::Letter(_)) {
+        // The letter body uses the authoritative name even when the template's
+        // display labels or whitespace would transform an explicit answer.
+        answer_context.remove("firm.legal_name");
+    }
     fill_firm_legal_name(identity.legal_name, &mut answer_context);
     fill_firm_office(file, &contents, &mut answer_context);
     let Ok(body) = pleading_body(file, &contents, &profile, &answer_context, preview)
@@ -528,9 +541,9 @@ fn compiled_legal_name(letterhead: &pdf::Letterhead) -> Option<String> {
 /// body still binds the name, from the same manifest read. A template
 /// outside any Project names the default Brand's Firm.
 ///
-/// An explicit `firm.legal_name` answer wins on both surfaces at once
-/// (LAW-466): a letter may name a matter-specific signing entity, but its
-/// letterhead then names the same entity, so the two can never split.
+/// A letter's explicit `firm.legal_name` answer asserts the same identity
+/// as the Project's letterhead (LAW-279). Other frames can still use an
+/// explicit answer for the document body.
 ///
 /// The fallback asymmetry is deliberate, not unified: an unresolvable
 /// Brand refuses a letter (the letterhead would name the wrong firm) and
@@ -539,7 +552,8 @@ fn compiled_legal_name(letterhead: &pdf::Letterhead) -> Option<String> {
 ///
 /// # Errors
 /// A letter whose manifest cannot be read or parsed, or whose Brand does
-/// not resolve, or whose letterhead row cannot be read under `--ci`.
+/// not resolve, whose letterhead row cannot be read under `--ci`, or whose
+/// explicit Firm name disagrees with the resolved one.
 fn resolve_firm_identity(
     file: &Path,
     contents: &str,
@@ -560,12 +574,17 @@ fn resolve_firm_identity(
         },
         None => None,
     };
-    let mut identity = match manifest.as_ref() {
+    let identity = match manifest.as_ref() {
         Some(manifest) if letter => {
             let key =
                 letterhead::resolve_brand(manifest.brand.as_deref(), manifest.host.as_deref())
                     .map_err(|error| error.to_string())?;
-            let mut rendered = attempt_runtime_letterhead(key, ci)?;
+            let software_host = manifest.host.as_deref().filter(|host| {
+                key != views::brand::BrandKey::Neon
+                    && letterhead::resolve_brand(None, Some(host))
+                        == Ok(views::brand::BrandKey::Neon)
+            });
+            let mut rendered = attempt_runtime_letterhead(key, software_host, ci)?;
             if key == views::brand::BrandKey::GuiebShook {
                 let template_jurisdiction = projects::matter::jurisdiction_of(contents);
                 let jurisdiction = manifest
@@ -598,8 +617,18 @@ fn resolve_firm_identity(
             }
         }
     };
-    if let Some((_, answered)) = answers.iter().find(|(key, _)| key == "firm.legal_name") {
-        identity.letterhead.entity.clone_from(answered);
+    if letter
+        && answers
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "firm.legal_name")
+            .is_some_and(|(_, answered)| identity.legal_name.as_deref() != Some(answered.trim()))
+    {
+        return Err(
+            "firm.legal_name disagrees with the Firm on the Project's letterhead; \
+                    correct the answer or select output: client_letter"
+                .into(),
+        );
     }
     Ok(identity)
 }
@@ -621,6 +650,7 @@ struct ProjectLetterhead {
 /// on which answer a live read would have given (LAW-19).
 fn attempt_runtime_letterhead(
     key: views::brand::BrandKey,
+    software_host: Option<&str>,
     ci: bool,
 ) -> Result<ProjectLetterhead, String> {
     let budget = std::time::Duration::from_secs(3);
@@ -629,7 +659,9 @@ fn attempt_runtime_letterhead(
     // eager construction needs the time driver it is about to run under.
     let attempted = tokio::runtime::Runtime::new()
         .expect("tokio runtime")
-        .block_on(async move { tokio::time::timeout(budget, runtime_letterhead(key, ci)).await });
+        .block_on(async move {
+            tokio::time::timeout(budget, runtime_letterhead(key, software_host, ci)).await
+        });
     match attempted {
         Ok(Ok(rendered)) => Ok(rendered),
         Ok(Err(reason)) => letterhead_failure(key, &reason, ci),
@@ -667,23 +699,25 @@ fn letterhead_failure(
 pub const LETTERHEAD_API_BASE_ENV: &str = "NAVIGATOR_LETTERHEAD_API_BASE";
 
 /// The deployment base and bearer the letterhead row is read with: the
-/// Brand's own host, as `navigator site login` stored the lawyer's
-/// session. The `NAVIGATOR_LETTERHEAD_API_BASE` override points the read
+/// Brand's own host or the Project's general software host, with the matching
+/// `navigator site login` session. The `NAVIGATOR_LETTERHEAD_API_BASE` override points the read
 /// at a test double or harness endpoint instead, and skips the session —
 /// such an endpoint serves the row itself.
-fn letterhead_endpoint(key: views::brand::BrandKey) -> Result<(String, Option<String>), String> {
+fn letterhead_endpoint(
+    key: views::brand::BrandKey,
+    software_host: Option<&str>,
+) -> Result<(String, Option<String>), String> {
     if let Some(base) = std::env::var_os(LETTERHEAD_API_BASE_ENV).filter(|v| !v.is_empty()) {
         return Ok((base.to_string_lossy().into_owned(), None));
     }
     let compiled = letterhead::for_brand(key).map_err(|error| error.to_string())?;
-    match remote::matching_stored_session(&compiled.web)
+    let host = software_host.unwrap_or(&compiled.web);
+    match remote::matching_stored_session(host)
         .map_err(|error| format!("the `site login` session could not be read: {error}"))?
     {
         remote::MatchingSession::Valid(base, token) => Ok((base, Some(token))),
         remote::MatchingSession::Absent => Err(format!(
-            "no `navigator site login` session for {} — run `navigator site login --host {}`",
-            compiled.web,
-            key.apex().unwrap_or_else(|| key.as_str())
+            "no `navigator site login` session for {host} — run `navigator site login --host {host}`"
         )),
         remote::MatchingSession::Expired => Err(format!(
             "the `site login` session for {} has expired — run `navigator site login --host {}`",
@@ -700,9 +734,10 @@ fn letterhead_endpoint(key: views::brand::BrandKey) -> Result<(String, Option<St
 /// back to the compiled registry and announces it.
 async fn runtime_letterhead(
     key: views::brand::BrandKey,
+    software_host: Option<&str>,
     ci: bool,
 ) -> Result<ProjectLetterhead, String> {
-    let (base, token) = letterhead_endpoint(key)?;
+    let (base, token) = letterhead_endpoint(key, software_host)?;
     let runtime = letterhead::for_brand_runtime(key, &base, token.as_deref(), ci)
         .await
         .map_err(|error| error.to_string())?;
@@ -849,6 +884,7 @@ fn pleading_body(
     } else {
         word::paper::sign_counsel_signatures(&body, &projects::matter::counsel_name(file)?)
     };
+    let body = model::pleading::compose_stipulation(contents, body)?;
     Ok(format!("{caption}{body}{certificate}"))
 }
 
@@ -1023,6 +1059,11 @@ pub enum RenderCmd {
     /// List every `kind:` and `output:` value a notation may declare, with
     /// the frame each gets (letterhead, plain, contract, pleading, form).
     Kinds,
+    /// Print the court paper a pleading would render on.
+    Frame {
+        /// Path to the notation template (`.md`).
+        file: PathBuf,
+    },
     /// Render a single notation template to PDF, framed by the render
     /// profile its declared `kind:` selects.
     ///
@@ -1145,6 +1186,7 @@ pub enum RenderCmd {
 pub fn run(action: RenderCmd) -> ExitCode {
     let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
     match action {
+        RenderCmd::Frame { file } => frame(&file),
         RenderCmd::Preview {
             file,
             out,

@@ -118,7 +118,7 @@ impl Calibration {
         lines_per_page: 28,
     };
 
-    /// Washington superior-court paper: the same face and size, 28 lines on
+    /// Washington court paper: the same face and size, 28 lines on
     /// a 23pt grid.
     ///
     /// GR 14(a) wants letter paper with at least 1in at the top of every
@@ -180,6 +180,9 @@ pub enum Variant {
     /// [`Calibration::WASHINGTON`], 1in at the bottom and on both sides, and
     /// the first page's top 3in kept clear by the caption.
     WashingtonSuperior,
+    /// Washington court of limited jurisdiction, with counsel and the caption
+    /// below GR 14's first-page clear space.
+    WashingtonLimited,
 }
 
 impl Variant {
@@ -189,13 +192,16 @@ impl Variant {
         Variant::NoRailTrial,
         Variant::Appellate,
         Variant::WashingtonSuperior,
+        Variant::WashingtonLimited,
     ];
 
     /// Top margin in inches.
     #[must_use]
     pub fn top_margin_inches(self) -> f64 {
         match self {
-            Variant::NumberedRailTrial | Variant::WashingtonSuperior => 1.0,
+            Variant::NumberedRailTrial
+            | Variant::WashingtonSuperior
+            | Variant::WashingtonLimited => 1.0,
             Variant::NoRailTrial | Variant::Appellate => 1.5,
         }
     }
@@ -232,7 +238,7 @@ impl Variant {
     pub fn right_margin_inches(self) -> f64 {
         match self {
             Variant::NumberedRailTrial => 0.5,
-            Variant::NoRailTrial | Variant::Appellate | Variant::WashingtonSuperior => 1.0,
+            _ => 1.0,
         }
     }
 
@@ -247,6 +253,9 @@ impl Variant {
             face: cal.face,
             type_size_half_points: rounded(cal.type_size * 2.0),
             top_margin_twips: rounded(self.top_margin_inches() * TWIPS_PER_INCH),
+            first_page_clearance_twips: rounded(
+                self.first_page_clearance_points() * TWIPS_PER_POINT,
+            ),
             bottom_margin_twips: rounded(self.bottom_margin_points() * TWIPS_PER_POINT),
             left_margin_twips: rounded(self.left_margin_inches() * TWIPS_PER_INCH),
             right_margin_twips: rounded(self.right_margin_inches() * TWIPS_PER_INCH),
@@ -274,7 +283,9 @@ impl Variant {
     #[must_use]
     pub fn has_rail(self) -> bool {
         match self {
-            Variant::NumberedRailTrial | Variant::WashingtonSuperior => true,
+            Variant::NumberedRailTrial
+            | Variant::WashingtonSuperior
+            | Variant::WashingtonLimited => true,
             Variant::NoRailTrial | Variant::Appellate => false,
         }
     }
@@ -297,10 +308,20 @@ impl Variant {
     #[must_use]
     pub fn calibration(self) -> Calibration {
         match self {
-            Variant::WashingtonSuperior => Calibration::WASHINGTON,
+            Variant::WashingtonSuperior | Variant::WashingtonLimited => Calibration::WASHINGTON,
             Variant::NumberedRailTrial | Variant::NoRailTrial | Variant::Appellate => {
                 Calibration::DEFAULT
             }
+        }
+    }
+
+    /// Leave seven rail lines clear before the first page's content. At 23pt
+    /// per line, this clears the two additional inches required by GR 14(a).
+    fn first_page_clearance_points(self) -> f64 {
+        if self == Variant::WashingtonLimited {
+            f64::from(COUNSEL_LINES) * self.calibration().grid_unit
+        } else {
+            0.0
         }
     }
 
@@ -312,6 +333,7 @@ impl Variant {
             Variant::NoRailTrial => "no_rail_trial",
             Variant::Appellate => "appellate",
             Variant::WashingtonSuperior => "washington_superior",
+            Variant::WashingtonLimited => "washington_limited",
         }
     }
 
@@ -335,8 +357,10 @@ impl Variant {
 /// - **`WA`, a superior court** → [`Variant::WashingtonSuperior`]. GR 14(a):
 ///   letter paper, a 3in top margin on the first page, and 1in at the
 ///   bottom, at both sides, and at the top of every later page. A
-///   Washington court of limited jurisdiction (district or municipal) takes
-///   the standard paper.
+///   Washington district or municipal court takes [`Variant::WashingtonLimited`],
+///   with the same margins and a counsel block below the first-page clearance.
+///   [GR 14(c)](https://www.courts.wa.gov/court_rules/pdf/GR/GA_GR_14_00_00.pdf)
+///   applies the rule throughout Washington unless a court rule says otherwise.
 /// - **`US`** → [`Variant::NoRailTrial`]. Federal district local rules are
 ///   not uniform on the numbered rail: nothing in the Federal Rules of Civil
 ///   Procedure requires one, and most districts run no rail at all.
@@ -356,6 +380,7 @@ pub fn variant_for(jurisdiction: &str, court: &[String]) -> Variant {
         .any(|line| line.to_ascii_uppercase().contains("SUPERIOR COURT"));
     match jurisdiction.trim() {
         "WA" if superior => Variant::WashingtonSuperior,
+        "WA" => Variant::WashingtonLimited,
         "NY" | "US" => Variant::NoRailTrial,
         _ => Variant::NumberedRailTrial,
     }
@@ -540,8 +565,24 @@ pub fn chrome(variant: Variant, paper: &word::paper::Paper) -> String {
     };
     if let Some(caption) = &paper.caption {
         out.push_str(&caption_typst(variant, caption));
+    } else {
+        push_first_page_clearance(&mut out, variant);
+    }
+    if paper
+        .body
+        .trim_start()
+        .starts_with(word::paper::STIPULATION)
+    {
+        out.push_str("#set par(justify: true, first-line-indent: (amount: 0.5in, all: true))\n");
     }
     out
+}
+
+fn push_first_page_clearance(out: &mut String, variant: Variant) {
+    let clearance = variant.first_page_clearance_points();
+    if clearance > 0.0 {
+        let _ = writeln!(out, "#v({clearance}pt, weak: false)");
+    }
 }
 
 /// Office lines in a Washington footer: small enough that four of them sit
@@ -632,6 +673,7 @@ fn caption_typst(variant: Variant, caption: &word::paper::Caption) -> String {
              #counter(page).final().first()]]\n",
         );
     }
+    push_first_page_clearance(&mut out, variant);
     let _ = write!(
         out,
         "#let snap(min: 0, body) = layout(size => {{\n\
@@ -857,6 +899,7 @@ mod tests {
                 face: "Tinos",
                 type_size_half_points: 29,
                 top_margin_twips: 1440,
+                first_page_clearance_twips: 0,
                 bottom_margin_twips: 960,
                 left_margin_twips: 2160,
                 right_margin_twips: 720,
@@ -870,6 +913,7 @@ mod tests {
                 face: "Tinos",
                 type_size_half_points: 29,
                 top_margin_twips: 1440,
+                first_page_clearance_twips: 0,
                 bottom_margin_twips: 1520,
                 left_margin_twips: 2160,
                 right_margin_twips: 1440,
@@ -971,8 +1015,8 @@ mod tests {
         let district = ["DISTRICT COURT OF WASHINGTON, COUNTY OF SAMPLE".to_string()];
         let table = [
             ("WA", &superior[..], Variant::WashingtonSuperior),
-            ("WA", &district[..], Variant::NumberedRailTrial),
-            ("WA", &[][..], Variant::NumberedRailTrial),
+            ("WA", &district[..], Variant::WashingtonLimited),
+            ("WA", &[][..], Variant::WashingtonLimited),
             ("NV", &[][..], Variant::NumberedRailTrial),
             ("CA", &superior[..], Variant::NumberedRailTrial),
             ("NY", &[][..], Variant::NoRailTrial),

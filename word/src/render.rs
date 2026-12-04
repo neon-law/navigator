@@ -62,6 +62,8 @@ pub struct PleadingFrame {
     pub face: &'static str,
     pub type_size_half_points: u32,
     pub top_margin_twips: u32,
+    /// Additional blank space above page one, in whole line pitches.
+    pub first_page_clearance_twips: u32,
     pub bottom_margin_twips: u32,
     pub left_margin_twips: u32,
     pub right_margin_twips: u32,
@@ -126,6 +128,7 @@ struct Paragraph {
     /// breaks it where it must when it does not.
     group: Option<usize>,
     brief_table: Option<BriefTable>,
+    proposed_order: bool,
     fields: Vec<(usize, InlineField)>,
 }
 
@@ -167,11 +170,22 @@ pub fn render_notation(
     if options.preview {
         highlight_open_items(&mut blocks);
     }
-    let caption = pleading
-        .zip(paper.as_ref().and_then(|paper| paper.caption.as_ref()))
-        .map(|(frame, caption)| caption_xml(frame, caption))
-        .unwrap_or_default();
-    let document = document_xml(&blocks, letterhead, pleading, &caption);
+    let mut caption = String::new();
+    if let Some(frame) = pleading {
+        if frame.first_page_clearance_twips > 0 {
+            let _ = write!(
+                caption,
+                r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/></w:pPr></w:p>"#,
+                frame.first_page_clearance_twips
+            );
+        }
+        if let Some(paper_caption) = paper.as_ref().and_then(|paper| paper.caption.as_ref()) {
+            caption.push_str(&caption_xml(frame, paper_caption));
+        }
+    }
+    let stipulation =
+        pleading.is_some() && body.trim_start().starts_with(crate::paper::STIPULATION);
+    let document = document_xml(&blocks, letterhead, pleading, &caption, stipulation);
     let core = core_xml(options.source_revision);
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let file_options = SimpleFileOptions::default();
@@ -412,6 +426,7 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
         .collect();
     let mut seen_notes = std::collections::BTreeSet::new();
     let mut in_definition = false;
+    let stipulation = markdown.trim_start().starts_with(crate::paper::STIPULATION);
     let mut authority_start = None;
     let authorities = markdown.contains("<!-- table-of-authorities -->");
     for (event, range) in crate::paper::filing_events(markdown).into_offset_iter() {
@@ -465,6 +480,23 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                 }
             }
             Event::Html(html)
+                if stipulation
+                    && quote_depth == 0
+                    && lists.is_empty()
+                    && current.is_none()
+                    && table.is_none()
+                    && html.trim() == crate::paper::PROPOSED_ORDER =>
+            {
+                result.push(SourcePair {
+                    kind: SourceBlockKind::Heading,
+                    source: range,
+                    block: Block::Paragraph(Paragraph {
+                        proposed_order: true,
+                        ..Paragraph::default()
+                    }),
+                });
+            }
+            Event::Html(html)
                 if quote_depth == 0
                     && lists.is_empty()
                     && current.is_none()
@@ -506,7 +538,8 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                     .text
                     .push_str(&"    ".repeat(lists.len().saturating_sub(1)));
                 if let Some(Some(number)) = lists.last_mut() {
-                    let _ = write!(paragraph.text, "{number}. ");
+                    let separator = if stipulation { '\t' } else { ' ' };
+                    let _ = write!(paragraph.text, "{number}.{separator}");
                     *number = number.saturating_add(1);
                 } else {
                     paragraph.text.push_str("• ");
@@ -781,6 +814,7 @@ fn document_xml(
     letterhead: Option<&RenderLetterhead<'_>>,
     pleading: Option<&PleadingFrame>,
     caption: &str,
+    stipulation: bool,
 ) -> String {
     let text_width = pleading.map_or(DEFAULT_TEXT_WIDTH_TWIPS, |frame| {
         PAGE_WIDTH_TWIPS - frame.left_margin_twips - frame.right_margin_twips
@@ -800,6 +834,10 @@ fn document_xml(
                 continue;
             }
         };
+        if paragraph.proposed_order {
+            body.push_str(r#"<w:p><w:pPr><w:keepNext/><w:pageBreakBefore/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>[Proposed] Order</w:t></w:r></w:p>"#);
+            continue;
+        }
         if let Some(table) = paragraph.brief_table {
             let title = table.title();
             let instruction = match table {
@@ -820,7 +858,8 @@ fn document_xml(
                 Some(Block::Paragraph(next)) if next.group == paragraph.group
             );
         let keep_lines = paragraph.group.is_some();
-        if paragraph.style.is_some() || keep_lines || paragraph.signature_rule {
+        let justify = stipulation && paragraph.style.is_none() && !paragraph.signature_rule;
+        if paragraph.style.is_some() || keep_lines || paragraph.signature_rule || justify {
             body.push_str("<w:pPr>");
             if let Some(style) = paragraph.style {
                 let _ = write!(body, "<w:pStyle w:val=\"{style}\"/>");
@@ -837,6 +876,9 @@ fn document_xml(
                     "{signature_rule_border}<w:ind w:right=\"{}\"/>",
                     text_width.saturating_sub(SIGNATURE_RULE_TWIPS)
                 );
+            }
+            if justify {
+                body.push_str(r#"<w:ind w:firstLine="720"/><w:jc w:val="both"/>"#);
             }
             body.push_str("</w:pPr>");
         }
@@ -1077,11 +1119,16 @@ fn runs_xml(text: &str, style: RunStyle) -> String {
             if text.is_empty() && piece > 0 {
                 continue;
             }
-            let _ = write!(
-                runs,
-                "<w:r>{weight}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-                xml(text)
-            );
+            for (index, text) in text.split('\t').enumerate() {
+                if index > 0 {
+                    runs.push_str("<w:r><w:tab/></w:r>");
+                }
+                let _ = write!(
+                    runs,
+                    "<w:r>{weight}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                    xml(text)
+                );
+            }
         }
     }
     runs
@@ -1698,6 +1745,7 @@ mod tests {
         face: "Tinos",
         type_size_half_points: 29,
         top_margin_twips: 1440,
+        first_page_clearance_twips: 0,
         bottom_margin_twips: 960,
         left_margin_twips: 2160,
         right_margin_twips: 720,
@@ -1826,6 +1874,22 @@ mod tests {
         assert!(document.contains(r#"<w:pgMar w:top="2160""#));
         let styles = part(&bytes, "word/styles.xml");
         assert!(!styles.contains(r#"w:lineRule="exact""#));
+    }
+
+    #[test]
+    fn a_railed_first_page_can_reserve_additional_space_above_counsel() {
+        let frame = PleadingFrame {
+            first_page_clearance_twips: 3220,
+            ..RAILED
+        };
+        let document = part(&render_captioned(frame), "word/document.xml");
+        let clearance = document
+            .find(r#"w:line="3220" w:lineRule="exact""#)
+            .unwrap();
+        let first_caption_table = document.find("<w:tbl>").unwrap();
+        assert!(clearance < first_caption_table);
+        assert_eq!(document.matches(r#"w:line="3220""#).count(), 1);
+        assert!(document.contains(r#"<w:pgMar w:top="1440""#));
     }
 
     /// The Washington frame `pdf::pleading` hands the CLI: GR 14(a) —
