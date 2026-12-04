@@ -32,6 +32,129 @@ async fn serve_bytes(site: &Site, verb: &str, route: &str, bytes: &[u8]) {
         .await;
 }
 
+fn filing_pdf(text: &str) -> Vec<u8> {
+    use lopdf::{
+        content::{Content, Operation},
+        dictionary, Document, Object, Stream,
+    };
+
+    let mut pdf = Document::with_version("1.5");
+    let pages = pdf.new_object_id();
+    let font = pdf.add_object(
+        dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+    );
+    let mut operations = vec![
+        Operation::new("BT", vec![]),
+        Operation::new("Tf", vec!["F1".into(), 12.into()]),
+        Operation::new("Td", vec![32.into(), 600.into()]),
+        Operation::new("TL", vec![20.into()]),
+    ];
+    for line in text.lines() {
+        operations.push(Operation::new("Tj", vec![Object::string_literal(line)]));
+        operations.push(Operation::new("T*", vec![]));
+    }
+    operations.push(Operation::new("ET", vec![]));
+    let content = Content { operations };
+    let stream = pdf.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+    let page = pdf.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages, "Contents" => stream,
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()]
+    });
+    pdf.objects.insert(
+        pages,
+        dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 }.into(),
+    );
+    let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    pdf.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[tokio::test]
+async fn filing_preflight_checks_the_pdf_and_only_its_projects_open_internal_conditions() {
+    let site = Site::start().await;
+    let host = site.server.uri();
+    let live = Uuid::now_v7();
+    site.answer("GET", &site.door("deadlines"), 200, json!([
+        {"id":live, "description":"Before filing: verify caption", "status":"open", "client_lead_days":null},
+        {"id":Uuid::now_v7(), "description":"Before filing: complete record", "status":"complete", "client_lead_days":null},
+        {"id":Uuid::now_v7(), "description":"Before filing: client reminder", "status":"open", "client_lead_days":2},
+        {"id":Uuid::now_v7(), "description":"Ordinary due date", "status":"open", "client_lead_days":null}
+    ])).await;
+    let bytes = filing_pdf("Dated: December 3, 2026\n[INSERT PLACE]");
+    put(&site, "working.pdf", &bytes);
+    let got = site
+        .navigator(&[
+            "project",
+            "efiling",
+            "check",
+            "working.pdf",
+            "--submission-date",
+            "2026-12-04",
+            "--project",
+            "sample",
+            "--host",
+            &host,
+        ])
+        .await;
+    assert!(got.code.is_some_and(|code| code != 0));
+    assert!(
+        got.stdout
+            .contains(&format!("1 page(s) · SHA-256 {}", sha(&bytes))),
+        "{}",
+        got.stdout
+    );
+    assert!(got.stdout.contains("C004"));
+    assert!(got.stdout.contains("drafting marker"));
+    assert!(
+        got.stdout
+            .contains("date 2026-12-03 differs from 2026-12-04"),
+        "{}",
+        got.stdout
+    );
+    assert!(got
+        .stdout
+        .contains(&format!("open filing prerequisite {live}: verify caption")));
+    for unexpected in ["complete record", "client reminder", "Ordinary due date"] {
+        assert!(!got.stdout.contains(unexpected), "{}", got.stdout);
+    }
+    let requests = site.server.received_requests().await.unwrap();
+    assert!(requests
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+}
+
+#[tokio::test]
+async fn a_file_ready_pdf_with_no_open_conditions_reaches_lawyer_review() {
+    let site = Site::start().await;
+    site.answer("GET", &site.door("deadlines"), 200, json!([]))
+        .await;
+    let host = site.server.uri();
+    let name = "2026.12.04_motion.pdf";
+    put(&site, name, filing_pdf("Dated: 2026-12-04"));
+    let got = site
+        .navigator(&[
+            "project",
+            "efiling",
+            "check",
+            name,
+            "--submission-date",
+            "2026-12-04",
+            "--project",
+            "sample",
+            "--host",
+            &host,
+        ])
+        .await;
+    assert!(got.succeeded().contains("Review the complete filing"));
+    assert_eq!(
+        site.last_request().await,
+        ("GET".into(), site.door("deadlines"), None)
+    );
+}
+
 /// One inbox message's plan, already recorded and attributed to a matter.
 fn plan() -> serde_json::Value {
     json!({

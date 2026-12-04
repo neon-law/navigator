@@ -2699,6 +2699,19 @@ pub enum DeadlineCmd {
 
 #[derive(Subcommand)]
 pub enum EfilingCmd {
+    /// Check a local PDF and the Project's open filing prerequisites.
+    Check {
+        /// The file-ready PDF to review.
+        pdf: std::path::PathBuf,
+        /// The intended local filing date (YYYY-MM-DD).
+        #[arg(long)]
+        submission_date: chrono::NaiveDate,
+        /// Project code. Defaults to project.name in navigator.yaml.
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List the e-filing transactions recorded on a Project.
     List {
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -3617,6 +3630,20 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         },
         ProjectsCmd::Efiling { action } => match action {
+            EfilingCmd::Check {
+                pdf,
+                submission_date,
+                project,
+                host,
+            } => {
+                projects::efiling::check(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    &pdf,
+                    submission_date,
+                )
+                .await
+            }
             EfilingCmd::List { host, project } => {
                 projects::efiling::list(host.host.as_deref(), project.as_deref()).await
             }
