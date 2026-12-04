@@ -51,9 +51,9 @@ returns other people: confirm by middle name, court, and role before attributing
 `YY-T-NNNNN-D`, written with dashes on papers and without them in search results:
 
 - `YY`: Year filed
-- `T`: Case type. Confirmed: `2` civil (protection-order petitions appear here), `3` domestic (dissolution, parentage,
-  modification). The Clark County Clerk's page also lists `4` and `5` as e-fileable new-case types; their names are
-  **unconfirmed**.
+- `T`: [Superior court case type][case-types]. The Judiciary's codes are `1` criminal, `2` civil, `3` domestic,
+  `4` probate or guardianship, `5` adoption or parentage, `6` mental illness or alcohol, `7` juvenile dependency, `8`
+  juvenile offender, and `9` judgment. The Judiciary identifies `5`, `6`, and `7` as restricted categories.
 - `NNNNN`: Sequence number
 - `D`: One trailing digit. It varies between cases in the same county (`…-1`, `…-3`, `…-9`), so it is a **check digit,
   not a county code**. Always copy it from the court; never compute it or substitute a county code.
@@ -91,5 +91,7 @@ navigator project deadline create --project <code> --host <host> --title "<what 
 Hearings take `--calendar-role hearing --category hearing`. A date the lawyer sets internally (pull the docket, appear)
 is `--authority-kind internal --category internal`.
 
-**Unconfirmed:** the names of case types other than `2` and `3`; whether the person search ever links a superior-court
-docket now; what the Odyssey Portal shows after sign-in, county by county.
+**Unconfirmed:** whether the person search links a superior-court docket; what the Odyssey Portal shows after sign-in,
+county by county.
+
+[case-types]: <https://www.courts.wa.gov/jislink/?dir=scomis_manual&fa=jislink.codeview&file=SCOcasetype>

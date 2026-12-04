@@ -31,7 +31,7 @@ Until an account is active, file on paper by mail or at the Clerk's counter.
 
 ## The three multi-county routes
 
-- **eFileWA** (AOC, run by Tyler, `efilewa.tylertech.cloud`). Confirmed: Adams, Clallam, Franklin, Grays Harbor
+- **[eFileWA][tyler]** (AOC, run by Tyler). Confirmed: Adams, Clallam, Franklin, Grays Harbor
   (mandatory from 2026-09-01), Kitsap, Lewis, Okanogan, Pacific, San Juan, Snohomish (mandatory, SCLGR 30), Whitman,
   Yakima. Possibly Columbia, Mason, Stevens (mandatory from 2027-01-01, unconfirmed), Wahkiakum, Whatcom. No platform
   fee; about 2.89% card fee. The AOC says it can e-serve. One account should cover every county (unconfirmed).
@@ -102,3 +102,5 @@ Almost every system excludes bench copies, protection orders, often ex parte pap
 
 When a matter lands in a county, write `<county>-county-wa-efiling` from that county's Clerk page, using the Clark and
 Benton skills as the shape, and record any new account in the Firm's companion skill.
+
+[tyler]: <https://efilewa.tylertech.cloud/OfsEfsp/ui/landing>
