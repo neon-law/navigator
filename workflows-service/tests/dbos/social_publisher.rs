@@ -30,6 +30,10 @@ const PAGE: &str = "facebook-page";
 const FEED_PATH: &str = "/facebook-page/feed";
 const PROVIDER_POST: &str = "provider-post-1";
 
+fn approved_tiktok_caption() -> String {
+    "A synthetic approved social caption 🌿. ".repeat(8)
+}
+
 struct Fixture {
     db: store::application_store::ApplicationStore,
     pg: store::postgres::PostgresDb,
@@ -855,10 +859,12 @@ async fn scheduled_tiktok_post(fixture: &Fixture, publish_at: DateTime<Utc>) -> 
     .unwrap();
     let post_id = scheduled_instagram_post(fixture, publish_at).await;
     sqlx::query(
-        "UPDATE post SET selected_social_accounts = ARRAY[$1], tiktok_ai_generated = false WHERE id = $2",
+        "UPDATE post SET selected_social_accounts = ARRAY[$1], tiktok_ai_generated = false, \
+         tiktok_caption = $3 WHERE id = $2",
     )
     .bind(account.id)
     .bind(post_id)
+    .bind(approved_tiktok_caption())
     .execute(fixture.pg.pool())
     .await
     .unwrap();
@@ -911,6 +917,9 @@ async fn mount_tiktok(server: &MockServer) {
     }
     Mock::given(matchers::method("POST"))
         .and(matchers::path("/tiktok/business/video/publish/"))
+        .and(matchers::body_partial_json(serde_json::json!({
+            "post_info": {"caption": approved_tiktok_caption()}
+        })))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"code":0,"data":{"share_id":"synthetic-task"}})),

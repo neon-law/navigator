@@ -56,7 +56,12 @@ async fn navigator_preflights_queues_and_reads_a_brand_post() {
         .expect(2)
         .mount(&server)
         .await;
-    let source = json!({"brand":"sample","slug":"example-post","providers":["facebook"]});
+    let source = json!({
+        "brand":"sample","slug":"example-post","providers":["facebook"],
+        "tiktok_caption": "Approved synthetic copy 🌿. ".repeat(10),
+        "linkedin_caption": "Different approved synthetic copy.".repeat(8),
+        "x_caption": "A separate approved caption.",
+    });
     let post_file = fixture.path().join("post.yaml");
     std::fs::write(&post_file, serde_yaml::to_string(&source).unwrap()).expect("Post source");
     Mock::given(method("POST"))

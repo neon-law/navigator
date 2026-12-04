@@ -45,11 +45,28 @@ pub struct BlogPostRow {
     pub instagram_caption: Option<String>,
     pub threads_caption: Option<String>,
     pub youtube_caption: Option<String>,
+    pub tiktok_caption: Option<String>,
+    pub linkedin_caption: Option<String>,
+    pub x_caption: Option<String>,
     pub selected_social_accounts: Vec<String>,
     /// The Post's provider links. `link` is `None` until the provider post is
     /// known.
     #[serde(default)]
     pub social_links: Vec<SocialLinkRow>,
+}
+
+impl BlogPostRow {
+    fn captions(&self) -> [(&'static str, &Option<String>); 7] {
+        [
+            ("Facebook", &self.facebook_caption),
+            ("Instagram", &self.instagram_caption),
+            ("Threads", &self.threads_caption),
+            ("YouTube", &self.youtube_caption),
+            ("TikTok", &self.tiktok_caption),
+            ("LinkedIn", &self.linkedin_caption),
+            ("X", &self.x_caption),
+        ]
+    }
 }
 
 /// One provider link a Post carries.
@@ -376,6 +393,9 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
                 instagram_caption: post.instagram_caption,
                 threads_caption: post.threads_caption,
                 youtube_caption: post.youtube_caption,
+                tiktok_caption: post.tiktok_caption,
+                linkedin_caption: post.linkedin_caption,
+                x_caption: post.x_caption,
                 selected_social_accounts: post.selected_social_accounts,
                 social_links: post
                     .social_links
@@ -676,7 +696,7 @@ fn social_dashboard_body(page: &BlogCatalogPage) -> Element {
                         p { class: "small", "Selected channels: {row.selected_social_accounts.len()}" }
                     }
                     dl { class: "facts",
-                        for (label, caption) in [("Facebook", &row.facebook_caption), ("Instagram", &row.instagram_caption), ("Threads", &row.threads_caption), ("YouTube", &row.youtube_caption)] {
+                        for (label, caption) in row.captions() {
                             dt { "{label}" } dd { "{caption.as_deref().unwrap_or(\"No caption\")}" }
                         }
                         dt { "TikTok AI disclosure" } dd { "{disclosure_label(row.tiktok_ai_generated)}" }
@@ -843,7 +863,6 @@ fn schedule_post_form(page: &BlogCatalogPage) -> Element {
         section { id: "compose-post", aria_label: "Schedule a Post",
             h2 { "Schedule a Post" }
             p { "Choose connected destinations and approve the copy before scheduling. A blank time queues publication now. Times must include the UTC offset." }
-            p { "Provider captions are optional and preserve longer copy separately from the website description. TikTok, LinkedIn and X currently use the website description as their caption." }
             p { a { href: "/app/inbox", "Answer comments and questions in the inbox" }
                 ". Facebook and Instagram comments and messages require configured provider permissions and verified webhook subscriptions. TikTok public comment replies require comment permissions and a verified webhook subscription." }
             for brand in brands {
@@ -858,6 +877,9 @@ fn schedule_post_form(page: &BlogCatalogPage) -> Element {
                         Field::textarea("Instagram caption", "instagram_caption", "", 4),
                         Field::textarea("Threads caption", "threads_caption", "", 4),
                         Field::textarea("YouTube caption", "youtube_caption", "", 4),
+                        Field::textarea("TikTok caption", "tiktok_caption", "", 4),
+                        Field::textarea("LinkedIn caption", "linkedin_caption", "", 4),
+                        Field::textarea("X caption", "x_caption", "", 4),
                         Field::textarea("Website Post", "body_markdown", "", 5).required(),
                         Field::text("Publication time (with UTC offset)", "publish_at", &page.calendar.compose_at).help("For example: 2026-10-19T09:00:00-05:00. Leave blank to publish now."),
                         Field::text("Uploaded video asset", "video_asset", page.uploaded_video.as_ref().filter(|video| video.key.starts_with(&format!("img/{brand}/"))).map_or("", |video| video.key.as_str())),
@@ -944,7 +966,7 @@ fn brand_blog_catalog_body(page: &BlogCatalogPage) -> Element {
                                     p { class: "small muted", "Slug: {row.slug}. Publish: {row.publish_at}." }
                                     {media_and_eligibility(row)}
                                     {social_links_list(row)}
-                                    for (label, caption) in [("Facebook", &row.facebook_caption), ("Instagram", &row.instagram_caption), ("Threads", &row.threads_caption), ("YouTube", &row.youtube_caption)] {
+                                    for (label, caption) in row.captions() {
                                         if let Some(caption) = caption { p { class: "small", b { "{label}: " } "{caption}" } }
                                     }
                                     p { class: "small", "TikTok AI disclosure: {disclosure_label(row.tiktok_ai_generated)}" }
@@ -1208,6 +1230,9 @@ mod tests {
                     instagram_caption: Some("Instagram copy".into()),
                     threads_caption: Some("Threads copy".into()),
                     youtube_caption: Some("YouTube copy".into()),
+                    tiktok_caption: None,
+                    linkedin_caption: None,
+                    x_caption: None,
                     selected_social_accounts: vec!["account-fb".into(), "missing".into()],
                     social_links: vec![SocialLinkRow {
                         provider: "x".into(),
@@ -1235,6 +1260,9 @@ mod tests {
                     instagram_caption: None,
                     threads_caption: None,
                     youtube_caption: None,
+                    tiktok_caption: None,
+                    linkedin_caption: None,
+                    x_caption: None,
                     selected_social_accounts: vec![],
                     social_links: vec![],
                 },
@@ -1485,6 +1513,9 @@ mod tests {
             "instagram_caption",
             "threads_caption",
             "youtube_caption",
+            "tiktok_caption",
+            "linkedin_caption",
+            "x_caption",
         ] {
             assert!(html.contains(&format!("name=\"{field}\"")), "{html}");
         }

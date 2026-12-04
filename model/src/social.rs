@@ -130,6 +130,52 @@ pub enum TokenRenewal {
     Reconnect,
 }
 
+/// Validate text against the publisher's supported caption limits without altering it.
+///
+/// # Errors
+/// A caption exceeds a limit for the selected provider.
+pub fn validate_provider_caption(provider: SocialProvider, text: &str) -> Result<(), &'static str> {
+    match provider {
+        SocialProvider::Tiktok if text.encode_utf16().count() > 2200 => {
+            Err("TikTok captions permit at most 2200 UTF-16 units")
+        }
+        SocialProvider::Tiktok if text.matches('@').count() > 30 => {
+            Err("TikTok captions permit at most 30 mentions")
+        }
+        SocialProvider::Linkedin if text.chars().count() > 3000 => {
+            Err("LinkedIn captions permit at most 3000 characters")
+        }
+        SocialProvider::X if !x_text_eligible(text) => {
+            Err("X captions must fit the standard 280-weight text budget")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Standard X text limits, conservatively allowing for URL shortening and composed emoji.
+fn x_text_eligible(text: &str) -> bool {
+    // Keep the raw text weight and reserve extra room for possible URLs. A
+    // domain separator needs a following letter or digit, unlike a sentence
+    // period. X's public twitter-text v3 ranges give common Latin text weight one.
+    let candidates = text
+        .chars()
+        .zip(text.chars().skip(1))
+        .filter(|(ch, next)| {
+            matches!(ch, '.' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}') && next.is_alphanumeric()
+        })
+        .count()
+        .saturating_add(text.matches("http://").count())
+        .saturating_add(text.matches("https://").count());
+    let weight: usize = text
+        .chars()
+        .map(|ch| match u32::from(ch) {
+            0..=4351 | 8192..=8205 | 8208..=8223 | 8242..=8247 => 1,
+            _ => 2,
+        })
+        .sum();
+    !text.trim().is_empty() && weight.saturating_add(candidates.saturating_mul(23)) <= 280
+}
+
 /// The hosts each provider's permalinks live on.
 const SOCIAL_LINK_HOSTS: &[(&str, &[&str])] = &[
     (

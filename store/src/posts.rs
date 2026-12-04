@@ -10,7 +10,7 @@
 
 use chrono::{DateTime, SubsecRound, Utc};
 use model::social::validate_provider_link;
-pub use model::social::validate_publication_link;
+pub use model::social::{validate_provider_caption, validate_publication_link};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -54,6 +54,9 @@ pub struct Post {
     pub instagram_caption: Option<String>,
     pub threads_caption: Option<String>,
     pub youtube_caption: Option<String>,
+    pub tiktok_caption: Option<String>,
+    pub linkedin_caption: Option<String>,
+    pub x_caption: Option<String>,
     /// Social account record keys chosen for this post.
     pub selected_social_accounts: Vec<String>,
     /// Digest of the editorial source last imported into this row.
@@ -501,6 +504,9 @@ pub struct SourceCaptions<'a> {
     pub instagram: Option<&'a str>,
     pub threads: Option<&'a str>,
     pub youtube: Option<&'a str>,
+    pub tiktok: Option<&'a str>,
+    pub linkedin: Option<&'a str>,
+    pub x: Option<&'a str>,
 }
 
 /// A Post's editorial source, already parsed, typed, and sanitized.
@@ -532,6 +538,7 @@ const DESCRIPTION_MAX: usize = 200;
 /// title and description of a bounded length with no stray whitespace, a body,
 /// and captions free of control characters.
 fn validate_copy(post: &SourcePost<'_>) -> Result<(), PostError> {
+    use crate::social_accounts::SocialProvider;
     let bad = |reason: String| Err(PostError::InvalidCopy(reason));
     let slug_ok = !post.slug.is_empty()
         && !post.slug.starts_with('-')
@@ -567,15 +574,23 @@ fn validate_copy(post: &SourcePost<'_>) -> Result<(), PostError> {
         return bad("the body is required".into());
     }
     for (provider, caption) in [
-        ("facebook", post.captions.facebook),
-        ("instagram", post.captions.instagram),
-        ("threads", post.captions.threads),
-        ("youtube", post.captions.youtube),
+        (SocialProvider::Facebook, post.captions.facebook),
+        (SocialProvider::Instagram, post.captions.instagram),
+        (SocialProvider::Threads, post.captions.threads),
+        (SocialProvider::Youtube, post.captions.youtube),
+        (SocialProvider::Tiktok, post.captions.tiktok),
+        (SocialProvider::Linkedin, post.captions.linkedin),
+        (SocialProvider::X, post.captions.x),
     ] {
-        if caption.is_some_and(|text| text.chars().any(|c| c.is_control() && c != '\n')) {
-            return bad(format!(
-                "the {provider} caption contains a control character"
-            ));
+        if let Some(text) = caption {
+            if text.chars().any(|c| c.is_control() && c != '\n') {
+                return bad(format!(
+                    "the {} caption contains a control character",
+                    provider.as_str(),
+                ));
+            }
+            validate_provider_caption(provider, text)
+                .map_err(|error| PostError::InvalidCopy(error.into()))?;
         }
     }
     Ok(())
@@ -856,6 +871,19 @@ fn source_digest(post: &SourcePost<'_>, selected: &[String]) -> String {
             "tiktok_ai_generated:false"
         });
     }
+    for (name, caption) in [
+        ("tiktok_caption:", post.captions.tiktok),
+        ("linkedin_caption:", post.captions.linkedin),
+        ("x_caption:", post.captions.x),
+    ] {
+        // Existing source with no override retains its import identity.
+        if let Some(caption) = caption {
+            source.push_str(name);
+            source.push_str(&caption.len().to_string());
+            source.push(':');
+            source.push_str(caption);
+        }
+    }
     crate::assets::sha256_hex(source.as_bytes())
 }
 
@@ -1040,16 +1068,18 @@ async fn write_pg(
         "INSERT INTO post (id, brand_key, slug, title, description, body_html, body_markdown, \
          status, publish_at, video_asset, vertical_video, tiktok_ai_generated, video_orientation, \
          facebook_caption, instagram_caption, threads_caption, youtube_caption, \
-         selected_social_accounts, source_digest, social_links, inserted_at, updated_at) \
+         selected_social_accounts, source_digest, social_links, tiktok_caption, linkedin_caption, x_caption, \
+         inserted_at, updated_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-         $18, $19, $20, now(), now()) ON CONFLICT (brand_key, slug) DO NOTHING"
+         $18, $19, $20, $21, $22, $23, now(), now()) ON CONFLICT (brand_key, slug) DO NOTHING"
     } else {
         "UPDATE post SET brand_key = $2, slug = $3, title = $4, description = $5, \
          body_html = $6, body_markdown = $7, status = $8, publish_at = $9, video_asset = $10, \
          vertical_video = $11, tiktok_ai_generated = $12, video_orientation = $13, \
          facebook_caption = $14, instagram_caption = $15, threads_caption = $16, \
          youtube_caption = $17, selected_social_accounts = $18, source_digest = $19, \
-         social_links = $20, updated_at = now() WHERE id = $1"
+         social_links = $20, tiktok_caption = $21, linkedin_caption = $22, x_caption = $23, \
+         updated_at = now() WHERE id = $1"
     };
     let query = sqlx::query(sql)
         .bind(write.id)
@@ -1071,7 +1101,10 @@ async fn write_pg(
         .bind(post.captions.youtube.map(str::to_owned))
         .bind(write.selected)
         .bind(write.digest)
-        .bind(sqlx::types::Json(post.social_links.to_vec()));
+        .bind(sqlx::types::Json(post.social_links.to_vec()))
+        .bind(post.captions.tiktok.map(str::to_owned))
+        .bind(post.captions.linkedin.map(str::to_owned))
+        .bind(post.captions.x.map(str::to_owned));
     authority::execute(pg, query).await
 }
 
@@ -1494,11 +1527,15 @@ mod tests {
 
             let mut post = source("neon", "platform-content", "Platform content");
             post.status = "draft";
+            let long_caption = "Approved synthetic copy 🌿. ".repeat(10);
             post.captions = SourceCaptions {
                 facebook: Some("Facebook text"),
                 instagram: Some("Instagram text"),
                 threads: Some("Threads text"),
                 youtube: Some("YouTube text"),
+                tiktok: Some(&long_caption),
+                linkedin: Some(&long_caption),
+                x: Some("X exact text"),
             };
             let id = import_source(&db, &post, Utc::now()).await.unwrap().post_id;
             let created = find_by_id(&db, id).await.unwrap().unwrap();
@@ -1506,6 +1543,26 @@ mod tests {
             assert_eq!(created.instagram_caption.as_deref(), Some("Instagram text"));
             assert_eq!(created.threads_caption.as_deref(), Some("Threads text"));
             assert_eq!(created.youtube_caption.as_deref(), Some("YouTube text"));
+            assert_eq!(
+                created.tiktok_caption.as_deref(),
+                Some(long_caption.as_str())
+            );
+            assert_eq!(
+                created.linkedin_caption.as_deref(),
+                Some(long_caption.as_str())
+            );
+            assert_eq!(created.x_caption.as_deref(), Some("X exact text"));
+            assert_eq!(created.description, post.description);
+            let too_long = "🌿".repeat(1101);
+            post.captions.tiktok = Some(&too_long);
+            assert!(matches!(
+                import_source(&db, &post, Utc::now()).await,
+                Err(PostError::InvalidCopy(_))
+            ));
+            assert_eq!(
+                find_by_id(&db, id).await.unwrap().unwrap().tiktok_caption,
+                created.tiktok_caption
+            );
         })
         .await;
     }

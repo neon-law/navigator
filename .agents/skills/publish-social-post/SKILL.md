@@ -33,10 +33,11 @@ repeat the form with distinct slugs, uploaded video keys, verified destinations,
 Staging previews can reuse the slugs (separate records). Keep production Posts unpublished until scheduling; do not
 duplicate a public Post under another slug to bypass the resend guard.
 
-The calendar and CLI publish API accept optional `facebook_caption`, `instagram_caption`, `threads_caption`, and
-`youtube_caption` fields for approved copy longer than `description` (store limit 200 characters). An omitted provider
-caption falls back to `description`. TikTok, LinkedIn and X use `description`; report that limit before scheduling those
-destinations and never silently shorten approved wording. `body_markdown` is website copy, not the social caption.
+The calendar and CLI publish API accept optional `facebook_caption`, `instagram_caption`, `threads_caption`,
+`youtube_caption`, `tiktok_caption`, `linkedin_caption`, and `x_caption` fields. An omitted provider caption falls back
+to the website `description` (200-character limit). Review copy against each destination's own limits and preserve the
+approved wording. Use `body_markdown` for the website article.
+
 Verify the deployment accepts caption fields before claiming they are saved.
 
 Scheduling runs on Restate: `portal/src/blog_api.rs::queue_publication` starts `SocialPublisher`, whose durable sleep

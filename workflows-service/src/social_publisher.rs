@@ -43,6 +43,9 @@ pub(crate) struct PostSnapshot {
     instagram_caption: Option<String>,
     threads_caption: Option<String>,
     youtube_caption: Option<String>,
+    tiktok_caption: Option<String>,
+    linkedin_caption: Option<String>,
+    x_caption: Option<String>,
     pub(crate) destinations: Vec<Destination>,
 }
 
@@ -205,6 +208,9 @@ pub(crate) async fn scheduled_post_snapshot(
         instagram_caption: post.instagram_caption,
         threads_caption: post.threads_caption,
         youtube_caption: post.youtube_caption,
+        tiktok_caption: post.tiktok_caption,
+        linkedin_caption: post.linkedin_caption,
+        x_caption: post.x_caption,
         destinations: accounts
             .into_iter()
             .map(|account| Destination {
@@ -870,16 +876,17 @@ impl Publisher {
         }
         if provider == SocialProvider::X
             && (post.video_asset.is_some()
-                || caption(post, provider).is_empty()
-                || !x_text_eligible(&caption(post, provider)))
+                || store::posts::validate_provider_caption(provider, &caption(post, provider))
+                    .is_err())
         {
             return self.fail_before_send(post_id, provider,
-                "X supports text only within its conservative 280-weight budget; shorten the Post description")
+                "X supports text only within its conservative 280-weight budget. Shorten the X caption.")
                 .await.map(Step::Settled);
         }
         if provider == SocialProvider::Linkedin
             && (post.video_asset.is_some()
-                || caption(post, provider).chars().count() > 3000
+                || store::posts::validate_provider_caption(provider, &caption(post, provider))
+                    .is_err()
                 || destination.account_id.is_empty()
                 || !destination
                     .account_id
@@ -2016,33 +2023,15 @@ async fn read_reply(response: Result<reqwest::Response, reqwest::Error>) -> Prov
     })
 }
 
-/// A conservative bound: every scalar weighs two and every URL at least 23.
-/// This admits ordinary and CJK text safely without assuming Premium limits.
-fn x_text_eligible(text: &str) -> bool {
-    // Keep raw punctuation weight and reserve shortening weight for every possible URL.
-    // Domain separators and protocol prefixes deliberately overcount uncertain candidates.
-    let candidates = text
-        .chars()
-        .filter(|ch| matches!(ch, '.' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}'))
-        .count()
-        .saturating_add(text.matches("http://").count())
-        .saturating_add(text.matches("https://").count());
-    !text.trim().is_empty()
-        && text
-            .chars()
-            .count()
-            .saturating_mul(2)
-            .saturating_add(candidates.saturating_mul(23))
-            <= 280
-}
-
 fn caption(post: &PostSnapshot, provider: SocialProvider) -> String {
     let text = match provider {
         SocialProvider::Facebook => post.facebook_caption.as_deref(),
         SocialProvider::Instagram => post.instagram_caption.as_deref(),
         SocialProvider::Threads => post.threads_caption.as_deref(),
         SocialProvider::Youtube => post.youtube_caption.as_deref(),
-        SocialProvider::Linkedin | SocialProvider::X | SocialProvider::Tiktok => None,
+        SocialProvider::Tiktok => post.tiktok_caption.as_deref(),
+        SocialProvider::Linkedin => post.linkedin_caption.as_deref(),
+        SocialProvider::X => post.x_caption.as_deref(),
     }
     .unwrap_or(&post.description);
     tag_brand_links(text, provider)
@@ -2192,6 +2181,9 @@ mod tests {
             instagram_caption: Some("Instagram copy".into()),
             threads_caption: Some("Threads copy".into()),
             youtube_caption: Some("YouTube copy".into()),
+            tiktok_caption: None,
+            linkedin_caption: None,
+            x_caption: None,
             destinations: Vec::new(),
         }
     }
@@ -2221,6 +2213,20 @@ mod tests {
         for (text, provider, want) in cases {
             assert_eq!(tag_brand_links(text, provider), want, "{text}");
         }
+    }
+
+    #[test]
+    fn publication_snapshot_selects_each_approved_provider_override() {
+        let mut post = post(false);
+        let caption = "Preserved sample text 🌿. ".repeat(12);
+        post.tiktok_caption = Some(caption.clone());
+        post.linkedin_caption = Some(caption.clone());
+        post.x_caption = Some("Exact X copy".into());
+        let snapshot: PostSnapshot =
+            serde_json::from_value(serde_json::to_value(post).unwrap()).unwrap();
+        assert_eq!(super::caption(&snapshot, SocialProvider::Tiktok), caption);
+        assert_eq!(super::caption(&snapshot, SocialProvider::Linkedin), caption);
+        assert_eq!(super::caption(&snapshot, SocialProvider::X), "Exact X copy");
     }
 
     #[test]
@@ -2255,13 +2261,16 @@ mod tests {
 
     #[test]
     fn x_text_bound_accounts_for_unicode_and_short_urls() {
-        assert!(super::x_text_eligible(&"界".repeat(140)));
-        assert!(!super::x_text_eligible(&"界".repeat(141)));
-        assert!(!super::x_text_eligible(&"https://x.co ".repeat(13)));
-        assert!(!super::x_text_eligible(&"x.co,".repeat(13)));
-        assert!(!super::x_text_eligible(&"x.co,".repeat(12)));
-        assert!(super::x_text_eligible(&"x.co,".repeat(8)));
-        assert!(!super::x_text_eligible(&"x.co,".repeat(9)));
+        let eligible =
+            |text: &str| store::posts::validate_provider_caption(SocialProvider::X, text).is_ok();
+        assert!(eligible(&"界".repeat(140)));
+        assert!(!eligible(&"界".repeat(141)));
+        assert!(eligible(&"a".repeat(242)));
+        assert!(eligible(&"Synthetic ordinary sentence. ".repeat(9)));
+        assert!(!eligible(&"a".repeat(281)));
+        assert!(!eligible(&"https://x.co ".repeat(13)));
+        assert!(!eligible(&"x.co,".repeat(11)));
+        assert!(eligible(&"x.co,".repeat(10)));
     }
 
     #[test]

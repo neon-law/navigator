@@ -4773,6 +4773,28 @@ async fn project_inbox_opens_a_full_email_thread_with_application_chrome() {
     c.close().await.unwrap();
 }
 
+async fn blog_listing_after_post_appears(c: &Client, title: &str) -> String {
+    // Poll the visible listing because the public page may briefly serve an
+    // empty main element while its data settles.
+    let url = format!("{}/blog", base_url());
+    let started = std::time::Instant::now();
+    loop {
+        c.goto(&url).await.unwrap();
+        let text = match c.find(Locator::Css("main")).await {
+            Ok(main) => main.text().await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+        if text.contains(title) {
+            return text;
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            let source = c.source().await.unwrap_or_default();
+            panic!("the projected Post is listed: main={text:?}\nsource={source}");
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// The public `/blog` lists every bundled Neon Post once beside a projected
 /// Post, and the Owner's catalog explains each provider's eligibility from the
 /// measured video without selecting an account.
@@ -4791,6 +4813,10 @@ async fn the_blog_merges_its_listings_and_the_catalog_explains_video_eligibility
         .expect("record a synthetic portrait upload");
     let slug = format!("e2e-video-{tag}");
     let title = format!("E2E video {tag}");
+    let caption = format!(
+        "Synthetic TikTok caption {tag}. {}",
+        "Exact text 🌿. ".repeat(18)
+    );
     let now = chrono::Utc::now();
     store::posts::import_source(
         &application_store,
@@ -4806,7 +4832,10 @@ async fn the_blog_merges_its_listings_and_the_catalog_explains_video_eligibility
             video_asset: Some(&video),
             vertical_video: Some(true),
             tiktok_ai_generated: None,
-            captions: store::posts::SourceCaptions::default(),
+            captions: store::posts::SourceCaptions {
+                tiktok: Some(&caption),
+                ..store::posts::SourceCaptions::default()
+            },
             accounts: &[],
             social_links: &[],
         },
@@ -4815,26 +4844,7 @@ async fn the_blog_merges_its_listings_and_the_catalog_explains_video_eligibility
     .await
     .expect("import a synthetic Post");
 
-    // Release 26.10.12's KIND gate once read an empty `<main>` here on all
-    // three retries, with no server error logged. Poll with a reload rather
-    // than trusting one read, and keep the page source when it never settles.
-    let blog_url = format!("{}/blog", base_url());
-    let started = std::time::Instant::now();
-    let listing = loop {
-        c.goto(&blog_url).await.unwrap();
-        let text = match c.find(Locator::Css("main")).await {
-            Ok(main) => main.text().await.unwrap_or_default(),
-            Err(_) => String::new(),
-        };
-        if text.contains(&title) {
-            break text;
-        }
-        if started.elapsed() > Duration::from_secs(20) {
-            let source = c.source().await.unwrap_or_default();
-            panic!("the projected Post is listed: main={text:?}\nsource={source}");
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    };
+    let listing = blog_listing_after_post_appears(&c, &title).await;
     for legacy in ["Thanks, Apple", "Going All-In on Rust"] {
         assert_eq!(
             listing.matches(legacy).count(),
@@ -4865,6 +4875,10 @@ async fn the_blog_merges_its_listings_and_the_catalog_explains_video_eligibility
     assert!(
         catalog.contains(&title),
         "the Owner's catalog projects the Post: {catalog}"
+    );
+    assert!(
+        catalog.contains(&caption),
+        "the Owner's catalog projects the exact saved TikTok caption"
     );
     assert!(
         catalog.contains("Video: declared vertical; measured vertical."),

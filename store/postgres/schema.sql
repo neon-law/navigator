@@ -7511,3 +7511,8 @@ ALTER TABLE case_docket_entry ALTER COLUMN entry_number DROP NOT NULL;
 
 -- Migration: 20261204170000_social_publication_attempt_time.sql
 ALTER TABLE social_publication ADD COLUMN last_attempt_at TIMESTAMPTZ;
+
+-- Migration: 20261204170500_post_provider_captions.sql
+ALTER TABLE post ADD COLUMN tiktok_caption TEXT;
+ALTER TABLE post ADD COLUMN linkedin_caption TEXT;
+ALTER TABLE post ADD COLUMN x_caption TEXT;

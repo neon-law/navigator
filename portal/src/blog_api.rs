@@ -24,6 +24,9 @@ pub(crate) struct PublishPost {
     instagram_caption: Option<String>,
     threads_caption: Option<String>,
     youtube_caption: Option<String>,
+    tiktok_caption: Option<String>,
+    linkedin_caption: Option<String>,
+    x_caption: Option<String>,
     body_markdown: String,
     providers: Vec<SocialProvider>,
     account_ids: std::collections::BTreeMap<String, String>,
@@ -107,6 +110,9 @@ pub(crate) struct SchedulePost {
     instagram_caption: Option<String>,
     threads_caption: Option<String>,
     youtube_caption: Option<String>,
+    tiktok_caption: Option<String>,
+    linkedin_caption: Option<String>,
+    x_caption: Option<String>,
     body_markdown: String,
     publish_at: String,
     video_asset: String,
@@ -150,23 +156,24 @@ impl SchedulePost {
             "false" => Some(false),
             _ => None,
         };
+        // Native form submissions encode textarea line breaks as CRLF.
+        let caption = |value: Option<String>| {
+            value
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| text.replace("\r\n", "\n"))
+        };
         Ok(PublishPost {
             brand: self.brand,
             slug: self.slug,
             title: self.title,
             description: self.description,
-            facebook_caption: self
-                .facebook_caption
-                .filter(|value| !value.trim().is_empty()),
-            instagram_caption: self
-                .instagram_caption
-                .filter(|value| !value.trim().is_empty()),
-            threads_caption: self
-                .threads_caption
-                .filter(|value| !value.trim().is_empty()),
-            youtube_caption: self
-                .youtube_caption
-                .filter(|value| !value.trim().is_empty()),
+            facebook_caption: caption(self.facebook_caption),
+            instagram_caption: caption(self.instagram_caption),
+            threads_caption: caption(self.threads_caption),
+            youtube_caption: caption(self.youtube_caption),
+            tiktok_caption: caption(self.tiktok_caption),
+            linkedin_caption: caption(self.linkedin_caption),
+            x_caption: caption(self.x_caption),
             body_markdown: self.body_markdown,
             providers,
             account_ids,
@@ -250,6 +257,13 @@ fn schedule_refusal(input: &SchedulePost, message: &str) -> String {
         ),
         ("threads_caption", "Threads caption", &input.threads_caption),
         ("youtube_caption", "YouTube caption", &input.youtube_caption),
+        ("tiktok_caption", "TikTok caption", &input.tiktok_caption),
+        (
+            "linkedin_caption",
+            "LinkedIn caption",
+            &input.linkedin_caption,
+        ),
+        ("x_caption", "X caption", &input.x_caption),
     ] {
         fields.push(webapp::components::Field::textarea(
             label,
@@ -655,6 +669,9 @@ async fn prepare(
             instagram: input.instagram_caption.as_deref(),
             threads: input.threads_caption.as_deref(),
             youtube: input.youtube_caption.as_deref(),
+            tiktok: input.tiktok_caption.as_deref(),
+            linkedin: input.linkedin_caption.as_deref(),
+            x: input.x_caption.as_deref(),
         },
         accounts: &accounts,
         social_links: existing
@@ -851,13 +868,19 @@ mod tests {
 
     #[test]
     fn website_schedule_preserves_long_provider_captions_and_refused_copy() {
-        let caption = "Synthetic approved caption. ".repeat(12);
+        let caption = format!(
+            "{}\n\nFinal line 🌿.",
+            "Synthetic approved caption. ".repeat(12)
+        );
+        let form_caption = caption.replace('\n', "\r\n");
         let form: SchedulePost = serde_json::from_value(json!({
             "brand":"example", "slug":"example", "title":"Example",
             "description":"Short website summary", "body_markdown":"Article",
             "publish_at":"2030-10-25T13:11:00Z", "video_asset":"", "tiktok_ai_generated":"",
             "facebook_caption":caption, "instagram_caption":caption,
-            "threads_caption":"", "youtube_caption":"Video caption"
+            "threads_caption":"", "youtube_caption":"Video caption",
+            "tiktok_caption":form_caption, "linkedin_caption":caption,
+            "x_caption":"Short exact copy for X"
         }))
         .unwrap();
         let html = schedule_refusal(&form, "Connect an account");
@@ -869,6 +892,12 @@ mod tests {
         assert_eq!(input.threads_caption, None);
         assert_eq!(input.youtube_caption.as_deref(), Some("Video caption"));
         assert_eq!(input.description, "Short website summary");
+        assert_eq!(input.tiktok_caption.as_deref(), Some(caption.as_str()));
+        assert_eq!(input.linkedin_caption.as_deref(), Some(caption.as_str()));
+        assert_eq!(input.x_caption.as_deref(), Some("Short exact copy for X"));
+        for name in ["tiktok_caption", "linkedin_caption", "x_caption"] {
+            assert!(html.contains(&format!("name=\"{name}\"")));
+        }
     }
 
     #[test]

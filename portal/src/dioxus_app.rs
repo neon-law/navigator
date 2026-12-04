@@ -7076,6 +7076,9 @@ mod tests {
             instagram_caption: None,
             threads_caption: None,
             youtube_caption: None,
+            tiktok_caption: None,
+            linkedin_caption: None,
+            x_caption: None,
             selected_social_accounts: Vec::new(),
             source_digest: None,
             social_links: vec![store::posts::SocialLink {
