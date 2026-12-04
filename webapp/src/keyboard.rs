@@ -401,8 +401,8 @@ fn PaletteDialog(destinations: Vec<AppNavLink>) -> Element {
             }
             p { class: "nav-palette-dialog__status", role: "status", "data-nav-palette-empty": "true" }
             div { class: "palette-foot", "aria-hidden": "true",
-                span { "↑↓ to move" }
-                span { "↵ to open" }
+                span { "Arrow keys to move" }
+                span { "Enter to open" }
                 span { "Esc to close" }
             }
         }
@@ -709,7 +709,7 @@ mod tests {
         );
         assert!(out.contains(">Esc<"), "the close control reads Esc: {out}");
         assert!(out.contains("Search matters, deadlines, people"), "{out}");
-        for hint in ["↑↓ to move", "↵ to open", "Esc to close"] {
+        for hint in ["Arrow keys to move", "Enter to open", "Esc to close"] {
             assert!(out.contains(hint), "the foot names `{hint}`: {out}");
         }
     }

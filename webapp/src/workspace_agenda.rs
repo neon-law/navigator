@@ -647,7 +647,7 @@ async fn recorded_agenda_entries(
             category: d.category,
             title,
             project: p.name.clone(),
-            href: format!("/app/projects/{}/deadlines", p.code),
+            href: item_href(&p.code, "deadlines", d.id),
             state: d.status,
             done_href: None,
             time,
@@ -662,6 +662,14 @@ async fn recorded_agenda_entries(
         &assignees,
     ));
     Ok(entries)
+}
+
+/// The matter page row an agenda item opens on: `/app/projects/{code}/deadlines#deadline-{id}` or
+/// `/app/projects/{code}/tasks#task-{id}`, the anchors those pages give each row.
+#[cfg(feature = "server")]
+fn item_href(code: &str, list: &str, id: Uuid) -> String {
+    let row = list.strip_suffix('s').unwrap_or(list);
+    format!("/app/projects/{code}/{list}#{row}-{id}")
 }
 
 /// The agenda's tasks and court dates, each on a matter in `by_id`.
@@ -688,7 +696,7 @@ fn task_and_court_entries(
             owner: t.assignee_id.and_then(|id| assignees.get(&id).cloned()),
             title: t.title,
             project: p.name.clone(),
-            href: format!("/app/projects/{}/tasks", p.code),
+            href: item_href(&p.code, "tasks", t.id),
             state: t.state.as_str().to_owned(),
             done_href: Some(format!(
                 "/app/projects/{}/tasks/{}/transition",
@@ -1019,6 +1027,21 @@ pub(crate) fn deadline_title(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// A deadline or task opens on its own row in the matter, not at the top of the matter's list.
+    #[cfg(feature = "server")]
+    #[test]
+    fn an_agenda_item_links_to_its_own_row() {
+        let id = Uuid::nil();
+        assert_eq!(
+            item_href("tansy", "deadlines", id),
+            format!("/app/projects/tansy/deadlines#deadline-{id}")
+        );
+        assert_eq!(
+            item_href("tansy", "tasks", id),
+            format!("/app/projects/tansy/tasks#task-{id}")
+        );
+    }
     #[cfg(feature = "server")]
     #[test]
     fn an_untitled_deadline_is_named_by_its_description() {

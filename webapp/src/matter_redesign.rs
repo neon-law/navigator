@@ -96,10 +96,18 @@ pub(crate) fn deadline_name(d: &crate::project_deadlines::DeadlineRow) -> String
         )
 }
 
-/// `9:30 AM` from `09:30`; empty for an all-day date.
+/// `9:30 AM` from `09:30`, `8 PM` from `20:00` (the prototype drops the minutes on the hour); empty for an
+/// all-day date.
 pub(crate) fn time_label(time: &str) -> String {
     chrono::NaiveTime::parse_from_str(time, "%H:%M")
-        .map(|t| t.format("%-I:%M %p").to_string())
+        .map(|t| {
+            let pattern = if chrono::Timelike::minute(&t) == 0 {
+                "%-I %p"
+            } else {
+                "%-I:%M %p"
+            };
+            t.format(pattern).to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -991,6 +999,10 @@ mod tests {
         assert!(is_hard("Court order"));
         assert!(!is_hard("Internal target"));
         assert_eq!(time_label("09:30"), "9:30 AM");
+        // On the hour the prototype drops the minutes: `8 PM`, not `8:00 PM`.
+        assert_eq!(time_label("20:00"), "8 PM");
+        assert_eq!(time_label("12:00"), "12 PM");
+        assert_eq!(time_label("00:05"), "12:05 AM");
         assert_eq!(time_label(""), "");
     }
 

@@ -656,6 +656,42 @@ pub fn MatterTimer(code: String, csrf: String, timer: TimerView) -> Element {
     }
 }
 
+/// `Nov 3, 2026` from `2026-11-03`; anything else as it came.
+pub(crate) fn display_date(day: &str) -> String {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .map_or_else(|_| day.to_string(), |d| d.format("%b %-d, %Y").to_string())
+}
+
+/// A confirmed, unbilled expense can still be linked to an issued invoice.
+fn cost_linkable(row: &ExpenseRow) -> bool {
+    row.amount_status == "confirmed" && row.billing_status == "unbilled"
+}
+
+/// One line that links a time entry or expense to an issued invoice: the invoice picker and its button.
+#[component]
+fn InvoiceLink(
+    action: String,
+    csrf: String,
+    item: String,
+    invoices: Vec<(String, String)>,
+    submit: &'static str,
+) -> Element {
+    let field = format!("invoice{}", action.replace('/', "-"));
+    rsx! {
+        form { class: "invoice-link", method: "post", action: "{action}",
+            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+            label { class: "nav-visually-hidden", r#for: "{field}", "Issued invoice for {item}" }
+            select { class: "nav-input", id: "{field}", name: "invoice", required: true,
+                option { value: "", "Choose invoice" }
+                for (id, reference) in invoices {
+                    option { value: "{id}", "{reference}" }
+                }
+            }
+            button { class: "nav-btn", "{submit}" }
+        }
+    }
+}
+
 /// The Billing tab: the matter's money, as `MyCase` and Clio render it —
 /// time on the matter (with its durable timer), the fee structures that
 /// price new work, the matter's invoices, the receipt-backed expenses,
@@ -704,6 +740,15 @@ pub fn BillingTab(
         .iter()
         .filter(|row| row.source == "stripe" && matches!(row.status.as_str(), "sent" | "paid"))
         .collect();
+    // The Invoice column appears only when some row can still be linked to an issued Stripe invoice.
+    let link_time = !linkable_invoices.is_empty()
+        && entries.iter().any(|row| {
+            row.billable && row.billing_status == "unbilled" && !linked_claims.contains_key(&row.id)
+        });
+    let link_costs = !linkable_invoices.is_empty()
+        && expenses
+            .iter()
+            .any(|row| row.id.is_some() && cost_linkable(row));
     let error_shown = error.is_some();
     let rate_error = error.as_deref().is_some_and(|message| {
         message.contains("hourly rate") || message.contains("rate for this matter")
@@ -897,7 +942,7 @@ pub fn BillingTab(
                     disclosure: Some(error_shown),
                     csrf_token: Some(csrf.clone()),
                     fields: vec![
-                        Field::input("Date", "performed_on", "{today}", "date").required(),
+                        Field::input("Date", "performed_on", today.clone(), "date").required(),
                         Field::input("Minutes", "minutes", "", "number")
                             .required()
                             .help("Whole minutes, up to one day's work (1440)."),
@@ -922,12 +967,13 @@ pub fn BillingTab(
                                     th { scope: "col", "Amount" }
                                     th { scope: "col", "Source" }
                                     th { scope: "col", "Status" }
+                                    if link_time { th { scope: "col", "Invoice" } }
                                 }
                             }
                             tbody {
                                 for row in entries.iter() {
                                     tr {
-                                        td { "{row.performed_on}" }
+                                        td { class: "nowrap", "{display_date(&row.performed_on)}" }
                                         td { "{row.attorney}" }
                                         td { "{row.description}"
                                             if let Some(claim_id) = linked_claims.get(&row.id) {
@@ -950,18 +996,17 @@ pub fn BillingTab(
                                                 Badge { tone: BadgeTone::Source, "Legal plan claim" }
                                             } else {
                                                 Badge { tone: status_tone(&row.billing_status), "{status_label(&row.billing_status)}" }
-                                                if row.billable && row.billing_status == "unbilled" && !linkable_invoices.is_empty() {
-                                                    form { method: "post", action: "/app/projects/{code}/time-entries/{row.id}/invoice",
-                                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                                        label { "Issued invoice"
-                                                            select { class: "nav-input", name: "invoice", required: true,
-                                                                option { value: "", "Choose invoice" }
-                                                                for invoice in &linkable_invoices {
-                                                                    option { value: "{invoice.ledger_id}", "{invoice.reference}" }
-                                                                }
-                                                            }
-                                                        }
-                                                        button { class: "nav-btn", "Link time" }
+                                            }
+                                        }
+                                        if link_time {
+                                            td {
+                                                if row.billable && row.billing_status == "unbilled" && !linked_claims.contains_key(&row.id) {
+                                                    InvoiceLink {
+                                                        action: format!("/app/projects/{code}/time-entries/{}/invoice", row.id),
+                                                        csrf: csrf.clone(),
+                                                        item: row.description.clone(),
+                                                        invoices: linkable_invoices.iter().map(|i| (i.ledger_id.clone(), i.reference.clone())).collect::<Vec<_>>(),
+                                                        submit: "Link time",
                                                     }
                                                 }
                                             }
@@ -1094,7 +1139,7 @@ pub fn BillingTab(
                             tbody {
                                 for row in invoices.iter() {
                                     tr {
-                                        td { "{row.issued_on}" }
+                                        td { class: "nowrap", "{display_date(&row.issued_on)}" }
                                         td {
                                             if let Some(url) = &row.stripe_url {
                                                 a {
@@ -1180,13 +1225,14 @@ pub fn BillingTab(
                                     th { scope: "col", "Amount" }
                                     th { scope: "col", "Amount status" }
                                     th { scope: "col", "Billing" }
+                                    if link_costs { th { scope: "col", "Invoice" } }
                                     th { scope: "col", "Receipt" }
                                 }
                             }
                             tbody {
                                 for row in expenses.iter() {
                                     tr {
-                                        td { "{row.occurred_on}" }
+                                        td { class: "nowrap", "{display_date(&row.occurred_on)}" }
                                         td { "{row.payee}" }
                                         td { "{row.description}" }
                                         td { "{row.category}" }
@@ -1206,19 +1252,16 @@ pub fn BillingTab(
                                                 tone: expense_billing_tone(&row.billing_status),
                                                 "{expense_billing_label(&row.billing_status)}"
                                             }
-                                            if let Some(id) = row.id {
-                                                if row.amount_status == "confirmed" && row.billing_status == "unbilled" && !linkable_invoices.is_empty() {
-                                                    form { method: "post", action: "/app/projects/{code}/costs/{id}/invoice",
-                                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                                        label { "Issued invoice"
-                                                            select { class: "nav-input", name: "invoice", required: true,
-                                                                option { value: "", "Choose invoice" }
-                                                                for invoice in &linkable_invoices {
-                                                                    option { value: "{invoice.ledger_id}", "{invoice.reference}" }
-                                                                }
-                                                            }
-                                                        }
-                                                        button { class: "nav-btn", "Link expense" }
+                                        }
+                                        if link_costs {
+                                            td {
+                                                if let Some(id) = row.id.filter(|_| cost_linkable(row)) {
+                                                    InvoiceLink {
+                                                        action: format!("/app/projects/{code}/costs/{id}/invoice"),
+                                                        csrf: csrf.clone(),
+                                                        item: row.description.clone(),
+                                                        invoices: linkable_invoices.iter().map(|i| (i.ledger_id.clone(), i.reference.clone())).collect::<Vec<_>>(),
+                                                        submit: "Link expense",
                                                     }
                                                 }
                                             }
@@ -2200,6 +2243,48 @@ mod tests {
         assert!(
             html.contains("/app/projects/acme/time-entries"),
             "missing [/app/projects/acme/time-entries]"
+        );
+    }
+
+    /// The log form opens on today's date, and an unbilled entry's status cell holds only its badge: linking
+    /// it to an issued invoice is its own column, one line of control, not a stack inside the status.
+    #[test]
+    fn the_log_form_opens_on_today_and_linking_time_has_its_own_column() {
+        let entries = vec![TimeEntryRow {
+            id: "e1".to_string(),
+            attorney: "A. Rivera".to_string(),
+            performed_on: "2026-11-03".to_string(),
+            minutes: 90,
+            description: "Drafted the motion to compel".to_string(),
+            billable: true,
+            amount: Some("$375.00".to_string()),
+            source: "timer".to_string(),
+            billing_status: "unbilled".to_string(),
+        }];
+        let invoices = vec![InvoiceRow {
+            ledger_id: "ledger-1".into(),
+            reference: "INV-123".into(),
+            source: "stripe".into(),
+            status: "sent".into(),
+            ..Default::default()
+        }];
+        let html = ssr_billing(entries, invoices);
+        assert!(
+            !html.contains("{today}"),
+            "the date field shows a placeholder: {html}"
+        );
+        assert!(html.contains(r#"value="2026-11-04""#), "{html}");
+        assert!(
+            html.contains("Nov 3, 2026"),
+            "the entry's date reads as a date: {html}"
+        );
+        assert!(html.contains(r#"<th scope="col">Invoice</th>"#), "{html}");
+        let status = html.find("Unbilled").expect("status badge");
+        let cell_end = status + html[status..].find("</td>").expect("status cell closes");
+        let link = html.find("Link time").expect("link control");
+        assert!(
+            cell_end < link,
+            "the link control sits outside the status cell: {html}"
         );
     }
 

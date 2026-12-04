@@ -97,6 +97,7 @@ pub(crate) fn firm_subnav(current: &str) -> Vec<(String, String, bool)> {
         ("Firms", crate::app_chrome::APP_OWNER_HREF),
         ("Move brand", "/app/owner/firms/move-brand"),
         ("Scheduled jobs", crate::schedules::SCHEDULES_PATH),
+        ("Social app keys", crate::deployment_keys::PATH),
     ]
     .into_iter()
     .map(|(label, href)| (label.to_string(), href.to_string(), href == current))

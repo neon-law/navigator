@@ -465,7 +465,7 @@ fn week_grid(view: &Agenda, q: &Query, list: &[&Entry]) -> Element {
                 div {
                     for h in 0..(LAST_HOUR - FIRST_HOUR) {
                         div { class: "hl",
-                            if h > 0 { {super::super::matter_redesign::time_label(&format!("{:02}:00", FIRST_HOUR + h)).replace(":00", "")} }
+                            if h > 0 { {super::super::matter_redesign::time_label(&format!("{:02}:00", FIRST_HOUR + h))} }
                         }
                     }
                 }
