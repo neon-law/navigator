@@ -889,8 +889,8 @@ fn a_california_pleading_word_render_carries_the_numbered_rail() {
 }
 
 /// LAW-435: a court with no verified calibration renders on the standard
-/// numbered pleading paper; `hudson notation frame` says so before any
-/// render, and `pleading_frame:` overrides the choice.
+/// numbered pleading paper. `pleading_frame:` overrides the choice, and
+/// Hudson's compatibility spelling still reports the selection.
 #[test]
 fn an_uncalibrated_court_renders_on_standard_numbered_paper() {
     let work = TempDir::new().unwrap();
@@ -902,6 +902,7 @@ fn an_uncalibrated_court_renders_on_standard_numbered_paper() {
         String::from_utf8_lossy(&frame.stdout).trim(),
         "numbered_rail_trial"
     );
+    assert!(String::from_utf8_lossy(&frame.stderr).contains("run `navigator notation frame`"));
     let out = work.path().join("motion.pdf");
     let result = render_pdf(&[src.as_os_str(), "--out".as_ref(), out.as_ref()]);
     assert!(

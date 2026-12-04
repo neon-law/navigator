@@ -69,7 +69,7 @@ fn render_validation_gate(
     None
 }
 
-/// `hudson notation frame`: print the pleading frame a render would use.
+/// Print the pleading frame a render would use.
 #[must_use]
 pub fn frame(file: &std::path::Path) -> ExitCode {
     let contents = match std::fs::read_to_string(file) {
@@ -84,6 +84,9 @@ pub fn frame(file: &std::path::Path) -> ExitCode {
     };
     match crate::projects::matter::pleading_frame(file, &contents) {
         Ok(variant) => {
+            if let Some(warning) = crate::projects::matter::pleading_margin_warning(&contents) {
+                eprintln!("navigator: warning: {warning}");
+            }
             println!("{}", variant.as_str());
             ExitCode::SUCCESS
         }
@@ -112,7 +115,12 @@ fn resolve_render_format(
     // sees.
     let format = if profile == PLEADING_PROFILE {
         match crate::projects::matter::pleading_frame(file, contents) {
-            Ok(variant) => pdf::OutputFormat::Pleading(variant),
+            Ok(variant) => {
+                if let Some(warning) = crate::projects::matter::pleading_margin_warning(contents) {
+                    eprintln!("navigator: warning: {warning}");
+                }
+                pdf::OutputFormat::Pleading(variant)
+            }
             Err(message) => {
                 eprintln!("navigator: {message}");
                 return Err(ExitCode::from(2));
@@ -1023,6 +1031,11 @@ pub enum RenderCmd {
     /// List every `kind:` and `output:` value a notation may declare, with
     /// the frame each gets (letterhead, plain, contract, pleading, form).
     Kinds,
+    /// Print the court paper a pleading would render on.
+    Frame {
+        /// Path to the notation template (`.md`).
+        file: PathBuf,
+    },
     /// Render a single notation template to PDF, framed by the render
     /// profile its declared `kind:` selects.
     ///
@@ -1145,6 +1158,7 @@ pub enum RenderCmd {
 pub fn run(action: RenderCmd) -> ExitCode {
     let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
     match action {
+        RenderCmd::Frame { file } => frame(&file),
         RenderCmd::Preview {
             file,
             out,

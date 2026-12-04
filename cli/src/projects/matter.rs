@@ -198,6 +198,25 @@ pub fn pleading_frame(file: &Path, contents: &str) -> Result<pdf::pleading::Vari
     ))
 }
 
+/// A Washington pleading's explicit override may lose the GR 14(a) margins.
+#[must_use]
+pub fn pleading_margin_warning(contents: &str) -> Option<String> {
+    use pdf::pleading::Variant::{WashingtonLimited, WashingtonSuperior};
+
+    if jurisdiction_of(contents) != "WA" {
+        return None;
+    }
+    let name = rules::frontmatter::extract(contents)
+        .and_then(|fm| rules::frontmatter::field(fm, "pleading_frame"))?;
+    let variant = pdf::pleading::Variant::parse(&name)?;
+    (!matches!(variant, WashingtonLimited | WashingtonSuperior)).then(|| {
+        format!(
+            "pleading_frame `{name}` lacks the Washington GR 14 first-page margin; \
+             remove the override to select Washington court paper"
+        )
+    })
+}
+
 /// Fill counsel's blank `firm`, `address`, `telephone`, and `email` from the
 /// office the Project's Brand publishes for `jurisdiction` (LAW-329), so a
 /// Washington pleading carries the Washington office without anyone typing
@@ -549,11 +568,10 @@ mod tests {
     const NAMED_COUNSEL: &str = "    name: Pat Sample\n    bar_jurisdiction: Washington\n    \
         bar_number: \"00000\"\n    appears_for: Respondent SAM SYNTHETIC TWO\n";
 
-    /// LAW-435: Washington superior-court paper applies only to a superior
-    /// court; a Washington district court takes the standard numbered paper
-    /// and its counsel block on lines 1–7.
+    /// Both Washington frames reserve the first-page margin. A district court
+    /// keeps its counsel block above the caption.
     #[test]
-    fn a_washington_district_court_pleading_takes_standard_paper() {
+    fn a_washington_district_court_pleading_keeps_counsel_and_the_first_page_margin() {
         use pdf::pleading::Variant;
         let (dir, notice) = washington_tree(NAMED_COUNSEL, "WA");
         let contents = std::fs::read_to_string(&notice).unwrap();
@@ -569,7 +587,7 @@ mod tests {
         std::fs::write(&manifest, district).unwrap();
         assert_eq!(
             super::pleading_frame(&notice, &contents),
-            Ok(Variant::NumberedRailTrial)
+            Ok(Variant::WashingtonLimited)
         );
         let caption = super::caption_for(&notice, &contents).unwrap();
         assert!(caption.contains("counsel:"), "{caption}");

@@ -470,6 +470,27 @@ fn washington_paper_keeps_gr_14_margins_and_carries_counsel_in_the_footer() {
     assert_eq!(variant.calibration().lines_per_page, 28);
 }
 
+#[test]
+fn washington_district_court_keeps_counsel_below_the_first_page_margin() {
+    let court = "DISTRICT COURT OF WASHINGTON";
+    let variant = pdf::pleading::variant_for("WA", &[court.to_string()]);
+    let mut source = caption(&SEVEN_COUNSEL).replace("SUPERIOR COURT OF THE STATE", court);
+    source.push_str("# MOTION\n\nFirst page.\n\n<!-- pagebreak -->\n\nSecond page.\n");
+    let bytes = pdf::render_document(
+        &source,
+        OutputFormat::Pleading(variant),
+        &Letterhead::default(),
+    )
+    .expect("the pleading renders");
+    assert!(variant.has_rail());
+    assert!(top(&bytes, "Pat Sample", 1) >= 216.0);
+    let next_top = top(&bytes, "Second page.", 1);
+    assert!(
+        (72.0..96.0).contains(&next_top),
+        "second page starts at {next_top}pt"
+    );
+}
+
 // --- LAW-327: Washington ---
 
 fn washington() -> Variant {

@@ -262,12 +262,12 @@ such as a `letter` sent in the client's own name (`output: client_letter`).
 - **`output: pleading`** carries no firm letterhead at all — a pleading's typeface, margins, and numbered line rail
   are a court-rule compliance decision, chosen from the template's `jurisdiction:` and the Project's `matter.court`
   rather than by the firm's own brand. Every court renders on the standard numbered pleading paper (counsel block on
-  lines 1–7, the 28-line rail, a document-title footer), in the PDF and the Word document alike, unless its own rules
-  need a verified frame: `US` and `NY` render without a rail, and a `WA` matter whose court is a superior court renders
-  Washington superior-court paper under GR 14 (28 numbered lines on a 23pt grid so every page keeps 1in at the bottom
-  and both sides, the first page's top 3in clear, and counsel's office in the footer). `pleading_frame:`
-  (`numbered_rail_trial`, `no_rail_trial`, `appellate`, or `washington_superior`) overrides the choice, and `hudson
-  notation frame <file>` prints it without rendering. The Project's `matter:` block in `navigator.yaml` and the
+  lines 1–7 and a 28-line rail) in PDF and Word unless the court has a calibrated frame. `US` and `NY` render without a
+  rail. `WA` uses [GR 14](https://www.courts.wa.gov/court_rules/pdf/GR/GA_GR_14_00_00.pdf) margins, with three inches clear
+  above the first page's content and at least one inch elsewhere. `washington_superior` puts counsel's office in the
+  footer. `washington_limited` puts the counsel block below the first-page margin. `pleading_frame:` overrides the
+  selection and warns if a Washington pleading loses its GR 14 margins. `navigator notation frame <file>` prints the
+  selected frame before rendering. The Project's `matter:` block in `navigator.yaml` and the
   notation's `caption_title`, `footer_title`, and optional `hearing_date`, `hearing_time`, and `reservation_id` give the
   paper its first-page caption and footer; the body's `<!-- keep -->` groups give it unsplittable request/response and
   signature groups; see [Pleading paper](notation-authoring.md#pleading-paper). A pleading in a Project that litigates

@@ -62,6 +62,8 @@ pub struct PleadingFrame {
     pub face: &'static str,
     pub type_size_half_points: u32,
     pub top_margin_twips: u32,
+    /// Additional blank space above page one, in whole line pitches.
+    pub first_page_clearance_twips: u32,
     pub bottom_margin_twips: u32,
     pub left_margin_twips: u32,
     pub right_margin_twips: u32,
@@ -167,10 +169,19 @@ pub fn render_notation(
     if options.preview {
         highlight_open_items(&mut blocks);
     }
-    let caption = pleading
-        .zip(paper.as_ref().and_then(|paper| paper.caption.as_ref()))
-        .map(|(frame, caption)| caption_xml(frame, caption))
-        .unwrap_or_default();
+    let mut caption = String::new();
+    if let Some(frame) = pleading {
+        if frame.first_page_clearance_twips > 0 {
+            let _ = write!(
+                caption,
+                r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/></w:pPr></w:p>"#,
+                frame.first_page_clearance_twips
+            );
+        }
+        if let Some(paper_caption) = paper.as_ref().and_then(|paper| paper.caption.as_ref()) {
+            caption.push_str(&caption_xml(frame, paper_caption));
+        }
+    }
     let document = document_xml(&blocks, letterhead, pleading, &caption);
     let core = core_xml(options.source_revision);
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -1698,6 +1709,7 @@ mod tests {
         face: "Tinos",
         type_size_half_points: 29,
         top_margin_twips: 1440,
+        first_page_clearance_twips: 0,
         bottom_margin_twips: 960,
         left_margin_twips: 2160,
         right_margin_twips: 720,
@@ -1826,6 +1838,22 @@ mod tests {
         assert!(document.contains(r#"<w:pgMar w:top="2160""#));
         let styles = part(&bytes, "word/styles.xml");
         assert!(!styles.contains(r#"w:lineRule="exact""#));
+    }
+
+    #[test]
+    fn a_railed_first_page_can_reserve_additional_space_above_counsel() {
+        let frame = PleadingFrame {
+            first_page_clearance_twips: 3220,
+            ..RAILED
+        };
+        let document = part(&render_captioned(frame), "word/document.xml");
+        let clearance = document
+            .find(r#"w:line="3220" w:lineRule="exact""#)
+            .unwrap();
+        let first_caption_table = document.find("<w:tbl>").unwrap();
+        assert!(clearance < first_caption_table);
+        assert_eq!(document.matches(r#"w:line="3220""#).count(), 1);
+        assert!(document.contains(r#"<w:pgMar w:top="1440""#));
     }
 
     /// The Washington frame `pdf::pleading` hands the CLI: GR 14(a) —
