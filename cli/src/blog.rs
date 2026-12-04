@@ -80,6 +80,8 @@ async fn send(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value> {
+    let route = format!("{method} {path}");
+    let read_only = method == Method::GET;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(90))
         .redirect(reqwest::redirect::Policy::none())
@@ -90,12 +92,18 @@ async fn send(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request.send().await.context("contact Navigator blog API")?;
+    let response = request
+        .send()
+        .await
+        .with_context(|| format!("contact Navigator blog API: {route}"))?;
     let status = response.status();
     let bytes = response
         .bytes()
         .await
         .context("read Navigator blog response")?;
+    if read_only && matches!(status.as_u16(), 502..=504) {
+        bail!("{route} returned HTTP {status}; retry the read in a few seconds");
+    }
     if !status.is_success() {
         let message = serde_json::from_slice::<Value>(&bytes).map_or_else(
             |_| {
@@ -109,9 +117,9 @@ async fn send(
             },
             |body| body.to_string(),
         );
-        bail!("HTTP {status}: {message}");
+        bail!("{route} returned HTTP {status}: {message}");
     }
-    serde_json::from_slice(&bytes).context("decode Navigator blog response")
+    serde_json::from_slice(&bytes).with_context(|| format!("decode JSON from {route}"))
 }
 
 async fn request(
@@ -125,9 +133,9 @@ async fn request(
 }
 
 fn report(binary: &str, result: Result<Value>) -> ExitCode {
-    match result {
-        Ok(value) => {
-            println!("{value}");
+    match result.and_then(|value| serde_json::to_string(&value).context("encode blog JSON")) {
+        Ok(json) => {
+            println!("{json}");
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -802,24 +810,37 @@ mod tests {
 
     #[test]
     fn report_maps_results_to_exit_codes() {
-        assert_eq!(report(Ok(json!({"outcome":"queued"}))), ExitCode::SUCCESS);
-        assert_eq!(report(Err(anyhow::anyhow!("refused"))), ExitCode::FAILURE);
+        assert_eq!(
+            report("navigator", Ok(json!({"outcome":"queued"}))),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            report("navigator", Err(anyhow::anyhow!("refused"))),
+            ExitCode::FAILURE
+        );
     }
 
     #[tokio::test]
     async fn a_source_file_that_cannot_be_read_or_parsed_fails_before_any_request() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.yaml");
-        assert_eq!(run_publish(None, &missing).await, ExitCode::FAILURE);
+        assert_eq!(
+            run_as("navigator", None, BlogCmd::Publish { file: missing }).await,
+            ExitCode::FAILURE
+        );
         let invalid = dir.path().join("invalid.yaml");
         std::fs::write(&invalid, "brand: [unterminated").unwrap();
-        assert_eq!(run_record(None, &invalid).await, ExitCode::FAILURE);
+        assert_eq!(
+            run_as("navigator", None, BlogCmd::Record { file: invalid }).await,
+            ExitCode::FAILURE
+        );
     }
 
     #[tokio::test]
     async fn an_invalid_permalink_fails_before_any_request() {
         assert_eq!(
             run_link(
+                "navigator",
                 None,
                 "vesta",
                 "example",
@@ -837,7 +858,7 @@ mod tests {
         let long_line = "x".repeat(400);
         Mock::given(method("GET"))
             .respond_with(
-                ResponseTemplate::new(502).set_body_string(format!("{long_line}\nsecond line")),
+                ResponseTemplate::new(500).set_body_string(format!("{long_line}\nsecond line")),
             )
             .mount(&server)
             .await;
@@ -851,7 +872,10 @@ mod tests {
         .await
         .unwrap_err()
         .to_string();
-        assert!(error.starts_with("HTTP 502"), "{error}");
+        assert!(
+            error.starts_with("GET /app/api/blog/x/y returned HTTP 500"),
+            "{error}"
+        );
         assert!(error.contains(&"x".repeat(300)), "{error}");
         assert!(!error.contains(&"x".repeat(301)), "{error}");
         assert!(!error.contains("second line"), "{error}");
@@ -873,6 +897,8 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.to_string().contains("decode Navigator blog response"));
+        assert!(error
+            .to_string()
+            .contains("decode JSON from GET /app/api/blog/x/y"));
     }
 }

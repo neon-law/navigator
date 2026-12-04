@@ -4,6 +4,14 @@ use std::path::Path;
 use wiremock::matchers::{bearer_token, body_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+fn brand_credentials(file: &Path, host: &str) {
+    std::fs::write(
+        file,
+        json!({"hosts":{host:{"token":"test-session","expires_at":4_102_444_800_i64}}}).to_string(),
+    )
+    .expect("fake login");
+}
+
 fn run_blog(credentials: &Path, host: &str, args: &[&str]) -> Value {
     let output = Command::cargo_bin("navigator")
         .expect("Navigator binary")
@@ -24,14 +32,14 @@ async fn navigator_preflights_queues_and_reads_a_brand_post() {
     let host = server.uri();
     let fixture = tempfile::tempdir().expect("temporary fixture");
     let credentials = fixture.path().join("credentials.json");
-    std::fs::write(
-        &credentials,
-        json!({"hosts":{&host:{"token":"test-session","expires_at":4102444800_i64}}}).to_string(),
-    )
-    .expect("fake login");
+    brand_credentials(&credentials, &host);
 
     let status = json!({
-        "post":{"status":"scheduled","publish_at":"2090-01-01T00:00:00Z"},
+        "post":{
+            "status":"scheduled",
+            "publish_at":"2090-01-01T00:00:00Z",
+            "body_markdown":"First paragraph.\n\nSecond paragraph with a tab: \tExample.",
+        },
         "publisher_configured":true,
         "connection_setup":{"facebook":true},
         "accounts":[{
@@ -82,4 +90,43 @@ async fn navigator_preflights_queues_and_reads_a_brand_post() {
         run_blog(&credentials, &host, &["status", "sample", "example-post"]),
         status
     );
+}
+
+#[tokio::test]
+async fn a_failed_blog_status_names_the_read_route_and_leaves_stdout_empty() {
+    let server = MockServer::start().await;
+    let host = server.uri();
+    let fixture = tempfile::tempdir().unwrap();
+    let credentials = fixture.path().join("credentials.json");
+    brand_credentials(&credentials, &host);
+    Mock::given(method("GET"))
+        .and(path("/app/api/blog/sample/example-post"))
+        .respond_with(ResponseTemplate::new(502))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let output = Command::cargo_bin("navigator")
+        .unwrap()
+        .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+        .args([
+            "site",
+            "blog",
+            "status",
+            "sample",
+            "example-post",
+            "--host",
+            &host,
+        ])
+        .output()
+        .expect("run status");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("navigator: blog:"), "{error}");
+    assert!(
+        error.contains("GET /app/api/blog/sample/example-post"),
+        "{error}"
+    );
+    assert!(error.contains("502") && error.contains("retry"), "{error}");
 }
