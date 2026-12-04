@@ -22,6 +22,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/calendar-conflict-check/SKILL.md"),
     ),
     (
+        "california-court-records",
+        include_str!("../../.agents/skills/california-court-records/SKILL.md"),
+    ),
+    (
         "california-oah-special-ed-filing",
         include_str!("../../.agents/skills/california-oah-special-ed-filing/SKILL.md"),
     ),
@@ -66,6 +70,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/email-draft/SKILL.md"),
     ),
     (
+        "federal-court-records",
+        include_str!("../../.agents/skills/federal-court-records/SKILL.md"),
+    ),
+    (
         "harris-county-tx-efiling",
         include_str!("../../.agents/skills/harris-county-tx-efiling/SKILL.md"),
     ),
@@ -106,6 +114,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/navigator-version-bump/SKILL.md"),
     ),
     (
+        "nevada-court-records",
+        include_str!("../../.agents/skills/nevada-court-records/SKILL.md"),
+    ),
+    (
         "nevada-justice-court-filing",
         include_str!("../../.agents/skills/nevada-justice-court-filing/SKILL.md"),
     ),
@@ -137,6 +149,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
     (
         "signer-identity",
         include_str!("../../.agents/skills/signer-identity/SKILL.md"),
+    ),
+    (
+        "texas-court-records",
+        include_str!("../../.agents/skills/texas-court-records/SKILL.md"),
     ),
     (
         "texas-entity-lookup",
