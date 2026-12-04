@@ -2202,7 +2202,7 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
              const column = [...grid.tHead.rows[0].cells].findIndex(
                  cell => cell.textContent.trim() === 'Lawyer review');
              const row = [...grid.tBodies[0].rows].find(
-                 row => [...row.cells].some(cell => cell.textContent.trim() === arguments[0]));
+                 row => [...row.querySelectorAll('a')].some(link => link.title === arguments[0]));
              return column >= 0 && !!row && row.cells[column].textContent.trim().startsWith('●');",
             vec![serde_json::Value::String(notation_id.to_string())],
         )
