@@ -84,7 +84,29 @@ pub fn routes(state: CiAuthState) -> Router {
             post(mint_forgejo_document_token),
         )
         .route("/auth/ci/forgejo/seed-token", post(mint_forgejo_seed_token))
+        .route("/auth/ci/forgejo/audience", post(forgejo_audience))
         .with_state(state)
+}
+
+#[derive(Deserialize)]
+struct AudienceRequest {
+    audience: String,
+}
+
+/// Read-only exact comparison against the configured Actions audience.
+async fn forgejo_audience(
+    State(state): State<CiAuthState>,
+    Json(input): Json<AudienceRequest>,
+) -> StatusCode {
+    forgejo_audience_status(&state.forgejo_oidc, &input.audience)
+}
+
+fn forgejo_audience_status(oidc: &ForgejoOidc, audience: &str) -> StatusCode {
+    match oidc.matches_configured_audience(audience) {
+        Some(true) => StatusCode::NO_CONTENT,
+        Some(false) => StatusCode::CONFLICT,
+        None => StatusCode::NOT_FOUND,
+    }
 }
 
 async fn mint_seed_token(
@@ -579,6 +601,34 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
+
+    #[test]
+    fn forgejo_audience_matches_only_the_configured_staging_hostname() {
+        let canonical = "https://staging.example.test";
+        let oidc = ForgejoOidc::configured(
+            "https://forge.example.test/api/actions",
+            canonical,
+            ".forgejo/workflows/gate.yml",
+        )
+        .unwrap();
+        assert_eq!(
+            super::forgejo_audience_status(&oidc, canonical),
+            StatusCode::NO_CONTENT
+        );
+        for unrelated in [
+            "https://staging-alias.example.test",
+            "https://unrelated.example.test",
+        ] {
+            assert_eq!(
+                super::forgejo_audience_status(&oidc, unrelated),
+                StatusCode::CONFLICT
+            );
+        }
+        assert_eq!(
+            super::forgejo_audience_status(&ForgejoOidc::rejecting(), canonical),
+            StatusCode::NOT_FOUND
+        );
+    }
 
     #[test]
     fn github_mint_selects_only_a_live_host_in_the_configured_deployment() {

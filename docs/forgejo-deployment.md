@@ -93,7 +93,8 @@ Forgejo Actions can exchange a signed ID token for a short-lived, read-only Navi
 - `NAVIGATOR_FORGEJO_ACTIONS_OIDC_AUDIENCE`: a deployment-owned audience that
   the workflow requests explicitly when asking Forgejo for an ID token. `navigator project gate --ci` requests the
   Navigator base URL of `navigator.yaml`'s `project.host` (for example `https://www.example.com`, no trailing slash), so
-  set this to that URL.
+  set this to that URL. Before publishing a staging review, Navigator compares its signed Project host with the
+  deployment through `/auth/ci/forgejo/audience`. A mismatch holds the review for source and host verification.
 - `NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW`: the trusted gate path. Set it to `.forgejo/workflows/gate.yml`, the
   gate `navigator project scaffold` writes for a Forgejo-backed Project.
 - `NAVIGATOR_FORGEJO_ACTIONS_OIDC_CD_WORKFLOW` (optional, ConfigMap key `cd_workflow`): the trusted CD path. Set it to

@@ -483,6 +483,54 @@ where
     .await
 }
 
+fn staging_host(host: &str) -> bool {
+    url::Url::parse(host)
+        .ok()
+        .and_then(|url| url.host_str().map(views::brand::is_staging_host))
+        .unwrap_or(false)
+}
+
+async fn verify_forgejo_review_audience(dir: &Path, head: &str) -> Result<()> {
+    let checkout = manifest::read(dir).context("missing checkout manifest")?;
+    let Some(checkout_host) = checkout.host.as_deref() else {
+        return Ok(());
+    };
+    let checkout_host = crate::credentials::base_url(checkout_host);
+    let yaml = git_text(dir, &["show", &format!("{head}:navigator.yaml")])?;
+    let proposed = manifest::parse(&yaml).map_err(anyhow::Error::msg)?;
+    let proposed_host = proposed
+        .host
+        .as_deref()
+        .context("missing signed Project host")?;
+    let proposed_host = crate::credentials::base_url(proposed_host);
+    if !staging_host(&proposed_host) && !staging_host(&checkout_host) {
+        return Ok(());
+    }
+    ensure!(
+        checkout_host == proposed_host && checkout.project == proposed.project,
+        "the signed staging topic changes the verified Project or host; reconcile its source before review"
+    );
+    probe_forgejo_audience(&proposed_host).await
+}
+
+async fn probe_forgejo_audience(base: &str) -> Result<()> {
+    let response = crate::remote::authenticated_client_builder(base)?
+        .timeout(Duration::from_secs(10))
+        .build()?
+        .post(format!("{base}/auth/ci/forgejo/audience"))
+        .json(&json!({"audience": base}))
+        .send()
+        .await
+        .with_context(|| format!("cannot verify the Forgejo Actions audience at {base}"))?;
+    match response.status() {
+        reqwest::StatusCode::NO_CONTENT => Ok(()),
+        reqwest::StatusCode::CONFLICT => anyhow::bail!(
+            "the Forgejo Actions audience does not match {base}; confirm the matching staging host and Project source before retrying"
+        ),
+        status => anyhow::bail!("the Forgejo Actions audience at {base} is unverified ({status})"),
+    }
+}
+
 fn pin_at(dir: &Path, sha: &str) -> Result<String> {
     let yaml = git_text(dir, &["show", &format!("{sha}:navigator.yaml")])?;
     rules::project_manifest::pinned_version(&yaml)
@@ -848,6 +896,13 @@ async fn review(
         if mode.prepares() {
             bump::recheck_sessions(dir, &targets.destinations)?;
         }
+        if github_origin(dir, &targets.primary).await.is_none() {
+            if let Err(error) = verify_forgejo_review_audience(dir, &head).await {
+                return Ok(
+                    json!({"status":"held","reason":"Forgejo Actions audience","error":format!("{error:#}")}),
+                );
+            }
+        }
         publish(dir, targets, &topic, &head, &base, &base_sha).await?;
         let request = ReviewRequest {
             head_branch: branch.clone(),
@@ -932,6 +987,32 @@ mod tests {
         matchers::{method, path},
         Mock, MockServer, ResponseTemplate,
     };
+
+    #[tokio::test]
+    async fn a_forgejo_audience_mismatch_holds_the_review() -> Result<()> {
+        use wiremock::matchers::body_json;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        for (response, expected) in [(409, false), (204, true)] {
+            Mock::given(method("POST"))
+                .and(path("/auth/ci/forgejo/audience"))
+                .and(body_json(json!({"audience":base})))
+                .respond_with(ResponseTemplate::new(response))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let result = probe_forgejo_audience(&base).await;
+            if expected {
+                result?;
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("does not match") && error.contains(&base));
+            }
+            server.verify().await;
+            server.reset().await;
+        }
+        Ok(())
+    }
 
     fn signed_topic(root: &Path, dir: &Path, origin: &Path, mirror: &Path) -> Result<String> {
         let key = root.join("key");

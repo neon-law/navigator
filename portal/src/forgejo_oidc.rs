@@ -255,6 +255,14 @@ impl ForgejoOidc {
         })
     }
 
+    /// Compare an Actions audience with the exact configured value without minting a token.
+    pub(crate) fn matches_configured_audience(&self, requested: &str) -> Option<bool> {
+        match self.inner.as_ref() {
+            ForgejoOidcInner::Jwks { audience, .. } => Some(audience == requested),
+            ForgejoOidcInner::Reject => None,
+        }
+    }
+
     /// Refuse all Forgejo tokens.
     #[must_use]
     pub fn rejecting() -> Self {
