@@ -48,6 +48,7 @@ fn push(short_sha: &str, run_attempt: u32) -> MainPushRequest {
         publish: Some(CiOutcome::Skipped),
         run_attempt,
         subject: None,
+        pull_request_number: None,
     }
 }
 

@@ -10,8 +10,8 @@
 //! a waiting job pins, so a release is mirrored before its first job runs.
 
 mod credential;
-pub(crate) use credential::git_credential_token;
 pub use credential::Credential;
+pub(crate) use credential::{git_credential_expiry, git_credential_token};
 
 use std::time::Duration;
 

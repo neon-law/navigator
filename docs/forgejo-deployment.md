@@ -93,7 +93,8 @@ Forgejo Actions can exchange a signed ID token for a short-lived, read-only Navi
 - `NAVIGATOR_FORGEJO_ACTIONS_OIDC_AUDIENCE`: a deployment-owned audience that
   the workflow requests explicitly when asking Forgejo for an ID token. `navigator project gate --ci` requests the
   Navigator base URL of `navigator.yaml`'s `project.host` (for example `https://www.example.com`, no trailing slash), so
-  set this to that URL.
+  set this to that URL. Before publishing a staging review, Navigator compares its signed Project host with the
+  deployment through `/auth/ci/forgejo/audience`. A mismatch holds the review for source and host verification.
 - `NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW`: the trusted gate path. Set it to `.forgejo/workflows/gate.yml`, the
   gate `navigator project scaffold` writes for a Forgejo-backed Project.
 - `NAVIGATOR_FORGEJO_ACTIONS_OIDC_CD_WORKFLOW` (optional, ConfigMap key `cd_workflow`): the trusted CD path. Set it to
@@ -115,7 +116,8 @@ and `sync-skills` restores them. A push to `main` runs three jobs:
 2. `seeds` runs `navigator site import --ci`. It never passes `--overwrite`.
 3. `notify` runs `navigator project notify-main-push --ci`, which posts the main-push notice to the Project's private
    channel. It runs after the first two, reports their combined outcome, and never fails the run: `continue-on-error`
-   sits on its step, because Forgejo reports a job marked `continue-on-error` as failed all the same.
+   sits on its step, because Forgejo reports a job marked `continue-on-error` as failed all the same. The notice links
+   the commit and the pull request that Forgejo records for the exact merged commit.
 
 `navigator jj push` follows the `cd.yml` push run and its jobs for the exact merge commit.
 
@@ -127,8 +129,8 @@ A pull request's `gate.yml` also dry-runs `seeds/`. Forgejo ignores `.github/wor
 With `NAVIGATOR_FORGE_BACKEND=forgejo` in the operator's shell, `navigator project scaffold` writes
 `.forgejo/workflows/gate.yml`, and `navigator project repository sync-skills` restores it in any checkout that carries
 `.forgejo/`. Forgejo Actions reads `.forgejo/workflows/` and ignores `.github/workflows/` once it exists. The workflow
-posts `gate / gate (pull_request)`, the context `main`'s protection requires. It also runs on pushes to `main` so an
-event on the merged tree supplies the main-gate alert. The job enables OpenID Connect and checks out the event ref. It
+posts `gate / gate (pull_request)`, the context `main`'s protection requires. The separate `cd.yml` workflow checks
+pushes to `main` and publishes the result. The gate job enables OpenID Connect and checks out the pull request ref. It
 verifies the pinned package's SHA-256, installs it from Forgejo, and runs `navigator project gate --ci`.
 
 The CLI tells the runners apart by `FORGEJO_ACTIONS=true`; Forgejo's runner also sets the `GITHUB_*` compatibility

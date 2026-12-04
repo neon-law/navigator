@@ -2639,11 +2639,25 @@ async fn repository_remotes(
 ) -> Result<serde_json::Value, ApiError> {
     let origin = project.repository_url.as_deref();
     if !origin.is_some_and(github_project_origin) {
-        return Ok(serde_json::json!({
+        let mut remotes = serde_json::json!({
             "origin": origin,
             "forgejo": null,
             "forgejo_status": "not_configured"
-        }));
+        });
+        if let Some(github) = configured_github_mirrors().get(&project.id) {
+            let allowed = match project.firm_id {
+                Some(firm_id) if viewer.scope.is_none() => {
+                    may_use_mirror(state, viewer, firm_id).await?
+                }
+                _ => false,
+            };
+            if allowed {
+                remotes["github"] = serde_json::json!(github);
+            } else {
+                remotes["github_unavailable"] = serde_json::json!(true);
+            }
+        }
+        return Ok(remotes);
     }
     let mirror = match project.firm_id {
         Some(firm_id) if may_use_mirror(state, viewer, firm_id).await? => {
@@ -2719,12 +2733,7 @@ async fn firm_forgejo_parity_door(
         return Ok(Json(serde_json::json!({"projects": rows, "next": next})).into_response());
     }
     let github = cloud::forge::GitHubForge::from_env().ok();
-    let enrolled = std::env::var("NAVIGATOR_MAINTENANCE_GITHUB_MIRRORS")
-        .ok()
-        .and_then(|value| {
-            serde_json::from_str::<std::collections::HashMap<Uuid, String>>(&value).ok()
-        })
-        .unwrap_or_default();
+    let enrolled = configured_github_mirrors();
     let rows = stream::iter(projects)
         .map(|project| {
             let forgejo = &forgejo;
@@ -2747,6 +2756,13 @@ async fn firm_forgejo_parity_door(
         .collect::<Vec<_>>()
         .await;
     Ok(Json(serde_json::json!({"projects": rows, "next": next})).into_response())
+}
+
+fn configured_github_mirrors() -> std::collections::HashMap<Uuid, String> {
+    std::env::var("NAVIGATOR_MAINTENANCE_GITHUB_MIRRORS")
+        .ok()
+        .and_then(|value| serde_json::from_str(&value).ok())
+        .unwrap_or_default()
 }
 
 async fn forgejo_backup_disposition(
@@ -4029,6 +4045,8 @@ struct MainPushEvent {
     /// The commit's subject line. Absent from callers on an older release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pull_request_number: Option<u64>,
 }
 
 /// The longest subject the door accepts. Git itself has no limit, but the
@@ -4036,8 +4054,7 @@ struct MainPushEvent {
 const MAIN_PUSH_SUBJECT_LIMIT: usize = 512;
 
 impl MainPushEvent {
-    /// Refuse anything that is not a short SHA, an `https` run URL, a GitHub
-    /// login, and a positive attempt number, naming the first bad field.
+    /// Check the CI event's SHA, run URL, forge login, attempt, and optional metadata.
     fn validate(&self) -> Result<(), &'static str> {
         let sha_ok = (7..=40).contains(&self.short_sha.len())
             && self
@@ -4061,6 +4078,9 @@ impl MainPushEvent {
         }
         if self.run_attempt == 0 {
             return Err("run_attempt must be at least 1");
+        }
+        if self.pull_request_number == Some(0) {
+            return Err("pull_request_number must be positive");
         }
         if let Some(subject) = &self.subject {
             if subject.chars().count() > MAIN_PUSH_SUBJECT_LIMIT
@@ -13629,6 +13649,7 @@ mod tests {
             publish: None,
             run_attempt: 1,
             subject: None,
+            pull_request_number: None,
         };
         event.validate().expect("a well-formed event");
         super::queue_main_push_dbos(&server.uri(), "tok", project_id, &event)
@@ -13646,6 +13667,7 @@ mod tests {
             publish: Some(super::CiOutcome::Skipped),
             run_attempt: 2,
             subject: Some("feat: a commit subject".into()),
+            pull_request_number: None,
         };
         assert!(good.validate().is_ok());
         let two_lines = super::MainPushEvent {
@@ -13673,6 +13695,20 @@ mod tests {
             ..good.clone()
         };
         assert!(bad_login.validate().is_err());
+        let mut forgejo_login = super::MainPushEvent {
+            run_url: "https://forge.example.test/firm/sample/actions/runs/1".into(),
+            author_login: format!("{}_a.b", "a".repeat(36)),
+            ..good.clone()
+        };
+        assert!(
+            forgejo_login.validate().is_ok(),
+            "a 40-character Forgejo login"
+        );
+        forgejo_login.author_login.push('a');
+        assert!(
+            forgejo_login.validate().is_err(),
+            "a login over 40 characters"
+        );
         let bad_attempt = super::MainPushEvent {
             run_attempt: 0,
             ..good

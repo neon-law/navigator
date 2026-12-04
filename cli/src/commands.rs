@@ -1479,11 +1479,7 @@ pub enum ProjectsCmd {
         #[command(flatten)]
         host: HostOpt,
     },
-    /// Close an existing Project through the live site's lifecycle command,
-    /// then archive its repository as a `closed_repository` document: zip the
-    /// working tree at HEAD (no git history), record the commit SHA, and file
-    /// it. The content hash needs no separate flag — the server derives it
-    /// from the uploaded bytes.
+    /// Close a Project, file its exact repository snapshot, and archive its recorded forges.
     Close {
         /// Project code, resolved only against Projects visible to the login.
         project_code: String,
@@ -1497,6 +1493,12 @@ pub enum ProjectsCmd {
         /// The local checkout to archive. Defaults to the current directory.
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+        /// Verify the repositories and main commits without closing, filing, or archiving.
+        #[arg(long)]
+        dry_run: bool,
+        /// Close and file the repository snapshot while leaving the forges writable.
+        #[arg(long)]
+        no_archive: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -1848,6 +1850,19 @@ pub enum ProjectEnvelopeCmd {
 
 #[derive(Subcommand)]
 pub enum ProjectRepositoryCmd {
+    /// Verify and archive the recorded repositories of an already closed Project.
+    Archive {
+        /// Closed Project code.
+        project_code: String,
+        /// The local checkout to verify. Defaults to the current directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Verify the recorded main commits and archive states without writing.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Create or adopt the Forgejo mirror and synchronize it with GitHub main.
     RepairMirror {
         /// Existing Project repository root. Defaults to the current directory.
@@ -3976,19 +3991,22 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             reason,
             effective_at,
             dir,
+            dry_run,
+            no_archive,
             host,
         } => {
-            let closed = remote::matter_close(
+            projects::archive::close(
                 host.host.as_deref(),
                 &project_code,
-                reason.into_reason(),
-                effective_at,
+                &dir,
+                projects::archive::CloseOptions {
+                    reason: reason.into_reason(),
+                    effective_at,
+                    no_archive,
+                    dry_run,
+                },
             )
-            .await;
-            if closed != ExitCode::SUCCESS {
-                return closed;
-            }
-            remote::archive_repository(host.host.as_deref(), &project_code, &dir).await
+            .await
         }
         ProjectsCmd::Reopen {
             project_code,
@@ -4066,6 +4084,12 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         ProjectsCmd::Trademark { action } => projects::trademark::run(action),
         ProjectsCmd::Jj { action } => projects::jj_commands::run(action).await,
         ProjectsCmd::Repository { action } => match action {
+            ProjectRepositoryCmd::Archive {
+                project_code,
+                dir,
+                dry_run,
+                host,
+            } => projects::archive::retry(host.host.as_deref(), &project_code, &dir, dry_run).await,
             ProjectRepositoryCmd::RepairMirror { dir, host, dry_run } => {
                 projects::mirror_repair::run(&dir, host.host.as_deref(), dry_run).await
             }

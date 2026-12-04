@@ -437,6 +437,7 @@ mod tests {
             publish: Some(CiOutcome::Skipped),
             run_attempt,
             subject: None,
+            pull_request_number: None,
         }
     }
 

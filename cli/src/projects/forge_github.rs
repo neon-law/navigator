@@ -89,6 +89,29 @@ impl GitHubForge {
         Self::new("https://api.github.com", &owner, &name, &token)
     }
 
+    pub(super) async fn archive_state(&self) -> Result<super::archive::ForgeState> {
+        let source = super::release_review::ReleaseForge::source(self).await?;
+        let archived = source.archive_state(&format!("{}/{}", self.owner, self.name))?;
+        let branch: super::archive::MainBranch =
+            self.get_json(&self.repo_path("branches/main")).await?;
+        branch.state(archived)
+    }
+
+    pub(super) async fn set_archived(&self) -> Result<()> {
+        let (status, _) = self
+            .write_json(
+                reqwest::Method::PATCH,
+                &self.repo_path(""),
+                &json!({"archived":true}),
+            )
+            .await?;
+        anyhow::ensure!(
+            (200..300).contains(&status),
+            "GitHub repository archive failed: HTTP {status}"
+        );
+        Ok(())
+    }
+
     pub(super) async fn review_page(&self, page: usize) -> Result<Vec<super::reviews::Review>> {
         self.get_json(&self.repo_path(&format!("pulls?state=open&per_page=50&page={page}")))
             .await

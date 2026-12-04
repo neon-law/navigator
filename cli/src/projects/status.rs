@@ -118,6 +118,15 @@ pub(super) async fn read(host: Option<&str>, project: Option<&str>) -> Result<se
             value["firm_name"] = serde_json::json!(name);
         }
     }
+    if matches!(
+        value["project_status"].as_str(),
+        Some("closed" | "archived")
+    ) && value["repository_remotes"]["origin"].is_string()
+    {
+        if let Ok(remotes) = serde_json::from_value(value["repository_remotes"].clone()) {
+            value["repository_archive"] = super::archive::status(&base, project, remotes).await;
+        }
+    }
     Ok(value)
 }
 
@@ -189,6 +198,14 @@ fn print_onboarding(onboarding: &serde_json::Value) {
 }
 
 fn print_status(value: &serde_json::Value) {
+    if let Some(archive) = value.get("repository_archive") {
+        if let Some(error) = archive["error"].as_str() {
+            println!("Repository archive: {error}");
+        } else {
+            println!("Repository archive: {archive}");
+        }
+    }
+
     for field in [
         "code",
         "status",

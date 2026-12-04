@@ -180,7 +180,17 @@ pub async fn notify(dir: &Path, gate: Outcome) -> Result<()> {
     let host = super::manifest::non_empty(manifest.host.as_deref())
         .ok_or_else(|| anyhow!("navigator.yaml has no host"))?;
     let subject = head_subject(dir);
-    let body = event_body(|name| std::env::var(name).ok(), gate, subject.as_deref())?;
+    let runner = |name: &str| std::env::var(name).ok();
+    let mut body = event_body(runner, gate, subject.as_deref())?;
+    if runner("FORGEJO_ACTIONS").as_deref() == Some("true") {
+        match forgejo_review(runner).await {
+            Ok(Some(number)) => body["pull_request_number"] = json!(number),
+            Ok(None) => (),
+            Err(_) => eprintln!(
+                "::warning::could not verify the pull request for the pushed Forgejo commit"
+            ),
+        }
+    }
     if let Err(error) = send_notice(&host, &body).await {
         return warn_notice_lost(gate, error);
     }
@@ -192,6 +202,26 @@ pub async fn notify(dir: &Path, gate: Outcome) -> Result<()> {
         gate.as_str()
     );
     Ok(())
+}
+
+async fn forgejo_review(get: impl Fn(&str) -> Option<String>) -> Result<Option<u64>> {
+    let Some(token) =
+        get("NAVIGATOR_FORGEJO_ACTIONS_TOKEN").filter(|value| !value.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let value = |forgejo, github| {
+        [forgejo, github]
+            .into_iter()
+            .find_map(|name| get(name).filter(|value| !value.trim().is_empty()))
+    };
+    let root = value("FORGEJO_SERVER_URL", "GITHUB_SERVER_URL").context("missing forge origin")?;
+    let repository =
+        value("FORGEJO_REPOSITORY", "GITHUB_REPOSITORY").context("missing repository")?;
+    let sha = value("FORGEJO_SHA", "GITHUB_SHA").context("missing commit")?;
+    model::forgejo_governance::Forgejo::new(&root, &token)?
+        .merged_pull_for_commit(&repository, &sha.to_ascii_lowercase())
+        .await
 }
 
 /// The mint and the post, in order — the remote half of a notice.
@@ -305,6 +335,38 @@ mod tests {
     fn a_run_without_a_commit_reports_nothing() {
         assert!(event_body(env(&[("GITHUB_SHA", "not-hex!")]), Outcome::Pass, None).is_err());
         assert!(event_body(env(&[]), Outcome::Pass, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_forgejo_notice_uses_the_review_that_merged_the_exact_commit() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let sha = "abcdef0123456789abcdef0123456789abcdef01";
+        let repo = "firm/sample";
+        for (commit, expected) in [(sha, Some(17)), ("different", None)] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/repos/{repo}/commits/{sha}/pull")))
+                .and(header("authorization", "token checkout-token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "number":17,"merged":true,"merge_commit_sha":commit,
+                    "base":{"ref":"main","repo":{"full_name":repo}}
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let runner = [
+                ("FORGEJO_SERVER_URL", base.as_str()),
+                ("FORGEJO_REPOSITORY", repo),
+                ("FORGEJO_SHA", sha),
+                ("NAVIGATOR_FORGEJO_ACTIONS_TOKEN", "checkout-token"),
+            ];
+            assert_eq!(forgejo_review(env(&runner)).await.unwrap(), expected);
+            server.verify().await;
+            server.reset().await;
+        }
     }
 
     #[tokio::test]

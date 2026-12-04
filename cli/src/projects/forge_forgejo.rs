@@ -87,7 +87,7 @@ impl ForgejoForge {
 
     /// The forge's origin as the remote names it: its scheme and authority,
     /// with ssh and scp-style remotes read as the forge's https origin.
-    fn remote_root(remote: &str) -> Result<String> {
+    pub(super) fn remote_root(remote: &str) -> Result<String> {
         if !remote.contains("://") {
             let (user_host, path) = remote
                 .split_once(':')
@@ -142,6 +142,29 @@ impl ForgejoForge {
                 .context("checkout remote is outside the configured Forgejo root")?
         };
         Ok(path.trim_end_matches(".git").to_owned())
+    }
+
+    pub(super) fn repository_name(&self) -> &str {
+        self.repository
+            .rsplit_once('/')
+            .map_or(&self.repository, |(_, name)| name)
+    }
+
+    pub(super) async fn archive_state(&self) -> Result<super::archive::ForgeState> {
+        let source = super::release_review::ReleaseForge::source(self).await?;
+        let archived = source.archive_state(&self.repository)?;
+        let branch: super::archive::MainBranch = self.get("branches/main").await?;
+        branch.state(archived)
+    }
+
+    pub(super) async fn set_archived(&self) -> Result<()> {
+        self.request::<serde_json::Value>(
+            Method::PATCH,
+            &format!("repos/{}", self.repository),
+            Some(&json!({"archived":true})),
+        )
+        .await?;
+        Ok(())
     }
 
     pub(super) async fn review_page(&self, page: usize) -> Result<Vec<super::reviews::Review>> {
