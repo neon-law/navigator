@@ -15,15 +15,15 @@ routes no host and publishes no marketing page.
 
 ## Engagement identity
 
-The Project manifest's `project.host` selects the Brand for the engagement. On Neon’s general software host, an
-explicit `project.brand` selects the Brand for the Project's legal artifacts. On each practice Brand's host,
-`project.brand` must agree with the host Brand. The live Project provides the authoritative Firm and Brand. The agreement, legal-party text and signature
-identify the legal [Firm](firm.md) associated with the Brand and Project, even when its name differs from the Brand's
-display name.
+The Project manifest's `project.host` selects the Brand for the engagement. On Neon’s general software host, an explicit
+`project.brand` selects the Brand for the Project's legal artifacts. On each practice Brand's host, `project.brand` must
+agree with the host Brand. The live Project provides the authoritative Firm and Brand. The agreement, legal-party text
+and signature identify the legal [Firm](firm.md) associated with the Brand and Project, even when its name differs from
+the Brand's display name.
 
 The CLI letterhead resolver uses the compiled [House Brand](house-brand.md) registry. It refuses a missing or unknown
-host, an unknown declared key, or a declaration that disagrees with a practice Brand host. A runtime Brand row alone supplies no
-routable host or compiled letterhead. The live Project's Firm/Brand pair is checked separately against [Firm
+host, an unknown declared key, or a declaration that disagrees with a practice Brand host. A runtime Brand row alone
+supplies no routable host or compiled letterhead. The live Project's Firm/Brand pair is checked separately against [Firm
 Brand](firm-brand.md); a valid host does not grant ownership or Project access.
 
 A Lawyer Review notification uses the Project Brand's serving host for its link and assets, and its letterhead contact

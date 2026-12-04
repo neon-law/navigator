@@ -51,6 +51,8 @@ pub(crate) async fn source(
             &matter.counsel.name,
         );
     }
+    let mut body = store::pleading::compose_stipulation(draft, body)
+        .map_err(|message| incomplete(&message))?;
     if let Some(slug) = field("served_document") {
         let slug = slug
             .strip_prefix("blobs/")

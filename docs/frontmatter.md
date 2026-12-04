@@ -247,12 +247,12 @@ such as a `letter` sent in the client's own name (`output: client_letter`).
 - **omit it** and the document renders on its kind's default profile — plain is our standard serif, one-inch margins,
   no letterhead. The body's `{{placeholders}}` fill from the questionnaire answers.
 - **`output: letter`** renders the same body on the Project's Brand letterhead: the Brand's wordmark, the Firm's legal
-  name, the contact line, and a rule across the top. The Brand is `project.brand` in `navigator.yaml`, else the Brand
-  `project.host` belongs to; one the registry does not know refuses the render. This is the dressing we use for the
-  documents that go out under the firm's name, such as engagement letters and demand letters. It is typeset airily, for
-  a document someone reads once before deciding to sign it.
-  An explicit `firm.legal_name` answer must agree with the Firm on the Project’s letterhead. `client_letter` keeps the
-  declared Firm name in the body and prints without a letterhead.
+  name, the contact line, and a rule across the top. On the general software host, the Project's `project.brand` selects
+  the Brand when present. On a practice Brand host, the declared Brand must agree with `project.host`. An unknown host
+  or Brand refuses the render. This is the dressing we use for the documents that go out under the firm's name, such as
+  engagement letters and demand letters. It is typeset airily, for a document someone reads once before deciding to sign
+  it. An explicit `firm.legal_name` answer must agree with the Firm on the Project’s letterhead. `client_letter` keeps
+  the declared Firm name in the body and prints without a letterhead.
 - **`output: client_letter`** is the `letter` frame with the letterhead left out, for a letter the client sends in their
   own name. Declare it on a `kind: letter` template; without it a letter always gets the firm letterhead. A `kind:
   declaration` or `kind: affidavit` template needs no `output:` at all — it is the party's own voice, so it derives
@@ -265,19 +265,19 @@ such as a `letter` sent in the client's own name (`output: client_letter`).
   are a court-rule compliance decision, chosen from the template's `jurisdiction:` and the Project's `matter.court`
   rather than by the firm's own brand. Every court renders on the standard numbered pleading paper (counsel block on
   lines 1–7 and a 28-line rail) in PDF and Word unless the court has a calibrated frame. `US` and `NY` render without a
-  rail. `WA` uses [GR 14](https://www.courts.wa.gov/court_rules/pdf/GR/GA_GR_14_00_00.pdf) margins, with three inches clear
-  above the first page's content and at least one inch elsewhere. `washington_superior` puts counsel's office in the
+  rail. `WA` uses [GR 14](https://www.courts.wa.gov/court_rules/pdf/GR/GA_GR_14_00_00.pdf) margins. The first page keeps
+  three inches above the content, with at least one inch elsewhere. `washington_superior` puts counsel's office in the
   footer. `washington_limited` puts the counsel block below the first-page margin. `pleading_frame:` overrides the
   selection and warns if a Washington pleading loses its GR 14 margins. `navigator notation frame <file>` prints the
-  selected frame before rendering. The Project's `matter:` block in `navigator.yaml` and the
-  notation's `caption_title`, `footer_title`, and optional `hearing_date`, `hearing_time`, and `reservation_id` give the
-  paper its first-page caption and footer; the body's `<!-- keep -->` groups give it unsplittable request/response and
-  signature groups; see [Pleading paper](notation-authoring.md#pleading-paper). A pleading in a Project that litigates
-  more than one case also declares `docket:` — a case number the Project lists under `dockets:` — so the caption carries
-  the case the filing serves; see the `docket` row in the key table below. A state-court case number of any shape is a
-  valid `dockets:` entry and `docket:` value, printed exactly as declared: a California number such as `00CV000000` and
-  a Nevada district-court number such as `D-26-000000-D` (case-type letter, two-digit year, six digits, department or
-  type suffix) both work.
+  selected frame before rendering. The Project's `matter:` block in `navigator.yaml` and the notation's `caption_title`,
+  `footer_title`, and optional `hearing_date`, `hearing_time`, and `reservation_id` give the paper its first-page
+  caption and footer; the body's `<!-- keep -->` groups give it unsplittable request/response and signature groups; see
+  [Pleading paper](notation-authoring.md#pleading-paper). A pleading in a Project that litigates more than one case also
+  declares `docket:` — a case number the Project lists under `dockets:` — so the caption carries the case the filing
+  serves; see the `docket` row in the key table below. A state-court case number of any shape is a valid `dockets:`
+  entry and `docket:` value, printed exactly as declared: a California number such as `00CV000000` and a Nevada
+  district-court number such as `D-26-000000-D` (case-type letter, two-digit year, six digits, department or type
+  suffix) both work.
 - **`output: form`** is a different mode entirely: instead of typesetting prose, it prints the questionnaire answers
   onto an official government form (an AcroForm fill). A `form` template carries no legal prose — its body is the field
   map — so it always rides with the two form keys below (`form:` and `origin_url:`), and the checker (N109) requires
@@ -343,11 +343,13 @@ what each code actually checks, its severity, and whether it autofixes, see the 
 | `prompts` | with any `custom_*` state; optional for bank questions | wording keyed by question code | N104 |
 | `choices` | with a custom choice state | option values and labels keyed by question code | N104 |
 | `output` | no | `letter`, `client_letter`, `contract`, `pleading`, `form`, or `resume` (omit for the default) | N109 |
-| `caption_title`, `footer_title` | `kind: pleading` (`footer_title` optional in WA) | the full caption title and the short footer title | N130, Y019 |
+| `caption_title` | `kind: pleading` | full caption title | N130, Y019 |
+| `footer_title` | `kind: pleading` except WA | short footer title | N130, Y019 |
 | `short_caption` | no | `true` to use a short case title on California papers that permit one | none |
 | `hearing_date`, `hearing_time`, `reservation_id` | no | a `YYYY-MM-DD` date, a time, a reservation ID | Y019 |
 | `document_code` | no | the court's filing code printed above the counsel block (`SAO`, `NOA`, `NEOJ`) | none |
-| `pleading_frame` | no | a frame name (see `output: pleading`); omit for the court's frame | `hudson notation frame` |
+| `pleading_frame` | no | `output: pleading` frame name | `navigator notation frame` |
+| `signatories`, `order` | no | signature columns and a separate proposed order on a Nevada stipulation | N123 |
 | `docket` | `kind: pleading` in a Project tree | any-shape case number declared under `dockets:` | N133, Y019 |
 | `form` | with `output: form` | the bundled form's code | N109 |
 | `origin_url` | forms only | the `.gov` page the blank form came from; refused anywhere else | N109, N110, N128 |

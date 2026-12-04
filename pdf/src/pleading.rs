@@ -568,6 +568,13 @@ pub fn chrome(variant: Variant, paper: &word::paper::Paper) -> String {
     } else {
         push_first_page_clearance(&mut out, variant);
     }
+    if paper
+        .body
+        .trim_start()
+        .starts_with(word::paper::STIPULATION)
+    {
+        out.push_str("#set par(justify: true, first-line-indent: (amount: 0.5in, all: true))\n");
+    }
     out
 }
 

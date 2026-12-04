@@ -514,26 +514,32 @@ right cell reads only `Case No.` and `Dept. No.` (a blank fill line until a depa
 joined by `vs.`, and the paper's title prints once, as the body's `#` heading. `document_code:` in the frontmatter
 (`SAO`, `NOA`, `NEOJ`) prints as the first line above the counsel block.
 
-**Washington paper.** A template with `jurisdiction: WA` renders GR 14 court paper: letter size, 28 numbered lines on a 23pt grid, 1in at the bottom and both sides of every page, and the first
-page's top seven lines left blank. District and municipal court paper prints the counsel block below that space and
-uses `WSBA No.` for a Washington bar number. On superior court paper, counsel prints in the footer of every page — the
-title and "Page N of M" on the left, the firm, address, telephone, and email on the right — and the signature block in
-the body, rather than above the court's title. The right cell reads `No.` and the title; department and judge lines
-print only when the court assigned them, and no action-filed or trial dates print. Two `matter:` keys shape the caption:
-`in_re: the Marriage of` captions the case "In re the Marriage of:" with each side introduced by its role
-("Petitioner:", "And Respondent:"), and `page_count: true` prints the total page count at the top left of page 1 for a
-Clerk whose local rule asks for it. Before the clerk assigns a case number, leave `case_number` out: every style prints
-a blank `No. __________` line. See the [synthetic Washington
+A Nevada stipulation with `signatories:` or `order:` has one `#` title and uses Markdown numbered paragraphs for the
+terms. PDF and Word justify the paragraphs with a first-line indent. Each `signatories:` entry declares `firm`, `name`,
+and `signed_on` (`YYYY-MM-DD`). Set `signature: /s/ Name` only when the signature has been recorded. Without it, the
+column has an empty rule for counsel. Use `order: |` with completed order text to start a separate **[Proposed] Order**
+page.
+
+**Washington paper.** A template with `jurisdiction: WA` renders GR 14 court paper. The letter-size paper has 28 lines
+on a 23pt grid, at least 1in at the bottom and both sides, and seven blank lines at the top of the first page. District
+and municipal court paper prints the counsel block below that space and uses `WSBA No.` for a Washington bar number. On
+superior court paper, counsel prints in the footer of every page — the title and "Page N of M" on the left, the firm,
+address, telephone, and email on the right — and the signature block in the body, rather than above the court's title.
+The right cell reads `No.` and the title; department and judge lines print only when the court assigned them, and no
+action-filed or trial dates print. Two `matter:` keys shape the caption: `in_re: the Marriage of` captions the case "In
+re the Marriage of:" with each side introduced by its role ("Petitioner:", "And Respondent:"), and `page_count: true`
+prints the total page count at the top left of page 1 for a Clerk whose local rule asks for it. Before the clerk assigns
+a case number, leave `case_number` out: every style prints a blank `No. __________` line. See the [synthetic Washington
 matter](../cli/tests/fixtures/synthetic_washington_matter/navigator.yaml).
 
 **The filing** is what differs per notation, in its frontmatter: `caption_title` (the full title in the right cell) and
 `footer_title` (the short title the footer prints) are required, except Washington may omit `footer_title`.
-`hearing_date` (`YYYY-MM-DD`), `hearing_time`,
-`reservation_id`, `document_code`, and `pleading_frame` are optional. Set `short_caption: true` on a California filing
-that permits a short case title. The caption prints the first party in each group and indicates additional parties. The
-default lists every party on a separate line. A notation declaring any hearing field prints all three lines, a blank
-fill line for each unset one; one declaring none prints no hearing lines. Changing the case number or counsel address in
-`navigator.yaml` changes every pleading on its next render, with no template edit.
+`hearing_date` (`YYYY-MM-DD`), `hearing_time`, `reservation_id`, `document_code`, and `pleading_frame` are optional. Set
+`short_caption: true` on a California filing that permits a short case title. The caption prints the first party in each
+group and indicates additional parties. The default lists every party on a separate line. A notation declaring any
+hearing field prints all three lines, a blank fill line for each unset one; one declaring none prints no hearing lines.
+Changing the case number or counsel address in `navigator.yaml` changes every pleading on its next render, with no
+template edit.
 
 **The certificate of service is composed, never typed.** A pleading that is served names the document it is filed as in
 its frontmatter, `served_document: pleadings/motion.pdf` (the slug below `documents/`), and the renderer composes its

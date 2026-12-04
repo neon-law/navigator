@@ -260,6 +260,18 @@ pub fn field(frontmatter: &str, key: &str) -> Option<String> {
     }
 }
 
+/// Nevada stipulations opt into court layout through their signatories or order.
+#[must_use]
+pub fn is_nevada_stipulation(frontmatter: &str) -> bool {
+    if field(frontmatter, "kind").as_deref() != Some("pleading")
+        || field(frontmatter, "jurisdiction").as_deref() != Some("NV")
+    {
+        return false;
+    }
+    serde_yaml::from_str::<serde_yaml::Mapping>(frontmatter)
+        .is_ok_and(|map| map.contains_key("signatories") || map.contains_key("order"))
+}
+
 /// Inclusive 1-based line ranges (within `contents`) whose lines are
 /// the *content* of a folded (`>`) block scalar inside the leading
 /// frontmatter. The `key: >` opener line is **not** included, only

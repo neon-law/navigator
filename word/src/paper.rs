@@ -238,6 +238,11 @@ impl Paper {
     }
 }
 
+/// Marks the body of a Nevada stipulation after the caption has been composed.
+pub const STIPULATION: &str = "<!-- stipulation -->";
+/// Starts the proposed order on its own page with the court heading.
+pub const PROPOSED_ORDER: &str = "<!-- proposed-order -->";
+
 /// A pleading body split into the parts both renders treat specially.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paper {

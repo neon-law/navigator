@@ -128,6 +128,7 @@ struct Paragraph {
     /// breaks it where it must when it does not.
     group: Option<usize>,
     brief_table: Option<BriefTable>,
+    proposed_order: bool,
     fields: Vec<(usize, InlineField)>,
 }
 
@@ -182,7 +183,9 @@ pub fn render_notation(
             caption.push_str(&caption_xml(frame, paper_caption));
         }
     }
-    let document = document_xml(&blocks, letterhead, pleading, &caption);
+    let stipulation =
+        pleading.is_some() && body.trim_start().starts_with(crate::paper::STIPULATION);
+    let document = document_xml(&blocks, letterhead, pleading, &caption, stipulation);
     let core = core_xml(options.source_revision);
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let file_options = SimpleFileOptions::default();
@@ -423,6 +426,7 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
         .collect();
     let mut seen_notes = std::collections::BTreeSet::new();
     let mut in_definition = false;
+    let stipulation = markdown.trim_start().starts_with(crate::paper::STIPULATION);
     let mut authority_start = None;
     let authorities = markdown.contains("<!-- table-of-authorities -->");
     for (event, range) in crate::paper::filing_events(markdown).into_offset_iter() {
@@ -476,6 +480,23 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                 }
             }
             Event::Html(html)
+                if stipulation
+                    && quote_depth == 0
+                    && lists.is_empty()
+                    && current.is_none()
+                    && table.is_none()
+                    && html.trim() == crate::paper::PROPOSED_ORDER =>
+            {
+                result.push(SourcePair {
+                    kind: SourceBlockKind::Heading,
+                    source: range,
+                    block: Block::Paragraph(Paragraph {
+                        proposed_order: true,
+                        ..Paragraph::default()
+                    }),
+                });
+            }
+            Event::Html(html)
                 if quote_depth == 0
                     && lists.is_empty()
                     && current.is_none()
@@ -517,7 +538,8 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                     .text
                     .push_str(&"    ".repeat(lists.len().saturating_sub(1)));
                 if let Some(Some(number)) = lists.last_mut() {
-                    let _ = write!(paragraph.text, "{number}. ");
+                    let separator = if stipulation { '\t' } else { ' ' };
+                    let _ = write!(paragraph.text, "{number}.{separator}");
                     *number = number.saturating_add(1);
                 } else {
                     paragraph.text.push_str("• ");
@@ -792,6 +814,7 @@ fn document_xml(
     letterhead: Option<&RenderLetterhead<'_>>,
     pleading: Option<&PleadingFrame>,
     caption: &str,
+    stipulation: bool,
 ) -> String {
     let text_width = pleading.map_or(DEFAULT_TEXT_WIDTH_TWIPS, |frame| {
         PAGE_WIDTH_TWIPS - frame.left_margin_twips - frame.right_margin_twips
@@ -811,6 +834,10 @@ fn document_xml(
                 continue;
             }
         };
+        if paragraph.proposed_order {
+            body.push_str(r#"<w:p><w:pPr><w:keepNext/><w:pageBreakBefore/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>[Proposed] Order</w:t></w:r></w:p>"#);
+            continue;
+        }
         if let Some(table) = paragraph.brief_table {
             let title = table.title();
             let instruction = match table {
@@ -831,7 +858,8 @@ fn document_xml(
                 Some(Block::Paragraph(next)) if next.group == paragraph.group
             );
         let keep_lines = paragraph.group.is_some();
-        if paragraph.style.is_some() || keep_lines || paragraph.signature_rule {
+        let justify = stipulation && paragraph.style.is_none() && !paragraph.signature_rule;
+        if paragraph.style.is_some() || keep_lines || paragraph.signature_rule || justify {
             body.push_str("<w:pPr>");
             if let Some(style) = paragraph.style {
                 let _ = write!(body, "<w:pStyle w:val=\"{style}\"/>");
@@ -848,6 +876,9 @@ fn document_xml(
                     "{signature_rule_border}<w:ind w:right=\"{}\"/>",
                     text_width.saturating_sub(SIGNATURE_RULE_TWIPS)
                 );
+            }
+            if justify {
+                body.push_str(r#"<w:ind w:firstLine="720"/><w:jc w:val="both"/>"#);
             }
             body.push_str("</w:pPr>");
         }
@@ -1088,11 +1119,16 @@ fn runs_xml(text: &str, style: RunStyle) -> String {
             if text.is_empty() && piece > 0 {
                 continue;
             }
-            let _ = write!(
-                runs,
-                "<w:r>{weight}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-                xml(text)
-            );
+            for (index, text) in text.split('\t').enumerate() {
+                if index > 0 {
+                    runs.push_str("<w:r><w:tab/></w:r>");
+                }
+                let _ = write!(
+                    runs,
+                    "<w:r>{weight}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                    xml(text)
+                );
+            }
         }
     }
     runs

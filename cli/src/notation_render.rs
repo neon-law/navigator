@@ -884,6 +884,7 @@ fn pleading_body(
     } else {
         word::paper::sign_counsel_signatures(&body, &projects::matter::counsel_name(file)?)
     };
+    let body = model::pleading::compose_stipulation(contents, body)?;
     Ok(format!("{caption}{body}{certificate}"))
 }
 
