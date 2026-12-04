@@ -82,6 +82,7 @@ pub fn subnav(current: &str) -> Vec<(String, String, bool)> {
     [
         ("Dashboard", crate::billing_dashboard::PATH),
         ("Time entries", crate::lawyer_dashboard::billing::PATH),
+        ("Expenses", crate::billing_expenses::PATH),
         ("Matters", crate::billing_pages::MATTERS_PATH),
         ("Invoices", crate::billing_pages::INVOICES_PATH),
         ("Reports", crate::billing_pages::REPORTS_PATH),
@@ -93,18 +94,54 @@ pub fn subnav(current: &str) -> Vec<(String, String, bool)> {
 }
 
 /// The billing bar under the top bar (the prototype's billing `topbar`): the page name, the timer, and New time entry.
-pub fn billing_bar(crumb: &str, timer: Option<&str>, timer_href: &str, can_add: bool) -> Element {
+pub fn billing_bar(crumb: &str, can_add: bool) -> Element {
     rsx! {
         header { class: "topbar",
             div { class: "crumbs", b { "{crumb}" } }
             div { class: "spacer" }
-            if let Some(code) = timer {
-                a { class: "timer running", href: "/app/projects/{code}/finances", span { class: "dot" } span { class: "mt", "{code}" } }
-            } else {
-                a { class: "timer", href: "{timer_href}", span { style: "display:inline-flex;width:12px;height:12px", {crate::redesign::ic("play")} } span { class: "t-full", "Start timer" } span { class: "t-short", "Timer" } }
-            }
+            crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::BillingBar }
             if can_add {
-                button { class: "btn primary new-btn", r#type: "button", "data-new-entry": "true", "+ New time entry " kbd { "N" } }
+                {new_entry_button()}
+            }
+        }
+    }
+}
+
+/// The Edit drawer: correct an unbilled entry's date, hours, description, activity and billable flag before it is
+/// invoiced. One drawer serves every row; the billing script fills it from the row it opens and points the form at
+/// that entry. The rate stays the one the entry was saved at.
+pub fn edit_drawer(csrf: &str, return_to: &str) -> Element {
+    rsx! {
+        div { class: "drawer", id: "entry-edit", role: "dialog", "aria-modal": "true", "aria-label": "Edit time entry", hidden: true,
+            div { class: "drawer-head",
+                div { h2 { "Edit time entry" } div { class: "muted", id: "e-matter", style: "font-size:12.5px" } }
+                button { class: "btn ghost x", r#type: "button", "data-close-drawer": "true", "aria-label": "Close", "×" }
+            }
+            form { class: "drawer-body", id: "edit-form", method: "post", action: "", autocomplete: "off",
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                input { r#type: "hidden", name: "return_to", value: "{return_to}", "data-return-here": "true" }
+                div { class: "row-2",
+                    div { label { class: "lbl", r#for: "e-day", "Date" } input { class: "field", r#type: "date", id: "e-day", name: "performed_on", required: true } }
+                    div { label { class: "lbl", r#for: "e-act", "Activity" } input { class: "field", id: "e-act", name: "activity", list: "activity-list", placeholder: "Pick or type your own", maxlength: 40 } }
+                }
+                div { label { class: "lbl", r#for: "e-desc", "Description" }
+                    textarea { class: "field", id: "e-desc", name: "description", maxlength: 2000, required: true }
+                }
+                div { label { class: "lbl", r#for: "e-hours", "Time (hours)" }
+                    input { class: "field num", id: "e-hours", name: "hours", inputmode: "decimal", style: "max-width:160px", required: true, maxlength: 32 }
+                    div { class: "help", "Tenths of an hour (6 minutes). Type 1.2, 1:15 or 75m; partial tenths round up." }
+                }
+                label { class: "toggle",
+                    input { r#type: "checkbox", id: "e-bill", name: "billable" }
+                    span { class: "track" }
+                    "Billable"
+                }
+                div { class: "help", "The entry keeps the rate it was saved at. Its history keeps the earlier version, and once it is on an invoice it can no longer be edited." }
+            }
+            div { class: "drawer-foot",
+                span { class: "grow" }
+                button { class: "btn", r#type: "button", "data-close-drawer": "true", "Cancel" }
+                button { class: "btn primary", r#type: "submit", form: "edit-form", "Save changes" }
             }
         }
     }
@@ -135,7 +172,7 @@ fn matter_options(form: &EntryForm) -> Element {
     rsx! {
         option { value: "", "Choose a matter" }
         for m in &form.matters {
-            option { value: "{m.code}", "data-rate": m.rate_cents.map(|r| r.to_string()), "{m.name}" }
+            option { value: "{m.code}", "data-rate": m.rate_cents.map(|r| r.to_string()), selected: form.matters.len() == 1, "{m.name}" }
         }
     }
 }
@@ -159,6 +196,13 @@ fn bulk_row(form: &EntryForm, i: usize, id: uuid::Uuid) -> Element {
             }
             span { class: "bulk-amt num", "data-amt": "true" }
         }
+    }
+}
+
+/// New time entry: opens the new-entry drawer, on Billing's own bar and on a matter's Billing tab alike.
+pub fn new_entry_button() -> Element {
+    rsx! {
+        button { class: "btn primary new-btn", r#type: "button", "data-new-entry": "true", "+ New time entry " kbd { title: "Shortcut: press N", "aria-label": "Shortcut: N", "N" } }
     }
 }
 

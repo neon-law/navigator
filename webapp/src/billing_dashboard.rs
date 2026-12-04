@@ -147,10 +147,7 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
         view.person = store::persons::find_by_id(&db, id)
             .await
             .map_err(server_error)?
-            .map(|person| crate::redesign::ShellPerson {
-                name: person.name,
-                role: crate::workspace_agenda::role_label(role).into(),
-            });
+            .map(|person| crate::redesign::ShellPerson::of(person, role));
     }
     if clerk {
         return Ok(view);
@@ -421,7 +418,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
             alerts: view.pending.len(),
             subnav: crate::billing_entry::subnav("Dashboard"),
             div { class: "billing-embed", div { class: "billing-app", "data-today": "{view.day}", div { class: "main",
-                {crate::billing_entry::billing_bar("Dashboard", if view.clerk { None } else { view.timer.as_deref() }, &format!("{entry}?day={}", view.day), !view.clerk && !view.projects.is_empty())}
+                {crate::billing_entry::billing_bar("Dashboard", !view.clerk && !view.projects.is_empty())}
                 div { class: "content",
                 div { class: "page-head",
                     div { h1 { "data-greet-name": "{first}", "Hello, {first}" } p { {view.day.format("%A, %B %-d").to_string()} } }
@@ -441,8 +438,8 @@ fn dashboard_body(view: &Dashboard) -> Element {
                                 }
                                 div { class: "meter", style: "max-width:520px", i { style: "width:{period_pct}%" } }
                                 div { class: "help",
-                                    if !custom { {format!("{days_left} day{} left to review. You can edit your entries until {}. ", if days_left == 1 { "" } else { "s" }, invoice_day.format("%b %-d"))} }
-                                    "Once an invoice goes out to the client or legal plan network, its entries are locked."
+                                    if !custom { {format!("{days_left} day{} left to review before invoices go out. ", if days_left == 1 { "" } else { "s" })} }
+                                    "Edit your entries on Time entries until they go on an invoice; then they are locked."
                                     if view.own_cycles > 0 {
                                         " "
                                         a { href: crate::billing_pages::MATTERS_PATH, {format!("{} matter{} bill{} on {} own cycle.", view.own_cycles, if view.own_cycles == 1 { "" } else { "s" }, if view.own_cycles == 1 { "s" } else { "" }, if view.own_cycles == 1 { "its" } else { "their" })} }
@@ -709,11 +706,8 @@ mod tests {
             own_cycles: 0,
         };
         let html = render_body(&view);
-        // The running timer shows in the billing bar and opens its matter.
-        assert!(
-            html.contains("class=\"timer running\"")
-                && html.contains("/app/projects/example/finances")
-        );
+        // The timer is its own component now (it loads the matters it can start on), so the bar renders no stale link.
+        assert!(!html.contains("class=\"timer running\""));
         assert!(html.contains("Entry added."));
         assert!(html.contains("Choose a date range of up to one year."));
         assert!(html.contains("Draft the motion"));
@@ -739,7 +733,7 @@ mod tests {
         assert!(html.contains("No entries yet"));
         assert!(html.contains("You have no matters available for billing."));
         assert!(!html.contains("Add entry"));
-        assert!(!html.contains("timer running") && html.contains("Start timer"));
+        assert!(!html.contains("timer running"));
     }
 
     #[test]

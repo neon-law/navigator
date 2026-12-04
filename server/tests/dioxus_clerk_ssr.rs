@@ -223,7 +223,7 @@ async fn clerk_list_ssrs_supervised_matters_and_names_the_supervisor() {
             "matter name in the SSR: {html}"
         );
         assert!(
-            html.contains("Supervising lawyer") && html.contains(">Aries Attorney<"),
+            html.contains("Supervised by") && html.contains(">Aries Attorney<"),
             "the supervising lawyer must be named on every card: {html}",
         );
         assert!(
@@ -359,7 +359,8 @@ async fn clerk_detail_shows_the_matter_facts_and_the_limited_access_notice() {
         assert!(html.contains(">open<"), "the matter status: {html}");
         assert!(html.contains(">Aries Attorney<"), "the supervisor: {html}");
         assert!(
-            html.contains("Read-only coordination view") && html.contains("Limited access."),
+            html.contains("A clerk sees facts and logistics only.")
+                && html.contains("Limited access."),
             "the limited-access disclosure must survive the migration: {html}",
         );
         // The retired Portal is linked from no lens.

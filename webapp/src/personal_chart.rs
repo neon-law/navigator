@@ -125,12 +125,8 @@ fn PersonalChartPage(view: PersonalChartView) -> Element {
         document::Title { "{page_title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            main_id: "personal-chart",
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "personal-chart", class: "nav-theme", tabindex: "-1",
+        crate::redesign::AppShell { active: "Profile", path: "/app/chart",
+        div { id: "personal-chart", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Your astrology chart" }
                 p { class: "nav-muted",
@@ -156,6 +152,7 @@ fn PersonalChartPage(view: PersonalChartView) -> Element {
                     ChartBirthSource::ProfileUnavailable => rsx! {},
                 }
             }
+        }
         }
     }
 }

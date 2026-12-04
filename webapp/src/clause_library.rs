@@ -319,10 +319,6 @@ fn head(chrome: &Chrome, title: &str) -> Element {
         document::Title { "{chrome.firm_name} | Lawyer | {title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{chrome.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(chrome.role),
-            logo: chrome.logo.clone(),
-        }
     }
 }
 
@@ -355,7 +351,8 @@ pub fn ClauseLibrary() -> Element {
     let shown = view.rows.len();
     rsx! {
         {head(&view.chrome, "Clauses")}
-        main { id: "clause-library", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "clause-library", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Clauses" }
                 p {
@@ -424,6 +421,7 @@ pub fn ClauseLibrary() -> Element {
                 }
             }
         }
+        }
     }
 }
 
@@ -447,15 +445,18 @@ pub fn ClauseDetail() -> Element {
     if view.versions.is_empty() {
         return rsx! {
             {head(&view.chrome, "Clause not found")}
-            main { id: "clause-detail", class: "nav-theme",
+            crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+            div { id: "clause-detail", class: "nav-theme",
                 h1 { "Clause not found" }
                 p { a { href: "{CLAUSES_PATH}", "← All Clauses" } }
             }
+        }
         };
     }
     rsx! {
         {head(&view.chrome, &view.code)}
-        main { id: "clause-detail", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "clause-detail", class: "nav-theme",
             header { class: "page-header",
                 h1 { "{view.code}" }
                 p { a { href: "{CLAUSES_PATH}", "← All Clauses" } }
@@ -501,6 +502,7 @@ pub fn ClauseDetail() -> Element {
                     }
                 }
             }
+        }
         }
     }
 }

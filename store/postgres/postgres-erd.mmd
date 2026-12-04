@@ -1644,6 +1644,8 @@ erDiagram
     person {
         string accounting_contact_id
         string apple_subject
+        datetime deactivated_at
+        uuid deactivated_by
         string email
         boolean email_confirmed
         string family_name
@@ -1677,6 +1679,18 @@ erDiagram
         uuid id
         datetime inserted_at
         string kind
+        uuid person_id
+    }
+    person_contact_preference {
+        string method
+        uuid person_id
+        datetime updated_at
+    }
+    person_deactivation_events {
+        uuid actor_person_id
+        string event_kind
+        uuid id
+        datetime occurred_at
         uuid person_id
     }
     person_delegate {
@@ -2061,6 +2075,13 @@ erDiagram
         uuid project_id
         datetime updated_at
     }
+    project_pinned_tabs {
+        uuid id
+        datetime pinned_at
+        uuid pinned_by
+        uuid project_id
+        string tab
+    }
     project_pull_request_notice {
         string channel_id
         datetime inserted_at
@@ -2135,6 +2156,11 @@ erDiagram
         uuid requested_by_person_id
         string state
         string tree_sha256
+    }
+    project_stars {
+        uuid person_id
+        uuid project_id
+        datetime starred_at
     }
     project_status_transition {
         uuid attesting_person_id
@@ -2725,8 +2751,11 @@ erDiagram
     person }o--|| outcome_estimate : references
     project }o--|| outcome_estimate : references
     firm }o--|| person : references
+    person }o--|| person : references
     person }o--|| person_birth_details : references
     person }o--|| person_calendar : references
+    person }o--|| person_contact_preference : references
+    person }o--|| person_deactivation_events : references
     person }o--|| person_delegate : references
     person }o--|| person_external_identity : references
     firm }o--|| person_firm_role : references
@@ -2771,6 +2800,8 @@ erDiagram
     project_label }o--|| project_label_assignment : references
     person }o--|| project_module : references
     project }o--|| project_module : references
+    person }o--|| project_pinned_tabs : references
+    project }o--|| project_pinned_tabs : references
     entity }o--|| project_reference : references
     person }o--|| project_reference : references
     project }o--|| project_reference : references
@@ -2784,7 +2815,10 @@ erDiagram
     person }o--|| project_slack_delivery_reconciliation : references
     durable_object_handover }o--|| project_slack_handover : references
     project }o--|| project_slack_handover : references
+    person }o--|| project_stars : references
+    project }o--|| project_stars : references
     project }o--|| project_status_transition : references
+    person }o--|| project_task : references
     person_project_role }o--|| project_task : references
     project }o--|| project_task : references
     person }o--|| project_task_events : references
@@ -2823,6 +2857,7 @@ erDiagram
     person }o--|| testimonial : references
     project }o--|| testimonial : references
     matter_invoice }o--|| time_entry : references
+    person }o--|| time_entry : references
     person_project_role }o--|| time_entry : references
     project }o--|| time_entry : references
     stage_definition }o--|| time_entry : references

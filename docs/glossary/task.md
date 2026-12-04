@@ -16,10 +16,11 @@ Create work with `navigator project task create --title "Draft motion" --due-on 
 Task, pass its UUID to `task show`, `task update`, or `task delete`. Use `task assign`, `task start`, and `task
 complete` for assignment and progress. The commands use the signed-in Navigator site and print JSON.
 
-**State.** A done Task keeps its row. The state moves one step at a time from `todo` to `in_progress` to `done`. Create
-a new Task if work returns after completion. **Assignment is participant-only.** `assignee_id` names a
-[Person](person.md) who already holds a participation row on the same Project. Both the store and its foreign key
-enforce participation.
+**State.** A done Task keeps its row. The state moves one step at a time from `todo` to `in_progress` to `done`. The one
+step back is the check-off Undo: for five minutes, the person who marked a Task done may return it to the state it left,
+audited as a `state_changed` [Task Event](task-event.md). After that, create a new Task if work returns. **Assignment is
+participant-only.** `assignee_id` names a [Person](person.md) who already holds a participation row on the same Project.
+Both the store and its foreign key enforce participation.
 
 **Edits and deletion.** Update a Task's title, details, or due date as the work changes. Deleting a Task removes it from
 the portal, agenda, and handoffs. Navigator retains the row and audit trail. Creation, editing, assignment, workflow

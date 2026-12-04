@@ -123,6 +123,8 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "ssh_public_key",
     "person",
     "person_birth_details",
+    "person_deactivation_events",
+    "person_contact_preference",
     "person_calendar",
     "person_firm_role",
     "person_project_role",
@@ -259,6 +261,8 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "matter_workspace_usage",
     "project_billing_cycle",
     "plan_intake",
+    "project_pinned_tabs",
+    "project_stars",
 ];
 
 /// Rows read per cursor fetch and written per Parquet row group.

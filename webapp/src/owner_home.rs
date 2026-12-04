@@ -91,51 +91,109 @@ pub fn OwnerHome() -> Element {
     owner_home_body(&view)
 }
 
-/// The loaded page. Split from the component so tests render a fixed view.
-pub fn owner_home_body(view: &OwnerHomeView) -> Element {
-    let role = view.role;
-    let firm_name = view.firm_name.clone();
-    let cards = view.firms.iter().map(|firm| {
-        let brands = crate::brand_website::attached_lines(&firm.brand_keys);
-        let detail_href = format!("{}/{}", crate::firm_show::FIRM_SHOW_PATH, firm.id);
-        rsx! {
-            article {
-                key: "{firm.id}",
-                id: "firm-card-{firm.id}",
-                class: "team-home__card",
-                h2 { class: "team-home__card-title",
-                    a { href: "{detail_href}", "{firm.name}" }
-                }
-                p { class: "team-home__card-desc",
-                    "Entity: {firm.entity_name}. Status: {firm.status}."
-                }
-                p { class: "team-home__card-desc", "Brands: {brands}" }
-            }
-        }
-    });
+/// The pages under Firm in the sidebar: the firms, moving a brand between them and the scheduled jobs.
+pub(crate) fn firm_subnav(current: &str) -> Vec<(String, String, bool)> {
+    [
+        ("Firms", crate::app_chrome::APP_OWNER_HREF),
+        ("Move brand", "/app/owner/firms/move-brand"),
+        ("Scheduled jobs", crate::schedules::SCHEDULES_PATH),
+        ("Social app keys", crate::deployment_keys::PATH),
+    ]
+    .into_iter()
+    .map(|(label, href)| (label.to_string(), href.to_string(), href == current))
+    .collect()
+}
 
+/// The loaded page in the redesigned shell. Split from the component so tests render a fixed view.
+pub fn owner_home_body(view: &OwnerHomeView) -> Element {
     rsx! {
-        document::Title { "{firm_name} | Owner" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(role),
-            logo: view.logo.clone(),
+        document::Title { "Firm · Navigator" }
+        crate::redesign::AppShell {
+            active: "Firm",
+            path: crate::app_chrome::APP_OWNER_HREF,
+            subnav: firm_subnav(crate::app_chrome::APP_OWNER_HREF),
+            {firms_content(view)}
         }
-        main { id: "owner-home", class: "nav-theme",
-            header { class: "page-header",
-                h1 { "Firms" }
-                p {
-                    a { class: "nav-btn nav-btn--primary", href: "/app/owner/firms/new", "New firm" }
-                    " "
-                    a { class: "nav-btn", href: "/app/owner/firms/move-brand", "Move brand" }
+    }
+}
+
+/// The page itself: one card per firm, with its entity, status and the brands it wears.
+pub(crate) fn firms_content(view: &OwnerHomeView) -> Element {
+    let count = view.firms.len();
+    let plural = if count == 1 { "" } else { "s" };
+    rsx! {
+        div { id: "owner-home",
+            div { class: "page-head",
+                div {
+                    h1 { "Firms" }
+                    p { "{count} firm{plural} on this deployment, the entity each one is and the brands it wears. Owner only." }
+                }
+                div { class: "actions",
+                    a { class: "btn", href: "/app/owner/firms/move-brand", "Move brand" }
+                    a { class: "btn primary", href: "/app/owner/firms/new", {crate::redesign::ic("plus")} "New firm" }
                 }
             }
-            div { class: "team-home__cards", "aria-label": "Firms",
-                if view.firms.is_empty() {
-                    p { class: "page-subtitle", "No practices are recorded on this deployment." }
-                } else {
-                    {cards}
+            if view.firms.is_empty() {
+                div { class: "card empty", "No practices are recorded on this deployment." }
+            } else {
+                div { class: "stack", "aria-label": "Firms",
+                    for firm in &view.firms { {firm_card(firm)} }
+                }
+            }
+        }
+    }
+}
+
+fn firm_card(firm: &FirmCard) -> Element {
+    let detail_href = format!("{}/{}", crate::firm_show::FIRM_SHOW_PATH, firm.id);
+    let status_class = if firm.status == "active" {
+        "tag green"
+    } else {
+        "tag grey"
+    };
+    let mut status = firm.status.clone();
+    if let Some(first) = status.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    rsx! {
+        div { class: "card table-wrap", id: "firm-card-{firm.id}", key: "{firm.id}",
+            div { class: "card-head",
+                h2 { a { href: "{detail_href}", "{firm.name}" } }
+                span { class: "sub", "Entity: {firm.entity_name}" }
+                span { class: "{status_class}", "{status}" }
+            }
+            {brand_table(&firm.brand_keys)}
+        }
+    }
+}
+
+/// A firm's brands, one row each: the brand, its public website and whether the site is live.
+pub(crate) fn brand_table(keys: &[String]) -> Element {
+    let sites: Vec<_> = keys
+        .iter()
+        .map(crate::brand_website::BrandWebsite::from_key)
+        .collect();
+    rsx! {
+        if sites.is_empty() {
+            div { class: "empty", "No house brands attached." }
+        } else {
+            table { class: "table",
+                thead { tr { th { style: "width:34%", "Brand" } th { "Website" } th { style: "width:110px", "Site" } } }
+                tbody {
+                    for site in sites {
+                        tr { key: "{site.key}",
+                            td { b { "{site.key}" } }
+                            td {
+                                match site.production_host {
+                                    Some(host) => rsx! { a { class: "link", href: "https://{host}", "{host}" } },
+                                    None => rsx! { span { class: "muted", "No public host" } },
+                                }
+                            }
+                            td {
+                                if site.live { span { class: "tag green", "Live" } } else { span { class: "tag grey", "Not live" } }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -144,11 +202,11 @@ pub fn owner_home_body(view: &OwnerHomeView) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{owner_home_body, FirmCard, OwnerHomeView};
+    use super::{firms_content, FirmCard, OwnerHomeView};
     use crate::people::ViewerRole;
 
     fn render(firms: Vec<FirmCard>) -> String {
-        dioxus_ssr::render_element(owner_home_body(&OwnerHomeView {
+        dioxus_ssr::render_element(firms_content(&OwnerHomeView {
             tokens_href: String::new(),
             firm_name: "Neon Law".to_string(),
             role: ViewerRole::Owner,
@@ -168,10 +226,8 @@ mod tests {
         }]);
         assert!(html.contains("Guieb &#38; Shook P.C."), "{html}");
         assert!(html.contains("Entity: Guieb &#38; Shook P.C."), "{html}");
-        assert!(
-            html.contains("neon (www.neonlaw.com), delete-your-data (www.deleteyourdata.com)"),
-            "{html}"
-        );
+        assert!(html.contains(r#"href="https://www.neonlaw.com""#), "{html}");
+        assert!(html.contains("www.deleteyourdata.com"), "{html}");
         assert!(html.contains(r#"id="owner-home""#), "{html}");
     }
 

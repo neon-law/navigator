@@ -9,6 +9,13 @@ generic spine every case record hangs off, mirroring how a court docket actually
 rather than a table per instrument. A new niche instrument type is one value in the closed, code-extended `kind` set,
 never a migration.
 
+**The docket is the court's docket.** An entry the court has on its docket (a filing, an order, a notice, a hearing or
+trial it set) carries the court's own entry number, exactly as the court's website shows it, and renders as `D.I. n`.
+What the spine also records but the court does not docket (discovery served or answered, a subpoena, an expert
+disclosure, a settlement, and an `event` such as an engagement letter signed, a meet-and-confer, a mediation or a letter
+to a third party) numbers `E1`, `E2`, ... so it can never collide with a court number. It shows as matter activity on
+the Case Timeline and carries no D.I. number.
+
 The entry number is **text, not an integer**. Real dockets use attachment sub-numbers such as `29-1`, and an entry list
 has to reference them exactly.
 

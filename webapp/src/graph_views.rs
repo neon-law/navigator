@@ -381,7 +381,7 @@ fn not_found_body() -> Element {
 #[component]
 pub fn GraphPageShell(view: GraphPageView) -> Element {
     let GraphPageView {
-        role,
+        role: _,
         tokens_href,
         firm_name,
         heading,
@@ -398,8 +398,8 @@ pub fn GraphPageShell(view: GraphPageView) -> Element {
         document::Title { "{firm_name} | Graph | {heading}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{tokens_href}" }
-        crate::components::AppNavbar { main_id: "graph-view", destinations: crate::app_chrome::app_destinations(role) }
-        main { id: "graph-view", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "graph-view", tabindex: "-1", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Graph: {heading}" }
                 p { a { class: "nav-link", href: "{back_href}", "{back_text}" } }
@@ -417,6 +417,7 @@ pub fn GraphPageShell(view: GraphPageView) -> Element {
                 p { class: "muted graph-view__status", "Loading graph…" }
             }
             document::Script { src: GRAPH_VIEW_SCRIPT_HREF, defer: true }
+        }
         }
     }
 }

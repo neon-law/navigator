@@ -33,6 +33,9 @@ pub struct CommunicationsPage {
     pub report: Option<BrandReport>,
     pub logo: Option<crate::components::AppLogo>,
     pub tokens_href: String,
+    /// The redesigned shell's person menu, Firms and sidebar counts.
+    #[serde(default)]
+    pub(crate) shell: crate::inbox::InboxShell,
 }
 
 #[server]
@@ -106,6 +109,7 @@ pub async fn communications_page() -> Result<CommunicationsPage, ServerFnError> 
         report,
         logo: crate::app_chrome::app_logo_from_context().await,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
+        shell: crate::inbox::inbox_shell(role).await,
     })
 }
 
@@ -120,60 +124,76 @@ pub fn Communications() -> Element {
     }
 }
 
+/// Calls and texts (`PAGES['calls']` in the prototype): Navigator's parked calls — calls it could not match to a
+/// matter — to link from the conversation, and, for an Admin, one Brand's call and text totals and numbers.
 pub fn communications_body(page: &CommunicationsPage) -> Element {
     rsx! {
-        document::Title { "Communications" }
-        document::Stylesheet { href:crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href:"{page.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations:crate::app_chrome::app_destinations(page.role),logo:page.logo.clone(),
-        }
-        main { class:"nav-theme", id:"communications",
-            header { class:"page-header", h1 { "Communications" }
-                a { href:"/app/inbox", "Inbox" }
-            }
-            if page.role.is_admin_tier() {
-                form { method:"get", action:BRAND_COMMUNICATIONS_PATH,
-                    label { r#for:"communications-brand", "Brand" }
-                    select { class: "nav-select", id:"communications-brand", name:"brand", required:true,
-                        option { value:"", "Choose a Brand" }
-                        for brand in &page.brands {
-                            option {
-                                value:"{brand}",
-                                selected:page.report.as_ref().is_some_and(|report| report.brand == *brand),
-                                "{brand}"
+        document::Title { "Calls and texts · Navigator" }
+        crate::redesign::Shell {
+            destinations: page.shell.counts.destinations(page.role, None, false),
+            active: "Inbox",
+            logo: page.logo.clone(),
+            person: page.shell.person.clone(),
+            firms: crate::redesign::ShellFirms { firms: page.shell.firms.clone(), selected: None, path: PARKED_CALLS_PATH.into() },
+            alerts: page.shell.counts.overdue(),
+            div { id: "communications",
+                a { class: "pm-back", href: "/app/inbox", {crate::redesign::ic("left")} "Inbox" }
+                div { class: "page-head",
+                    div {
+                        h1 { "Calls and texts" }
+                        p { "Calls and texts through the firm’s numbers, each kept on its matter as a Communication. A parked call is one Navigator could not match to a matter." }
+                    }
+                }
+                if page.role.is_admin_tier() {
+                    form { class: "filters", method: "get", action: BRAND_COMMUNICATIONS_PATH,
+                        label { class: "nav-visually-hidden", r#for: "communications-brand", "Brand" }
+                        select { class: "nav-select", id: "communications-brand", name: "brand", required: true, style: "width:auto",
+                            option { value: "", "Choose a Brand" }
+                            for brand in &page.brands {
+                                option {
+                                    value: "{brand}",
+                                    selected: page.report.as_ref().is_some_and(|report| report.brand == *brand),
+                                    "{brand}"
+                                }
+                            }
+                        }
+                        button { class: "nav-btn nav-btn--primary", r#type: "submit", "View communications" }
+                    }
+                }
+                if let Some(report) = &page.report {
+                    section { "aria-label": "Brand communications",
+                        dl { class: "pm-stat-row calls-stats",
+                            for (label, value) in [("Calls", report.calls), ("SMS", report.sms), ("Parked calls", report.parked)] {
+                                div { class: "card stat", dt { class: "label", "{label}" } dd { class: "v", "{value}" } }
+                            }
+                            div { class: "card stat", dt { class: "label", "Billed tenths" } dd { class: "v", "{report.tenths}" } }
+                        }
+                        div { class: "card", style: "margin-bottom:16px",
+                            div { class: "card-head", h2 { "{report.brand}" } span { class: "sub", "Registered numbers" } }
+                            div { class: "card-body",
+                                if report.numbers.is_empty() { p { class: "muted", style: "margin:0", "No registered numbers." } }
+                                ul { class: "plain", for number in &report.numbers { li { "{number}" } } }
                             }
                         }
                     }
-                    button { class: "nav-btn nav-btn--primary", r#type:"submit", "View communications" }
                 }
-            }
-            if let Some(report)=&page.report {
-                section { aria_label:"Brand communications",
-                    h2 { "{report.brand}" }
-                    dl {
-                        dt { "Calls" } dd { "{report.calls}" }
-                        dt { "SMS" } dd { "{report.sms}" }
-                        dt { "Billed tenths" } dd { "{report.tenths}" }
-                        dt { "Parked calls" } dd { "{report.parked}" }
+                section { class: "card table-wrap", "aria-label": "Parked calls",
+                    div { class: "card-head", h2 { "Parked calls" }
+                        span { class: "sub", "Open a conversation and link it to a Project. Duration and billed tenths stay unchanged." }
                     }
-                    h3 { "Registered numbers" }
-                    if report.numbers.is_empty() { p { "No registered numbers." } }
-                    ul { for number in &report.numbers { li { "{number}" } } }
-                }
-            }
-            section { aria_label:"Parked calls",
-                h2 { "Parked calls" }
-                p { "Open a conversation and link it to a Project. Duration and billed tenths stay unchanged." }
-                if page.parked.is_empty() { p { "No parked calls." } }
-                table {
-                    thead { tr { th { "Call" } th { "Started" } th { "Seconds" } th { "Tenths" } } }
-                    tbody { for call in &page.parked {
-                        tr { key:"{call.provider_message_id}",
-                            td { a { href:"/app/inbox/{call.conversation_id}", "{call.provider_message_id}" } }
-                            td { "{call.started_at}" } td { "{call.seconds}" } td { "{call.tenths}" }
+                    if page.parked.is_empty() {
+                        div { class: "empty", "No parked calls." }
+                    } else {
+                        table { class: "table",
+                            thead { tr { th { "Call" } th { "Started" } th { "Seconds" } th { "Tenths" } } }
+                            tbody { for call in &page.parked {
+                                tr { key: "{call.provider_message_id}",
+                                    td { a { href: "/app/inbox/{call.conversation_id}", "{call.provider_message_id}" } }
+                                    td { "{call.started_at}" } td { "{call.seconds}" } td { "{call.tenths}" }
+                                }
+                            } }
                         }
-                    } }
+                    }
                 }
             }
         }
@@ -193,6 +213,7 @@ mod tests {
             report: None,
             logo: None,
             tokens_href: String::new(),
+            shell: crate::inbox::InboxShell::default(),
         };
         let html = dioxus_ssr::render_element(communications_body(&page));
         assert!(html.contains("No parked calls."));
@@ -218,13 +239,14 @@ mod tests {
             }),
             logo: None,
             tokens_href: String::new(),
+            shell: crate::inbox::InboxShell::default(),
         };
         let html = dioxus_ssr::render_element(communications_body(&page));
         assert!(html.contains("No registered numbers."));
         assert!(html.contains("No parked calls."));
         assert!(html.contains("class=\"nav-select\""));
         assert!(html.contains("class=\"nav-btn nav-btn--primary\""));
-        assert_eq!(html.matches("<dd>0</dd>").count(), 4);
+        assert_eq!(html.matches(r#"<dd class="v">0</dd>"#).count(), 4);
         let selected = html
             .split("<option")
             .find(|option| option.starts_with(" value=\"example\""))
@@ -259,6 +281,7 @@ mod tests {
             }),
             logo: None,
             tokens_href: String::new(),
+            shell: crate::inbox::InboxShell::default(),
         };
         let html = dioxus_ssr::render_element(communications_body(&page));
         assert!(!html.contains("<script"), "{html}");
@@ -268,6 +291,7 @@ mod tests {
         );
         assert!(html.contains("alert(1)"));
         assert!(html.contains("Billed tenths"));
+        assert!(html.contains("+15555550123"));
         assert!(html.contains("/app/inbox/conversation"));
         assert!(!html.contains("auth_token_secret_ref"));
     }

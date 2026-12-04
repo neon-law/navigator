@@ -52,6 +52,23 @@ pub(crate) struct TaskCreateForm {
     pub(crate) communication_id: Option<String>,
     pub(crate) deadline_id: Option<String>,
     pub(crate) issue: Option<String>,
+    /// The Tasks page's quick-add names its matter here; it wins over the path's, and the same access check runs on
+    /// it.
+    #[serde(default)]
+    pub(crate) matter: String,
+    /// Where to go back to instead of the matter's Tasks tab: a workspace page or a page of a matter, never another
+    /// origin (`webapp::workspace_agenda::return_path`).
+    #[serde(default)]
+    pub(crate) return_to: String,
+}
+
+/// Back to `return_to` when it is a page Navigator may return to, else to the matter's Tasks tab.
+fn back_from_create(code: &str, return_to: &str, flash: Option<&str>) -> Response {
+    let Some(page) = webapp::workspace_agenda::return_path(return_to).filter(|p| !p.is_empty())
+    else {
+        return back_to_tasks(code, flash);
+    };
+    crate::project_billing_forms::back_to_page(page, None, flash)
 }
 
 /// `POST /app/projects/{code}/tasks` — create a task from the tab's form.
@@ -63,40 +80,17 @@ pub(crate) async fn create(
     Path(code): Path<String>,
     Form(input): Form<TaskCreateForm>,
 ) -> Response {
-    let Some(session) = session else {
-        return not_found_response();
+    let code = match input.matter.trim() {
+        "" => code,
+        chosen => chosen.to_owned(),
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
-    let Some(person_id) = session.person_id else {
-        return not_found_response();
-    };
-    let Some(project) = store::projects::find_by_code(&application_store, &code)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return not_found_response();
-    };
-    if !crate::admin::is_lawyer_tier(Some(&session)) {
-        return not_found_response();
-    }
-    // The JSON door's own admission, verbatim: a firm-side viewer of this
-    // matter or the non-disclosing 404.
-    let viewer = store::access::matter_viewer(
-        &application_store,
-        session.person_id,
-        session.role,
-        project.id,
-    )
-    .await
-    .ok()
-    .flatten();
-    match viewer {
-        Some(viewer) if viewer.is_firm_side() => {}
-        _ => return not_found_response(),
-    }
+    let return_to = input.return_to.clone();
+    let back_to_tasks = |code: &str, flash: Option<&str>| back_from_create(code, &return_to, flash);
+    let (project, person_id) =
+        match firm_side_matter(&application_store, session.as_ref(), &code).await {
+            Ok(admitted) => admitted,
+            Err(refused) => return refused,
+        };
 
     let title = input.title.trim().to_string();
     let body = input.body.trim().to_string();
@@ -268,12 +262,12 @@ pub(crate) async fn transition(
             );
         }
     };
+    // Back to whichever page the task was checked off on: Home, Calendar, Deadlines, Tasks or a matter page.
     let home = input
         .return_to
         .as_deref()
-        .and_then(|page| page.strip_prefix(webapp::workspace_agenda::Surface::Home.path()))
-        .filter(|rest| rest.is_empty() || rest.starts_with('?'))
-        .map(|rest| format!("{}{rest}", webapp::workspace_agenda::Surface::Home.path()));
+        .and_then(webapp::workspace_agenda::return_path)
+        .map(str::to_owned);
     let mut result = store::tasks::transition(&gate.pg, task_id, gate.person_id, next).await;
     // A check-off on a task not yet started takes both steps, to do → in progress → done; each is audited.
     if input.finish.is_some()
@@ -302,6 +296,39 @@ pub(crate) async fn transition(
     }
 }
 
+/// `POST /app/projects/{code}/tasks/{task_id}/undo` — the check-off toast's Undo: put the task back where it stood,
+/// if the same person checked it off in the last few minutes. Answers 204 on success and 409 when the window has
+/// passed, for the page's script; there is no page to return to.
+pub(crate) async fn undo(
+    State(application_store): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path((code, task_id)): Path<(String, Uuid)>,
+) -> Response {
+    let gate = match row_action_gate(
+        &application_store,
+        session.as_ref(),
+        &code,
+        "transition",
+        task_id,
+    )
+    .await
+    {
+        Ok(gate) => gate,
+        Err(response) => return response,
+    };
+    match store::tasks::undo_done(&gate.pg, task_id, gate.person_id).await {
+        Ok(_) => axum::http::StatusCode::NO_CONTENT.into_response(),
+        Err(store::tasks::ProjectTaskError::Invalid(message)) => {
+            (axum::http::StatusCode::CONFLICT, message).into_response()
+        }
+        Err(error) => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            flash_for(&error),
+        )
+            .into_response(),
+    }
+}
+
 /// What the row-action doors share once the preamble passes: the acting
 /// person and the prepared task store — mirrored for this matter's project.
 struct RowActionGate {
@@ -309,16 +336,13 @@ struct RowActionGate {
     pg: store::postgres::PostgresDb,
 }
 
-/// The shared preamble of the two row-action doors — session, matter gate,
-/// firm side, prepared store. Every refusal is the same 404 an off-matter
-/// lawyer already gets.
-async fn row_action_gate(
+/// The admission every matter form door shares: a signed-in, lawyer-tier, firm-side viewer of the matter named by
+/// `code`, not viewing as a client DRI. Every refusal is the same non-disclosing 404 an off-matter lawyer gets.
+pub(crate) async fn firm_side_matter(
     application_store: &store::application_store::ApplicationStore,
     session: Option<&Extension<SessionData>>,
     code: &str,
-    operation: &'static str,
-    task_id: Uuid,
-) -> Result<RowActionGate, Response> {
+) -> Result<(store::projects::Project, Uuid), Response> {
     let Some(Extension(session)) = session else {
         return Err(not_found_response());
     };
@@ -353,6 +377,20 @@ async fn row_action_gate(
         Some(viewer) if viewer.is_firm_side() => {}
         _ => return Err(not_found_response()),
     }
+    Ok((project, person_id))
+}
+
+/// The shared preamble of the two row-action doors — session, matter gate,
+/// firm side, prepared store. Every refusal is the same 404 an off-matter
+/// lawyer already gets.
+async fn row_action_gate(
+    application_store: &store::application_store::ApplicationStore,
+    session: Option<&Extension<SessionData>>,
+    code: &str,
+    operation: &'static str,
+    task_id: Uuid,
+) -> Result<RowActionGate, Response> {
+    let (project, person_id) = firm_side_matter(application_store, session, code).await?;
     let Ok(pg) = crate::project_tasks_api::prepared_store(
         application_store,
         operation,

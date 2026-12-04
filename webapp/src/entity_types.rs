@@ -136,8 +136,8 @@ pub fn LawyerEntityTypes() -> Element {
         document::Title { "{view.firm_name} | Lawyer | Entity types" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "lawyer-entity-types", destinations: crate::app_chrome::app_destinations(view.role) }
-        main { id: "lawyer-entity-types", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "lawyer-entity-types", tabindex: "-1", class: "nav-theme",
             h1 { "Entity types" }
             DataTable {
                 columns,
@@ -154,6 +154,7 @@ pub fn LawyerEntityTypes() -> Element {
                     }
                 }
             }
+        }
         }
     }
 }

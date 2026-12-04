@@ -196,11 +196,14 @@ pub fn DataTable(
     sort: SortState,
     base_path: String,
     #[props(default)] extra_query: Vec<(String, String)>,
+    /// The table's class: the legacy `nav-table`, or the redesign's `table` inside the new shell.
+    #[props(default = "nav-table".to_string())]
+    table_class: String,
     children: Element,
 ) -> Element {
     rsx! {
         div { class: "nav-table-wrap",
-            table { class: "nav-table",
+            table { class: "{table_class}",
                 thead {
                     tr {
                         for column in columns.iter() {

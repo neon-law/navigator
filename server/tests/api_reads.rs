@@ -1063,16 +1063,15 @@ async fn check_two_brand_portal() {
         assert_eq!(response.status(), StatusCode::OK);
         let page = scraper::Html::parse_document(&response_text(response).await);
         let section = page
-            .select(&scraper::Selector::parse("main section").unwrap())
-            .find(|section| {
-                section
-                    .text()
-                    .any(|text| text == "Open matters by Case Stage")
+            .select(&scraper::Selector::parse(".card").unwrap())
+            .find(|card| {
+                card.text()
+                    .any(|text| text == "Active matters by Case Stage")
             })
             .expect("the reports use the participating lawyer's scoped projects");
         assert_eq!(
             section
-                .select(&scraper::Selector::parse("dd").unwrap())
+                .select(&scraper::Selector::parse(".hb-row").unwrap())
                 .count()
                 > 0,
             has_open_matters
@@ -1100,13 +1099,16 @@ async fn check_two_brand_portal() {
             let body = response_text(response).await;
             assert!(body.contains(r#"data-navigator-workspace="firm""#));
             let document = scraper::Html::parse_document(&body);
-            let sidebar = scraper::Selector::parse(".lawyer-nav__brand").unwrap();
-            assert_eq!(
+            // The redesigned shell's firm switcher names the Firm, whichever Brand's host served the page.
+            let switcher = scraper::Selector::parse("button.workspace").unwrap();
+            assert!(
                 document
-                    .select(&sidebar)
+                    .select(&switcher)
                     .next()
-                    .and_then(|a| a.attr("aria-label")),
-                Some("Example Firm home"),
+                    .is_some_and(|button| button
+                        .text()
+                        .collect::<String>()
+                        .contains("Example Firm")),
                 "workspace for {:?} at {host}",
                 role.role
             );

@@ -7272,6 +7272,185 @@ CREATE TABLE person_birth_details (
     country TEXT NOT NULL CHECK (char_length(country) BETWEEN 1 AND 128)
 );
 
+-- Migration: 20261203010000_time_entry_edited.sql
+-- A lawyer reviews their time before it is invoiced and corrects it: fewer hours on a task than was reasonable to
+-- bill, a wrong date, a clearer description (Waleed, 2026-12-02). `edited` journals that change like every other,
+-- with the entry's whole before and after state, and the database itself keeps it narrow:
+--   * only an unbilled entry; one drawn into a billing batch, invoiced or written off stays as it is;
+--   * only the date, minutes, description, activity and billable flag; never the matter, the attorney, the source,
+--     the stage or the status;
+--   * the rate stays the one the entry was saved at, except that an entry turned billable takes a rate then;
+--   * an edit must change something.
+ALTER TABLE time_entry_events DROP CONSTRAINT time_entry_events_event_kind_check;
+ALTER TABLE time_entry_events ADD CONSTRAINT time_entry_events_event_kind_check CHECK (event_kind IN ('created', 'reserved', 'unreserved', 'invoiced', 'written_off', 'stage_changed', 'edited'));
+
+CREATE OR REPLACE FUNCTION enforce_time_entry_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    actor_id UUID;
+    event_kind_value TEXT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'Time entries are retained; a write-off, never a delete';
+    END IF;
+    actor_id := nullif(current_setting('navigator.time_entry_actor', true), '')::UUID;
+    event_kind_value := current_setting('navigator.time_entry_event_kind', true);
+    IF actor_id IS NULL
+        OR event_kind_value NOT IN ('reserved', 'unreserved', 'invoiced', 'written_off', 'stage_changed', 'edited')
+    THEN
+        RAISE EXCEPTION 'Time entry updates require an actor and audit event';
+    END IF;
+    IF event_kind_value = 'stage_changed' AND OLD.stage IS NOT DISTINCT FROM NEW.stage THEN
+        RAISE EXCEPTION 'A stage_changed audit event requires a stage change';
+    END IF;
+    IF event_kind_value = 'edited' THEN
+        IF OLD.billing_status <> 'unbilled' OR NEW.billing_status <> 'unbilled' THEN
+            RAISE EXCEPTION 'Only an unbilled time entry can be edited';
+        END IF;
+        IF NEW.project_id IS DISTINCT FROM OLD.project_id
+            OR NEW.attorney_id IS DISTINCT FROM OLD.attorney_id
+            OR NEW.source IS DISTINCT FROM OLD.source
+            OR NEW.stage IS DISTINCT FROM OLD.stage
+            OR NEW.matter_invoice_id IS DISTINCT FROM OLD.matter_invoice_id
+            OR NEW.written_off_reason IS DISTINCT FROM OLD.written_off_reason
+            OR NEW.inserted_at IS DISTINCT FROM OLD.inserted_at
+        THEN
+            RAISE EXCEPTION 'An edit changes only the date, minutes, description, activity and billable flag';
+        END IF;
+        IF NEW.rate_cents_per_hour IS DISTINCT FROM OLD.rate_cents_per_hour
+            AND NOT (NEW.billable AND NOT OLD.billable)
+        THEN
+            RAISE EXCEPTION 'An edited entry keeps the rate it was saved at';
+        END IF;
+        IF NEW.performed_on IS NOT DISTINCT FROM OLD.performed_on
+            AND NEW.minutes IS NOT DISTINCT FROM OLD.minutes
+            AND NEW.description IS NOT DISTINCT FROM OLD.description
+            AND NEW.activity IS NOT DISTINCT FROM OLD.activity
+            AND NEW.billable IS NOT DISTINCT FROM OLD.billable
+        THEN
+            RAISE EXCEPTION 'An edited audit event requires a change';
+        END IF;
+    END IF;
+    INSERT INTO time_entry_events(id,time_entry_id,actor_person_id,event_kind,before_state,after_state,occurred_at)
+    VALUES(gen_random_uuid(),NEW.id,actor_id,event_kind_value,to_jsonb(OLD),to_jsonb(NEW),now());
+    RETURN NEW;
+END;
+$$;
+
+-- Migration: 20261203020000_participant_removal_keeps_history.sql
+-- A person who leaves a matter keeps their history on it (Waleed, 2026-12-02). Until now four tables pinned their rows
+-- to the person's participation on the matter with a composite foreign key, so anyone who had logged time, proposed
+-- time, annotated work or been given a task could never be taken off the matter: the delete was refused. A former
+-- employee stayed on every matter they had worked.
+--
+-- The rule those keys enforced holds where it matters, when the row is written: a time entry, proposal, annotation or
+-- task assignment still names a person on the matter at that moment, checked by a trigger. Afterwards the person may
+-- leave the matter; the row keeps naming them, now through a plain foreign key to `person`. Open tasks are unassigned
+-- by the removal itself (store::participation::remove_participant), with an audit event.
+ALTER TABLE time_entry DROP CONSTRAINT time_entry_project_id_attorney_id_fkey;
+ALTER TABLE time_entry_proposal DROP CONSTRAINT time_entry_proposal_project_id_timekeeper_id_fkey;
+ALTER TABLE billing_annotation DROP CONSTRAINT billing_annotation_project_id_attorney_id_fkey;
+ALTER TABLE project_task DROP CONSTRAINT project_task_project_id_assignee_id_fkey;
+
+ALTER TABLE time_entry ADD CONSTRAINT time_entry_attorney_id_fkey FOREIGN KEY (attorney_id) REFERENCES person(id);
+ALTER TABLE time_entry_proposal ADD CONSTRAINT time_entry_proposal_timekeeper_id_fkey FOREIGN KEY (timekeeper_id) REFERENCES person(id);
+ALTER TABLE project_task ADD CONSTRAINT project_task_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES person(id);
+
+-- TG_ARGV[0] names the person column. An update re-checks only when the matter or that person changes, so billing,
+-- review and state changes on a departed person's rows still go through.
+CREATE FUNCTION require_matter_participant() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    person_value UUID := (to_jsonb(NEW) ->> TG_ARGV[0])::UUID;
+BEGIN
+    IF person_value IS NULL THEN
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'UPDATE'
+        AND NEW.project_id IS NOT DISTINCT FROM OLD.project_id
+        AND person_value IS NOT DISTINCT FROM (to_jsonb(OLD) ->> TG_ARGV[0])::UUID
+    THEN
+        RETURN NEW;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM person_project_role WHERE project_id = NEW.project_id AND person_id = person_value
+    ) THEN
+        RAISE EXCEPTION 'The person must be on the matter' USING ERRCODE = 'foreign_key_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER time_entry_requires_participant BEFORE INSERT OR UPDATE ON time_entry
+    FOR EACH ROW EXECUTE FUNCTION require_matter_participant('attorney_id');
+CREATE TRIGGER time_entry_proposal_requires_participant BEFORE INSERT OR UPDATE ON time_entry_proposal
+    FOR EACH ROW EXECUTE FUNCTION require_matter_participant('timekeeper_id');
+CREATE TRIGGER billing_annotation_requires_participant BEFORE INSERT OR UPDATE ON billing_annotation
+    FOR EACH ROW EXECUTE FUNCTION require_matter_participant('attorney_id');
+CREATE TRIGGER project_task_requires_participant BEFORE INSERT OR UPDATE ON project_task
+    FOR EACH ROW EXECUTE FUNCTION require_matter_participant('assignee_id');
+
+-- Migration: 20261203030000_person_deactivation.sql
+-- A firm deactivates a person who has left it, such as a former employee (Waleed, 2026-12-02). The record and all of
+-- its history stay: time, documents, tasks, events and audit rows keep naming the person. Deactivation only stops the
+-- person from acting or being chosen: they cannot sign in, every session they hold ends at once, and the people lists
+-- and person pickers leave them out. It can be undone; each deactivation and reactivation is journaled.
+ALTER TABLE person ADD COLUMN deactivated_at TIMESTAMPTZ;
+ALTER TABLE person ADD COLUMN deactivated_by UUID REFERENCES person(id);
+ALTER TABLE person ADD CONSTRAINT person_deactivation_pair CHECK ((deactivated_at IS NULL) = (deactivated_by IS NULL));
+
+-- Deactivating ends the person's sessions the same way a role or admission change does.
+CREATE TRIGGER revoke_deactivated_person_sessions
+BEFORE UPDATE OF deactivated_at ON person
+FOR EACH ROW WHEN (OLD.deactivated_at IS DISTINCT FROM NEW.deactivated_at)
+EXECUTE FUNCTION revoke_changed_person_sessions();
+
+CREATE TABLE person_deactivation_events (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    person_id UUID NOT NULL REFERENCES person(id),
+    actor_person_id UUID NOT NULL REFERENCES person(id),
+    event_kind TEXT NOT NULL CHECK (event_kind IN ('deactivated', 'reactivated')),
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX person_deactivation_events_person ON person_deactivation_events (person_id, occurred_at);
+
+-- Migration: 20261203040000_project_pinned_tabs.sql
+-- The matter page shows nine fixed tabs (Waleed, 2026-12-02). A matter may pin up to three more, such as a page of its
+-- own (Discovery during discovery) or a built-in kept off the strip (Docket, Onboarding). Pins belong to the matter:
+-- everyone on its firm side sees the same tabs. Each pin records who pinned it and when.
+CREATE TABLE project_pinned_tabs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+    tab TEXT NOT NULL CHECK (tab ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
+    pinned_by UUID NOT NULL REFERENCES person(id),
+    pinned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, tab)
+);
+CREATE INDEX project_pinned_tabs_project ON project_pinned_tabs (project_id, pinned_at);
+
+-- Migration: 20261203050000_project_stars.sql
+-- The Matters page's Starred view (prototype, Waleed's redesign). A star is one person's bookmark on a matter: it is
+-- theirs alone, and starring or unstarring changes nothing for anyone else.
+CREATE TABLE project_stars (
+    person_id UUID NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+    project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+    starred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (person_id, project_id)
+);
+
+-- Migration: 20261203060000_matter_contacts.sql
+-- A matter's Contacts tab (prototype, Waleed's redesign; decided 2026-12-03): everyone tied to the matter, grouped by
+-- side. The reasons below admit the people a matter needs to reach besides its parties: opposing counsel, the court
+-- and its clerk, experts and witnesses, the client's family, a fiduciary, and anyone else. A reference still grants
+-- nothing: no participation, no lens, no portal.
+ALTER TABLE project_reference DROP CONSTRAINT project_reference_reason;
+ALTER TABLE project_reference ADD CONSTRAINT project_reference_reason CHECK (reason IN ('counterparty_officer', 'registered_agent', 'signatory', 'adverse_party', 'counterparty_entity', 'government_official', 'opposing_counsel', 'court', 'court_clerk', 'expert', 'witness', 'family', 'fiduciary', 'other_contact'));
+
+-- How a person prefers to be reached: by phone, by text or by email. One row per person; no row means no preference
+-- is recorded.
+CREATE TABLE person_contact_preference (
+    person_id UUID PRIMARY KEY REFERENCES person(id) ON DELETE CASCADE,
+    method TEXT NOT NULL CHECK (method IN ('phone', 'text', 'email')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Migration: 20261203080000_expand_plan_matter_types.sql
 ALTER TABLE plan_fee_schedule DROP CONSTRAINT plan_fee_schedule_matter_type_check;
 ALTER TABLE plan_fee_schedule ADD CONSTRAINT plan_fee_schedule_matter_type_check CHECK (matter_type IN ('document_review', 'letter', 'uncontested_divorce', 'court_appearance', 'contested_divorce', 'custody', 'probate', 'post_divorce', 'adoption', 'conservatorship', 'school_proceedings'));

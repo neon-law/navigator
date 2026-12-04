@@ -127,6 +127,9 @@ pub struct PeopleView {
     pub sort: String,
     pub filter_name: String,
     pub filter_email: String,
+    /// Listing former members (deactivated people) instead of current ones: `filter[status]=former`.
+    #[serde(default)]
+    pub former: bool,
     pub role: ViewerRole,
     /// The `?error=` flash surfaced above the table — set when the delete route
     /// redirects back after the command blocked a delete (the bootstrap Owner,
@@ -226,6 +229,7 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
                 sort,
                 filter_name,
                 filter_email,
+                former: params.filter("status") == "former",
                 role,
                 error,
                 csrf_token,
@@ -265,6 +269,7 @@ async fn list_admin_people_data() -> Result<PeopleView, ServerFnError> {
         sort,
         filter_name,
         filter_email,
+        former: params.filter("status") == "former",
         role,
         error,
         csrf_token,
@@ -350,7 +355,7 @@ fn role_label(role: &str) -> &'static str {
 
 /// Minimal percent-encoding for query-parameter values — enough for names and
 /// emails, dependency-free so it compiles for the wasm client too.
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     value
         .bytes()
         .map(|b| match b {
@@ -408,58 +413,65 @@ fn render_people(resource: &Resource<Result<PeopleView, ServerFnError>>) -> Elem
             let error = view.error.clone();
             let title = format!("{} | Admin | People", view.firm_name);
             rsx! {
-                document::Title { "{title}" }
-                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-                document::Stylesheet { href: "{view.tokens_href}" }
-                crate::components::AppNavbar { main_id: "admin-people", destinations: crate::app_chrome::app_destinations(view.role) }
-                main { id: "admin-people", tabindex: "-1",
-                    h1 { "People" }
-                    p {
-                        a { class: "nav-btn nav-btn--primary people-new", href: "{NEW_HREF}", "Add person" }
-                    }
-                    if let Some(error) = error.as_ref() {
-                        p { class: "nav-form-error", role: "alert", "{error}" }
-                    }
-                    div { class: "nav-table-wrap",
-                        table { class: "nav-table",
-                            thead {
-                                tr {
-                                    th { a { class: "sort-name", href: "{name_href}", "Name" } }
-                                    th { a { class: "sort-email", href: "{email_href}", "Email" } }
-                                    th { "Role" }
-                                    th { "Firms" }
-                                    th { "" }
-                                }
+                    document::Title { "{title}" }
+                    document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                    document::Stylesheet { href: "{view.tokens_href}" }
+                    crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                    div { id: "admin-people", tabindex: "-1",
+                        h1 { if view.former { "Former members" } else { "People" } }
+                        p {
+                            a { class: "nav-btn nav-btn--primary people-new", href: "{NEW_HREF}", "Add person" }
+                            " "
+                            if view.former {
+                                a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}", "Back to current people" }
+                            } else {
+                                a { class: "nav-btn nav-btn--secondary", href: "{LIST_PATH}?filter%5Bstatus%5D=former", "Former members" }
                             }
-                            tbody {
-                                if is_empty {
+                        }
+                        if let Some(error) = error.as_ref() {
+                            p { class: "nav-form-error", role: "alert", "{error}" }
+                        }
+                        div { class: "nav-table-wrap",
+                            table { class: "nav-table",
+                                thead {
                                     tr {
-                                        td { class: "people-empty", colspan: "5", "No people yet." }
+                                        th { a { class: "sort-name", href: "{name_href}", "Name" } }
+                                        th { a { class: "sort-email", href: "{email_href}", "Email" } }
+                                        th { "Role" }
+                                        th { "Firms" }
+                                        th { "" }
                                     }
                                 }
-                                for row in view.rows.iter().cloned() {
-                                    tr { class: "person-row", key: "{row.id}",
-                                        td { class: "person-name", "{row.name}" }
-                                        td { class: "person-email", "{row.email}" }
-                                        td { class: "person-role", {role_label(&row.role)} }
-                                        td { class: "person-firms",
-                                            if row.firms.is_empty() {
-                                                span { class: "nav-muted", "—" }
-                                            } else {
-                                                "{row.firms.join(\", \")}"
-                                            }
+                                tbody {
+                                    if is_empty {
+                                        tr {
+                                            td { class: "people-empty", colspan: "5", "No people yet." }
                                         }
-                                        td { class: "person-actions",
-                                            {person_row_actions(&view.csrf_token, &row)}
+                                    }
+                                    for row in view.rows.iter().cloned() {
+                                        tr { class: "person-row", key: "{row.id}",
+                                            td { class: "person-name", "{row.name}" }
+                                            td { class: "person-email", "{row.email}" }
+                                            td { class: "person-role", {role_label(&row.role)} }
+                                            td { class: "person-firms",
+                                                if row.firms.is_empty() {
+                                                    span { class: "nav-muted", "—" }
+                                                } else {
+                                                    "{row.firms.join(\", \")}"
+                                                }
+                                            }
+                                            td { class: "person-actions",
+                                                {person_row_actions(&view.csrf_token, &row)}
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                        {people_pager(&view)}
                     }
-                    {people_pager(&view)}
-                }
             }
+                }
         }
         None => rsx! {
             main { id: "admin-people", p { "Loading…" } }

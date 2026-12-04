@@ -614,6 +614,7 @@ mod tests {
             actor_person_id: None,
             target_name: "Synthetic Client".into(),
             target_email: "client@example.com".into(),
+            project_code: None,
         });
         assert_eq!(
             status(viewing, None, input("New York City", true)).await,

@@ -602,41 +602,49 @@ pub fn AdminListingScaffold(view: AdminListingView) -> Element {
     let is_empty = view.rows.is_empty();
 
     rsx! {
-        document::Title { "{view.title}" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        // The role-appropriate lawyer nav chrome, mirroring the other directories.
-        crate::components::AppNavbar { main_id: "admin-listing", destinations: crate::app_chrome::app_destinations(view.role) }
-        main { id: "admin-listing", tabindex: "-1", class: "nav-theme",
-            h1 { "{view.heading}" }
-            if let Some(subtitle) = view.subtitle.as_ref() {
-                p { class: "admin-listing-subtitle", "{subtitle}" }
-            }
-            DataTable {
-                columns,
-                sort: sort_state,
-                base_path,
-                if is_empty {
-                    tr {
-                        td { class: "admin-listing-empty", colspan: "{column_count}", "No rows yet." }
-                    }
-                }
-                for row in view.rows.iter() {
-                    tr { class: "admin-listing-row",
-                        for cell in row.iter() {
-                            td { class: "admin-listing-cell", "{cell}" }
+        document::Title { "{view.heading} · Navigator" }
+        crate::redesign::AppShell {
+            active: "Admin",
+            path: crate::app_chrome::APP_ADMIN_HREF,
+            div { id: "admin-listing",
+                div { class: "crumb", a { href: crate::app_chrome::APP_ADMIN_HREF, "Admin" } " / {view.heading}" }
+                div { class: "page-head",
+                    div {
+                        h1 { "{view.heading}" }
+                        if let Some(subtitle) = view.subtitle.as_ref() {
+                            p { class: "admin-listing-subtitle", "{subtitle}" }
                         }
                     }
                 }
-            }
-            // Paginated listings (the email log) carry `page[offset]` anchors.
-            // A one-page table still names its page and offset.
-            if let Some(page) = view.pagination.as_ref() {
-                Pagination {
-                    current: page.current,
-                    total: page.total,
-                    page_size: page.page_size.max(1),
-                    base_path: page.base_path.clone(),
+                div { class: "card table-wrap",
+                    DataTable {
+                        columns,
+                        sort: sort_state,
+                        base_path,
+                        table_class: "table",
+                        if is_empty {
+                            tr {
+                                td { class: "admin-listing-empty empty", colspan: "{column_count}", "No rows yet." }
+                            }
+                        }
+                        for row in view.rows.iter() {
+                            tr { class: "admin-listing-row",
+                                for cell in row.iter() {
+                                    td { class: "admin-listing-cell", "{cell}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Paginated listings (the email log) carry `page[offset]` anchors.
+                // A one-page table still names its page and offset.
+                if let Some(page) = view.pagination.as_ref() {
+                    Pagination {
+                        current: page.current,
+                        total: page.total,
+                        page_size: page.page_size.max(1),
+                        base_path: page.base_path.clone(),
+                    }
                 }
             }
         }

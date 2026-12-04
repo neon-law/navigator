@@ -31,7 +31,7 @@ fn main() {
             let path = window.location().pathname().unwrap_or_default();
             let has_root = window.document().is_some_and(|document| {
                 document
-                    .query_selector("main[data-matter-page-root=\"true\"]")
+                    .query_selector("[data-matter-page-root=\"true\"]")
                     .ok()
                     .flatten()
                     .is_some()
@@ -61,7 +61,7 @@ fn main() {
             let document = window.document()?;
             if path.starts_with("/app/projects/")
                 && document
-                    .query_selector("main:is(#lawyer-project, #portal-project, #clerk-project-detail, #admin-unassigned-project, #matter-not-found)")
+                    .query_selector(":is(main, div):is(#lawyer-project, #portal-project, #clerk-project-detail, #admin-unassigned-project, #matter-not-found)")
                     .ok()
                     .flatten()
                     .is_some()
@@ -120,7 +120,7 @@ fn fallback_root(path: &str) -> Option<fn() -> dioxus::prelude::Element> {
 /// Resume the same Dioxus component that rendered the authenticated workspace.
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
 fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude::Element> {
-    use webapp::{billing_dashboard, workspace_agenda, workspace_directory};
+    use webapp::{billing_dashboard, workspace_agenda, workspace_documents};
     if !rendered {
         return None;
     }
@@ -130,8 +130,8 @@ fn workspace_root(path: &str, rendered: bool) -> Option<fn() -> dioxus::prelude:
         "/app/calendar" => workspace_agenda::WorkspaceCalendar,
         "/app/deadlines" => workspace_agenda::WorkspaceDeadlines,
         "/app/tasks" => workspace_agenda::WorkspaceTasks,
-        workspace_directory::DOCUMENTS => workspace_directory::Documents,
-        workspace_directory::CONTACTS => workspace_directory::Contacts,
+        workspace_documents::DOCUMENTS => workspace_documents::Documents,
+        webapp::workspace_contacts::CONTACTS => webapp::workspace_contacts::Contacts,
         path if path
             .strip_prefix("/app/contacts/")
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) =>

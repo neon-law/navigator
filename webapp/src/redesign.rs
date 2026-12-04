@@ -29,6 +29,7 @@ fn icon_paths(name: &str) -> &'static str {
         }
         "flag" => r#"<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>"#,
         "check" => r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
+        "filter" => r#"<path d="M4 6.5h16M7 12h10M10 17.5h4"/>"#,
         "tasks" => {
             r#"<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="m7.5 9 1.5 1.5L12 7.5M7.5 15l1.5 1.5L12 13.5M14.5 9h3M14.5 15h3"/>"#
         }
@@ -59,12 +60,22 @@ fn icon_paths(name: &str) -> &'static str {
         "layers" => r#"<path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/>"#,
         "search" => r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>"#,
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "star" => {
+            r#"<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" fill="currentColor"/>"#
+        }
         "bell" => r#"<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0"/>"#,
         "menu" => r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#,
         "left" => r#"<path d="m15 6-6 6 6 6"/>"#,
         "right" => r#"<path d="m9 6 6 6-6 6"/>"#,
         "arrow" => r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#,
         "play" => r#"<path d="M8 5.5v13l10.5-6.5z"/>"#,
+        "pin" => r#"<path d="M9 4h6l-1 5 3 3v2H7v-2l3-3zM12 14v6"/>"#,
+        "eye" => {
+            r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>"#
+        }
+        "more" => {
+            r#"<circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/>"#
+        }
         "sync" => {
             r#"<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v3h3M4 13a8 8 0 0 0 14.6 4.5M20 20v-3h-3"/>"#
         }
@@ -152,6 +163,21 @@ pub fn switcher_name(name: &str) -> &str {
 pub struct ShellPerson {
     pub name: String,
     pub role: String,
+    /// Whether the person has a profile photo; the sidebar shows it (`/app/me/avatar`) in place of the initials.
+    #[serde(default)]
+    pub photo: bool,
+}
+
+impl ShellPerson {
+    /// The sidebar person for a stored Person viewing as `role`. Every loader builds it here.
+    #[cfg(feature = "server")]
+    pub(crate) fn of(person: store::persons::Person, role: crate::people::ViewerRole) -> Self {
+        Self {
+            photo: person.profile_image_url.is_some(),
+            name: person.name,
+            role: crate::workspace_agenda::role_label(role).into(),
+        }
+    }
 }
 
 /// The firm switcher's choices: every Firm the person works in, and the one selected.
@@ -161,6 +187,79 @@ pub struct ShellFirms {
     pub selected: Option<uuid::Uuid>,
     /// Where the switcher links point (the current page's path).
     pub path: String,
+}
+
+/// Every Firm the viewer's matters belong to, for a page that does not load its own firm list (Billing).
+#[server]
+async fn get_shell_firms() -> Result<Vec<(uuid::Uuid, String)>, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(shell_firms_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn shell_firms_data() -> Result<Vec<(uuid::Uuid, String)>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let role = crate::admin_listing::require_firm_person().await?;
+    let person = crate::admin_listing::injected_person_id().await;
+    let db = consume_context::<store::application_store::ApplicationStore>();
+    let projects = store::access::visible_projects_as_lawyer(
+        &db,
+        person,
+        crate::lawyer_dashboard::store_role(role),
+    )
+    .await
+    .map_err(server_error)?;
+    let ids: std::collections::BTreeSet<uuid::Uuid> =
+        projects.iter().filter_map(|p| p.firm_id).collect();
+    let mut firms = Vec::new();
+    for id in ids {
+        if let Some(firm) = store::firms::find_by_id(&db, id)
+            .await
+            .map_err(server_error)?
+        {
+            firms.push((id, firm.name));
+        }
+    }
+    firms.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(firms)
+}
+
+/// The sidebar's firm switcher. A page that passes no firms has them loaded here, so the switcher names the
+/// viewer's Firm on every page rather than falling back to "All my Firms".
+#[component]
+fn FirmSwitcher(firms: ShellFirms, brand: Option<String>, badge: Option<String>) -> Element {
+    let needs_load = firms.firms.is_empty();
+    let loaded = use_server_future(move || async move {
+        if needs_load {
+            get_shell_firms().await.unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    })?;
+    let list = if needs_load {
+        loaded.read().clone().unwrap_or_default()
+    } else {
+        firms.firms.clone()
+    };
+    let firm_name = firms
+        .selected
+        .and_then(|id| list.iter().find(|(f, _)| *f == id))
+        .map(|(_, name)| name.clone())
+        .or_else(|| (list.len() == 1).then(|| list[0].1.clone()))
+        .or(brand)
+        .unwrap_or_else(|| "All my Firms".into());
+    rsx! {
+        button { class: "workspace", r#type: "button", "data-pop": "ws-menu", "aria-haspopup": "menu",
+            if let Some(src) = badge { img { class: "ws-badge", src: "{src}", alt: "" } }
+            span { "{switcher_name(&firm_name)}" }
+            span { class: "chev", "⌄" }
+        }
+        template { id: "ws-menu",
+            a { class: "mi", href: "{firms.path}", "All my Firms" }
+            for (id, name) in &list {
+                a { class: "mi", href: "{firms.path}?firm={id}", "{switcher_name(name)}" }
+            }
+        }
+    }
 }
 
 /// The redesigned shell: sidebar, top bar, content area and the phone tab bar.
@@ -187,6 +286,8 @@ pub fn Shell(
             .find(|link| link.label == label)
             .map(|link| link.href.clone())
     };
+    // New and the reminders bell are a lawyer's (matters, deadlines, time); a client or clerk has no Deadlines page.
+    let lawyer = find("Deadlines").is_some();
     let deadlines = find("Deadlines").unwrap_or_else(|| "/app/deadlines".into());
     let overdue = workspace
         .iter()
@@ -194,13 +295,7 @@ pub fn Shell(
         .and_then(|l| l.count)
         .unwrap_or(0);
     let separator = if deadlines.contains('?') { '&' } else { '?' };
-    let firm_name = firms
-        .selected
-        .and_then(|id| firms.firms.iter().find(|(f, _)| *f == id))
-        .map(|(_, name)| name.clone())
-        .or_else(|| (firms.firms.len() == 1).then(|| firms.firms[0].1.clone()))
-        .or_else(|| logo.as_ref().map(|l| l.brand_name.clone()))
-        .unwrap_or_else(|| "All my Firms".into());
+    let brand = logo.as_ref().map(|l| l.brand_name.clone());
     let badge = logo
         .as_ref()
         .map(|l| l.src.clone())
@@ -221,17 +316,7 @@ pub fn Shell(
         div { class: "shell", id: "shell",
             aside { class: "sidebar", "aria-label": "Application",
                 div { class: "logo", span { dangerous_inner_html: LOGO } b { "Navigator" } }
-                button { class: "workspace", r#type: "button", "data-pop": "ws-menu", "aria-haspopup": "menu",
-                    if let Some(src) = badge { img { class: "ws-badge", src: "{src}", alt: "" } }
-                    span { "{switcher_name(&firm_name)}" }
-                    span { class: "chev", "⌄" }
-                }
-                template { id: "ws-menu",
-                    a { class: "mi", href: "{firms.path}", "All my Firms" }
-                    for (id, name) in &firms.firms {
-                        a { class: "mi", href: "{firms.path}?firm={id}", "{switcher_name(name)}" }
-                    }
-                }
+                FirmSwitcher { firms, brand, badge }
                 nav { class: "nav", "aria-label": "Workspace",
                     for link in &workspace {
                         if let Some(group) = group_before(&link.label) {
@@ -263,7 +348,11 @@ pub fn Shell(
                 }
                 button { class: "me", r#type: "button", "data-pop": "me-menu", "aria-haspopup": "menu",
                     if let Some(p) = &person {
-                        span { class: "avatar c1", "{initials(&p.name)}" }
+                        if p.photo {
+                            img { class: "avatar", src: "/app/me/avatar", alt: "", width: "28", height: "28" }
+                        } else {
+                            span { class: "avatar c1", "{initials(&p.name)}" }
+                        }
                         div { b { "{p.name}" } span { "{p.role}" } }
                     } else {
                         span { class: "avatar c1", "?" }
@@ -271,7 +360,8 @@ pub fn Shell(
                     }
                     span { class: "chev", "⌄" }
                 }
-                template { id: "me-menu",
+                // Real links, hidden until the menu opens, so Sign out and Profile are on the page without the script.
+                div { id: "me-menu", class: "pop-source", hidden: true,
                     for link in &account { a { class: "mi", href: "{link.href}", "{link.label}" } }
                 }
             }
@@ -279,13 +369,16 @@ pub fn Shell(
                 header { class: "topbar",
                     button { class: "icon-btn menu-btn", r#type: "button", "data-act": "nav-open", "aria-label": "Menu", {ic("menu")} }
                     button { class: "search", r#type: "button", "data-nav-palette-open": "true", "aria-haspopup": "dialog", "aria-keyshortcuts": "Meta+K Control+K",
+                        // The visible text is hidden on a phone; the name stays.
+                        "aria-label": "Search matters, people, deadlines",
                         {ic("search")}
                         span { "Search matters, people, deadlines…" }
                         kbd { "⌘K" }
                     }
                     div { class: "spacer" }
-                    crate::project_billing::RedesignTimer {}
-                    button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu",
+                    crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::TopBar }
+                    if lawyer {
+                    button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu", "aria-label": "New",
                         {ic("plus")} span { class: "new-label", "New" }
                     }
                     template { id: "new-menu",
@@ -303,6 +396,7 @@ pub fn Shell(
                         a { class: "mi", href: "{deadlines}{separator}status=overdue", "Overdue deadlines" }
                         a { class: "mi", href: "{deadlines}{separator}status=week", "Due this week" }
                         a { class: "mi", href: "{deadlines}#deadline-proposals", "Deadline Proposals" }
+                    }
                     }
                 }
                 main { class: "content", id: "workspace-main", tabindex: "-1", {children} }
@@ -324,6 +418,72 @@ pub fn Shell(
     }
 }
 
+/// What [`AppShell`] loads for itself: the viewer's role, the sidebar person, Firms and counts, and the brand mark.
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AppShellData {
+    role: crate::people::ViewerRole,
+    shell: crate::inbox::InboxShell,
+    logo: Option<AppLogo>,
+}
+
+/// The shell's data for this request. Each part that fails to load is left empty rather than failing the page.
+#[server]
+async fn get_app_shell() -> Result<AppShellData, ServerFnError> {
+    let role = dioxus_fullstack_core::FullstackContext::extract::<
+        axum::Extension<crate::people::ViewerRole>,
+        _,
+    >()
+    .await
+    .map(|axum::Extension(role)| role)
+    .unwrap_or_default();
+    let shell = crate::server_store::with_request_store(async move {
+        Ok::<_, ServerFnError>(crate::inbox::inbox_shell(role).await)
+    })
+    .await
+    .unwrap_or_default();
+    Ok(AppShellData {
+        role,
+        shell,
+        logo: crate::app_chrome::app_logo_from_context().await,
+    })
+}
+
+/// [`Shell`] for a page whose loader does not carry the shell's data (Firm, Admin, Profile and the admin listings):
+/// it loads the person, Firms and sidebar counts itself, as the firm switcher does.
+#[component]
+pub fn AppShell(
+    active: String,
+    /// The current page's path, where the firm switcher's links point.
+    path: String,
+    #[props(default)] subnav: Vec<(String, String, bool)>,
+    children: Element,
+) -> Element {
+    // A unit test renders the page without a request, so there is nothing to load the shell from; it renders the
+    // page's own content.
+    if cfg!(test) {
+        let _ = (active, path, subnav);
+        return rsx! { {children} };
+    }
+    let loaded = use_server_future(get_app_shell)?;
+    let data = loaded
+        .read()
+        .clone()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    rsx! {
+        Shell {
+            destinations: data.shell.counts.destinations(data.role, None, true),
+            active,
+            logo: data.logo,
+            person: data.shell.person.clone(),
+            firms: ShellFirms { firms: data.shell.firms.clone(), selected: None, path },
+            alerts: data.shell.counts.overdue(),
+            subnav,
+            {children}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +501,84 @@ mod tests {
         assert_eq!(switcher_name("Guieb & Shook P.C."), "Guieb & Shook");
         assert_eq!(switcher_name("Guieb & Shook PC"), "Guieb & Shook");
         assert_eq!(switcher_name("Example Law"), "Example Law");
+    }
+
+    fn shell_html(destinations: Vec<AppNavLink>) -> String {
+        dioxus_ssr::render_element(rsx! {
+            Shell { destinations, active: "Projects", person: None, firms: ShellFirms::default(), alerts: 0, div {} }
+        })
+    }
+
+    /// A client or clerk gets no New menu and no reminders bell: both lead to a lawyer's pages.
+    #[test]
+    fn only_a_lawyers_shell_offers_new_and_reminders() {
+        let client = shell_html(crate::app_chrome::app_destinations(
+            crate::people::ViewerRole::Client,
+        ));
+        assert!(
+            !client.contains("new-menu") && !client.contains("bell-menu"),
+            "{client}"
+        );
+        let lawyer = shell_html(crate::app_chrome::app_destinations(
+            crate::people::ViewerRole::Lawyer,
+        ));
+        assert!(
+            lawyer.contains("new-menu") && lawyer.contains("bell-menu"),
+            "{lawyer}"
+        );
+    }
+
+    /// The person's own photo replaces the initials once they have uploaded one.
+    #[test]
+    fn the_sidebar_shows_the_viewers_photo_when_there_is_one() {
+        let render = |photo| {
+            let person = Some(ShellPerson {
+                name: "Waleed Amer".into(),
+                role: "Lawyer".into(),
+                photo,
+            });
+            dioxus_ssr::render_element(rsx! {
+                Shell { destinations: Vec::new(), active: "Projects", person, firms: ShellFirms::default(), alerts: 0, div {} }
+            })
+        };
+        let with = render(true);
+        assert!(
+            with.contains(r#"src="/app/me/avatar""#) && !with.contains(">WA<"),
+            "{with}"
+        );
+        let without = render(false);
+        assert!(
+            !without.contains("/app/me/avatar") && without.contains(">WA<"),
+            "{without}"
+        );
+    }
+
+    /// Sign out is a link on the page itself, not inert `<template>` content, so it works without the menu script.
+    #[test]
+    fn sign_out_is_a_real_link_in_the_person_menu() {
+        let html = shell_html(crate::app_chrome::app_destinations(
+            crate::people::ViewerRole::Lawyer,
+        ));
+        let menu = html.split_once(r#"id="me-menu""#).expect("person menu").1;
+        let menu = menu.split_once("</div>").expect("menu end").0;
+        assert!(menu.contains(r#"href="/auth/logout""#), "{html}");
+        assert!(!html.contains(r#"<template id="me-menu""#), "{html}");
+    }
+
+    /// On a phone the top bar hides its button text, so each button carries its name as a label too (WCAG 4.1.2).
+    #[test]
+    fn top_bar_buttons_keep_their_names_without_visible_text() {
+        let html = shell_html(crate::app_chrome::app_destinations(
+            crate::people::ViewerRole::Lawyer,
+        ));
+        assert!(
+            html.contains(r#"aria-label="Search matters, people, deadlines""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"data-pop="new-menu" aria-haspopup="menu" aria-label="New""#),
+            "{html}"
+        );
     }
 
     #[test]

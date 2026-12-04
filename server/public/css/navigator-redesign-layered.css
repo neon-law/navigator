@@ -2,3 +2,7 @@
    layer, so billing's styles can cancel it inside the billing area (see billing-redesign.css). */
 @layer redesign, billing-cancel;
 @import url("navigator-redesign.css") layer(redesign);
+/* The prototype's page stylesheets (pages-reports.css, pages-admin.css, pages-matter.css), also unchanged. */
+@import url("navigator-redesign-reports.css") layer(redesign);
+@import url("navigator-redesign-admin.css") layer(redesign);
+@import url("navigator-redesign-matter.css") layer(redesign);

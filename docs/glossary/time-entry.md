@@ -21,6 +21,12 @@ A lawyer reviewing staged work can select a [Legal Plan Claim](legal-plan-claim.
 and links the Time Entry in the same transaction. The link replaces an equal attestation for the same service date and
 keeps the work out of direct invoices.
 
+Before an entry is invoiced, a lawyer reviews it and may correct it: fewer hours than were reasonable to bill, the date,
+the description, the activity, or whether it bills. The attorney who did the work edits their own entries, and an admin
+of the matter’s Firm (and the Owner) may edit anyone’s, from Time entries. An edit keeps the matter, the attorney and
+the saved rate (an entry turned billable takes its rate then), and it appends an `edited` event with the entry’s state
+before and after. Once the entry is drawn into a billing batch, invoiced or written off, it can no longer be edited.
+
 For work billed directly in Stripe, import the issued invoice with `navigator project invoice import-stripe`. On the
 matter’s Finances tab, select that invoice beside each unbilled entry or confirmed expense it covers. The CLI accepts
 the same links with `navigator project invoice link-time <invoice-uuid> <entry-uuid>` and `link-cost <invoice-uuid>

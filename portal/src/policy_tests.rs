@@ -46,6 +46,7 @@ fn viewing(role: Role) -> SessionData {
             actor_person_id: None,
             target_name: "Synthetic Client".into(),
             target_email: "client@example.com".into(),
+            project_code: None,
         }),
         ..SessionData::fresh("client-sub", role)
     }
@@ -225,6 +226,27 @@ async fn a_read_only_client_view_can_read_and_stop_but_never_write() {
     )
     .await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "client-sub"));
+}
+
+/// Waleed (2026-12-03): mid-preview, a firm page answered a bare Forbidden with no way out. The refusal keeps the
+/// preview banner and its stop button, and says why.
+#[tokio::test]
+async fn a_firm_page_refused_during_a_client_preview_keeps_the_way_out() {
+    let (status, _, body) = send(
+        embedded(),
+        Request::get("/app/home")
+            .header(header::COOKIE, cookie(&viewing(Role::Client)))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("Viewing as Synthetic Client"), "{body}");
+    assert!(
+        body.contains(r#"action="/app/view-as-client/stop""#),
+        "{body}"
+    );
+    assert!(body.contains("firm’s workspace"), "{body}");
 }
 
 #[tokio::test]

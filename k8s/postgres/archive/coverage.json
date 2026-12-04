@@ -1353,6 +1353,20 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "person_contact_preference",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "person_deactivation_events",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "person_delegate",
         "kind": "table",
         "accessible": true
@@ -1562,6 +1576,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "project_pinned_tabs",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "project_pull_request_notice",
         "kind": "table",
         "accessible": true
@@ -1605,6 +1626,13 @@
         "action": "export",
         "schema": "public",
         "name": "project_source_import",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "project_stars",
         "kind": "table",
         "accessible": true
       },

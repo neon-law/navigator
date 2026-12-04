@@ -255,6 +255,22 @@ pub async fn click_and_reach(c: &Client, css: &str, expected_path: &str, timeout
     wait_for_path(c, expected_path, timeout).await;
 }
 
+/// Finish the page's running animations and transitions (a popover rising in, a drawer sliding in) at once.
+/// `WebDriver` reads an element that is still fading in as hidden, with empty text, and a browser window that is not
+/// producing frames (an occluded local Chrome) never advances them. Endless animations (a running timer's pulse)
+/// are left alone.
+pub async fn settle_animations(c: &Client) {
+    let _ = c
+        .execute(
+            "document.getAnimations() \
+               .filter(a => a.effect?.getComputedTiming().iterations !== Infinity) \
+               .forEach(a => { try { a.finish(); } catch (_) {} }); \
+             return true;",
+            vec![],
+        )
+        .await;
+}
+
 /// Wait up to `timeout` for the page source to contain `needle`.
 ///
 /// Fantoccini 0.21's `Wait` API only exposes `for_element` and

@@ -216,7 +216,7 @@ pub async fn require_policy(
         && req.method() != axum::http::Method::HEAD
         && req.method() != axum::http::Method::OPTIONS
     {
-        return Ok(deny_response(&path, true, swagger_ui_request));
+        return Ok(deny_response(&path, session.as_ref(), swagger_ui_request));
     }
     let input = policy_input(&path_segments, req.method().as_str(), &session);
     match client.evaluate(&input) {
@@ -241,10 +241,10 @@ pub async fn require_policy(
             }
             Ok(next.run(req).await)
         }
-        Ok(_) => Ok(deny_response(&path, session.is_some(), swagger_ui_request)),
+        Ok(_) => Ok(deny_response(&path, session.as_ref(), swagger_ui_request)),
         Err(e) => {
             tracing::warn!(error = %e, "policy evaluation failed; failing closed");
-            Ok(deny_response(&path, session.is_some(), swagger_ui_request))
+            Ok(deny_response(&path, session.as_ref(), swagger_ui_request))
         }
     }
 }
@@ -256,20 +256,34 @@ pub async fn require_policy(
 /// flow won't help them; they need a role grant in the DB. For
 /// browser surfaces that 403 carries the styled HTML page; for
 /// `/app/api/*` and `/mcp` it stays a tiny JSON body so JSON-RPC clients
-/// see a parseable error.
+/// see a parseable error. A session in a client preview keeps the preview's
+/// banner and stop button on that page, so a firm page it can't open never
+/// strands the reviewer.
 fn deny_response(
     path: &str,
-    has_session: bool,
+    session: Option<&crate::session::SessionData>,
     swagger_ui_request: bool,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    if has_session {
+    if let Some(session) = session {
         tracing::info!(path, "policy denied request (authenticated; 403)");
         if crate::wants_json(path) {
             (
                 axum::http::StatusCode::FORBIDDEN,
                 axum::Json(serde_json::json!({ "error": "forbidden" })),
+            )
+                .into_response()
+        } else if let Some(view) = &session.viewing_as_dri {
+            (
+                axum::http::StatusCode::FORBIDDEN,
+                webapp::error_pages::forbidden_while_viewing_as(
+                    webapp::components::ClientDriView {
+                        target_name: view.target_name.clone(),
+                        target_email: view.target_email.clone(),
+                        csrf_token: session.csrf_token.clone(),
+                    },
+                ),
             )
                 .into_response()
         } else {

@@ -157,35 +157,43 @@ pub fn ClientProjects() -> Element {
         }
     };
 
-    let is_empty = view.rows.is_empty();
-
     rsx! {
         document::Title { "{view.firm_name} | Portal" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
-        crate::components::AppNavbar {
-            main_id: "portal-projects",
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
+        crate::redesign::AppShell { active: "Projects", path: "/app/projects",
+            {client_projects_body(&view)}
         }
-        main { id: "portal-projects", class: "nav-theme", tabindex: "-1",
-            h1 { "Your Projects" }
-            div { class: "portal-kpis",
+    }
+}
+
+/// The client's own page (the prototype's portal): their matters, each a row to open, with the open and closed
+/// counts above.
+fn client_projects_body(view: &ClientProjectsView) -> Element {
+    rsx! {
+        div { id: "portal-projects",
+            div { class: "page-head",
+                div {
+                    h1 { "Your matters" }
+                    p { "Everything {view.firm_name} is handling for you. Open a matter to see its dates, documents and messages." }
+                }
+            }
+            div { class: "dt-stats",
                 {kpi_card("Open", view.summary.open_projects, "Currently active")}
                 {kpi_card("Closed", view.summary.closed_projects, "Completed")}
             }
-            if is_empty {
-                p { class: "portal-empty", "You have no projects yet." }
-            }
-            div { class: "portal-projects",
-                for row in view.rows.iter().cloned() {
-                    a { class: "portal-project-card", key: "{row.id}", href: "/app/projects/{row.code}",
-                        div { class: "portal-project-card__name", "{row.name}" }
-                        div { class: "portal-project-card__status", "Status: {row.status}" }
-                        div { class: "portal-project-card__brand",
-                            "Brand: {crate::brand_website::BrandWebsite::from_key(&row.brand).attached_line()}"
+            div { class: "card",
+                if view.rows.is_empty() {
+                    div { class: "empty", "You have no matters yet." }
+                }
+                for row in view.rows.iter() {
+                    a { class: "item", key: "{row.id}", href: "/app/projects/{row.code}", style: "grid-template-columns:minmax(0,1fr) auto",
+                        div { class: "what",
+                            b { "{row.name}" }
+                            span { "{crate::brand_website::BrandWebsite::from_key(&row.brand).attached_line()}" }
                         }
+                        span { class: if row.status == "closed" { "tag grey" } else { "tag green" }, "{status_word(&row.status)}" }
                     }
                 }
             }
@@ -193,13 +201,80 @@ pub fn ClientProjects() -> Element {
     }
 }
 
+/// A matter's status as a client reads it: the stored word, capitalized, with underscores as spaces.
+fn status_word(status: &str) -> String {
+    let mut chars = status.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first
+            .to_uppercase()
+            .chain(chars)
+            .collect::<String>()
+            .replace('_', " ")
+    })
+}
+
 /// One KPI tile on the dashboard.
 fn kpi_card(label: &str, value: usize, hint: &str) -> Element {
     rsx! {
-        div { class: "portal-kpi",
-            div { class: "portal-kpi__value", "{value}" }
-            div { class: "portal-kpi__label", "{label}" }
-            div { class: "portal-kpi__hint", "{hint}" }
+        div { class: "card dt-stat", title: "{hint}",
+            b { "{value}" }
+            span { "{label}" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(code: &str, status: &str) -> ClientProjectRow {
+        ClientProjectRow {
+            id: code.into(),
+            code: code.into(),
+            name: format!("Matter {code}"),
+            status: status.into(),
+            brand: "neon".into(),
+        }
+    }
+
+    /// The prototype's portal list: the client's matters as rows to open, with open and closed counts.
+    #[test]
+    fn the_client_sees_their_matters_as_rows_with_the_counts() {
+        let view = ClientProjectsView {
+            summary: ClientProjectsSummary {
+                open_projects: 1,
+                closed_projects: 1,
+            },
+            rows: vec![row("acme", "open"), row("old", "closed")],
+            firm_name: "Guieb & Shook P.C.".into(),
+            ..ClientProjectsView::default()
+        };
+        let html = dioxus_ssr::render_element(client_projects_body(&view));
+        assert!(
+            html.contains("<h1>Your matters</h1>") && html.contains("Guieb &#38; Shook P.C."),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"class="card dt-stat""#) && html.contains("<span>Closed</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"href="/app/projects/acme""#) && html.contains("<b>Matter acme</b>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<span class="tag green">Open</span>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<span class="tag grey">Closed</span>"#),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_client_with_no_matters_is_told_so() {
+        let html = dioxus_ssr::render_element(client_projects_body(&ClientProjectsView::default()));
+        assert!(html.contains("You have no matters yet."), "{html}");
     }
 }

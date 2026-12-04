@@ -30,10 +30,55 @@ use crate::session::SessionData;
 /// The success toast rides `?flash=`; a refusal rides `?error=` — two
 /// channels, because one names what happened and the other what to do next.
 fn back_to_billing(code: &str, flash: Option<&str>, error: Option<&str>) -> Response {
-    let mut url = format!("/app/projects/{code}/finances");
-    // The first parameter opens the query with `?`; later ones continue it
-    // with `&` — an `&` before the first would break the path outright.
-    let mut separator = '?';
+    back_to_page(&format!("/app/projects/{code}/finances"), flash, error)
+}
+
+/// The page a timer control was used on (the redesign's top-bar and billing-bar timer), when it is a path inside
+/// `/app/`; anything else, an absolute or protocol-relative URL included, falls back to the matter's Billing tab.
+/// A matter's Billing tab (`/app/projects/{code}/finances`) named by a form, or `None` for any other page.
+pub(crate) fn matter_billing_page(page: Option<&str>) -> Option<String> {
+    let page = page?;
+    let code = page
+        .strip_prefix("/app/projects/")?
+        .strip_suffix("/finances")?;
+    model::projects::is_valid_code(code).then(|| page.to_string())
+}
+
+/// The page a saved time entry returns to: Time entries, a matter's Billing tab
+/// (`/app/projects/{code}/finances`), or else the Billing dashboard. Nothing else is honored.
+fn entry_return(page: Option<&str>) -> String {
+    match (page, matter_billing_page(page)) {
+        (_, Some(matter)) => matter,
+        (Some(page), None) if page == webapp::lawyer_dashboard::billing::PATH => page.to_string(),
+        _ => webapp::billing_dashboard::PATH.to_string(),
+    }
+}
+
+fn timer_return(return_to: &str) -> Option<&str> {
+    let path = return_to.split(['?', '#']).next().unwrap_or_default();
+    (path.starts_with("/app/") || path == "/app")
+        .then_some(path)
+        .filter(|p| webapp::local_path::is_local(p) && !p.contains(':'))
+}
+
+/// Back to the timer control's own page when the form named one, else the matter's Billing tab.
+fn back_from_timer(
+    return_to: &str,
+    code: &str,
+    flash: Option<&str>,
+    error: Option<&str>,
+) -> Response {
+    match timer_return(return_to) {
+        Some(page) => back_to_page(page, flash, error),
+        None => back_to_billing(code, flash, error),
+    }
+}
+
+pub(crate) fn back_to_page(page: &str, flash: Option<&str>, error: Option<&str>) -> Response {
+    let mut url = page.to_string();
+    // The first parameter opens the query with `?` (or continues a page's own
+    // query with `&`); later ones continue it with `&`.
+    let mut separator = if url.contains('?') { '&' } else { '?' };
     if let Some(flash) = flash {
         url.push(separator);
         url.push_str("flash=");
@@ -661,13 +706,12 @@ pub(crate) async fn save_for_review(
     let mut fields = url::form_urlencoded::parse(&body)
         .filter(|(name, _)| name != "_csrf")
         .collect::<Vec<_>>();
-    // The page to return to: Time entries, or the dashboard. Nothing else is honored.
-    let back = match fields.iter().find(|(key, _)| key == "return_to") {
-        Some((_, page)) if page == webapp::lawyer_dashboard::billing::PATH => {
-            webapp::lawyer_dashboard::billing::PATH
-        }
-        _ => webapp::billing_dashboard::PATH,
-    };
+    let back = entry_return(
+        fields
+            .iter()
+            .find(|(key, _)| key == "return_to")
+            .map(|(_, page)| page.as_ref()),
+    );
     fields.retain(|(key, _)| key != "return_to");
     if fields
         .first()
@@ -1185,6 +1229,186 @@ const fn manual_time_note(recorded: bool) -> &'static str {
     }
 }
 
+/// The Edit drawer on Time entries: the corrected date, hours, description, activity and billable flag, and the page to
+/// return to.
+#[derive(Deserialize)]
+pub(crate) struct TimeEntryEditForm {
+    performed_on: chrono::NaiveDate,
+    hours: String,
+    description: String,
+    #[serde(default)]
+    activity: String,
+    #[serde(default)]
+    billable: Option<String>,
+    #[serde(default)]
+    return_to: String,
+}
+
+/// `POST /app/portal/time-entries/{id}` — correct an entry before it is invoiced (Waleed, 2026-12-02). The attorney who
+/// did the work edits their own entries; an Owner may edit anyone's. Only an unbilled entry, and only its date, hours,
+/// description, activity and billable flag; the store and the database refuse anything else, and the entry's history
+/// keeps every version.
+/// What the signed-in lawyer may do with a time entry.
+enum EntryAccess {
+    /// Not their matter: answer as if the entry did not exist.
+    Hidden,
+    /// On the matter, but the entry is someone else's.
+    NotTheirs,
+    Edit,
+}
+
+/// The attorney who did the work edits their own entry, and the Owner edits any on a matter they reach. An admin of the
+/// matter's Firm (its principals, who audit every associate's and paralegal's time) edits any entry at that Firm from
+/// the Firm's own host, on the matter or not, as time review shows it (`store::access::reviews_as_firm_admin`);
+/// never another Firm's, and never from another Brand's host. A read failure answers no.
+fn entry_decision(firm_admin_here: bool, on_matter: bool, own_or_owner: bool) -> EntryAccess {
+    if firm_admin_here {
+        EntryAccess::Edit
+    } else if !on_matter {
+        EntryAccess::Hidden
+    } else if own_or_owner {
+        EntryAccess::Edit
+    } else {
+        EntryAccess::NotTheirs
+    }
+}
+
+async fn entry_access(
+    application_store: &store::application_store::ApplicationStore,
+    session: &SessionData,
+    actor: Uuid,
+    brand: &views::brand::BrandKey,
+    entry: &store::time_entries::TimeEntry,
+) -> EntryAccess {
+    let project = store::projects::find_by_id(application_store, entry.project_id)
+        .await
+        .ok()
+        .flatten();
+    let mut firm_admin_here = false;
+    if let Some(project) = project.as_ref().filter(|p| p.firm_id.is_some()) {
+        let admin_firms = store::firms::admin_firm_ids(application_store, actor)
+            .await
+            .unwrap_or_default();
+        let host_firm = store::firms::firm_id_for_brand_key(application_store, brand.as_str())
+            .await
+            .ok()
+            .flatten();
+        firm_admin_here =
+            store::access::reviews_as_firm_admin(project, &admin_firms, host_firm, brand.as_str());
+    }
+    let on_matter = firm_side_viewer(application_store, session, entry.project_id).await;
+    entry_decision(
+        firm_admin_here,
+        on_matter,
+        entry.attorney_id == actor || session.role == store::persons::Role::Owner,
+    )
+}
+
+pub(crate) async fn edit_time_entry(
+    State(application_store): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    brand: Option<Extension<views::brand::BrandKey>>,
+    Path(entry_id): Path<Uuid>,
+    Form(input): Form<TimeEntryEditForm>,
+) -> Response {
+    let Some(Extension(session)) =
+        session.filter(|s| s.role.is_lawyer_tier() && s.viewing_as_dri.is_none())
+    else {
+        return not_found_response();
+    };
+    let Some(actor) = session.person_id else {
+        return not_found_response();
+    };
+    let page = timer_return(&input.return_to).unwrap_or(webapp::lawyer_dashboard::billing::PATH);
+    let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
+        return back_to_page(
+            page,
+            None,
+            Some("The time record is unavailable right now — try again shortly."),
+        );
+    };
+    let Ok(entry) = store::time_entries::find_by_id(&pg, entry_id).await else {
+        return not_found_response();
+    };
+    let brand = brand.map(|Extension(b)| b).unwrap_or_default();
+    match entry_access(&application_store, &session, actor, &brand, &entry).await {
+        EntryAccess::Hidden => return not_found_response(),
+        EntryAccess::NotTheirs => {
+            return back_to_page(
+                page,
+                None,
+                Some("Only the attorney who did the work, or an admin of the firm, can edit this entry."),
+            );
+        }
+        EntryAccess::Edit => {}
+    }
+    let Some(minutes) = proposal_minutes(&input.hours) else {
+        return back_to_page(
+            page,
+            None,
+            Some("Enter the hours in tenths (1.2), as h:mm (1:15) or as minutes (75m)."),
+        );
+    };
+    let billable = input.billable.as_deref() == Some("on");
+    let rate_when_newly_billable = if billable && !entry.billable {
+        match crate::time_tracking_api::snapshot_rate(
+            &pg,
+            entry.attorney_id,
+            entry.project_id,
+            input.performed_on,
+            true,
+        )
+        .await
+        {
+            Ok(rate) => Some(rate),
+            Err(_) => {
+                return back_to_page(
+                    page,
+                    None,
+                    Some("Billable time needs a rate for this matter — set the hourly rate first."),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let change = store::time_entries::TimeEntryEdit {
+        performed_on: input.performed_on,
+        minutes,
+        description: input.description,
+        activity: Some(input.activity),
+        billable,
+        rate_when_newly_billable,
+    };
+    match store::time_entries::edit(&pg, entry_id, actor, &change).await {
+        Ok(_) => back_to_page(
+            page,
+            Some("Entry updated. Its history keeps the earlier version."),
+            None,
+        ),
+        Err(store::time_entries::TimeEntryError::Invalid("nothing changed")) => {
+            back_to_page(page, Some("Nothing changed."), None)
+        }
+        Err(store::time_entries::TimeEntryError::Invalid("entry is no longer editable")) => {
+            back_to_page(
+                page,
+                None,
+                Some("This entry is on an invoice now, so it can no longer be edited."),
+            )
+        }
+        Err(store::time_entries::TimeEntryError::Invalid(_)) => back_to_page(
+            page,
+            None,
+            Some("Check the entry: hours up to 24 and a description are required."),
+        ),
+        Err(_) => back_to_page(
+            page,
+            None,
+            Some("The entry could not be saved — try again shortly."),
+        ),
+    }
+}
+
 /// The start-timer control in the matter header: an optional note. The
 /// durable row exists the moment this returns; the header's ticking display
 /// is only an animation of it.
@@ -1192,6 +1416,9 @@ const fn manual_time_note(recorded: bool) -> &'static str {
 pub(crate) struct TimerStartForm {
     #[serde(default)]
     pub(crate) note: String,
+    /// The page the control was used on (the redesign's timer menus); empty for the matter header.
+    #[serde(default)]
+    pub(crate) return_to: String,
 }
 
 /// `POST /app/projects/{code}/timer/start` — start the calling attorney's
@@ -1226,7 +1453,8 @@ pub(crate) async fn start_timer(
         crate::time_tracking_api::prepared_store(&application_store, "start_timer", project.id)
             .await
     else {
-        return back_to_billing(
+        return back_from_timer(
+            &input.return_to,
             &code,
             None,
             Some("The timer record is unavailable right now — try again shortly."),
@@ -1241,12 +1469,13 @@ pub(crate) async fn start_timer(
     )
     .await
     {
-        Ok(_) => back_to_billing(
+        Ok(_) => back_from_timer(
+            &input.return_to,
             &code,
             Some("Timer running — it keeps counting while you work."),
             None,
         ),
-        Err(e) => back_to_billing(&code, None, Some(&flash_for_timer(&e))),
+        Err(e) => back_from_timer(&input.return_to, &code, None, Some(&flash_for_timer(&e))),
     }
 }
 
@@ -1258,6 +1487,9 @@ pub(crate) struct TimerStopForm {
     pub(crate) description: String,
     #[serde(default)]
     pub(crate) billable: Option<String>,
+    /// The page the control was used on (the redesign's timer menus); empty for the matter header.
+    #[serde(default)]
+    pub(crate) return_to: String,
 }
 
 /// `POST /app/projects/{code}/timer/stop` — stop the calling attorney's open
@@ -1293,7 +1525,8 @@ pub(crate) async fn stop_timer(
         crate::time_tracking_api::prepared_store(&application_store, "stop_timer", project.id)
             .await
     else {
-        return back_to_billing(
+        return back_from_timer(
+            &input.return_to,
             &code,
             None,
             Some("The timer record is unavailable right now — try again shortly."),
@@ -1301,10 +1534,17 @@ pub(crate) async fn stop_timer(
     };
     let running = match store::timers::running_for_person(&pg, person_id).await {
         Ok(running) => running,
-        Err(e) => return back_to_billing(&code, None, Some(&flash_for_timer(&e))),
+        Err(e) => {
+            return back_from_timer(&input.return_to, &code, None, Some(&flash_for_timer(&e)))
+        }
     };
     let Some(timer) = crate::time_tracking_api::timer_on_matter(running, project.id) else {
-        return back_to_billing(&code, None, Some("The timer is no longer running."));
+        return back_from_timer(
+            &input.return_to,
+            &code,
+            None,
+            Some("The timer is no longer running."),
+        );
     };
     let billable = input.billable.as_deref() == Some("on");
     let Ok(rate_cents_per_hour) = crate::time_tracking_api::snapshot_rate(
@@ -1316,7 +1556,8 @@ pub(crate) async fn stop_timer(
     )
     .await
     else {
-        return back_to_billing(
+        return back_from_timer(
+            &input.return_to,
             &code,
             None,
             Some("Billable time needs a rate for this matter — set your hourly rate first."),
@@ -1335,7 +1576,8 @@ pub(crate) async fn stop_timer(
         activity: None,
     };
     match store::timers::stop_timer(&pg, timer.id, person_id, entry).await {
-        Ok(captured) => back_to_billing(
+        Ok(captured) => back_from_timer(
+            &input.return_to,
             &code,
             Some(&format!(
                 "Captured {} minutes of time — review it in the time table.",
@@ -1343,7 +1585,7 @@ pub(crate) async fn stop_timer(
             )),
             None,
         ),
-        Err(e) => back_to_billing(&code, None, Some(&flash_for_timer(&e))),
+        Err(e) => back_from_timer(&input.return_to, &code, None, Some(&flash_for_timer(&e))),
     }
 }
 
@@ -1799,6 +2041,71 @@ fn flash_for_timer(error: &store::timers::TimerError) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Who edits a time entry: its attorney or the Owner on a matter they are on, and a Firm admin from that
+    /// Firm's own host; anyone else on the matter is told it is not theirs, and anyone else sees nothing.
+    #[test]
+    fn a_time_entry_is_edited_by_its_attorney_the_owner_or_a_firm_admin_at_home() {
+        use super::{entry_decision, EntryAccess};
+        let decide =
+            |admin, on_matter, own_or_owner| match entry_decision(admin, on_matter, own_or_owner) {
+                EntryAccess::Edit => "edit",
+                EntryAccess::NotTheirs => "not theirs",
+                EntryAccess::Hidden => "hidden",
+            };
+        // (Firm admin at this host, on the matter, their own entry or the Owner)
+        assert_eq!(decide(false, true, true), "edit", "own entry, or the Owner");
+        assert_eq!(
+            decide(false, true, false),
+            "not theirs",
+            "a colleague's entry"
+        );
+        assert_eq!(
+            decide(true, false, false),
+            "edit",
+            "a Firm admin at home, not on the matter"
+        );
+        assert_eq!(
+            decide(true, true, false),
+            "edit",
+            "a Firm admin at home, on the matter"
+        );
+        assert_eq!(decide(false, false, false), "hidden", "not their matter");
+        assert_eq!(
+            decide(false, false, true),
+            "hidden",
+            "not on the matter, even their own or the Owner"
+        );
+    }
+
+    /// A time entry saved from a matter's Billing tab returns to that tab; any other page falls back to the
+    /// Billing dashboard, so the form cannot redirect anywhere else.
+    #[test]
+    fn a_time_entry_returns_to_the_matter_it_was_logged_from() {
+        use super::entry_return;
+        assert_eq!(
+            entry_return(Some("/app/projects/tansy/finances")),
+            "/app/projects/tansy/finances"
+        );
+        assert_eq!(
+            entry_return(Some(webapp::lawyer_dashboard::billing::PATH)),
+            webapp::lawyer_dashboard::billing::PATH
+        );
+        for elsewhere in [
+            None,
+            Some("https://evil.example/app/projects/x/finances"),
+            Some("/app/projects//finances"),
+            Some("/app/projects/x/y/finances"),
+            Some("/app/projects/x/finances?next=//evil"),
+            Some("/app/home"),
+        ] {
+            assert_eq!(
+                entry_return(elsewhere),
+                webapp::billing_dashboard::PATH,
+                "{elsewhere:?}"
+            );
+        }
+    }
+
     use super::{
         back_to_billing, discard_timer, flash_for_entry, flash_for_invoice, flash_for_timer,
         generate_invoice, hourly_rate_cents, log_time, raise_confirmation, start_timer, stop_timer,
@@ -1854,6 +2161,7 @@ mod tests {
             actor_person_id: Some(Uuid::now_v7()),
             target_name: "Client DRI".to_string(),
             target_email: "dri@example.com".to_string(),
+            project_code: None,
         });
         session
     }
@@ -1866,6 +2174,28 @@ mod tests {
             .to_str()
             .expect("the redirect target is a valid header value")
             .to_string()
+    }
+
+    #[test]
+    fn a_timer_returns_only_to_a_page_inside_the_app() {
+        assert_eq!(
+            super::timer_return("/app/portal?day=2026-12-02"),
+            Some("/app/portal")
+        );
+        assert_eq!(
+            super::timer_return("/app/lawyer/billing"),
+            Some("/app/lawyer/billing")
+        );
+        for outside in [
+            "",
+            "https://evil.example/app/",
+            "//evil.example/app",
+            "/app//evil",
+            "/app\\x",
+            "/elsewhere",
+        ] {
+            assert_eq!(super::timer_return(outside), None, "{outside}");
+        }
     }
 
     #[test]
@@ -2243,6 +2573,7 @@ mod tests {
             Path("ACME".to_string()),
             Form(TimerStartForm {
                 note: String::new(),
+                return_to: String::new(),
             }),
         )
         .await;
@@ -2254,6 +2585,7 @@ mod tests {
             Form(TimerStopForm {
                 description: String::new(),
                 billable: None,
+                return_to: String::new(),
             }),
         )
         .await;
@@ -2272,6 +2604,7 @@ mod tests {
             Path("ACME".to_string()),
             Form(TimerStartForm {
                 note: String::new(),
+                return_to: String::new(),
             }),
         )
         .await;
@@ -2283,6 +2616,7 @@ mod tests {
             Form(TimerStopForm {
                 description: String::new(),
                 billable: None,
+                return_to: String::new(),
             }),
         )
         .await;
@@ -2301,6 +2635,7 @@ mod tests {
             Path("NOT-A-MATTER".to_string()),
             Form(TimerStartForm {
                 note: String::new(),
+                return_to: String::new(),
             }),
         )
         .await;
@@ -2312,6 +2647,7 @@ mod tests {
             Form(TimerStopForm {
                 description: String::new(),
                 billable: None,
+                return_to: String::new(),
             }),
         )
         .await;

@@ -1,0 +1,26 @@
+/* Reports charts: single series, teal, thin marks, 4px rounded data ends, recessive grid. */
+.rep-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.hbars { display: flex; flex-direction: column; gap: 10px; }
+.hb-row { display: grid; grid-template-columns: minmax(90px, 38%) 1fr 30px; gap: 10px; align-items: center; font-size: 12.5px; }
+.hb-label { color: var(--ink-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hb-label span { display: block; font-size: 11px; color: var(--ink-3); }
+.hb-track { height: 12px; display: flex; align-items: center; }
+.hb-bar { height: 12px; min-width: 3px; background: var(--accent); border-radius: 0 4px 4px 0; transition: filter .15s; }
+.hb-bar:hover, .vc-bar:hover { filter: brightness(1.15); }
+.hb-v { text-align: right; font-weight: 600; color: var(--ink); }
+.vc { padding-top: 6px; }
+.vc-plot { position: relative; height: 180px; display: flex; align-items: flex-end; gap: 2px; padding-left: 26px; }
+.vc-grid { position: absolute; left: 26px; right: 0; border-top: 1px solid var(--rule); }
+.vc-grid span { position: absolute; left: -26px; top: -7px; font-size: 10.5px; color: var(--ink-3); width: 20px; text-align: right; }
+.vc-col { flex: 1; height: 100%; display: flex; align-items: flex-end; justify-content: center; position: relative; z-index: 1; }
+.vc-bar { width: min(70%, 26px); background: #7fc4bb; border-radius: 4px 4px 0 0; }
+.vc-bar.cur { background: var(--accent); }
+.vc-x { display: flex; gap: 2px; padding-left: 26px; margin-top: 6px; }
+.vc-x span { flex: 1; font-size: 10.5px; color: var(--ink-3); text-align: center; white-space: nowrap; overflow: visible; }
+.conf-res { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.conf-hit { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
+.chart-tip { position: fixed; z-index: 90; background: #0f172a; color: #fff; font-size: 12px; padding: 5px 9px; border-radius: 7px; pointer-events: none; box-shadow: var(--shadow-2); }
+@media (max-width: 860px) {
+  .rep-grid { grid-template-columns: 1fr; }
+  .vc-x span:nth-child(odd):not(:last-child) { visibility: hidden; }
+}

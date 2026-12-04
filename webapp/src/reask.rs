@@ -109,7 +109,6 @@ fn reask_body(view: &ReaskView) -> Element {
     let data = &view.data;
     let action = format!("/app/lawyer/notations/{}/reask", data.notation_id);
     let review = format!("/app/lawyer/notations/{}/review", data.notation_id);
-    let role = view.role;
     let is_empty = data.flagged.is_empty();
     // One required text input per flagged question, posting under `a:{code}` —
     // the key `store::reask` gates the write against the flagged set by.
@@ -127,8 +126,8 @@ fn reask_body(view: &ReaskView) -> Element {
         document::Title { "{view.firm_name} | Lawyer | Notations | Re-collect flagged answers" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "reask", destinations: crate::app_chrome::app_destinations(role) }
-        main { id: "reask", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "reask", tabindex: "-1", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Re-collect flagged answers" }
                 p { class: "nav-muted",
@@ -158,6 +157,7 @@ fn reask_body(view: &ReaskView) -> Element {
             p {
                 a { href: "{review}", "Back to review" }
             }
+        }
         }
     }
 }

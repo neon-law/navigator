@@ -51,6 +51,11 @@ pub enum EntryKind {
     /// An entry that is genuinely none of the above. Present so the spine
     /// never blocks recording something a court did.
     Other,
+    /// Something that happened on the matter but is not on the court's docket:
+    /// an engagement letter signed, a meet-and-confer, a mediation, a letter to
+    /// or from a third party. It shows as matter activity and carries no D.I.
+    /// number.
+    Event,
 }
 
 impl EntryKind {
@@ -71,6 +76,7 @@ impl EntryKind {
         EntryKind::Appeal,
         EntryKind::Settlement,
         EntryKind::Other,
+        EntryKind::Event,
     ];
 
     #[must_use]
@@ -92,12 +98,30 @@ impl EntryKind {
             EntryKind::Appeal => "appeal",
             EntryKind::Settlement => "settlement",
             EntryKind::Other => "other",
+            EntryKind::Event => "event",
         }
     }
 
     #[must_use]
     pub fn parse(value: &str) -> Option<EntryKind> {
         Self::ALL.iter().copied().find(|k| k.as_str() == value)
+    }
+
+    /// Whether the entry is on the court's own docket, so its number is the
+    /// court's D.I. number. Discovery served between the parties, subpoenas,
+    /// expert disclosures, settlements and matter events are recorded on the
+    /// spine but are not filed with the court; they number `E1`, `E2`, ...
+    #[must_use]
+    pub fn on_court_docket(self) -> bool {
+        !matches!(
+            self,
+            Self::DiscoveryRequest
+                | Self::DiscoveryResponse
+                | Self::Subpoena
+                | Self::ExpertDisclosure
+                | Self::Settlement
+                | Self::Event
+        )
     }
 
     /// Hearings and trials are appearances: they carry `scheduled_on`.
@@ -786,6 +810,14 @@ pub fn is_source_pending(entry: &DocketEntry) -> bool {
     entry.document_asset_id.is_none()
 }
 
+/// Whether a recorded entry is on the court's docket (see
+/// [`EntryKind::on_court_docket`]). A kind this build does not know is
+/// treated as on the docket, so nothing the court did is hidden.
+#[must_use]
+pub fn is_on_court_docket(entry: &DocketEntry) -> bool {
+    EntryKind::parse(&entry.kind).is_none_or(EntryKind::on_court_docket)
+}
+
 fn is_appearance_kind(kind: &str) -> bool {
     matches!(kind, "hearing" | "trial")
 }
@@ -1397,6 +1429,38 @@ mod tests {
         ] {
             assert!(EntryKind::ALL.contains(&kind));
         }
+    }
+
+    /// Waleed (2026-12-03): the docket is the court's docket. What was served between the parties, settled out of
+    /// court, or simply happened on the matter is recorded on the spine but is not on it, and carries no D.I. number.
+    #[test]
+    fn only_court_filings_are_on_the_courts_docket() {
+        for kind in [
+            EntryKind::DiscoveryRequest,
+            EntryKind::DiscoveryResponse,
+            EntryKind::Subpoena,
+            EntryKind::ExpertDisclosure,
+            EntryKind::Settlement,
+            EntryKind::Event,
+        ] {
+            assert!(!kind.on_court_docket(), "{kind:?}");
+        }
+        for kind in [
+            EntryKind::Pleading,
+            EntryKind::Motion,
+            EntryKind::Opposition,
+            EntryKind::Reply,
+            EntryKind::Order,
+            EntryKind::Notice,
+            EntryKind::Stipulation,
+            EntryKind::Hearing,
+            EntryKind::Trial,
+            EntryKind::Appeal,
+            EntryKind::Other,
+        ] {
+            assert!(kind.on_court_docket(), "{kind:?}");
+        }
+        assert_eq!(EntryKind::parse("event"), Some(EntryKind::Event));
     }
 
     #[test]

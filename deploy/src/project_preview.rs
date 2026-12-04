@@ -788,6 +788,8 @@ async fn page(
         logo: None,
         tokens_href: String::new(),
         viewing_as_dri: None,
+        shell_person: None,
+        pinned_tabs: Vec::new(),
     };
     let body = matter_page::render_matter_page_body(view);
     respond(
@@ -1516,6 +1518,8 @@ mod tests {
                 logo: None,
                 tokens_href: String::new(),
                 viewing_as_dri: None,
+                shell_person: None,
+                pinned_tabs: Vec::new(),
             },
         );
         assert!(html.contains("Case timeline"), "{html}");

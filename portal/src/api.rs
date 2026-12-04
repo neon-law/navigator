@@ -1027,6 +1027,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/projects/{id}/deadlines/{deadline_id}/undo",
+            post(crate::deadlines_api::undo_complete_deadline),
+        ),
+        (
+            "POST",
             "/app/api/projects/{id}/deadlines/{deadline_id}/triage",
             post(crate::deadlines_api::triage_deadline),
         ),

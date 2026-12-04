@@ -349,36 +349,38 @@ fn PaletteDialog(destinations: Vec<AppNavLink>) -> Element {
             "aria-labelledby": "{PALETTE_DIALOG_ID}-title",
             "data-nav-palette-destinations": "{json}",
             "data-record-search": destinations.iter().any(|link| link.href == "/app/home").then_some("/app/search"),
-            div { class: "nav-palette-dialog__header",
-                h2 { id: "{PALETTE_DIALOG_ID}-title", class: "nav-palette-dialog__title",
-                    "Search"
+            h2 { id: "{PALETTE_DIALOG_ID}-title", class: "nav-palette-dialog__title nav-visually-hidden",
+                "Search"
+            }
+            div { class: "palette-in",
+                {crate::redesign::ic("search")}
+                // The structural a11y gate (server/tests/routes.rs) requires every
+                // visible input to carry an id and a matching `<label for>`; the
+                // visually-hidden label names it without altering the dialog's layout.
+                label {
+                    r#for: "{PALETTE_DIALOG_ID}-filter",
+                    class: "nav-visually-hidden",
+                    "Filter destinations",
+                }
+                input {
+                    id: "{PALETTE_DIALOG_ID}-filter",
+                    class: "nav-palette-dialog__filter",
+                    r#type: "text",
+                    role: "combobox",
+                    autocomplete: "off",
+                    "aria-autocomplete": "list",
+                    "aria-expanded": "true",
+                    "aria-controls": "{PALETTE_DIALOG_ID}-results",
+                    "data-nav-palette-filter": "true",
+                    placeholder: "Search matters, deadlines, people, or go to a page",
                 }
                 button {
                     class: "nav-palette-dialog__close",
                     r#type: "button",
                     "aria-label": "Close",
                     "data-nav-palette-close": "true",
-                    span { "aria-hidden": "true", "×" }
+                    kbd { "aria-hidden": "true", "Esc" }
                 }
-            }
-            // The structural a11y gate (server/tests/routes.rs) requires every
-            // visible input to carry an id and a matching `<label for>`; the
-            // visually-hidden label names it without altering the dialog's layout.
-            label {
-                r#for: "{PALETTE_DIALOG_ID}-filter",
-                class: "nav-visually-hidden",
-                "Filter destinations",
-            }
-            input {
-                id: "{PALETTE_DIALOG_ID}-filter",
-                class: "nav-palette-dialog__filter",
-                r#type: "text",
-                role: "combobox",
-                "aria-autocomplete": "list",
-                "aria-expanded": "true",
-                "aria-controls": "{PALETTE_DIALOG_ID}-results",
-                "data-nav-palette-filter": "true",
-                placeholder: "Search destinations…",
             }
             ul {
                 id: "{PALETTE_DIALOG_ID}-results",
@@ -397,7 +399,12 @@ fn PaletteDialog(destinations: Vec<AppNavLink>) -> Element {
                     }
                 }
             }
-            p { role: "status", "data-nav-palette-empty": "true" }
+            p { class: "nav-palette-dialog__status", role: "status", "data-nav-palette-empty": "true" }
+            div { class: "palette-foot", "aria-hidden": "true",
+                span { "Arrow keys to move" }
+                span { "Enter to open" }
+                span { "Esc to close" }
+            }
         }
     }
 }
@@ -688,6 +695,23 @@ mod tests {
             out.contains(r#"role="combobox""#),
             "the filter exposes the destination list: {out}"
         );
+    }
+
+    /// The palette reads as the prototype's: a search row with its icon and an
+    /// Esc key, the results, and a foot that names the keys.
+    #[test]
+    fn the_palette_reads_as_the_prototypes_search() {
+        let out = palette_ssr(palette_destinations(crate::people::ViewerRole::Owner));
+        assert!(out.contains(r#"class="palette-in""#), "{out}");
+        assert!(
+            out.contains("<svg"),
+            "the search row carries its icon: {out}"
+        );
+        assert!(out.contains(">Esc<"), "the close control reads Esc: {out}");
+        assert!(out.contains("Search matters, deadlines, people"), "{out}");
+        for hint in ["Arrow keys to move", "Enter to open", "Esc to close"] {
+            assert!(out.contains(hint), "the foot names `{hint}`: {out}");
+        }
     }
 
     /// The destinations attribute is exactly the list the component was given,

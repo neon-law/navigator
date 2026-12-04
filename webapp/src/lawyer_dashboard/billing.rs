@@ -44,6 +44,9 @@ pub struct Filters {
 /// One time entry as a row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Row {
+    id: Uuid,
+    /// Unbilled, and the viewer's own entry or the viewer is an Owner: the row opens the Edit drawer.
+    editable: bool,
     day: chrono::NaiveDate,
     attorney: String,
     matter_code: String,
@@ -126,9 +129,9 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
     let today = chrono::Utc::now().date_naive();
     let db = consume_context::<store::application_store::ApplicationStore>();
     let brand = crate::app_chrome::request_brand().await;
-    let mut projects = store::access::visible_lawyer_projects_for_brand(
+    let mut projects = store::access::time_review_projects_for_brand(
         &db,
-        Some(actor),
+        actor,
         super::store_role(role),
         brand.as_str(),
     )
@@ -139,6 +142,9 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
         .await
         .map_err(server_error)?;
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
+    let admin_firms = store::firms::admin_firm_ids(&db, actor)
+        .await
+        .map_err(server_error)?;
     let attorneys = store::time_entries::project_timekeepers(&pg, &ids, actor)
         .await
         .map_err(server_error)?;
@@ -178,6 +184,13 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
             };
             let counted = e.billable && status_key != "written_off";
             Some(Row {
+                id: e.id,
+                editable: status_key == "unbilled"
+                    && (e.attorney_id == actor
+                        || role == ViewerRole::Owner
+                        || project
+                            .firm_id
+                            .is_some_and(|firm| admin_firms.contains(&firm))),
                 day: e.performed_on,
                 attorney: names
                     .get(&e.attorney_id)
@@ -234,10 +247,7 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
     let person = store::persons::find_by_id(&db, actor)
         .await
         .map_err(server_error)?
-        .map(|p| crate::redesign::ShellPerson {
-            name: p.name,
-            role: crate::workspace_agenda::role_label(role).into(),
-        });
+        .map(|p| crate::redesign::ShellPerson::of(p, role));
     let axum::Extension(csrf) =
         FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>().await?;
     Ok(TimeEntriesView {
@@ -298,6 +308,14 @@ fn entry_row(row: &Row) -> Element {
     let initials = crate::redesign::initials(&row.attorney);
     rsx! {
         a { class: "erow", href: "/app/projects/{row.matter_code}/finances",
+            title: if row.editable { "Edit this entry" } else { "" },
+            "data-edit-id": if row.editable { row.id.to_string() } else { String::new() },
+            "data-edit-day": "{row.day}",
+            "data-edit-hours": "{hours(i64::from(row.minutes))}",
+            "data-edit-desc": "{row.description}",
+            "data-edit-act": "{row.activity.clone().unwrap_or_default()}",
+            "data-edit-billable": "{row.billable}",
+            "data-edit-matter": "{row.matter_name}",
             "data-csv": "{row.day}\t{row.attorney}\t{row.matter_code}\t{row.activity.clone().unwrap_or_default()}\t{row.description}\t{hours(i64::from(row.minutes))}\t{row.rate_cents}\t{row.cents}\t{row.status}",
             span { class: "avatar", title: "{row.attorney}", "{initials}" }
             div { class: "what",
@@ -396,12 +414,12 @@ fn time_body(view: &TimeEntriesView) -> Element {
             alerts: 0,
             subnav: crate::billing_entry::subnav("Time entries"),
             div { class: "billing-embed", div { class: "billing-app", "data-today": "{view.today}", div { class: "main",
-                {crate::billing_entry::billing_bar("Time entries", view.timer.as_deref(), &format!("{PATH}?day={}", view.today), can_add)}
+                {crate::billing_entry::billing_bar("Time entries", can_add)}
                 div { class: "content",
                     div { class: "page-head",
                         div {
                             h1 { "Time entries" }
-                            p { "Your own entries stay editable until their invoice goes out." }
+                            p { "Entries stay editable until their invoice goes out." }
                         }
                         div { class: "actions",
                             button { class: "btn", r#type: "button", "data-export-csv": "true", "Export CSV" }
@@ -471,6 +489,7 @@ fn time_body(view: &TimeEntriesView) -> Element {
                         }
                     }
                     if can_add { {crate::billing_entry::drawers(&form)} }
+                    {crate::billing_entry::edit_drawer(&view.csrf, PATH)}
                 }
             } } }
         }
@@ -483,6 +502,8 @@ mod tests {
 
     fn row(day: u32, minutes: i32, cents: i64, status: &str, billable: bool) -> Row {
         Row {
+            id: Uuid::nil(),
+            editable: status == "unbilled",
             day: chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap(),
             attorney: "Waleed Amer".into(),
             matter_code: "sample".into(),
@@ -536,6 +557,22 @@ mod tests {
             assert!(html.contains(text), "{text}");
         }
         assert!(html.contains("Review") && html.contains("Export CSV"));
+    }
+
+    #[test]
+    fn an_unbilled_entry_opens_the_edit_drawer_and_an_invoiced_one_does_not() {
+        let html = dioxus_ssr::render_element(time_body(&view(vec![
+            row(2, 72, 39_000, "unbilled", true),
+            row(1, 60, 32_500, "invoiced", true),
+        ])));
+        assert!(html.contains("Edit time entry") && html.contains("id=\"edit-form\""));
+        assert_eq!(
+            html.matches(&format!("data-edit-id=\"{}\"", Uuid::nil()))
+                .count(),
+            1,
+            "only the unbilled row is editable"
+        );
+        assert!(html.contains("data-edit-hours=\"1.2\""));
     }
 
     #[test]

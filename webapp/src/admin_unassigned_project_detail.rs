@@ -201,11 +201,8 @@ pub fn AdminUnassignedProjectDetail() -> Element {
         document::Title { "{view.firm_name} | Project | {view.name}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "admin-unassigned-project", class: "nav-theme lawyer-detail",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "admin-unassigned-project", class: "nav-theme lawyer-detail",
             header { class: "page-header",
                 h1 { class: "project-heading",
                     span { "{view.name}" }
@@ -232,6 +229,7 @@ pub fn AdminUnassignedProjectDetail() -> Element {
                 may_govern_lawyer_side: true,
                 may_govern_client_side: true,
             }
+        }
         }
     }
 }

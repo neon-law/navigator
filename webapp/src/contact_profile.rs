@@ -74,11 +74,8 @@ pub fn ContactProfile() -> Element {
     rsx! {
         document::Title { "{person.name} · Contacts" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        crate::components::AppNavbar {
-            main_id: "workspace-main",
-            destinations: crate::app_chrome::app_destinations(person.role),
-        }
-        main {
+        crate::redesign::AppShell { active: "Contacts", path: "/app/contacts",
+        div {
             id: "workspace-main",
             tabindex: "-1",
             class: "workspace-agenda nav-theme",
@@ -121,6 +118,7 @@ pub fn ContactProfile() -> Element {
                     }
                 }
             }
+        }
         }
     }
 }

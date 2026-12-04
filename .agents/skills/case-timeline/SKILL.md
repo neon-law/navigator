@@ -58,7 +58,11 @@ navigator project docket add \
 - **The entry number is the court's**, as text: `29`, or `29-1` for an attachment. Never renumber.
 - **The kind is closed.** Pick from `pleading`, `motion`, `opposition`, `reply`, `order`, `notice`, `stipulation`,
   `discovery_request`, `discovery_response`, `subpoena`, `expert_disclosure`, `hearing`, `trial`, `appeal`,
-  `settlement`, and `other`. Use `other` only when none of the rest fits.
+  `settlement`, `other`, and `event`. Use `other` only for something on the court's docket that none of the rest fits.
+- **Only the court's docket gets a court number.** `discovery_request`, `discovery_response`, `subpoena`,
+  `expert_disclosure`, `settlement` and `event` (an engagement letter signed, a meet-and-confer, a mediation, a letter
+  to or from a third party) are not on the court's docket: number them `E1`, `E2`, ... in the order they happened. They
+  show as matter activity, with no D.I. number.
 - **The case comes from `navigator.yaml`.** The entry joins the case named under `dockets:` (or `matter.case_number`).
   With several, pass `--docket <case number>`. A matter with no case row yet gets one opened from that number on the
   first write, captioned from `matter:`.

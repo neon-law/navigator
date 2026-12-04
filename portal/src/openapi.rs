@@ -58,29 +58,7 @@ const PLACEHOLDER_BASE_URL: &str = "https://www.your-domain.example";
 /// 4. The documentation placeholder.
 #[must_use]
 pub fn base_url_for(authority: Option<&str>) -> String {
-    if !views::brand::base_url().is_empty() {
-        return views::brand::base_url().to_string();
-    }
-    if let Ok(explicit) = std::env::var("NAV_BASE_URL") {
-        if !explicit.is_empty() {
-            return explicit;
-        }
-    }
-    match authority.filter(|a| !a.is_empty()) {
-        Some(authority) => {
-            // Loopback hosts are dev-only and never TLS-terminated.
-            let scheme = if authority.starts_with("localhost")
-                || authority.starts_with("127.0.0.1")
-                || authority.starts_with("0.0.0.0")
-            {
-                "http"
-            } else {
-                "https"
-            };
-            format!("{scheme}://{authority}")
-        }
-        None => PLACEHOLDER_BASE_URL.to_string(),
-    }
+    views::brand::request_base_url(authority).unwrap_or_else(|| PLACEHOLDER_BASE_URL.to_string())
 }
 
 /// The OpenAPI document with the base URL resolved from env / request
@@ -4162,6 +4140,22 @@ fn canonical_document(base: &str) -> Value {
             "responses": {
               "200": { "description": "The stored deadline", "content": { "application/json": { "schema": { "type": "object" } } } },
               "400": { "description": "The status cannot move", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such deadline, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
+        "/app/api/projects/{id}/deadlines/{deadline_id}/undo": {
+          "post": {
+            "summary": "Undo a deadline check-off",
+            "description": "Reopen a deadline completed in the last five minutes and return the same stored row. After five minutes a complete row is refused, as reopen refuses it. An open row is unchanged.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "deadline_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": {
+              "200": { "description": "The stored deadline", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "The check-off is too old to undo", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such deadline, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
             }

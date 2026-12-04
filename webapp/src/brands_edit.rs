@@ -781,18 +781,14 @@ fn firm_section(view: &BrandsEditView) -> Element {
 
 /// Split from the component so tests render a fixed view.
 pub fn brands_edit_body(view: &BrandsEditView) -> Element {
-    let role = view.role;
     let firm_name = view.firm_name.clone();
     rsx! {
         document::Title { "{firm_name} | Brands | Edit" }
         document::Script { src: "/public/js/brand-social-accounts.js", defer: true }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(role),
-            logo: view.logo.clone(),
-        }
-        main { id: "brands-edit", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "brands-edit", class: "nav-theme",
             p { class: "page-subtitle", id: "brand-website",
                 "{crate::brand_website::BrandWebsite::from_key(&view.key).host_line()}"
             }
@@ -820,6 +816,7 @@ pub fn brands_edit_body(view: &BrandsEditView) -> Element {
                     p { a { href: "/app/admin/brands", "← Brands" } }
                 },
             }
+        }
         }
     }
 }

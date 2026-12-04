@@ -357,6 +357,69 @@ pub async fn visible_lawyer_projects_for_brand(
     Ok(projects)
 }
 
+/// The matters whose time a person reviews on the current host's Brand and Firm: those they participate in, plus every
+/// matter of a Firm where they hold the `admin` membership. A firm's principals audit all of its associates' and
+/// paralegals' time, so a Firm admin sees that Firm's entries on matters they are not on; never another Firm's.
+pub async fn time_review_projects_for_brand(
+    db: &ApplicationStore,
+    person_id: Uuid,
+    role: Role,
+    host_brand: &str,
+) -> Result<Vec<Project>, String> {
+    let mut projects =
+        visible_lawyer_projects_for_brand(db, Some(person_id), role, host_brand).await?;
+    if !role.is_lawyer_tier() {
+        return Ok(projects);
+    }
+    let admin_firms = crate::firms::admin_firm_ids(db, person_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    if admin_firms.is_empty() {
+        return Ok(projects);
+    }
+    let host_firm = crate::firms::firm_id_for_brand_key(db, host_brand)
+        .await
+        .map_err(|error| error.to_string())?;
+    let all = crate::projects::all(db)
+        .await
+        .map_err(|error| error.to_string())?;
+    let firm_matters = firm_admin_matters(all, &projects, &admin_firms, host_firm, host_brand);
+    projects.extend(firm_matters);
+    Ok(projects)
+}
+
+/// Of `all` matters, those a Firm admin reviews beyond the ones already `visible`: the host Firm's own matters on the
+/// host Brand, and only when the person is an admin of that Firm.
+fn firm_admin_matters(
+    all: Vec<Project>,
+    visible: &[Project],
+    admin_firms: &std::collections::HashSet<Uuid>,
+    host_firm: Option<Uuid>,
+    host_brand: &str,
+) -> Vec<Project> {
+    let seen: std::collections::HashSet<Uuid> = visible.iter().map(|p| p.id).collect();
+    all.into_iter()
+        .filter(|p| {
+            !seen.contains(&p.id) && reviews_as_firm_admin(p, admin_firms, host_firm, host_brand)
+        })
+        .collect()
+}
+
+/// Whether a Firm admin reviews `project`'s time from this host: the matter is the host Firm's, on the host Brand,
+/// and the person is an admin of that Firm. Never another Firm's matter, and never from another Brand's host.
+#[must_use]
+pub fn reviews_as_firm_admin<S: std::hash::BuildHasher>(
+    project: &Project,
+    admin_firms: &std::collections::HashSet<Uuid, S>,
+    host_firm: Option<Uuid>,
+    host_brand: &str,
+) -> bool {
+    project.brand == host_brand
+        && project
+            .firm_id
+            .is_some_and(|firm| Some(firm) == host_firm && admin_firms.contains(&firm))
+}
+
 /// Open client Projects with a current, unambiguous questionnaire respondent.
 pub async fn formation_projects_for_lawyer(
     db: &ApplicationStore,
@@ -649,6 +712,57 @@ async fn visible_projects_matching(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_firm_admin_reviews_every_matter_of_their_own_firm_and_none_of_another() {
+        use super::{firm_admin_matters, Project};
+        use uuid::Uuid;
+        let ours = Uuid::new_v4();
+        let theirs = Uuid::new_v4();
+        let matter = |firm: Option<Uuid>, brand: &str| {
+            let mut p: Project = serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(), "code": "m", "name": "M", "status": "open", "brand": brand,
+                "entity_id": Uuid::new_v4(), "firm_id": firm,
+                "inserted_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
+            }))
+            .expect("a minimal project");
+            p.firm_id = firm;
+            p
+        };
+        let participating = matter(Some(ours), "neon");
+        let outside = matter(Some(ours), "neon");
+        let other_firm = matter(Some(theirs), "neon");
+        let no_firm = matter(None, "neon");
+        let all = vec![
+            participating.clone(),
+            outside.clone(),
+            other_firm.clone(),
+            no_firm,
+        ];
+        let admin_of = |firms: &[Uuid]| firms.iter().copied().collect();
+
+        let reviewed = firm_admin_matters(
+            all.clone(),
+            std::slice::from_ref(&participating),
+            &admin_of(&[ours]),
+            Some(ours),
+            "neon",
+        );
+        assert_eq!(
+            reviewed.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![outside.id]
+        );
+
+        assert!(
+            firm_admin_matters(all.clone(), &[], &admin_of(&[theirs]), Some(ours), "neon")
+                .is_empty(),
+            "an admin of another firm sees none of this firm's matters"
+        );
+        assert!(
+            firm_admin_matters(all, &[], &admin_of(&[]), Some(ours), "neon").is_empty(),
+            "a lawyer who is not a firm admin gains nothing"
+        );
+    }
 
     /// The access predicates never consult the reference relation. The
     /// token is split so this guard does not match itself.

@@ -261,6 +261,31 @@ pub async fn assign(
     Ok(updated)
 }
 
+/// A person leaving a matter hands back their open Tasks on it: each `todo` or `in_progress` Task assigned to them
+/// becomes unassigned, journaled as an `assignee_changed` event naming `actor_id`. Done Tasks keep their assignee as
+/// history. Returns how many were unassigned.
+pub async fn unassign_open_for_departure(
+    pg: &PostgresDb,
+    project_id: Uuid,
+    person_id: Uuid,
+    actor_id: Uuid,
+) -> Result<u64, ProjectTaskError> {
+    let mut tx = pg.0.begin().await?;
+    set_audit_context(&mut tx, actor_id, "assignee_changed").await?;
+    let done = sqlx::query(
+        "UPDATE project_task SET assignee_id=NULL,updated_at=$3 \
+         WHERE project_id=$1 AND assignee_id=$2 AND state <> 'done'",
+    )
+    .bind(project_id)
+    .bind(person_id)
+    .bind(Utc::now())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(done)
+}
+
 /// Move a Task one step forward along todo → in_progress → done. The row is
 /// retained in every state.
 pub async fn transition(
@@ -282,6 +307,66 @@ pub async fn transition(
     sqlx::query("UPDATE project_task SET state=$2,updated_at=$3 WHERE id=$1")
         .bind(id)
         .bind(next.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    let updated = fetch_for_update(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(updated)
+}
+
+/// How long after a check-off its Undo still works, for Tasks and Deadlines alike.
+pub const UNDO_MINUTES: i64 = 5;
+
+/// Undo a check-off: put a Task back where it stood before `actor_id` marked it done, within [`UNDO_MINUTES`] of that.
+/// Only the person who checked it off may undo it; after the window, done is final as always. A check-off that took
+/// a Task from to do straight to done (two recorded steps) returns it to to do. The move back is audited like any
+/// other state change.
+pub async fn undo_done(
+    pg: &PostgresDb,
+    id: Uuid,
+    actor_id: Uuid,
+) -> Result<ProjectTask, ProjectTaskError> {
+    let mut tx = pg.0.begin().await?;
+    let before = fetch_for_update(&mut tx, id).await?;
+    if before.state != TaskState::Done {
+        return Ok(before);
+    }
+    // The last two state changes, newest first: who made each, the state it left, and when.
+    let steps: Vec<(Uuid, Option<String>, chrono::DateTime<Utc>)> = sqlx::query_as(
+        "SELECT actor_person_id, before_state->>'state', occurred_at FROM project_task_events \
+         WHERE project_task_id=$1 AND event_kind='state_changed' ORDER BY occurred_at DESC, id DESC LIMIT 2",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let now = Utc::now();
+    let window = chrono::Duration::minutes(UNDO_MINUTES);
+    let Some((by, left, at)) = steps.first() else {
+        return Err(ProjectTaskError::Invalid(
+            "this task was not checked off here",
+        ));
+    };
+    if *by != actor_id || now - *at > window {
+        return Err(ProjectTaskError::Invalid(
+            "only a check-off made in the last five minutes, by the same person, can be undone",
+        ));
+    }
+    let restore = match (left.as_deref(), steps.get(1)) {
+        (Some("in_progress"), Some((first_by, Some(first_left), first_at)))
+            if first_by == by
+                && first_left == "todo"
+                && *at - *first_at < chrono::Duration::seconds(5) =>
+        {
+            TaskState::Todo
+        }
+        (Some("todo"), _) => TaskState::Todo,
+        _ => TaskState::InProgress,
+    };
+    set_audit_context(&mut tx, actor_id, "state_changed").await?;
+    sqlx::query("UPDATE project_task SET state=$2,updated_at=$3 WHERE id=$1")
+        .bind(id)
+        .bind(restore.as_str())
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -526,8 +611,8 @@ mod tests {
     // They share the canonical-schema fixture used across the store crate.
     mod database {
         use super::super::{
-            assign, create, delete, find_by_id, list_events, list_for_project, transition, update,
-            NewProjectTask, ProjectTaskError, TaskState, TaskUpdate,
+            assign, create, delete, find_by_id, list_events, list_for_project, transition,
+            undo_done, update, NewProjectTask, ProjectTaskError, TaskState, TaskUpdate,
         };
         use crate::postgres::fixtures::{connect, fresh_schema};
         use crate::postgres::PostgresDb;
@@ -781,6 +866,59 @@ mod tests {
                     from: "done",
                     to: "in_progress"
                 })
+            ));
+        }
+
+        #[tokio::test]
+        async fn a_fresh_check_off_can_be_undone_by_its_author_only() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let actor = person(&pg, "Actor").await;
+            let other = person(&pg, "Other").await;
+
+            // A check-off from to do (two recorded steps) goes back to to do.
+            let straight = create(&pg, seed.project_id, actor, &task_input(None))
+                .await
+                .unwrap();
+            transition(&pg, straight.id, actor, TaskState::InProgress)
+                .await
+                .unwrap();
+            transition(&pg, straight.id, actor, TaskState::Done)
+                .await
+                .unwrap();
+            assert!(matches!(
+                undo_done(&pg, straight.id, other).await,
+                Err(ProjectTaskError::Invalid(_))
+            ));
+            let undone = undo_done(&pg, straight.id, actor).await.unwrap();
+            assert_eq!(undone.state, TaskState::Todo);
+            // Undoing an open task changes nothing.
+            assert_eq!(
+                undo_done(&pg, straight.id, actor).await.unwrap().state,
+                TaskState::Todo
+            );
+
+            // Past the window, done is final.
+            transition(&pg, straight.id, actor, TaskState::InProgress)
+                .await
+                .unwrap();
+            transition(&pg, straight.id, actor, TaskState::Done)
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "ALTER TABLE project_task_events DISABLE TRIGGER project_task_events_immutable; \
+                 UPDATE project_task_events SET occurred_at = occurred_at - interval '10 minutes'; \
+                 ALTER TABLE project_task_events ENABLE TRIGGER project_task_events_immutable",
+            )
+            .execute(&pg.0)
+            .await
+            .unwrap();
+            assert!(matches!(
+                undo_done(&pg, straight.id, actor).await,
+                Err(ProjectTaskError::Invalid(_))
             ));
         }
 

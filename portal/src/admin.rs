@@ -67,13 +67,18 @@ fn delete_refused_response(message: &str, redirect_to: &'static str) -> Response
     .into_response()
 }
 
+/// Back to a matter's People page with the reason a removal was refused.
+fn participants_refused(participants_path: &str, message: &str) -> Response {
+    crate::project_billing_forms::back_to_page(participants_path, None, Some(message))
+}
+
 const PROJECT_PARTICIPATION_DELETE_ERROR: &str = "Couldn't remove that person from this matter.";
 /// Refusal shown when removing a participation row would strand the matter's
 /// accountable lawyer. The lawyer DRI reaches a matter through this row, so
 /// dropping it while the column still names them would leave a matter whose
 /// own lawyer cannot open it. Reassigning the DRI is the deliberate path.
 const PROJECT_PARTICIPATION_DRI_LOCKOUT_ERROR: &str =
-    "This person is the matter's lawyer DRI. Assign a different lawyer DRI before removing them.";
+    "This person is the matter's lawyer DRI (its lead attorney). Press Make DRI beside another lawyer on this matter, then remove them.";
 /// The one matter surface. Both former prefixes collapse here.
 const APP_PROJECTS_PATH: &str = "/app/projects";
 
@@ -251,6 +256,14 @@ pub fn routes(
         )
         .route("/app/admin/people/{id}/welcome", post(admin_person_welcome))
         .route("/app/admin/people/{id}/delete", post(admin_person_delete))
+        .route(
+            "/app/admin/people/{id}/deactivate",
+            post(admin_person_deactivate),
+        )
+        .route(
+            "/app/admin/people/{id}/reactivate",
+            post(admin_person_reactivate),
+        )
         .route("/app/admin/leads/{id}/status", post(admin_lead_status))
         .route("/app/admin/leads/{id}/convert", post(admin_lead_convert))
         .route("/app/admin/leads/{id}/link", post(admin_lead_link));
@@ -337,6 +350,12 @@ pub fn routes(
         .route(webapp::billing_dashboard::PATH, post(crate::project_billing_forms::save_for_review))
         .route(webapp::lawyer_dashboard::billing::PATH, post(crate::project_billing_forms::daily_billing))
         .route(webapp::billing_pages::SETTINGS_PATH, post(crate::project_billing_forms::set_rate_from_settings))
+        .route(
+            webapp::billing_expenses::PATH,
+            post(crate::expense_forms::create)
+                .layer(DefaultBodyLimit::max(crate::expense_forms::MAX_RECEIPT_BYTES + 64 * 1024)),
+        )
+        .route("/app/portal/time-entries/{id}", post(crate::project_billing_forms::edit_time_entry))
         .route("/app/owner/firms", post(firms_create))
         .route("/app/owner/firms/new/entity", post(firms_new_entity_inline))
         .route("/app/owner/firms/new/admin", post(firms_new_admin_inline))
@@ -966,6 +985,11 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         // The matter dashboard's Tasks tab — native-form doors for the same
         // commands the JSON API in `project_tasks_api` serves (LAW-186). The
         // handlers redirect (303) back to the workbench's Tasks tab.
+        // The Communications tab's Add note (a firm-internal note; redirects back to the tab).
+        .route(
+            &format!("{prefix}/{{project_code}}/communications/note"),
+            post(crate::project_notes_forms::create),
+        )
         .route(
             &format!("{prefix}/{{project_code}}/tasks"),
             post(crate::project_tasks_forms::create),
@@ -978,11 +1002,37 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             &format!("{prefix}/{{project_code}}/tasks/{{task_id}}/transition"),
             post(crate::project_tasks_forms::transition),
         )
+        .route(
+            &format!("{prefix}/{{project_code}}/tasks/{{task_id}}/undo"),
+            post(crate::project_tasks_forms::undo),
+        )
         // The matter dashboard's set-stage control — the browser door to the
         // same command the JSON API in `project_stages_api` serves.
         .route(
             &format!("{prefix}/{{project_code}}/stages/set"),
             post(crate::project_stage_forms::set),
+        )
+        // Pin or unpin an extra tab on the matter's tab strip.
+        .route(
+            &format!("{prefix}/{{project_code}}/tabs/pin"),
+            post(crate::project_tab_forms::pin),
+        )
+        .route(
+            &format!("{prefix}/{{project_code}}/tabs/unpin"),
+            post(crate::project_tab_forms::unpin),
+        )
+        .route(
+            &format!("{prefix}/{{project_code}}/star"),
+            post(crate::project_star_forms::star),
+        )
+        // A matter's Contacts tab: add a contact, and edit one's phone and preferred method.
+        .route(
+            &format!("{prefix}/{{project_code}}/contacts/add"),
+            post(crate::project_contact_forms::add),
+        )
+        .route(
+            &format!("{prefix}/{{project_code}}/contacts/{{person_id}}/edit"),
+            post(crate::project_contact_forms::edit),
         )
         // The matter dashboard's Billing tab — native-form doors for the
         // same commands the time-tracking and invoice-generation JSON APIs
@@ -1019,6 +1069,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         .route(
             &format!("{prefix}/{{project_code}}/rates"),
             post(crate::project_billing_forms::set_matter_rate),
+        )
+        .route(
+            &format!("{prefix}/{{project_code}}/switch"),
+            get(matter_switch),
         )
         .route(
             &format!("{prefix}/{{project_code}}/timer/start"),
@@ -1499,6 +1553,65 @@ async fn admin_person_delete(
         Ok(_) => Redirect::to("/app/admin/people").into_response(),
         Err(e) => Redirect::to(&format!(
             "/app/admin/people?error={}",
+            encode_query_value(&e.user_message())
+        ))
+        .into_response(),
+    }
+}
+
+/// `POST /app/admin/people/{id}/deactivate` — a person has left the firm: they can no longer sign in, people lists and
+/// pickers leave them out, and they come off their matters (`store::people_commands::set_person_active`).
+async fn admin_person_deactivate(
+    State(s): State<AdminState>,
+    session: Option<Extension<SessionData>>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    person_set_active(&s, session.as_deref(), id, false).await
+}
+
+/// `POST /app/admin/people/{id}/reactivate` — undo a deactivation.
+async fn admin_person_reactivate(
+    State(s): State<AdminState>,
+    session: Option<Extension<SessionData>>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    person_set_active(&s, session.as_deref(), id, true).await
+}
+
+async fn person_set_active(
+    s: &AdminState,
+    session: Option<&SessionData>,
+    id: Uuid,
+    active: bool,
+) -> Response {
+    if let Some(forbidden) = admin_gate(session) {
+        return forbidden;
+    }
+    let Some((actor, role)) = session.and_then(|s| s.person_id.map(|actor| (actor, s.role))) else {
+        return not_found_response();
+    };
+    if session.is_some_and(|s| s.viewing_as_dri.is_some()) {
+        return not_found_response();
+    }
+    let page = format!("/app/admin/people/{id}");
+    match store::people_commands::set_person_active(
+        &s.application_store,
+        id,
+        active,
+        actor,
+        role,
+        s.bootstrap_owner_email.as_deref(),
+    )
+    .await
+    {
+        Ok(_) if active => Redirect::to(&format!("{page}?notice=reactivated")).into_response(),
+        Ok(outcome) => Redirect::to(&format!(
+            "{page}?notice=deactivated&removed={}",
+            outcome.removed_from
+        ))
+        .into_response(),
+        Err(e) => Redirect::to(&format!(
+            "{page}?error={}",
             encode_query_value(&e.user_message())
         ))
         .into_response(),
@@ -2476,11 +2589,14 @@ async fn project_view_as_client(
         let authority = headers
             .get(header::HOST)
             .and_then(|host| host.to_str().ok());
-        let base = crate::openapi::base_url_for(authority);
-        let Some(origin) = crate::client_portal::project_origin(&project.brand, &base) else {
+        let Some(origin) = views::brand::project_origin_for_request(&project.brand, authority)
+        else {
             return (
                 StatusCode::CONFLICT,
-                "Open this Project on its Brand's portal to preview it as a client.",
+                webapp::error_pages::client_preview_unavailable(
+                    &webapp::brand_website::brand_label(&project.brand),
+                    &format!("/app/projects/{}", project.code),
+                ),
             )
                 .into_response();
         };
@@ -2583,6 +2699,7 @@ async fn project_view_as_client(
         actor_person_id: session.person_id,
         target_name: target.name,
         target_email: target.email,
+        project_code: Some(project.code.clone()),
     });
     cookies.add(crate::oauth::session_cookie(
         state.sessions.encode(&effective),
@@ -2613,10 +2730,11 @@ async fn stop_viewing_as_dri(
         )
             .into_response();
     };
-    let Some(viewing_as_dri) = session.viewing_as_dri else {
+    let Some(viewing_as_dri) = session.viewing_as_dri.clone() else {
         // Nothing to stop: bounce the firm person back to their own home.
         return Redirect::to("/app/team").into_response();
     };
+    let back = viewing_as_dri.return_to();
     let (person_id, email, role) = match viewing_as_dri.actor_person_id {
         Some(id) => match store::persons::find_by_id(&state.application_store, id).await {
             Ok(Some(actor)) => (Some(actor.id), Some(actor.email), actor.role),
@@ -2649,11 +2767,10 @@ async fn stop_viewing_as_dri(
         state.sessions.encode(&restored),
         state.secure_cookies,
     ));
-    // Every firm tier that can start a DRI view — Clerk, Lawyer, Admin, or
-    // Owner — lands on the shared team home on exit, the same destination
-    // `oauth::post_login_landing` sends every firm tier to. `/app/admin` is
-    // Owner/Admin only and would 403 a restored Clerk or Lawyer.
-    Redirect::to("/app/team").into_response()
+    // Back to the matter the preview started from: the firm tier that started
+    // it was admitted to that matter's workbench. A view that predates the
+    // field lands on the shared team home, as every firm tier's sign-in does.
+    Redirect::to(&back).into_response()
 }
 
 // ---- Entities ----
@@ -4863,6 +4980,8 @@ async fn project_participation_delete(
     if let Err(response) = project_participation_access(session, id).await {
         return response;
     }
+    // A refusal stays on the matter's People page, where the message shows beside the list.
+    let back = project_participants_path(&application_store, id).await;
     // Route the removal through the shared command (#355) — it owns the
     // lawyer-DRI-lockout invariant (the accountability marker rides this row, so
     // removing the DRI's row would strand the matter's accountable lawyer).
@@ -4874,22 +4993,20 @@ async fn project_participation_delete(
     )
     .await
     {
-        Ok(()) => {
-            Redirect::to(&project_participants_path(&application_store, id).await).into_response()
-        }
+        Ok(()) => Redirect::to(&back).into_response(),
         Err(store::participation::RemoveParticipantError::NotFound) => not_found_response(),
         Err(store::participation::RemoveParticipantError::DriLockout) => {
-            delete_refused_response(PROJECT_PARTICIPATION_DRI_LOCKOUT_ERROR, APP_PROJECTS_PATH)
+            participants_refused(&back, PROJECT_PARTICIPATION_DRI_LOCKOUT_ERROR)
         }
         Err(store::participation::RemoveParticipantError::Dri(error)) => {
             // Removing a row that carries a marker is a DRI change, so it can
             // be refused for the same reasons a designation can.
             tracing::warn!(error = %error, project_id = %id, role_id = %role_id, "project participation: dri removal refused");
-            delete_refused_response(&error.to_string(), APP_PROJECTS_PATH)
+            participants_refused(&back, &error.to_string())
         }
         Err(store::participation::RemoveParticipantError::Db(e)) => {
             tracing::error!(error = %e, project_id = %id, role_id = %role_id, "project participation delete failed");
-            delete_refused_response(PROJECT_PARTICIPATION_DELETE_ERROR, APP_PROJECTS_PATH)
+            participants_refused(&back, PROJECT_PARTICIPATION_DELETE_ERROR)
         }
     }
 }
@@ -5334,7 +5451,7 @@ async fn people_csv(
 ) -> crate::admin_csv::CsvBody {
     // Ordered by name, not id: the CSV is a human artifact and an id
     // ordering carries no meaning to its reader.
-    let rows_raw = store::persons::list_directory(&application_store)
+    let rows_raw = store::persons::list_directory_including_former(&application_store)
         .await
         .unwrap_or_default();
     let rows: Vec<Vec<String>> = rows_raw
@@ -5434,6 +5551,28 @@ async fn projects_csv(
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct MatterSwitchQuery {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    tab: String,
+}
+
+/// `GET /app/projects/{code}/switch?code=…&tab=…`: the Deadlines and Timeline tabs' matter switcher without
+/// JavaScript. Sends the reader to the same tab on the chosen matter, whose own page checks access.
+pub(crate) async fn matter_switch(Query(query): Query<MatterSwitchQuery>) -> Redirect {
+    let code_ok = model::projects::is_valid_code(&query.code);
+    let tab = webapp::lawyer_project_detail::MatterTab::ROUTED
+        .into_iter()
+        .find(|tab| tab.segment() == query.tab);
+    match (code_ok, tab) {
+        (true, Some(tab)) => Redirect::to(&tab.href(&query.code)),
+        (true, None) => Redirect::to(&format!("/app/projects/{}", query.code)),
+        _ => Redirect::to("/app/projects"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -5444,6 +5583,34 @@ mod tests {
     use crate::session::SessionData;
     use store::persons::Role;
     use uuid::Uuid;
+
+    /// The matter switcher goes to the matter's tab, its Overview for an unknown tab, and the matter list for a code
+    /// that is not a matter code.
+    #[tokio::test]
+    async fn the_matter_switcher_only_follows_a_valid_matter_code() {
+        use axum::response::IntoResponse;
+        let go = |code: &str, tab: &str| {
+            let query = super::MatterSwitchQuery {
+                code: code.into(),
+                tab: tab.into(),
+            };
+            async move {
+                super::matter_switch(axum::extract::Query(query))
+                    .await
+                    .into_response()
+                    .headers()["location"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+        let tab = webapp::lawyer_project_detail::MatterTab::ROUTED[1];
+        assert_eq!(go("tansy", tab.segment()).await, tab.href("tansy"));
+        assert_eq!(go("tansy", "nonsense").await, "/app/projects/tansy");
+        for bad in ["", "//evil.example", "Tansy", "a/b", "new"] {
+            assert_eq!(go(bad, "").await, "/app/projects", "{bad:?}");
+        }
+    }
 
     #[test]
     fn blog_video_upload_requires_an_mp4_container_header() {

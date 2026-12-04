@@ -333,6 +333,29 @@ fn workflow_states_from_yaml(frontmatter: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A workflow state or template code as words: `lawyer_review` → `Lawyer review`, `BEGIN` → `Begin`,
+/// `sample_litigation__engagement` → `Sample litigation · Engagement`.
+fn words(code: &str) -> String {
+    code.split("__")
+        .map(|part| {
+            let spaced = part.replace('_', " ").to_lowercase();
+            let mut chars = spaced.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// `Dec 3, 2026` from an RFC 3339 timestamp; anything else as it came.
+fn stamp_date(stamp: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(stamp).map_or_else(
+        |_| stamp.to_string(),
+        |t| t.format("%b %-d, %Y").to_string(),
+    )
+}
+
 fn notation_columns(rows: &[ProjectNotationRow]) -> Vec<String> {
     let mut columns = Vec::new();
     for row in rows {
@@ -369,7 +392,7 @@ fn notation_state_cell(row: &ProjectNotationRow, state: &str) -> String {
         "·"
     };
     match entered {
-        Some(time) => format!("{mark} {time}"),
+        Some(time) => format!("{mark} {}", stamp_date(time)),
         None => mark.to_string(),
     }
 }
@@ -388,9 +411,9 @@ pub fn ProjectNotationBoard(rows: Vec<ProjectNotationRow>) -> Element {
                 div { class: "nav-table-wrap",
                     table { class: "nav-table",
                         thead { tr {
-                            for state in columns.iter() { th { scope: "col", "{state}" } }
+                            for state in columns.iter() { th { scope: "col", "{words(state)}" } }
                             th { scope: "col", "Template" }
-                            th { scope: "col", "Notation UUID" }
+                            th { scope: "col", "Notation" }
                             th { scope: "col", "Client email" }
                             th { scope: "col", "Signature request" }
                             th { scope: "col", "Last transition" }
@@ -401,21 +424,27 @@ pub fn ProjectNotationBoard(rows: Vec<ProjectNotationRow>) -> Element {
                                     for state in columns.iter() {
                                         td { "{notation_state_cell(row, state)}" }
                                     }
-                                    th { scope: "row", "{row.template_code}" }
+                                    th { scope: "row", title: "{row.template_code}", "{words(&row.template_code)}" }
                                     td {
                                         if let Some(id) = row.notation_id.as_deref() {
                                             if row.current_state.as_deref() == Some("BEGIN") {
-                                                a { href: "/app/lawyer/notations/{id}/step", "{id}" }
+                                                a { href: "/app/lawyer/notations/{id}/step", title: "{id}", "Continue" }
                                             } else {
-                                                a { href: "/app/lawyer/notations/{id}/review", "{id}" }
+                                                a { href: "/app/lawyer/notations/{id}/review", title: "{id}", "Review" }
                                             }
                                         } else {
                                             "{row.unopened_label()}"
                                         }
                                     }
                                     td { "{row.respondent_email.as_deref().unwrap_or(\"—\")}" }
-                                    td { "{row.signature_request_id.as_deref().unwrap_or(\"—\")}" }
-                                    td { "{row.last_transition_at.as_deref().unwrap_or(\"—\")}" }
+                                    td {
+                                        if let Some(id) = row.signature_request_id.as_deref() {
+                                            span { title: "{id}", "Requested" }
+                                        } else {
+                                            "—"
+                                        }
+                                    }
+                                    td { class: "nowrap", "{row.last_transition_at.as_deref().map_or_else(|| \"—\".to_string(), stamp_date)}" }
                                 }
                             }
                         }
@@ -480,9 +509,54 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("client@example.test"), "{html}");
-        assert!(html.contains("signature-uuid"), "{html}");
+        assert!(html.contains(r#"title="signature-uuid""#), "{html}");
         assert!(html.contains("never started"), "{html}");
-        assert!(html.contains("2026-09-25T14:03:00Z"), "{html}");
+        assert!(html.contains("Sep 25, 2026"), "{html}");
+    }
+
+    /// The board reads as words: states and templates are named, times are dates, and a run opens by a
+    /// "Continue" or "Review" link whose full id rides in its title rather than filling the cell.
+    #[test]
+    fn the_notation_board_reads_as_words_not_raw_identifiers() {
+        let live = ProjectNotationRow {
+            template_code: "sample_litigation__engagement".to_string(),
+            notation_id: Some("01a238c6-9c6b-7171-87c8-14f7ed9bb587".to_string()),
+            current_state: Some("lawyer_review".to_string()),
+            workflow_states: vec!["BEGIN".to_string(), "lawyer_review".to_string()],
+            state_entered_at: [(
+                "BEGIN".to_string(),
+                "2026-12-03T04:44:24.975803+00:00".to_string(),
+            )]
+            .into(),
+            signature_request_id: Some("sig-1".to_string()),
+            last_transition_at: Some("2026-12-04T01:32:05.180058+00:00".to_string()),
+            ..ProjectNotationRow::default()
+        };
+        let html = dioxus_ssr::render_element(rsx! { ProjectNotationBoard { rows: vec![live] } });
+        for words in [
+            "Begin",
+            "Lawyer review",
+            "Sample litigation · Engagement",
+            "Dec 3, 2026",
+            "Dec 4, 2026",
+            ">Review<",
+            ">Requested<",
+        ] {
+            assert!(html.contains(words), "missing `{words}`: {html}");
+        }
+        for raw in [
+            ">BEGIN<",
+            ">lawyer_review<",
+            "T04:44:24",
+            ">01a238c6-9c6b-7171-87c8-14f7ed9bb587<",
+            ">sig-1<",
+        ] {
+            assert!(!html.contains(raw), "raw `{raw}` on the board: {html}");
+        }
+        assert!(
+            html.contains(r#"title="01a238c6-9c6b-7171-87c8-14f7ed9bb587""#),
+            "{html}"
+        );
     }
 
     #[test]
@@ -492,7 +566,7 @@ mod tests {
             html.contains("No notation templates are registered on this project."),
             "{html}"
         );
-        assert!(!html.contains("Notation UUID"), "{html}");
+        assert!(!html.contains("<table"), "{html}");
     }
 
     #[test]
@@ -535,11 +609,8 @@ mod tests {
         };
         assert_eq!(
             notation_state_cell(&completed, "declined"),
-            "✗ 2026-09-25T15:00:00Z"
+            "✗ Sep 25, 2026"
         );
-        assert_eq!(
-            notation_state_cell(&completed, "failed"),
-            "✗ 2026-09-25T16:00:00Z"
-        );
+        assert_eq!(notation_state_cell(&completed, "failed"), "✗ Sep 25, 2026");
     }
 }

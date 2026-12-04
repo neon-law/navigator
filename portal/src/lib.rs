@@ -103,6 +103,7 @@ mod dev_reload;
 pub(crate) mod docket_api;
 pub(crate) mod efilings_api;
 mod ephemeris_reference;
+pub(crate) mod expense_forms;
 pub(crate) mod firm_admin_api;
 pub(crate) mod firm_forgejo_api;
 pub(crate) mod firm_secret_api;
@@ -117,10 +118,14 @@ mod private_chart;
 mod profile_birth_details;
 pub(crate) mod project_billing_api;
 pub(crate) mod project_billing_forms;
+pub(crate) mod project_contact_forms;
 pub(crate) mod project_costs_api;
 pub(crate) mod project_labels_api;
+pub(crate) mod project_notes_forms;
 pub(crate) mod project_stage_forms;
 pub(crate) mod project_stages_api;
+pub(crate) mod project_star_forms;
+pub(crate) mod project_tab_forms;
 pub(crate) mod project_tasks_api;
 pub(crate) mod project_tasks_forms;
 mod receipt_mercury;
@@ -1308,6 +1313,7 @@ pub fn bootstrap_with_forgejo_oidc(
         state.sessions.clone(),
         state.policy.clone(),
         state.auth.clone(),
+        state.application_store.clone(),
     );
     let dioxus_app_brands = dioxus_app::app_brands_router(
         state.sessions.clone(),
@@ -1953,8 +1959,8 @@ pub fn bootstrap_with_forgejo_oidc(
         state.auth.clone(),
     );
     let workspace_documents = dioxus_app::csrf_page_router(
-        webapp::workspace_directory::DOCUMENTS,
-        webapp::workspace_directory::Documents,
+        webapp::workspace_documents::DOCUMENTS,
+        webapp::workspace_documents::Documents,
         state.application_store.clone(),
         state.sessions.clone(),
         state.policy.clone(),
@@ -1969,8 +1975,8 @@ pub fn bootstrap_with_forgejo_oidc(
         state.auth.clone(),
     );
     let workspace_contacts = dioxus_app::csrf_page_router(
-        webapp::workspace_directory::CONTACTS,
-        webapp::workspace_directory::Contacts,
+        webapp::workspace_contacts::CONTACTS,
+        webapp::workspace_contacts::Contacts,
         state.application_store.clone(),
         state.sessions.clone(),
         state.policy.clone(),
@@ -2035,6 +2041,14 @@ pub fn bootstrap_with_forgejo_oidc(
     let billing_matters = dioxus_app::csrf_page_router(
         webapp::billing_pages::MATTERS_PATH,
         webapp::billing_pages::BillingMatters,
+        state.application_store.clone(),
+        state.sessions.clone(),
+        state.policy.clone(),
+        state.auth.clone(),
+    );
+    let billing_expenses = dioxus_app::csrf_page_router(
+        webapp::billing_pages::EXPENSES_PATH,
+        webapp::billing_pages::BillingExpenses,
         state.application_store.clone(),
         state.sessions.clone(),
         state.policy.clone(),
@@ -2548,6 +2562,7 @@ pub fn bootstrap_with_forgejo_oidc(
         workspace_reports,
         billing_dashboard,
         billing_matters,
+        billing_expenses,
         billing_invoices,
         billing_reports,
         billing_settings,

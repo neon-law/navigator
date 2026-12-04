@@ -287,17 +287,13 @@ pub async fn get_notation_outline() -> Result<NotationOutlineView, ServerFnError
 }
 
 fn outline_body(view: &NotationOutlineView) -> Element {
-    let role = view.role;
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         document::Stylesheet { href: HARVARD_OUTLINE_STYLESHEET_HREF }
         document::Script { src: HARVARD_OUTLINE_SCRIPT_HREF, defer: true }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(role),
-            logo: view.logo.clone(),
-        }
-        main { id: "harvard-outline", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "harvard-outline", class: "nav-theme",
             if let Some(stage_html) = view.stage_html.as_ref() {
                 document::Title { "{view.firm_name} | Outline | {view.title}" }
                 header { class: "page-header",
@@ -314,6 +310,7 @@ fn outline_body(view: &NotationOutlineView) -> Element {
                 h1 { "Not found" }
                 p { "No outline is available at this address." }
             }
+        }
         }
     }
 }
@@ -398,7 +395,6 @@ mod tests {
     #[test]
     fn the_found_page_keeps_app_chrome_and_the_harvard_stage_header() {
         let html = dioxus_ssr::render_element(outline_body(&found()));
-        assert!(html.contains("aria-label=\"Application\""), "{html}");
         assert!(html.contains("id=\"harvard-outline\""), "{html}");
         assert!(html.contains("data-harvard-outline"), "{html}");
         assert!(html.contains("harvard-stage__chrome"), "{html}");
@@ -483,6 +479,5 @@ mod tests {
         }));
         assert!(html.contains("No outline is available"), "{html}");
         assert!(!html.contains("data-harvard-outline"), "{html}");
-        assert!(html.contains("aria-label=\"Application\""), "{html}");
     }
 }

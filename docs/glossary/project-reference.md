@@ -5,9 +5,10 @@ description: "A Project Reference names a Person or Entity a Project verified wi
 
 A [Project](project.md) naming a [Person](person.md) or an [Entity](entity.md) it has verified — a counterparty's
 officer, its registered agent, the signatory on the instrument, the adverse party, the counterparty organization itself,
-or someone who works at a government office — with **no standing on the matter attached**. PostgreSQL's
-`project_reference` row links the Project to a typed Person or Entity and records a `reason` (`counterparty_officer`,
-`registered_agent`, `signatory`, `adverse_party`, `counterparty_entity`, or `government_official`).
+someone who works at a government office, or anyone else the matter needs to reach — with **no standing on the matter
+attached**. PostgreSQL's `project_reference` row links the Project to a typed Person or Entity and records a `reason`
+(`counterparty_officer`, `registered_agent`, `signatory`, `adverse_party`, `counterparty_entity`, `government_official`,
+`opposing_counsel`, `court`, `court_clerk`, `expert`, `witness`, `family`, `fiduciary`, or `other_contact`).
 
 A reference is deliberately not a [Person–Project Role](personproject-role.md). Every [participation](participation.md)
 value grants a lens on the matter, and a counterparty must never have one; yet the [Conflict-Check
@@ -37,6 +38,12 @@ Each `reason` maps to the [Relationship Edge Kind](relationship-edge-kind.md) th
 - `signatory` → [`agent_of`](agent-of-edge.md), from the signatory to the party it signs for.
 - `government_official` names a Person who works at a government office, such as an auditor or inspector. It records
   the reference alone.
+
+- `opposing_counsel`, `court`, `court_clerk`, `expert`, `witness`, `family`, `fiduciary` and `other_contact` are the
+  matter's contacts: opposing counsel, the court and its clerk, experts and witnesses, the client's family, a fiduciary,
+  and anyone else. They record the reference alone. A matter's Contacts tab groups every reference by side (client side,
+  other side, court, other) beside the client, and its Add contact form writes these reasons for a Person, found or
+  created by email. Each Person may carry a [Contact Preference](contact-preference.md).
 
 Only `adverse_party` writes its edge today, through `navigator project adverse add`; the other reasons record the
 reference alone.

@@ -48,6 +48,7 @@ pub mod conversation;
 pub mod csrf;
 pub mod design;
 mod ephemeris_labels;
+pub mod local_path;
 pub mod matter_workspace;
 pub mod sandbox;
 // Server-only: the DocuSign consent callback is returned inline from
@@ -112,6 +113,7 @@ pub mod letter_detail;
 pub mod litigation_page;
 pub mod marketing_page;
 pub mod matter_directory;
+pub mod matter_redesign;
 pub mod matter_surface;
 pub mod notations_about;
 // The Same Day Legal subscription shell. `same-day-mobile/` launches it natively;
@@ -170,7 +172,8 @@ pub mod transactional_page;
 pub mod walker_step;
 pub mod whatsapp_export;
 pub mod workspace_agenda;
-pub mod workspace_directory;
+pub mod workspace_contacts;
+pub mod workspace_documents;
 pub mod world_page;
 
 /// The root component `web` renders on the server and the wasm client
@@ -238,4 +241,5 @@ pub mod communication_dashboard;
 
 pub mod billing_dashboard;
 pub mod billing_entry;
+pub mod billing_expenses;
 pub mod billing_pages;

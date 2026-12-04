@@ -136,8 +136,8 @@ fn people_new_body(view: &PeopleNewView) -> Element {
         document::Title { "{title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "people-new", destinations: crate::app_chrome::app_destinations(view.role) }
-        main { id: "people-new", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "people-new", tabindex: "-1", class: "nav-theme",
             if let Some(error) = view.error.as_ref() {
                 p { class: "nav-form-error", role: "alert", "{error}" }
             }
@@ -149,6 +149,7 @@ fn people_new_body(view: &PeopleNewView) -> Element {
                 fields,
             }
             p { a { href: "{CREATE_PATH}", "← Cancel" } }
+        }
         }
     }
 }

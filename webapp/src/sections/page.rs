@@ -46,6 +46,12 @@ pub struct MatterPageView {
     pub logo: Option<crate::components::AppLogo>,
     pub tokens_href: String,
     pub viewing_as_dri: Option<crate::components::ClientDriView>,
+    /// The signed-in person, for the redesign's sidebar on the firm's view.
+    #[serde(default)]
+    pub shell_person: Option<crate::redesign::ShellPerson>,
+    /// The extra tabs this matter pins after the fixed nine, oldest first.
+    #[serde(default)]
+    pub pinned_tabs: Vec<String>,
 }
 
 impl std::fmt::Debug for MatterPageView {
@@ -75,6 +81,8 @@ impl MatterPageView {
             logo: None,
             tokens_href: String::new(),
             viewing_as_dri: None,
+            shell_person: None,
+            pinned_tabs: Vec::new(),
         }
     }
 }
@@ -141,6 +149,8 @@ pub enum MatterTab {
     Documents,
     Billing,
     Participants,
+    /// Everyone tied to the matter who is not on the firm: the client, the other side, the court, and others.
+    Contacts,
     Testimonial,
     Timeline,
     Docket,
@@ -153,7 +163,7 @@ pub enum MatterTab {
 
 impl MatterTab {
     /// Every built-in with its own path, which the show-page mount routes.
-    pub const ROUTED: [Self; 15] = [
+    pub const ROUTED: [Self; 16] = [
         Self::Onboarding,
         Self::Deadlines,
         Self::Billing,
@@ -161,6 +171,7 @@ impl MatterTab {
         Self::Communications,
         Self::Documents,
         Self::Participants,
+        Self::Contacts,
         Self::Testimonial,
         Self::Timeline,
         Self::Docket,
@@ -172,7 +183,7 @@ impl MatterTab {
     ];
 
     /// The built-in sections available on the firm workbench.
-    pub const WORKBENCH: [Self; 14] = [
+    pub const WORKBENCH: [Self; 15] = [
         Self::Onboarding,
         Self::Deadlines,
         Self::Billing,
@@ -180,6 +191,7 @@ impl MatterTab {
         Self::Communications,
         Self::Documents,
         Self::Participants,
+        Self::Contacts,
         Self::Timeline,
         Self::Docket,
         Self::Notes,
@@ -209,6 +221,7 @@ impl MatterTab {
             Self::Documents => "documents",
             Self::Billing => "finances",
             Self::Participants => "participants",
+            Self::Contacts => "contacts",
             Self::Testimonial => "testimonial",
             Self::Timeline => "matter-timeline",
             Self::Docket => "court-docket",
@@ -233,6 +246,7 @@ impl MatterTab {
             Self::Documents => "Documents",
             Self::Billing => "Finances",
             Self::Participants => "Participants",
+            Self::Contacts => "Contacts",
             Self::Testimonial => "Testimonial",
             Self::Timeline => "Matter timeline",
             Self::Docket => "Court docket",
@@ -302,16 +316,7 @@ pub fn builtin_tabs(code: &str, viewer: store::access::MatterViewer) -> Vec<Page
     match viewer {
         MatterViewer::Lawyer | MatterViewer::LawyerDri => MatterTab::WORKBENCH
             .iter()
-            .flat_map(|tab| {
-                let mut tabs = vec![tab.page_tab(code)];
-                if *tab == MatterTab::Documents {
-                    tabs.push(PageTab {
-                        label: "Contacts".into(),
-                        href: format!("/app/contacts?project={code}"),
-                    });
-                }
-                tabs
-            })
+            .map(|tab| tab.page_tab(code))
             .collect(),
         MatterViewer::Clerk => vec![
             PageTab {
@@ -396,6 +401,27 @@ pub async fn stored_page_tabs(
         });
     }
     tabs
+}
+
+/// The matter's pinned tabs, oldest first. A read failure shows the fixed strip alone.
+#[cfg(feature = "server")]
+pub async fn stored_pins(project_id: uuid::Uuid) -> Vec<String> {
+    match store::postgres::PostgresDb::application().await {
+        Ok(pg) => store::pinned_tabs::list(&pg, project_id)
+            .await
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The pins a lens sees: the firm's, or none for a client or clerk.
+#[cfg(feature = "server")]
+async fn lawyer_pins(lens: PageLens, project_id: uuid::Uuid) -> Vec<String> {
+    if lens == PageLens::Lawyer {
+        stored_pins(project_id).await
+    } else {
+        Vec::new()
+    }
 }
 
 /// The sections `slug` shows on `lens`, in declared order, or `None` when the
@@ -534,6 +560,12 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         role,
         logo: crate::app_chrome::app_logo_from_context().await,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
+        pinned_tabs: lawyer_pins(lens, project.id).await,
+        shell_person: if lens == PageLens::Lawyer {
+            crate::workspace_agenda::shell_person(&application_store, person_id, role).await?
+        } else {
+            None
+        },
     })
 }
 
@@ -1136,6 +1168,21 @@ pub fn CaseNav(tabs: Vec<PageTab>, current: String, #[props(default)] workbench:
     rsx! { crate::components::Tabs { aria_label: "Matter pages".to_string(), tabs, show_label: workbench } }
 }
 
+/// A matter's pages in the prototype's tab strip (`nav.tabs`), for the client and clerk views; one page shows none.
+pub fn tab_strip(tabs: &[PageTab], current: &str) -> Element {
+    if tabs.len() < 2 {
+        return rsx! {};
+    }
+    rsx! {
+        nav { class: "tabs", "aria-label": "Matter pages",
+            for tab in tabs.iter() {
+                a { class: if tab.href == current { "on" } else { "" }, href: "{tab.href}",
+                    "aria-current": (tab.href == current).then_some("page"), "{tab.label}" }
+            }
+        }
+    }
+}
+
 /// Project title and shared navigation used by built-in and declared pages.
 #[component]
 pub fn MatterHeading(
@@ -1175,18 +1222,14 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
         if !view.tokens_href.is_empty() {
             document::Stylesheet { href: "{view.tokens_href}" }
         }
-        crate::components::AppNavbar {
-            main_id: "matter-page",
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "matter-page", tabindex: "-1",
+        crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
+        crate::redesign::AppShell { active: "Projects", path: "{current}",
+        div { id: "matter-page",
             "data-matter-page-root": "true",
             "data-hydrated": "{hydrated}",
             onmounted: move |_| hydrated.set(true),
             class: "nav-theme portal-detail",
             "data-lens": view.lens.as_str(),
-            crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
             header { class: "page-header",
                 MatterHeading { name: view.matter_name.clone(), code: heading_code, tabs: view.tabs.clone(), current }
             }
@@ -1194,6 +1237,7 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
             for section in view.sections.iter() {
                 SectionBody { view: section.clone() }
             }
+        }
         }
     }
 }
@@ -1206,6 +1250,9 @@ pub fn MatterPage() -> Element {
         Some(Ok(view)) => view.clone(),
         _ => MatterPageView::not_found(ViewerRole::default()),
     };
+    if view.lens == PageLens::Lawyer && !view.title.is_empty() {
+        return rsx! { crate::matter_redesign::MatterPageInShell { view } };
+    }
     rsx! { MatterPageBody { view } }
 }
 
@@ -1250,6 +1297,8 @@ mod tests {
             logo: None,
             tokens_href: String::new(),
             viewing_as_dri: None,
+            shell_person: None,
+            pinned_tabs: Vec::new(),
         }
     }
 
@@ -1469,8 +1518,8 @@ mod tests {
                 "/app/projects/m/finances",
                 "/app/projects/m/communications",
                 "/app/projects/m/documents",
-                "/app/contacts?project=m",
                 "/app/projects/m/participants",
+                "/app/projects/m/contacts",
                 "/app/projects/m/matter-timeline",
                 "/app/projects/m/court-docket",
                 "/app/projects/m/matter-notes",

@@ -457,6 +457,81 @@ pub async fn write_off(
     fetch(pg, id).await
 }
 
+/// A lawyer's correction to an entry before it is invoiced: the date, the minutes, the description, the activity and
+/// whether it bills. Everything else (matter, attorney, source, stage, status) stays; the database refuses otherwise.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TimeEntryEdit {
+    pub performed_on: NaiveDate,
+    pub minutes: i32,
+    pub description: String,
+    pub activity: Option<String>,
+    pub billable: bool,
+    /// The rate an entry takes when it turns billable (it keeps its saved rate otherwise). Ignored unless the edit
+    /// turns a non-billable entry billable.
+    pub rate_when_newly_billable: Option<i32>,
+}
+
+/// Edit an unbilled entry, journaled as an `edited` event with the whole before and after state. An entry drawn into a
+/// billing batch, invoiced or written off is refused, and so is an edit that changes nothing.
+///
+/// # Errors
+///
+/// [`TimeEntryError::Invalid`] for out-of-range minutes, a blank description, a resolved entry, an edit that changes
+/// nothing, or an entry turned billable with no rate; [`TimeEntryError::NotFound`] when there is no such entry.
+pub async fn edit(
+    pg: &PostgresDb,
+    id: Uuid,
+    actor_id: Uuid,
+    change: &TimeEntryEdit,
+) -> Result<TimeEntry, TimeEntryError> {
+    if !(1..=MAX_MINUTES_PER_DAY).contains(&change.minutes) {
+        return Err(TimeEntryError::Invalid("minutes"));
+    }
+    let description = change.description.trim();
+    if description.is_empty() || description.len() > 2000 {
+        return Err(TimeEntryError::Invalid("description"));
+    }
+    let activity = clean_activity(change.activity.as_deref());
+    let mut tx = pg.0.begin().await?;
+    let before = fetch_for_update(&mut tx, id).await?;
+    if before.billing_status != BillingStatus::Unbilled {
+        return Err(TimeEntryError::Invalid("entry is no longer editable"));
+    }
+    let rate = if change.billable && !before.billable {
+        match change.rate_when_newly_billable {
+            Some(rate) if rate >= 0 => rate,
+            _ => return Err(TimeEntryError::Invalid("rate")),
+        }
+    } else {
+        before.rate_cents_per_hour
+    };
+    if before.performed_on == change.performed_on
+        && before.minutes == change.minutes
+        && before.description == description
+        && before.activity == activity
+        && before.billable == change.billable
+    {
+        return Err(TimeEntryError::Invalid("nothing changed"));
+    }
+    set_audit_context(&mut tx, actor_id, "edited").await?;
+    sqlx::query(
+        "UPDATE time_entry SET performed_on=$2,minutes=$3,description=$4,activity=$5,billable=$6,\
+         rate_cents_per_hour=$7,updated_at=$8 WHERE id=$1",
+    )
+    .bind(id)
+    .bind(change.performed_on)
+    .bind(change.minutes)
+    .bind(description)
+    .bind(activity)
+    .bind(change.billable)
+    .bind(rate)
+    .bind(Utc::now())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    fetch(pg, id).await
+}
+
 /// Draw unbilled entries into a pending billing batch: Unbilled → Reserved,
 /// all-or-nothing. A reserved entry cannot be written off — the batch's
 /// provider call bills it, or the batch releases it back here.
@@ -981,8 +1056,9 @@ mod tests {
     // crate.
     mod database {
         use super::super::{
-            create, list_events, list_for_project, mark_invoiced, set_stage, unbilled_billable,
-            wip_billable, write_off, BillingStatus, NewTimeEntry, TimeEntryError, TimeEntrySource,
+            create, edit, list_events, list_for_project, mark_invoiced, set_audit_context,
+            set_stage, unbilled_billable, wip_billable, write_off, BillingStatus, NewTimeEntry,
+            TimeEntryEdit, TimeEntryError, TimeEntrySource,
         };
         use crate::postgres::fixtures::{connect, fresh_schema};
         use crate::postgres::PostgresDb;
@@ -1232,6 +1308,113 @@ mod tests {
             );
             assert_eq!(created.source, TimeEntrySource::Manual);
             assert_eq!(created.billing_status, BillingStatus::Unbilled);
+        }
+
+        #[tokio::test]
+        async fn an_attorney_who_logged_time_leaves_the_matter_and_their_entries_stay() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let actor = person(&pg, "Actor").await;
+            let logged = create(&pg, seed.project_id, actor, &entry(seed.attorney, 30, true))
+                .await
+                .unwrap();
+            let removed =
+                sqlx::query("DELETE FROM person_project_role WHERE project_id=$1 AND person_id=$2")
+                    .bind(seed.project_id)
+                    .bind(seed.attorney)
+                    .execute(pg.pool())
+                    .await
+                    .expect("a timekeeper can leave the matter")
+                    .rows_affected();
+            assert_eq!(removed, 1);
+            let kept = super::super::find_by_id(&pg, logged.id).await.unwrap();
+            assert_eq!(
+                kept.attorney_id, seed.attorney,
+                "the entry still names who did the work"
+            );
+            assert!(
+                create(&pg, seed.project_id, actor, &entry(seed.attorney, 30, true))
+                    .await
+                    .is_err(),
+                "someone no longer on the matter cannot log new time on it"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_unbilled_entry_is_edited_with_its_history_and_a_resolved_one_is_not() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let actor = person(&pg, "Actor").await;
+            let created = create(&pg, seed.project_id, actor, &entry(seed.attorney, 90, true))
+                .await
+                .unwrap();
+            let mut change = TimeEntryEdit {
+                performed_on: created.performed_on,
+                minutes: 60,
+                description: "Drafted the motion to compel (reduced)".into(),
+                activity: Some("Drafting".into()),
+                billable: true,
+                rate_when_newly_billable: Some(1),
+            };
+            let edited = edit(&pg, created.id, actor, &change).await.unwrap();
+            assert_eq!(edited.minutes, 60);
+            assert_eq!(edited.activity.as_deref(), Some("Drafting"));
+            assert_eq!(
+                edited.rate_cents_per_hour, 25_000,
+                "an edit keeps the saved rate"
+            );
+            let events = list_events(&pg, created.id).await.unwrap();
+            let last = events.last().unwrap();
+            assert_eq!(last.event_kind, "edited");
+            assert_eq!(
+                last.before_state.as_ref().unwrap()["minutes"],
+                90,
+                "the history keeps the original time"
+            );
+            assert_eq!(last.after_state["minutes"], 60);
+
+            assert!(
+                matches!(
+                    edit(&pg, created.id, actor, &change).await,
+                    Err(TimeEntryError::Invalid("nothing changed"))
+                ),
+                "an edit must change something"
+            );
+
+            // Turned non-billable and back: billable again takes the rate given then.
+            change.billable = false;
+            edit(&pg, created.id, actor, &change).await.unwrap();
+            change.billable = true;
+            change.rate_when_newly_billable = Some(30_000);
+            let rebilled = edit(&pg, created.id, actor, &change).await.unwrap();
+            assert_eq!(rebilled.rate_cents_per_hour, 30_000);
+
+            // An invoiced entry is locked, and the database refuses a hand-written edit of the matter too.
+            let invoice = ledger_invoice(&pg, seed.project_id).await;
+            mark_invoiced(&pg, &[created.id], actor, invoice, false)
+                .await
+                .unwrap();
+            change.minutes = 30;
+            assert!(matches!(
+                edit(&pg, created.id, actor, &change).await,
+                Err(TimeEntryError::Invalid("entry is no longer editable"))
+            ));
+            let other = create(&pg, seed.project_id, actor, &entry(seed.attorney, 30, true))
+                .await
+                .unwrap();
+            let mut tx = pg.0.begin().await.unwrap();
+            set_audit_context(&mut tx, actor, "edited").await.unwrap();
+            let moved = sqlx::query("UPDATE time_entry SET rate_cents_per_hour=1 WHERE id=$1")
+                .bind(other.id)
+                .execute(&mut *tx)
+                .await;
+            assert!(moved.is_err(), "an edit never reprices a saved entry");
         }
 
         #[tokio::test]

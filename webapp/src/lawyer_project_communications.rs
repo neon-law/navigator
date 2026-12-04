@@ -164,64 +164,110 @@ pub fn notes_tab(view: &LawyerDetailView) -> Element {
     }
 }
 
-/// The Communications tab's body: every logged email, text, and call on the
-/// Project, oldest first — the log emails write with or without a call — and
-/// the way to the Project inbox, where new messages are triaged and answered.
-/// Direction prints as a plain word, never an icon or colour alone.
+/// How a message reads in the feed's meta line, in plain words (never an icon or colour alone).
+fn kind_label(row: &CommunicationRow) -> String {
+    match row.channel.as_str() {
+        "note" => "Note · internal".into(),
+        "email_inbound" => "Email received".into(),
+        "email_outbound" => "Email sent".into(),
+        "sms_inbound" => "Text received".into(),
+        "sms_outbound" => "Text sent".into(),
+        "call" => format!("Call · {}", row.direction),
+        "notion_meeting" => "Meeting (Notion)".into(),
+        other => format!("{} · {}", other.replace('_', " "), row.direction),
+    }
+}
+
+fn kind_icon(channel: &str) -> &'static str {
+    match channel {
+        "note" => "form",
+        "call" => "clock",
+        "notion_meeting" => "users",
+        _ => "inbox",
+    }
+}
+
+/// `2026-10-30T09:00:00Z` as the feed prints it (`Oct 30, 2026`); anything else as stored.
+fn when(occurred_at: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(occurred_at).map_or_else(
+        |_| occurred_at.to_string(),
+        |at| at.format("%b %-d, %Y").to_string(),
+    )
+}
+
+/// The Communications tab (`matterComms`): the note composer, then one feed of every note, email, call and meeting
+/// on the matter, newest first. Notes are firm-internal and never reach a client view.
 pub fn communications_tab(view: &LawyerDetailView) -> Element {
+    let mut feed: Vec<&CommunicationRow> = view
+        .notes
+        .iter()
+        .chain(view.correspondence.iter())
+        .collect();
+    feed.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
     rsx! {
-        section {
-            class: "lawyer-detail__section detail-communications",
-            h2 { "Logged communications" }
-            form { method: "post", action: "/app/api/projects/{view.id}/communications/import-meetings",
-                input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
-                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Import Notion meetings for {view.code}" }
-            }
-            a { class: "nav-link", href: "/app/projects/{view.code}/inbox",
-                "Back to Communications inbox"
-            }
-            if view.correspondence.is_empty() {
-                p {
-                    class: "nav-muted",
-                    "No communications logged yet. Email logged on this project lands here with or without a call."
+        section { class: "lawyer-detail__section detail-communications",
+            div { class: "filters",
+                span { class: "grow small muted", "Every note, email, call and meeting on this matter, newest first." }
+                form { method: "post", action: "/app/api/projects/{view.id}/communications/import-meetings", style: "margin:0",
+                    input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                    button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Import Notion meetings for {view.code}" }
                 }
-            } else {
-                for message in view.correspondence.iter() {
-                    article { class: "detail-communication",
-                        header { class: "detail-communication__meta",
-                            span { class: "detail-communication__channel", "{message.channel}" }
-                            span { class: "detail-communication__direction", "{message.direction}" }
-                            if let Some(counterparty) = message.counterparty.as_ref() {
-                                span {
-                                    class: "detail-communication__counterparty",
-                                    "with {counterparty}"
+                a { class: "btn", href: "/app/projects/{view.code}/inbox", "Matter inbox" }
+            }
+            div { class: "card",
+                form { method: "post", action: "/app/projects/{view.code}/communications/note", "aria-label": "Add a note",
+                    style: "padding:14px 16px;border-bottom:1px solid var(--rule);display:flex;flex-direction:column;gap:8px",
+                    input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                    textarea { class: "nav-note__body field", name: "body", required: true, "aria-label": "Note",
+                        placeholder: "Add an internal note (never shown to the client)" }
+                    div { style: "display:flex;gap:8px;justify-content:flex-end",
+                        span { class: "small muted", style: "margin-right:auto;align-self:center", "Matter Note · internal" }
+                        button { class: "nav-btn nav-btn--primary", r#type: "submit", "Add note" }
+                    }
+                }
+                if feed.is_empty() {
+                    div { class: "empty",
+                        "No communications logged yet. Email logged on this project lands here with or without a call."
+                    }
+                }
+                ul { class: "feed", style: "padding-top:6px",
+                    for message in feed {
+                        li { class: "detail-communication",
+                            span { class: "ic", {crate::redesign::ic(kind_icon(&message.channel))} }
+                            div {
+                                if message.channel == "note" {
+                                    b { "{message.author_name.clone().unwrap_or_else(|| \"Navigator\".to_string())}" }
+                                    " added a note"
+                                    if let Some(subject) = message.subject.as_ref() { ": {subject}" }
+                                } else {
+                                    b { "{message.counterparty.clone().or_else(|| message.author_name.clone()).unwrap_or_else(|| \"Navigator\".to_string())}" }
+                                    if let Some(subject) = message.subject.as_ref() { " · {subject}" }
                                 }
-                            }
-                            span { class: "detail-communication__when", "{message.occurred_at}" }
-                        }
-                        if let Some(subject) = message.subject.as_ref() {
-                            p { class: "detail-communication__subject", "{subject}" }
-                        }
-                        if let Some(url) = &message.meeting_url {
-                            a { href: "{url}", rel: "noreferrer", "Open private meeting in Notion" }
-                            p { "Source last edited {message.body}" }
-                            if message.summary_shared {
-                                p { "Summary shared with client" }
-                            } else {
-                                form { method: "post", action: "/app/api/projects/{view.id}/communications/share-summary",
-                                    input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
-                                    input { r#type: "hidden", name: "meeting", value: "{message.id}" }
-                                    label { class: "nav-field", "Client summary"
-                                        textarea { class: "nav-input", name: "summary", required: true }
+                                if let Some(url) = &message.meeting_url {
+                                    div {
+                                        a { href: "{url}", rel: "noreferrer", "Open private meeting in Notion" }
+                                        " · Source last edited {message.body}"
                                     }
-                                    button { class: "nav-btn nav-btn--primary", r#type: "submit", "Share summary with client" }
+                                    if message.summary_shared {
+                                        p { "Summary shared with client" }
+                                    } else {
+                                        form { method: "post", action: "/app/api/projects/{view.id}/communications/share-summary",
+                                            input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                                            input { r#type: "hidden", name: "meeting", value: "{message.id}" }
+                                            label { class: "nav-field", "Client summary"
+                                                textarea { class: "nav-input", name: "summary", required: true }
+                                            }
+                                            button { class: "nav-btn nav-btn--primary", r#type: "submit", "Share summary with client" }
+                                        }
+                                    }
+                                } else {
+                                    p { class: "detail-communication__body", style: "margin:4px 0 0", "{message.body}" }
                                 }
+                                for (id, name) in &message.documents {
+                                    div { a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}", "{name}" } }
+                                }
+                                div { class: "meta", "{kind_label(message)} · {when(&message.occurred_at)}" }
                             }
-                        } else {
-                            p { class: "detail-communication__body", "{message.body}" }
-                        }
-                        for (id, name) in &message.documents {
-                            a { class: "nav-link", href: "/app/projects/{view.code}/documents/{id}", "{name}" }
                         }
                     }
                 }
@@ -296,7 +342,7 @@ mod tests {
         };
         let html = dioxus_ssr::render_element(communications_tab(&view));
         assert!(html.contains("Order.pdf</a>"), "{html}");
-        assert!(html.contains("inbound"), "{html}");
+        assert!(html.contains("Email received · Oct 30, 2026"), "{html}");
         assert!(html.contains("clerk@courts.example"), "{html}");
         assert!(html.contains("NEF re D.I. 12"), "{html}");
     }
@@ -321,6 +367,65 @@ mod tests {
         let html = dioxus_ssr::render_element(communications_tab(&view));
         assert!(html.contains("Summary shared with client"));
         assert!(!html.contains("Share summary with client"));
+    }
+
+    /// The prototype's composer: an internal note posted to the matter's own note door.
+    #[test]
+    fn the_tab_leads_with_the_internal_note_composer() {
+        let view = LawyerDetailView {
+            code: "acme".into(),
+            csrf_token: "token".into(),
+            ..LawyerDetailView::default()
+        };
+        let html = dioxus_ssr::render_element(communications_tab(&view));
+        crate::components::assert_forms_accessible(&html, "Communications note composer");
+        let start = html
+            .find(r#"aria-label="Add a note""#)
+            .expect("the composer");
+        let form = &html[html[..start].rfind("<form").unwrap()..];
+        let form = &form[..form.find("</form>").unwrap()];
+        assert!(
+            form.contains(r#"action="/app/projects/acme/communications/note""#),
+            "{form}"
+        );
+        assert!(
+            form.contains(r#"name="body""#) && form.contains("never shown to the client"),
+            "{form}"
+        );
+        assert!(
+            form.contains("Matter Note · internal") && form.contains("Add note"),
+            "{form}"
+        );
+    }
+
+    /// Notes and correspondence read as one feed, newest first, each saying what it was.
+    #[test]
+    fn notes_and_correspondence_share_one_feed_newest_first() {
+        let mut email = note_row("ignored");
+        email.channel = "email_outbound".into();
+        email.direction = "outbound".into();
+        email.counterparty = Some("counsel@example.com".into());
+        email.subject = Some("Proposed schedule".into());
+        email.occurred_at = "2026-11-02T09:00:00Z".into();
+        let view = LawyerDetailView {
+            notes: vec![note_row("Client prefers email")],
+            correspondence: vec![email],
+            ..LawyerDetailView::default()
+        };
+        let html = dioxus_ssr::render_element(communications_tab(&view));
+        let sent = html.find("Email sent · Nov 2, 2026").expect("the email");
+        let note = html
+            .find("Note · internal · Oct 30, 2026")
+            .expect("the note");
+        assert!(sent < note, "newest first: {html}");
+        assert!(
+            html.contains("<b>Aries Attorney</b> added a note: Client prefers email"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<b>counsel@example.com</b> · Proposed schedule"),
+            "{html}"
+        );
     }
 
     #[test]

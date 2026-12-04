@@ -410,11 +410,8 @@ pub fn leads_list_body(view: &LeadsListView) -> Element {
         document::Title { "{view.firm_name} | Admin | Leads" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "admin-leads", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "admin-leads", class: "nav-theme",
             header { class: "page-header",
                 h1 { "Leads" }
                 p { class: "nav-muted",
@@ -466,6 +463,7 @@ pub fn leads_list_body(view: &LeadsListView) -> Element {
                 }
             }
         }
+        }
     }
 }
 
@@ -477,14 +475,12 @@ pub fn lead_show_body(view: &LeadShowView) -> Element {
             document::Title { "{view.firm_name} | Admin | Lead" }
             document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
             document::Stylesheet { href: "{view.tokens_href}" }
-            crate::components::AppNavbar {
-                destinations: crate::app_chrome::app_destinations(view.role),
-                logo: view.logo.clone(),
-            }
-            main { id: "admin-lead", class: "nav-theme",
+            crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+            div { id: "admin-lead", class: "nav-theme",
                 p { role: "status", "That lead was not found." }
                 p { a { href: LEADS_PATH, "Back to leads" } }
             }
+        }
         };
     };
     let status_action = format!("/app/admin/leads/{}/status", lead.id);
@@ -503,11 +499,8 @@ pub fn lead_show_body(view: &LeadShowView) -> Element {
         document::Title { "{view.firm_name} | Admin | Lead" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(view.role),
-            logo: view.logo.clone(),
-        }
-        main { id: "admin-lead", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "admin-lead", class: "nav-theme",
             p { a { href: LEADS_PATH, "Back to leads" } }
             header { class: "page-header",
                 h1 { "Lead" }
@@ -568,6 +561,7 @@ pub fn lead_show_body(view: &LeadShowView) -> Element {
                 fields: status_fields,
             }
             {conversion}
+        }
         }
     }
 }

@@ -517,11 +517,23 @@ mod control_contract {
         // for byte, styles it exactly (docs/design-mockups.md, "The one exception"). Its controls carry the
         // prototype's classes (`field`, `btn`, `seg`, `chip`, `check`) rather than `nav-*`.
         ("workspace_agenda/home.rs", 7),
+        ("workspace_agenda/calendar.rs", 3),
+        ("workspace_agenda/deadlines.rs", 6),
+        ("workspace_agenda/tasks.rs", 6),
+        ("workspace_contacts.rs", 8),
+        ("workspace_documents.rs", 7),
+        ("lawyer_dashboard/reports.rs", 1),
+        ("gov_forms.rs", 1),
+        ("brand_blog_posts.rs", 1),
+        ("inbox.rs", 1),
+        ("project_list.rs", 4),
         ("redesign.rs", 6),
         ("billing_dashboard.rs", 14),
-        ("billing_entry.rs", 28),
+        ("billing_entry.rs", 36),
+        ("billing_expenses.rs", 11),
         ("billing_pages.rs", 13),
         ("lawyer_dashboard/billing.rs", 10),
+        ("matter_redesign.rs", 9),
     ];
 
     /// Read a page module as code: line comments are removed while line
@@ -700,7 +712,6 @@ mod control_contract {
     const GLYPH_ICON_DEBT: &[(&str, usize)] = &[
         ("admin_people_new.rs", 1),
         ("blog_post.rs", 1),
-        ("brand_blog_posts.rs", 2),
         ("brands_edit.rs", 2),
         ("brands_new.rs", 2),
         ("catalog_certificate_sent.rs", 1),
@@ -711,7 +722,6 @@ mod control_contract {
         ("catalog_step.rs", 4),
         ("clause_editor.rs", 1),
         ("clause_library.rs", 2),
-        ("clerk.rs", 2),
         ("conversation.rs", 1),
         ("entity_edit.rs", 2),
         ("entity_new.rs", 1),
@@ -731,7 +741,6 @@ mod control_contract {
         ("person_show.rs", 2),
         ("playbooks.rs", 3),
         ("project_document_detail.rs", 1),
-        ("project_new.rs", 1),
         ("project_participation.rs", 1),
         ("retainer_start.rs", 2),
         ("review.rs", 1),

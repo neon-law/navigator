@@ -40,7 +40,7 @@ use features::portfolio_acceptance::{self, Lens};
 use features::webdriver::{
     base_url, click_and_reach, fill_text_field, login_as_admin, login_as_clerk, login_as_client,
     login_as_lawyer, login_as_owner, new_client_or_skip, require_harness, scroll_and_js_click,
-    wait_for_path, wait_for_text, wait_for_text_reloading,
+    settle_animations, wait_for_path, wait_for_text, wait_for_text_reloading,
 };
 use uuid::Uuid;
 
@@ -1084,9 +1084,11 @@ async fn unverified_drive_shortcut_opens_the_working_folder_settings() {
             .goto(&format!("{}{project}", base_url()))
             .await
             .unwrap();
+        // The shortcut is an entry of the matter header's More menu.
+        scroll_and_js_click(&browser, "button[data-pop='matter-more']").await;
         click_and_reach(
             &browser,
-            "nav[aria-label='Project resources'] a[aria-label='Configure private Google Drive folder']",
+            &format!(".popover[role='menu'] a[href='{project}/edit#private-drive-folder']"),
             &format!("{project}/edit#private-drive-folder"),
             Duration::from_secs(20),
         )
@@ -1159,7 +1161,7 @@ async fn project_description_saved_from_edit_appears_on_the_lawyer_overview() {
     .await;
     let rendered = browser
         .find(Locator::XPath(
-            "//main[@id='lawyer-project']//p[contains(., 'Organize the synthetic record.')]",
+            "//*[@id='lawyer-project']//p[contains(., 'Organize the synthetic record.')]",
         ))
         .await
         .unwrap();
@@ -1184,37 +1186,27 @@ async fn project_show_opens_and_exits_the_client_preview() {
         let links = browser.find_all(Locator::Css(&css)).await.unwrap();
         assert_eq!(links.len(), 1, "{section} has one destination");
     }
-    let preview = "button[aria-label='View as Client']";
-    let tooltip = browser
-        .find(Locator::Css(&format!(
-            "{preview} .project-toolbar__tooltip"
-        )))
-        .await
-        .unwrap();
-    assert!(!tooltip.is_displayed().await.unwrap());
-    browser
-        .find(Locator::Css("a[aria-label='Relationship graph']"))
-        .await
-        .unwrap()
-        .send_keys(&Key::Tab.to_string())
-        .await
-        .unwrap();
-    assert!(tooltip.is_displayed().await.unwrap());
-    browser
-        .active_element()
-        .await
-        .unwrap()
-        .send_keys(&Key::Escape.to_string())
-        .await
-        .unwrap();
-    assert!(!tooltip.is_displayed().await.unwrap());
+    // The matter's page head carries a View as client button (the old icon toolbar and its tooltip are gone).
+    let preview =
+        "form[action='/app/projects/sample-litigation/view-as-client'] button[type='submit']";
+    assert_eq!(
+        browser
+            .find(Locator::Css(preview))
+            .await
+            .expect("the matter offers View as client")
+            .text()
+            .await
+            .unwrap()
+            .trim(),
+        "View as client"
+    );
     scroll_and_js_click(&browser, preview).await;
     wait_for_text(&browser, "Stop viewing as client", Duration::from_secs(20)).await;
     assert!(browser.find(Locator::Css("#portal-project")).await.is_ok());
     click_and_reach(
         &browser,
         "button[aria-label='Stop viewing as client']",
-        "/app/team",
+        "/app/projects/sample-litigation",
         Duration::from_secs(20),
     )
     .await;
@@ -1228,25 +1220,34 @@ async fn project_list_preserves_filters_when_sorting_from_a_bookmark() {
     };
     login_as_lawyer(&c).await;
     c.goto(&format!(
-        "{}/app/projects?view=board&status=open,pitch,active,closed",
+        "{}/app/projects?status=open,pitch,active,closed",
         base_url()
     ))
     .await
     .unwrap();
+    // The sort is a select in the filter form, which carries the bookmarked statuses as hidden fields.
     c.wait()
-        .for_element(Locator::Css(r#"#projects th a[href*="sort=name"]"#))
-        .await
-        .unwrap()
-        .click()
+        .for_element(Locator::Css("#matter-filters select[name='sort']"))
         .await
         .unwrap();
+    c.execute(
+        "const sort = document.querySelector('#matter-filters select[name=sort]'); \
+         sort.value = 'name'; sort.dispatchEvent(new Event('change', {bubbles: true})); return true;",
+        vec![],
+    )
+    .await
+    .unwrap();
     c.wait()
-        .for_element(Locator::Css("#projects .project-row a"))
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(
+            "#matter-filters select[name='sort'] option[value='name'][selected]",
+        ))
+        .await
+        .expect("the list reloads sorted by name");
+    c.wait()
+        .for_element(Locator::Css("tr[data-href^='/app/projects/']"))
         .await
         .expect("the sorted list shows matching Projects");
-    c.find(Locator::Css(r#"a[aria-label="closed, remove filter"]"#))
-        .await
-        .expect("the bookmarked status filter stays active");
     let url = c.current_url().await.unwrap();
     assert!(url
         .query_pairs()
@@ -1275,8 +1276,34 @@ async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
     scroll_and_js_click(&c, "[data-new-entry]").await;
     scroll_and_js_click(&c, "[data-entry-mode='multi']").await;
     fill_text_field(&c, "#entry-multi [name='hours']", "1h 15m").await;
-    let total = c.find(Locator::Css("#bulk-total")).await.unwrap();
-    assert!(total.text().await.unwrap().starts_with("1.3 h"));
+    settle_animations(&c).await;
+    // The drawer recalculates on input; poll until the total shows, and say what was there if it never does.
+    let mut seen = serde_json::Value::Null;
+    for _ in 0..25 {
+        seen = c
+            .execute(
+                "const t = document.querySelector('#bulk-total'); \
+                 return {text: t ? t.textContent : null, shown: !!(t && t.offsetParent)};",
+                vec![],
+            )
+            .await
+            .unwrap();
+        if seen["shown"] == true
+            && seen["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("1.3 h"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        seen["shown"] == true
+            && seen["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("1.3 h")),
+        "the Multiple drawer totals 1h 15m as 1.3 h: {seen}"
+    );
     c.goto(&format!(
         "{}/app/projects/sample-litigation/finances",
         base_url()
@@ -1285,7 +1312,7 @@ async fn billing_dashboard_opens_matter_finances_and_preserves_the_sidebar() {
     .unwrap();
     wait_url_ends(&c, "/app/projects/sample-litigation/finances").await;
     assert!(c
-        .find(Locator::Css(".billing-dashboard-nav a[href='/app/portal']"))
+        .find(Locator::Css("#shell .sidebar nav a[href='/app/portal']"))
         .await
         .is_ok());
     c.close().await.unwrap();
@@ -2173,9 +2200,9 @@ async fn lawyer_walks_the_full_retainer_questionnaire_end_to_end() {
         .execute(
             "const grid = document.querySelector('.project-notations table');
              const column = [...grid.tHead.rows[0].cells].findIndex(
-                 cell => cell.textContent.trim() === 'lawyer_review');
+                 cell => cell.textContent.trim() === 'Lawyer review');
              const row = [...grid.tBodies[0].rows].find(
-                 row => [...row.cells].some(cell => cell.textContent.trim() === arguments[0]));
+                 row => [...row.querySelectorAll('a')].some(link => link.title === arguments[0]));
              return column >= 0 && !!row && row.cells[column].textContent.trim().startsWith('●');",
             vec![serde_json::Value::String(notation_id.to_string())],
         )
@@ -2610,9 +2637,7 @@ async fn press_arrow(c: &fantoccini::Client, key: &str) {
 /// assertion has an element to name.
 async fn focus_nav_link(c: &fantoccini::Client) -> bool {
     c.execute(
-        "const menu = document.querySelector('details.lawyer-nav__profile'); \
-         if (menu) { menu.open = true; } \
-         const link = document.querySelector('a[href^=\"/app\"]'); \
+        "const link = document.querySelector('a[href^=\"/app\"]'); \
          if (!link) { return false; } link.focus(); \
          return link.isSameNode(document.activeElement);",
         vec![],
@@ -3017,14 +3042,16 @@ async fn home_overdue_link_keeps_my_assignment_at_desktop_and_phone_widths() {
             .for_element(Locator::Css("input[name='due_by']"))
             .await
             .unwrap();
+        // `assignee=mine` arrives as the Owner filter set to the signed-in lawyer.
         assert_eq!(
             c.execute(
-                "return document.querySelector('select[name=assignee]').value",
+                "const owner = document.querySelector('select[name=owner]'); \
+                 return !!owner && owner.value !== '' && owner.selectedOptions[0].textContent.trim() !== '';",
                 vec![]
             )
             .await
             .unwrap(),
-            "mine"
+            true
         );
         assert_eq!(c.execute("return innerWidth", vec![]).await.unwrap(), width);
         assert_eq!(
@@ -3071,7 +3098,7 @@ async fn g_m_goes_to_the_matters_page_from_a_signed_in_page() {
 }
 
 #[tokio::test]
-async fn project_status_filter_fits_and_toggles_closed() {
+async fn project_views_fit_and_switch_to_closed() {
     let Some(c) = new_client_or_skip().await else {
         return;
     };
@@ -3080,40 +3107,50 @@ async fn project_status_filter_fits_and_toggles_closed() {
         .await
         .unwrap();
 
-    let filter = r#"[role="group"][aria-label="Project status"]"#;
+    // The prototype's view segments: My matters, All active, Pitches, Closed, Starred.
+    let views = "#matter-filters .seg";
+    c.wait()
+        .for_element(Locator::Css(views))
+        .await
+        .expect("the matter views render");
     for width in [390, 1200] {
         viewport::set_viewport(&c, width, 844).await;
         let fits = c
             .execute(
-                "const tabs = document.querySelector(arguments[0]); \
-                 return tabs.scrollWidth <= tabs.clientWidth;",
-                vec![serde_json::json!(filter)],
+                "const seg = document.querySelector(arguments[0]); \
+                 return seg.getBoundingClientRect().right <= document.documentElement.clientWidth \
+                   && document.documentElement.scrollWidth <= innerWidth;",
+                vec![serde_json::json!(views)],
             )
             .await
             .unwrap();
         assert_eq!(
             fits,
             serde_json::json!(true),
-            "Status filter overflows at {width}px"
+            "Matter views overflow at {width}px"
         );
     }
     let closed =
-        "//*[@role='group' and @aria-label='Project status']//a[normalize-space()='closed']";
-    let link = c.find(Locator::XPath(closed)).await.unwrap();
-    let href = link.attr("href").await.unwrap().unwrap();
-    scroll_and_js_click(&c, &format!("{filter} a[href='{href}']")).await;
+        "//*[@id='matter-filters']//div[contains(@class,'seg')]/a[normalize-space()='Closed']";
+    let href = c
+        .find(Locator::XPath(closed))
+        .await
+        .unwrap()
+        .attr("href")
+        .await
+        .unwrap()
+        .unwrap();
+    scroll_and_js_click(&c, &format!("{views} a[href='{href}']")).await;
     c.wait()
         .at_most(Duration::from_secs(10))
-        .for_element(Locator::XPath(&format!(
-            "{closed}[@aria-label='closed, remove filter']"
-        )))
+        .for_element(Locator::XPath(&format!("{closed}[contains(@class,'on')]")))
         .await
-        .expect("the closed status becomes selected");
+        .expect("the Closed view becomes selected");
     let url = c.current_url().await.unwrap();
     assert_eq!(url.path(), "/app/projects");
     assert!(url
         .query_pairs()
-        .any(|(key, value)| key == "status" && value == "open,pitch,active,closed"));
+        .any(|(key, value)| key == "view" && value == "closed"));
     c.close().await.unwrap();
 }
 
@@ -3276,7 +3313,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
             "/app/documents",
             "/app/portal",
             webapp::lawyer_dashboard::reports::PATH,
-            "/notations",
+            "/app/forms",
             "/purchases",
             "/app/profile"
         ]),
@@ -4650,9 +4687,11 @@ async fn project_inbox_opens_a_full_email_thread_with_application_chrome() {
         "Synthetic inquiry for the browser walkthrough."
     );
     assert_eq!(c.current_url().await.unwrap().path(), thread);
-    c.find(Locator::Css("nav[aria-label='Application']"))
-        .await
-        .expect("application navigation renders");
+    c.find(Locator::Css(
+        "aside[aria-label='Application'] nav[aria-label='Workspace']",
+    ))
+    .await
+    .expect("application navigation renders");
     c.find(Locator::Css("footer.app-footer"))
         .await
         .expect("firm footer renders");
@@ -4740,15 +4779,19 @@ async fn the_blog_merges_its_listings_and_the_catalog_explains_video_eligibility
     c.goto(&format!("{}/app/admin/blog", base_url()))
         .await
         .unwrap();
+    // Each Post's media and eligibility sit inside its fold, so read the catalog's whole text, not only what shows.
     let catalog = c
-        .find(Locator::Css("main#brand-blog-catalog"))
+        .execute(
+            "return document.querySelector('#brand-blog-catalog').textContent",
+            vec![],
+        )
         .await
         .unwrap()
-        .text()
-        .await
-        .unwrap();
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert!(
-        catalog.contains("Posts for the Brands you manage, as stored in the database."),
+        catalog.contains("Blog and social posts for the firm’s Brands"),
         "{catalog}"
     );
     assert!(
@@ -4921,7 +4964,7 @@ async fn admin_uploads_an_avatar_and_sees_the_profile_menu() {
     let avatar = c
         .wait()
         .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css(".lawyer-nav__avatar"))
+        .for_element(Locator::Css("#shell button.me img.avatar"))
         .await
         .expect("the shared app chrome renders the viewer avatar");
     assert_eq!(
@@ -4930,13 +4973,14 @@ async fn admin_uploads_an_avatar_and_sees_the_profile_menu() {
     );
     let open_menu = open_profile_menu(&c).await;
     assert_eq!(
-        c.find(Locator::Css(".workspace-links a[href='/app/projects']"))
+        c.find(Locator::Css("#shell .sidebar nav a[href='/app/projects']"))
             .await
             .expect("the workspace navigation links to the Projects page")
             .text()
             .await
-            .unwrap(),
-        "Projects",
+            .unwrap()
+            .trim(),
+        "Matters",
     );
     assert!(
         open_menu
@@ -5380,27 +5424,23 @@ async fn lawyer_uploads_several_documents_at_once_from_the_project_page() {
         .for_url(&url::Url::parse(&root).unwrap())
         .await
         .expect("batch upload returns to Documents");
-    scroll_and_js_click(&c, ".document-folders a[href='?folder=Costs']").await;
-    c.wait()
-        .at_most(Duration::from_secs(20))
-        .for_url(&url::Url::parse(&format!("{root}?folder=Costs")).unwrap())
-        .await
-        .expect("open Costs");
-    let files = c
+    // The tab is the matter's folder tree; a folder link opens the folds down to it.
+    c.goto(&format!("{root}?folder=Costs")).await.unwrap();
+    let costs = c
         .wait()
         .at_most(Duration::from_secs(20))
-        .for_element(Locator::Css(".project-documents table tbody"))
+        .for_element(Locator::XPath(
+            "//details[contains(@class,'dt-fold')][summary//b[normalize-space()='Costs']]",
+        ))
         .await
-        .expect("Costs lists its files")
-        .text()
-        .await
-        .unwrap();
+        .expect("the tree has a Costs folder");
+    let files = costs.text().await.unwrap();
     for name in names {
-        assert!(files.contains(name), "{name} belongs under Costs");
+        assert!(files.contains(name), "{name} belongs under Costs: {files}");
     }
     if std::env::var("NAV_COSTS_FOLDER_CAPTURE").as_deref() == Ok("1") {
         c.execute(
-            "document.querySelector('.document-breadcrumb').scrollIntoView({block: 'center'});",
+            "document.querySelector('.dt').scrollIntoView({block: 'center'});",
             vec![],
         )
         .await
@@ -6083,21 +6123,25 @@ async fn profile_page_shows_a_read_only_email_with_a_contact_us_note() {
 
 // ---------- nav collapse: Firm(s)/Brands -> Firm, plus Profile everywhere ----------
 
-/// Native `.click()` on `<summary>` can miss the disclosure toggle in headless
-/// Chrome; wait for the trigger, then use the JS click helper and the open
-/// state itself as the proof.
+/// The shell's person menu: the sidebar's person button opens its links in a
+/// popover. Wait for the trigger, click it with the JS helper, and return the
+/// open popover as the proof.
 async fn open_profile_menu(c: &Client) -> fantoccini::elements::Element {
     c.wait()
         .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css(".lawyer-nav__profile-trigger"))
+        .for_element(Locator::Css("#shell button.me[data-pop='me-menu']"))
         .await
-        .expect("the shared app chrome renders the profile menu trigger");
-    scroll_and_js_click(c, ".lawyer-nav__profile-trigger").await;
-    c.wait()
+        .expect("the shared app chrome renders the person menu trigger");
+    scroll_and_js_click(c, "#shell button.me[data-pop='me-menu']").await;
+    let menu = c
+        .wait()
         .at_most(Duration::from_secs(5))
-        .for_element(Locator::Css(".lawyer-nav__profile[open]"))
+        .for_element(Locator::Css(".popover[role='menu']"))
         .await
-        .expect("the native disclosure opens")
+        .expect("the person menu opens");
+    // The popover rises in; read its links once the animation has settled.
+    settle_animations(c).await;
+    menu
 }
 
 #[tokio::test]
@@ -6109,13 +6153,13 @@ async fn owner_nav_collapses_firm_and_brands_into_one_link() {
     let open_menu = open_profile_menu(&c).await;
 
     let firm_link = c
-        .find(Locator::Css(".workspace-links a[href='/app/owner']"))
+        .find(Locator::Css("#shell .sidebar nav a[href='/app/owner']"))
         .await
         .expect("the owner can reach Firm in the workspace navigation");
-    assert_eq!(firm_link.text().await.unwrap(), "Firm");
+    assert_eq!(firm_link.text().await.unwrap().trim(), "Firm");
 
     assert!(
-        c.find(Locator::Css(".lawyer-nav a[href='/app/admin/brands']"))
+        c.find(Locator::Css("#shell .sidebar a[href='/app/admin/brands']"))
             .await
             .is_err(),
         "a separate Brands link must not render in the row"
@@ -6172,7 +6216,7 @@ async fn a_client_sees_profile_but_never_the_owner_only_firm_link() {
         .expect("a client also sees Profile in the menu");
     assert_eq!(profile_link.text().await.unwrap(), "Profile");
     assert!(
-        c.find(Locator::Css(".lawyer-nav a[href='/app/owner']"))
+        c.find(Locator::Css("#shell a[href='/app/owner']"))
             .await
             .is_err(),
         "a client must never see the Owner-only Firm link"
@@ -6438,7 +6482,7 @@ async fn brand_editor_previews_the_registered_logo_and_typeface() {
     )
     .unwrap();
     c.goto(&format!("{}/app/admin", base_url())).await.unwrap();
-    wait_for_text(&c, "Open calendar", Duration::from_secs(10)).await;
+    wait_for_text(&c, "Social calendar", Duration::from_secs(10)).await;
     for href in ["/app/social", "/app/social/calendar"] {
         assert!(c
             .find(Locator::Css(&format!("main a[href='{href}']")))
@@ -6477,7 +6521,7 @@ async fn admin_hub_links_to_social_and_calendar_without_owner_keys() {
     };
     login_as_admin(&c).await;
     c.goto(&format!("{}/app/admin", base_url())).await.unwrap();
-    wait_for_text(&c, "Open calendar", Duration::from_secs(10)).await;
+    wait_for_text(&c, "Social calendar", Duration::from_secs(10)).await;
     for href in ["/app/social", "/app/social/calendar"] {
         assert!(c
             .find(Locator::Css(&format!("main a[href='{href}']")))

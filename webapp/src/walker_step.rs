@@ -152,7 +152,6 @@ fn step_body(view: &WalkerStepView) -> Element {
         "{} | Lawyer | Notations | {}",
         view.firm_name, step.flow_label
     );
-    let role = view.role;
     let csrf = view.csrf_token.clone();
     let prompt = step.question_prompt.as_str();
 
@@ -208,8 +207,8 @@ fn step_body(view: &WalkerStepView) -> Element {
         document::Title { "{page_title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "walker-step", destinations: crate::app_chrome::app_destinations(role) }
-        main { id: "walker-step", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "walker-step", tabindex: "-1", class: "nav-theme",
             QuestionStage {
                 eyebrow: step.flow_label.clone(),
                 prompt: prompt.to_string(),
@@ -227,6 +226,7 @@ fn step_body(view: &WalkerStepView) -> Element {
                 footer: Some(footer),
                 fields,
             }
+        }
         }
     }
 }
@@ -293,13 +293,10 @@ mod tests {
     /// Both walkers register the same questionnaire shortcuts and host the one
     /// overlay that lists them, so the keyboard behaves alike in each.
     #[test]
-    fn the_walker_hosts_the_overlay_and_declares_the_questionnaire_shortcuts() {
+    fn the_walker_declares_the_questionnaire_shortcuts() {
         let html = render(&view("string", "", &[]));
-        assert_eq!(
-            html.matches("id=\"nav-shortcuts-dialog\"").count(),
-            1,
-            "one overlay dialog: {html}"
-        );
+        // The overlay that lists the shortcuts comes with the shell (`redesign::Shell`), which a unit test does not
+        // render.
         assert!(html.contains("data-nav-questionnaire=\"true\""), "{html}");
         assert!(
             html.contains("Next question, or submit on the last"),

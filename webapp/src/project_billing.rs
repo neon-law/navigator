@@ -449,27 +449,136 @@ pub(crate) fn RunningTimer() -> Element {
     }
 }
 
-/// The redesign's top-bar timer chip (Waleed's prototype, `navigator/v1`): the
-/// running timer with its matter code, or a "Start timer" chip that opens
-/// Billing when none is running. Same server read as [`RunningTimer`].
+/// What the redesign's timer menus need: the running timer, the matters a timer can start on, and the form token.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct TimerMenu {
+    running: Option<WorkspaceTimer>,
+    matters: Vec<(String, String)>,
+    csrf: String,
+}
+
+#[server]
+async fn get_timer_menu() -> Result<TimerMenu, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(timer_menu_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn timer_menu_data() -> Result<TimerMenu, ServerFnError> {
+    use dioxus_fullstack_core::FullstackContext;
+    let role = crate::admin_listing::require_lawyer().await?;
+    let actor = crate::admin_listing::injected_person_id().await;
+    let db = consume_context::<store::application_store::ApplicationStore>();
+    let mut projects = store::access::visible_projects_as_lawyer(
+        &db,
+        actor,
+        crate::lawyer_dashboard::store_role(role),
+    )
+    .await
+    .map_err(crate::lawyer_project_detail::server_error)?;
+    projects.sort_by_key(|a| a.name.to_lowercase());
+    let axum::Extension(csrf) =
+        FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>().await?;
+    Ok(TimerMenu {
+        running: workspace_timer_data().await?,
+        matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
+        csrf: csrf.0,
+    })
+}
+
+/// Where a timer control sits: the top bar's chip, or the billing pages' bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimerPlace {
+    TopBar,
+    BillingBar,
+}
+
+/// The redesign's timer (Waleed's prototypes, `navigator/v1` and `billing/v1`). With no timer running, Start timer
+/// opens a menu to pick the matter; with one running, it shows the elapsed time and the matter, and Stop opens a menu
+/// that saves the time as an entry. Both return to the page they were used on. A viewer who keeps no time (a clerk)
+/// sees nothing.
 #[component]
-pub(crate) fn RedesignTimer() -> Element {
-    let resource = use_server_future(get_workspace_timer)?;
+pub(crate) fn TimerControl(place: TimerPlace) -> Element {
+    let resource = use_server_future(get_timer_menu)?;
     let value = resource.read();
-    let Some(Ok(Some(timer))) = value.as_ref() else {
-        return rsx! {
-            a { class: "timer-chip", href: crate::billing_dashboard::PATH,
+    let Some(Ok(menu)) = value.as_ref() else {
+        return rsx! {};
+    };
+    let (start_id, stop_id) = match place {
+        TimerPlace::TopBar => ("timer-start-top", "timer-stop-top"),
+        TimerPlace::BillingBar => ("timer-start-bar", "timer-stop-bar"),
+    };
+    let csrf = menu.csrf.clone();
+    let start_menu = rsx! {
+        template { id: "{start_id}",
+            form { class: "timer-menu", method: "post", action: "", "data-timer-start": "true",
+                div { class: "eyebrow", "Start a timer on" }
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                input { r#type: "hidden", name: "return_to", value: "", "data-return-here": "true" }
+                select { class: "nav-timer-matter field", "data-timer-matter": "true", required: true, "aria-label": "Matter",
+                    option { value: "", "Select a matter" }
+                    for (code, name) in &menu.matters {
+                        option { value: "{code}", "{name}" }
+                    }
+                }
+                input { class: "nav-timer-note field", name: "note", placeholder: "Note (optional)", "aria-label": "Note" }
+                button { class: "nav-timer-go btn primary", r#type: "submit",
+                    span { style: "display:inline-flex;width:12px;height:12px", {crate::redesign::ic("play")} }
+                    "Start"
+                }
+            }
+        }
+    };
+    match (&menu.running, place) {
+        (None, TimerPlace::TopBar) => rsx! {
+            button { class: "nav-timer timer-chip", r#type: "button", "data-pop": "{start_id}", "aria-haspopup": "menu", "aria-label": "Start timer",
                 {crate::redesign::ic("clock")}
                 span { class: "tlabel", "Start timer" }
             }
-        };
-    };
-    rsx! {
-        document::Script { src: "/public/js/timer-widget.js", defer: true }
-        a { class: "timer-chip on", href: "/app/projects/{timer.code}/finances",
-            span { class: "pulse" }
-            span { id: "timer-t", role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
-            span { class: "tlabel", "{timer.code}" }
+            {start_menu}
+        },
+        (None, TimerPlace::BillingBar) => rsx! {
+            button { class: "nav-timer timer", r#type: "button", "data-pop": "{start_id}", "aria-haspopup": "menu",
+                span { style: "display:inline-flex;width:12px;height:12px", {crate::redesign::ic("play")} }
+                span { class: "t-full", "Start timer" }
+                span { class: "t-short", "Timer" }
+            }
+            {start_menu}
+        },
+        (Some(timer), place) => {
+            let stop_menu = rsx! {
+                template { id: "{stop_id}",
+                    form { class: "timer-menu", method: "post", action: "/app/projects/{timer.code}/timer/stop",
+                        div { class: "eyebrow", "Stop the timer on {timer.code}" }
+                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                        input { r#type: "hidden", name: "return_to", value: "", "data-return-here": "true" }
+                        input { class: "nav-timer-note field", name: "description", required: true, placeholder: "What you worked on", "aria-label": "Description" }
+                        label { class: "nav-timer-billable", input { class: "nav-checkbox", r#type: "checkbox", name: "billable", checked: true } " Billable" }
+                        button { class: "nav-timer-go btn primary", r#type: "submit", "Stop and save" }
+                        a { class: "mi", href: "/app/projects/{timer.code}/finances", "Open the matter’s Billing tab" }
+                    }
+                }
+            };
+            match place {
+                TimerPlace::TopBar => rsx! {
+                    document::Script { src: "/public/js/timer-widget.js", defer: true }
+                    button { class: "nav-timer timer-chip on", r#type: "button", "data-pop": "{stop_id}", "aria-haspopup": "menu",
+                        span { class: "pulse" }
+                        span { role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
+                        span { class: "tlabel", "{timer.code}" }
+                    }
+                    {stop_menu}
+                },
+                TimerPlace::BillingBar => rsx! {
+                    document::Script { src: "/public/js/timer-widget.js", defer: true }
+                    div { class: "timer running",
+                        span { class: "dot" }
+                        span { class: "clock num", role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
+                        span { class: "mt", "{timer.code}" }
+                        button { class: "nav-timer-stop", r#type: "button", "data-pop": "{stop_id}", "aria-haspopup": "menu", "Stop" }
+                    }
+                    {stop_menu}
+                },
+            }
         }
     }
 }
@@ -551,6 +660,42 @@ pub fn MatterTimer(code: String, csrf: String, timer: TimerView) -> Element {
     }
 }
 
+/// `Nov 3, 2026` from `2026-11-03`; anything else as it came.
+pub(crate) fn display_date(day: &str) -> String {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .map_or_else(|_| day.to_string(), |d| d.format("%b %-d, %Y").to_string())
+}
+
+/// A confirmed, unbilled expense can still be linked to an issued invoice.
+fn cost_linkable(row: &ExpenseRow) -> bool {
+    row.amount_status == "confirmed" && row.billing_status == "unbilled"
+}
+
+/// One line that links a time entry or expense to an issued invoice: the invoice picker and its button.
+#[component]
+fn InvoiceLink(
+    action: String,
+    csrf: String,
+    item: String,
+    invoices: Vec<(String, String)>,
+    submit: &'static str,
+) -> Element {
+    let field = format!("invoice{}", action.replace('/', "-"));
+    rsx! {
+        form { class: "invoice-link", method: "post", action: "{action}",
+            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+            label { class: "nav-visually-hidden", r#for: "{field}", "Issued invoice for {item}" }
+            select { class: "nav-input", id: "{field}", name: "invoice", required: true,
+                option { value: "", "Choose invoice" }
+                for (id, reference) in invoices {
+                    option { value: "{id}", "{reference}" }
+                }
+            }
+            button { class: "nav-btn", "{submit}" }
+        }
+    }
+}
+
 /// The Billing tab: the matter's money, as `MyCase` and Clio render it —
 /// time on the matter (with its durable timer), the fee structures that
 /// price new work, the matter's invoices, the receipt-backed expenses,
@@ -585,6 +730,13 @@ pub fn BillingTab(
     generate: GenerateInvoiceView,
     /// Today as `yyyy-mm-dd`, pre-filling the log-time form's date.
     today: String,
+    /// The Billing dashboard's new-entry drawer, set to this matter. `None` (no signed-in attorney, or no
+    /// time store) offers no way to log time here.
+    #[props(default)]
+    entry: Option<crate::billing_entry::EntryForm>,
+    /// Billing's New expense drawer, set to this matter. `None` offers no way to add an expense here.
+    #[props(default)]
+    expense: Option<crate::billing_expenses::ExpenseForm>,
 ) -> Element {
     let linked_claims: std::collections::HashMap<_, _> = claims
         .iter()
@@ -599,7 +751,15 @@ pub fn BillingTab(
         .iter()
         .filter(|row| row.source == "stripe" && matches!(row.status.as_str(), "sent" | "paid"))
         .collect();
-    let error_shown = error.is_some();
+    // The Invoice column appears only when some row can still be linked to an issued Stripe invoice.
+    let link_time = !linkable_invoices.is_empty()
+        && entries.iter().any(|row| {
+            row.billable && row.billing_status == "unbilled" && !linked_claims.contains_key(&row.id)
+        });
+    let link_costs = !linkable_invoices.is_empty()
+        && expenses
+            .iter()
+            .any(|row| row.id.is_some() && cost_linkable(row));
     let rate_error = error.as_deref().is_some_and(|message| {
         message.contains("hourly rate") || message.contains("rate for this matter")
     });
@@ -780,26 +940,16 @@ pub fn BillingTab(
                         ],
                     }
                 }
-                FormCard {
-                    title: "Log time by hand".to_string(),
-                    action: "/app/projects/{code}/time-entries",
-                    submit_label: "Save time".to_string(),
-                    extra_fields: Some(rsx! {
-                        input { r#type: "hidden", name: "request_id", value: "{uuid::Uuid::new_v4()}" }
-                        input { r#type: "hidden", name: "billable_switch", value: "1" }
-                        label { class: "nav-label", input { class: "nav-checkbox", r#type: "checkbox", name: "billable", value: "yes", checked: true } " Billable" }
-                    }),
-                    disclosure: Some(error_shown),
-                    csrf_token: Some(csrf.clone()),
-                    fields: vec![
-                        Field::input("Date", "performed_on", "{today}", "date").required(),
-                        Field::input("Minutes", "minutes", "", "number")
-                            .required()
-                            .help("Whole minutes, up to one day's work (1440)."),
-                        Field::text("Description", "description", "")
-                            .required()
-                            .help("The work in one line — what the client's invoice will say."),
-                    ],
+                if let Some(form) = entry.as_ref() {
+                    document::Stylesheet { href: "/public/css/billing-redesign.css" }
+                    document::Script { src: "/public/js/billing-redesign.js", defer: true }
+                    div { class: "billing-app matter-time-entry", "data-today": "{today}",
+                        div { class: "matter-time-entry__bar",
+                            {crate::billing_entry::new_entry_button()}
+                            span { class: "muted", "In tenths of an hour, the same entry as Billing" }
+                        }
+                        {crate::billing_entry::drawers(form)}
+                    }
                 }
                 if entries.is_empty() {
                     Empty {
@@ -813,23 +963,24 @@ pub fn BillingTab(
                                     th { scope: "col", "Date" }
                                     th { scope: "col", "Attorney" }
                                     th { scope: "col", "Description" }
-                                    th { scope: "col", "Minutes" }
+                                    th { scope: "col", "Hours" }
                                     th { scope: "col", "Amount" }
                                     th { scope: "col", "Source" }
                                     th { scope: "col", "Status" }
+                                    if link_time { th { scope: "col", "Invoice" } }
                                 }
                             }
                             tbody {
                                 for row in entries.iter() {
                                     tr {
-                                        td { "{row.performed_on}" }
+                                        td { class: "nowrap", "{display_date(&row.performed_on)}" }
                                         td { "{row.attorney}" }
                                         td { "{row.description}"
                                             if let Some(claim_id) = linked_claims.get(&row.id) {
                                                 " " a { href: "#claim-{claim_id}", "Included in plan claim" }
                                             }
                                         }
-                                        td { "{row.minutes}" }
+                                        td { "{crate::billing_entry::hours(i64::from(row.minutes))}" }
                                         td {
                                             if row.billable {
                                                 "{row.amount.clone().unwrap_or_default()}"
@@ -845,18 +996,17 @@ pub fn BillingTab(
                                                 Badge { tone: BadgeTone::Source, "Legal plan claim" }
                                             } else {
                                                 Badge { tone: status_tone(&row.billing_status), "{status_label(&row.billing_status)}" }
-                                                if row.billable && row.billing_status == "unbilled" && !linkable_invoices.is_empty() {
-                                                    form { method: "post", action: "/app/projects/{code}/time-entries/{row.id}/invoice",
-                                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                                        label { "Issued invoice"
-                                                            select { class: "nav-input", name: "invoice", required: true,
-                                                                option { value: "", "Choose invoice" }
-                                                                for invoice in &linkable_invoices {
-                                                                    option { value: "{invoice.ledger_id}", "{invoice.reference}" }
-                                                                }
-                                                            }
-                                                        }
-                                                        button { class: "nav-btn", "Link time" }
+                                            }
+                                        }
+                                        if link_time {
+                                            td {
+                                                if row.billable && row.billing_status == "unbilled" && !linked_claims.contains_key(&row.id) {
+                                                    InvoiceLink {
+                                                        action: format!("/app/projects/{code}/time-entries/{}/invoice", row.id),
+                                                        csrf: csrf.clone(),
+                                                        item: row.description.clone(),
+                                                        invoices: linkable_invoices.iter().map(|i| (i.ledger_id.clone(), i.reference.clone())).collect::<Vec<_>>(),
+                                                        submit: "Link time",
                                                     }
                                                 }
                                             }
@@ -989,7 +1139,7 @@ pub fn BillingTab(
                             tbody {
                                 for row in invoices.iter() {
                                     tr {
-                                        td { "{row.issued_on}" }
+                                        td { class: "nowrap", "{display_date(&row.issued_on)}" }
                                         td {
                                             if let Some(url) = &row.stripe_url {
                                                 a {
@@ -1053,12 +1203,23 @@ pub fn BillingTab(
             if section != crate::sections::page::MatterTab::Transactions {
             section { class: "lawyer-detail__subsection matter-billing-expenses",
                 h3 { "Expenses" }
+                if let Some(form) = expense.as_ref() {
+                    document::Stylesheet { href: "/public/css/billing-redesign.css" }
+                    document::Script { src: "/public/js/billing-redesign.js", defer: true }
+                    div { class: "billing-app matter-time-entry", "data-today": "{today}",
+                        div { class: "matter-time-entry__bar",
+                            {crate::billing_expenses::new_expense_button(false)}
+                            span { class: "muted", "With its receipt, the same entry as Billing › Expenses" }
+                        }
+                        {crate::billing_expenses::drawer(form)}
+                    }
+                }
                 if expenses.is_empty() {
                     Empty {
                         title: "No expenses on this matter yet".to_string(),
                         description: Some(
-                            "Receipt-backed charges — filing fees, record retrieval — appear here \
-                             once recorded, and ride the next invoice generated for the matter."
+                            "Filing fees, court reporters, postage: add each with its receipt, \
+                             and it rides the next invoice generated for the matter."
                                 .to_string(),
                         ),
                     }
@@ -1075,13 +1236,14 @@ pub fn BillingTab(
                                     th { scope: "col", "Amount" }
                                     th { scope: "col", "Amount status" }
                                     th { scope: "col", "Billing" }
+                                    if link_costs { th { scope: "col", "Invoice" } }
                                     th { scope: "col", "Receipt" }
                                 }
                             }
                             tbody {
                                 for row in expenses.iter() {
                                     tr {
-                                        td { "{row.occurred_on}" }
+                                        td { class: "nowrap", "{display_date(&row.occurred_on)}" }
                                         td { "{row.payee}" }
                                         td { "{row.description}" }
                                         td { "{row.category}" }
@@ -1101,19 +1263,16 @@ pub fn BillingTab(
                                                 tone: expense_billing_tone(&row.billing_status),
                                                 "{expense_billing_label(&row.billing_status)}"
                                             }
-                                            if let Some(id) = row.id {
-                                                if row.amount_status == "confirmed" && row.billing_status == "unbilled" && !linkable_invoices.is_empty() {
-                                                    form { method: "post", action: "/app/projects/{code}/costs/{id}/invoice",
-                                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                                        label { "Issued invoice"
-                                                            select { class: "nav-input", name: "invoice", required: true,
-                                                                option { value: "", "Choose invoice" }
-                                                                for invoice in &linkable_invoices {
-                                                                    option { value: "{invoice.ledger_id}", "{invoice.reference}" }
-                                                                }
-                                                            }
-                                                        }
-                                                        button { class: "nav-btn", "Link expense" }
+                                        }
+                                        if link_costs {
+                                            td {
+                                                if let Some(id) = row.id.filter(|_| cost_linkable(row)) {
+                                                    InvoiceLink {
+                                                        action: format!("/app/projects/{code}/costs/{id}/invoice"),
+                                                        csrf: csrf.clone(),
+                                                        item: row.description.clone(),
+                                                        invoices: linkable_invoices.iter().map(|i| (i.ledger_id.clone(), i.reference.clone())).collect::<Vec<_>>(),
+                                                        submit: "Link expense",
                                                     }
                                                 }
                                             }
@@ -1355,15 +1514,16 @@ pub(crate) async fn read_billing(
         .collect();
 
     let today = chrono::Utc::now().date_naive();
-    let hourly_rate = match viewer_person_id {
+    let rate_cents = match viewer_person_id {
         Some(person_id) => {
             store::attorney_rates::resolve_hourly_rate_cents(pg, person_id, project_id, today)
                 .await
                 .map_err(crate::lawyer_project_detail::server_error)?
-                .map(|rate| crate::portal_project_detail::format_usd(i64::from(rate)))
         }
         None => None,
     };
+    let hourly_rate =
+        rate_cents.map(|rate| crate::portal_project_detail::format_usd(i64::from(rate)));
     let rate_history = match viewer_person_id {
         Some(person_id) => store::attorney_rates::rates_for_person(pg, person_id)
             .await
@@ -1413,6 +1573,7 @@ pub(crate) async fn read_billing(
         })
         .collect();
     Ok(BillingReads {
+        rate_cents,
         annotations,
         entry_rows,
         invoice_rows,
@@ -1491,6 +1652,8 @@ pub(crate) async fn ledger_invoice_rows(
 /// The Billing tab's assembled rows and fee structures.
 #[cfg(feature = "server")]
 pub(crate) struct BillingReads {
+    /// The reader's hourly rate on this matter today, in cents, for the new-entry drawer's amount.
+    pub rate_cents: Option<i32>,
     pub annotations: Vec<AnnotationRow>,
     pub entry_rows: Vec<TimeEntryRow>,
     pub invoice_rows: Vec<InvoiceRow>,
@@ -2081,6 +2244,10 @@ mod tests {
             "missing [Drafted the motion to compel]"
         );
         assert!(html.contains("$375.00"), "missing [$375.00]");
+        assert!(
+            html.contains(r#"<th scope="col">Hours</th>"#) && html.contains("<td>1.5</td>"),
+            "time reads in hours, as on Billing"
+        );
         assert!(html.contains("Unbilled"), "missing [Unbilled]");
         // Non-billable work renders unpriced, not $0.
         assert!(html.contains("Written off"), "missing [Written off]");
@@ -2088,13 +2255,139 @@ mod tests {
         assert!(html.contains("Timer"), "missing [Timer]");
         assert!(html.contains("Manual"), "missing [Manual]");
         assert!(
-            html.contains("Save time")
-                && html.contains("name=\"request_id\"")
-                && html.contains("name=\"billable\"")
+            !html.contains("name=\"minutes\""),
+            "time is logged in tenths through the Billing drawer, not minutes"
+        );
+    }
+
+    /// The log form opens on today's date, and an unbilled entry's status cell holds only its badge: linking
+    /// it to an issued invoice is its own column, one line of control, not a stack inside the status.
+    #[test]
+    fn the_log_form_opens_on_today_and_linking_time_has_its_own_column() {
+        let entries = vec![TimeEntryRow {
+            id: "e1".to_string(),
+            attorney: "A. Rivera".to_string(),
+            performed_on: "2026-11-03".to_string(),
+            minutes: 90,
+            description: "Drafted the motion to compel".to_string(),
+            billable: true,
+            amount: Some("$375.00".to_string()),
+            source: "timer".to_string(),
+            billing_status: "unbilled".to_string(),
+        }];
+        let invoices = vec![InvoiceRow {
+            ledger_id: "ledger-1".into(),
+            reference: "INV-123".into(),
+            source: "stripe".into(),
+            status: "sent".into(),
+            ..Default::default()
+        }];
+        let html = ssr_billing(entries, invoices);
+        assert!(
+            !html.contains("{today}"),
+            "the date field shows a placeholder"
         );
         assert!(
-            html.contains("/app/projects/acme/time-entries"),
-            "missing [/app/projects/acme/time-entries]"
+            html.contains(r#"value="2026-11-04""#),
+            "the date field opens on today"
+        );
+        assert!(
+            html.contains("Nov 3, 2026"),
+            "the entry's date reads as a date"
+        );
+        assert!(
+            html.contains(r#"<th scope="col">Invoice</th>"#),
+            "linking time has its own Invoice column"
+        );
+        let status = html.find("Unbilled").expect("status badge");
+        let cell_end = status + html[status..].find("</td>").expect("status cell closes");
+        let link = html.find("Link time").expect("link control");
+        assert!(
+            cell_end < link,
+            "the link control sits outside the status cell"
+        );
+    }
+
+    /// Time on a matter is logged the way the Billing dashboard logs it: the same drawer, in tenths of an hour,
+    /// with this matter already chosen and the save returning here. No minutes field.
+    #[test]
+    fn the_matter_adds_expenses_with_the_billing_expense_drawer() {
+        let expense = crate::billing_expenses::ExpenseForm {
+            csrf: "token".into(),
+            key: uuid::Uuid::nil(),
+            day: chrono::NaiveDate::from_ymd_opt(2026, 11, 4).expect("date"),
+            matters: vec![crate::billing_entry::EntryMatter {
+                code: "acme".into(),
+                name: "Acme v. Roadrunner".into(),
+                rate_cents: None,
+            }],
+            return_to: "/app/projects/acme/finances".into(),
+        };
+        let html = dioxus_ssr::render_element(rsx! {
+            BillingTab {
+                code: "acme".to_owned(), csrf: "token".to_owned(), timer: None, entries: Vec::new(),
+                fees: FeeStructureView::default(), invoices: Vec::new(), expenses: Vec::new(),
+                trust: TrustView::default(), generate: GenerateInvoiceView::default(),
+                today: "2026-11-04".to_owned(), expense: Some(expense),
+            }
+        });
+        let section = &html[html
+            .find("matter-billing-expenses")
+            .expect("expenses section")..];
+        assert!(section.contains("data-new-expense"), "{section}");
+        assert!(section.contains(r#"id="expense-new""#), "{section}");
+        assert!(
+            section.contains(r#"<option value="acme" selected"#),
+            "{section}"
+        );
+        assert!(
+            section.contains(r#"name="return_to" value="/app/projects/acme/finances""#),
+            "{section}"
+        );
+        assert!(
+            section.contains("No expenses on this matter yet"),
+            "{section}"
+        );
+    }
+
+    #[test]
+    fn the_matter_logs_time_with_the_billing_dashboards_drawer() {
+        let entry = crate::billing_entry::EntryForm {
+            csrf: "token".into(),
+            name: "Olive Owner".into(),
+            day: chrono::NaiveDate::from_ymd_opt(2026, 11, 4).expect("date"),
+            row_ids: vec![uuid::Uuid::nil(); 11],
+            matters: vec![crate::billing_entry::EntryMatter {
+                code: "acme".into(),
+                name: "Acme v. Roadrunner".into(),
+                rate_cents: Some(25_000),
+            }],
+            return_to: "/app/projects/acme/finances".into(),
+        };
+        let html = dioxus_ssr::render_element(rsx! {
+            BillingTab {
+                code: "acme".to_owned(), csrf: "token".to_owned(), timer: None, entries: Vec::new(),
+                fees: FeeStructureView::default(), invoices: Vec::new(), expenses: Vec::new(),
+                trust: TrustView::default(), generate: GenerateInvoiceView::default(),
+                today: "2026-11-04".to_owned(), entry: Some(entry),
+            }
+        });
+        assert!(html.contains("data-new-entry"), "{html}");
+        assert!(
+            html.contains(r#"id="f-hours""#) && html.contains("Tenths of an hour"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<option value="acme" data-rate="25000" selected"#),
+            "the matter is chosen: {html}"
+        );
+        assert!(
+            html.contains(r#"name="return_to" value="/app/projects/acme/finances""#),
+            "{html}"
+        );
+        assert!(
+            !html.contains(r#"name="minutes""#),
+            "no minutes field: {html}"
         );
     }
 

@@ -50,7 +50,7 @@ async fn hydrated(c: &Client) {
     let start = Instant::now();
     loop {
         if c.find(Locator::Css(
-            "main[data-matter-page-root][data-hydrated='true']",
+            "[data-matter-page-root][data-hydrated='true']",
         ))
         .await
         .is_ok()
@@ -114,7 +114,7 @@ async fn check_hydration(c: &Client) {
             .await
             .expect("other private page");
         hydrated(c).await;
-        let selector = format!("main[data-matter-page-root] {heading}");
+        let selector = format!("[data-matter-page-root] {heading}");
         assert_eq!(
             c.find(Locator::Css(&selector))
                 .await
@@ -145,7 +145,7 @@ async fn check_hydration(c: &Client) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(
-        c.find(Locator::Css("main[data-matter-page-root]"))
+        c.find(Locator::Css("[data-matter-page-root]"))
             .await
             .is_err(),
         "a public glossary term ID is never the private hydration root"

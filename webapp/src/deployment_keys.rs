@@ -108,7 +108,7 @@ pub fn DeploymentKeys() -> Element {
     match view {
         Some(Ok(view)) => keys_body(&view),
         _ => {
-            rsx! { main { h1 { "Social app keys" } p { "Unable to load credential configuration." } } }
+            rsx! { crate::redesign::AppShell { active: "Firm", path: PATH, subnav: crate::owner_home::firm_subnav(PATH), div { class: "nav-theme", h1 { "Social app keys" } p { "Unable to load credential configuration." } } } }
         }
     }
 }
@@ -132,11 +132,13 @@ fn key_field(row: &KeyRow, writable: bool) -> Field {
 /// Render the editor without returning saved values to the browser.
 pub fn keys_body(view: &KeysView) -> Element {
     rsx! {
-        document::Title { "Navigator | Social app keys" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        main { class: "nav-theme", id: "deployment-keys",
+        document::Title { "Social app keys · Navigator" }
+        crate::redesign::AppShell {
+            active: "Firm",
+            path: PATH,
+            subnav: crate::owner_home::firm_subnav(PATH),
+        div { class: "nav-theme", id: "deployment-keys",
             header { class: "page-header",
-                a { href: "/app/owner", "Back to Owner" }
                 h1 { "Social app keys" }
                 p { "Shared production app credentials. Each Brand connects its own account through OAuth." }
             }
@@ -170,6 +172,7 @@ pub fn keys_body(view: &KeysView) -> Element {
             p { "Only unexpired changes are exported. Imports expire after 24 hours; saved metadata does not prove deployment." }
             p { "Testing checks loaded configuration only. Verify provider permissions and each Brand's account on its Social Accounts page. No test post is sent." }
         }
+        }
     }
 }
 #[cfg(test)]
@@ -198,6 +201,16 @@ mod tests {
         assert!(html.contains("Not set in this deployment"));
         assert!(html.contains("awaiting operator reconciliation"));
         assert!(html.contains("No test post is sent"));
+        assert!(
+            !html.contains("<main") && html.contains("id=\"deployment-keys\""),
+            "the keys page sits in the shell's main, not a page of its own: {html}"
+        );
+        assert!(
+            crate::owner_home::firm_subnav(PATH)
+                .iter()
+                .any(|(_, href, current)| href == PATH && *current),
+            "the Firm section's sub-navigation reaches the keys page"
+        );
         assert!(!html.contains("must-not-render-secret"));
     }
 }

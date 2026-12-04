@@ -72,6 +72,19 @@ pub fn forbidden(viewer: Viewer) -> Html<String> {
     Html(render(Kind::Forbidden, viewer))
 }
 
+/// `403` for a firm page refused while a firm member is viewing Navigator as a
+/// client. It keeps the preview's banner and stop button and says why the page
+/// is closed, so the reviewer is never stranded mid-preview.
+pub fn forbidden_while_viewing_as(view: crate::components::ClientDriView) -> Html<String> {
+    Html(render_page(
+        Kind::ForbiddenPreview,
+        Viewer::SignedIn,
+        "",
+        "",
+        Some(view),
+    ))
+}
+
 /// `403` for the one case the generic [`forbidden`] page reads wrong: an
 /// IdP-authenticated visitor whose email has no `persons` row.
 ///
@@ -82,6 +95,19 @@ pub fn forbidden(viewer: Viewer) -> Html<String> {
 /// `/admin`, whom this copy would be wrong for.
 pub fn sign_in_not_provisioned() -> Html<String> {
     Html(render(Kind::SignInNotProvisioned, Viewer::Anonymous))
+}
+
+/// `409` — a client preview that lives on another brand's portal, one this
+/// deployment can't reach. Names the brand and leads back to the matter, so
+/// the reviewer is never left on a dead end.
+pub fn client_preview_unavailable(brand: &str, matter_href: &str) -> Html<String> {
+    Html(render_page(
+        Kind::ClientPreview,
+        Viewer::SignedIn,
+        brand,
+        matter_href,
+        None,
+    ))
 }
 
 /// `500` — deliberately generic. The underlying error never reaches the
@@ -96,21 +122,36 @@ enum Kind {
     Forbidden,
     SignInNotProvisioned,
     ServerError,
+    ClientPreview,
+    ForbiddenPreview,
 }
 
 impl Kind {
     fn title(self) -> &'static str {
         match self {
             Self::NotFound => "Not found",
-            Self::Forbidden => "Forbidden",
+            Self::Forbidden | Self::ForbiddenPreview => "Forbidden",
             Self::SignInNotProvisioned => "Portal access",
             Self::ServerError => "Server error",
+            Self::ClientPreview => "Client preview",
         }
     }
 }
 
 /// Render one error page into a complete HTML document.
 fn render(kind: Kind, viewer: Viewer) -> String {
+    render_page(kind, viewer, "", "", None)
+}
+
+/// [`render`], with what the preview pages name: the brand and matter link,
+/// and the client preview in progress.
+fn render_page(
+    kind: Kind,
+    viewer: Viewer,
+    brand: &str,
+    matter_href: &str,
+    preview: Option<crate::components::ClientDriView>,
+) -> String {
     // The sign-in-denied page drops the utility group entirely. Its visitor
     // *just* authenticated, so the provider's SSO session is still live and a
     // "Sign in" link would carry them straight back to this same page — the
@@ -134,6 +175,9 @@ fn render(kind: Kind, viewer: Viewer) -> String {
             chrome,
             firm_name,
             support_email,
+            brand: brand.to_string(),
+            matter_href: matter_href.to_string(),
+            preview,
         },
     );
     dom.rebuild_in_place();
@@ -202,6 +246,9 @@ struct ErrorPageProps {
     chrome: PublicChrome,
     firm_name: String,
     support_email: String,
+    brand: String,
+    matter_href: String,
+    preview: Option<crate::components::ClientDriView>,
 }
 
 #[component]
@@ -211,6 +258,9 @@ fn ErrorPage(props: ErrorPageProps) -> Element {
         chrome,
         firm_name,
         support_email,
+        brand,
+        matter_href,
+        preview,
     } = props;
     let header = rsx! {
         PublicHeader { chrome: chrome.clone() }
@@ -220,6 +270,7 @@ fn ErrorPage(props: ErrorPageProps) -> Element {
     };
     rsx! {
         PublicShell { header, footer,
+            crate::components::ClientDriViewBanner { view: preview.clone() }
             section { class: "error-page",
                 match kind {
                     Kind::NotFound => rsx! {
@@ -253,8 +304,29 @@ fn ErrorPage(props: ErrorPageProps) -> Element {
                         h1 { "Something went wrong" }
                         p { "We hit an unexpected error. The team has been notified." }
                     },
+                    Kind::ForbiddenPreview => rsx! {
+                        h1 { "This page isn’t part of the client’s view" }
+                        p {
+                            "It belongs to the firm’s workspace, and you are viewing Navigator as "
+                            {preview.as_ref().map(|v| v.target_name.clone()).unwrap_or_default()}
+                            ", who can’t open it. Stop viewing as client to get back to it."
+                        }
+                    },
+                    Kind::ClientPreview => rsx! {
+                        h1 { "Client preview isn't available here" }
+                        p {
+                            "This matter belongs to {brand}, and its client preview opens on the {brand} portal, "
+                            "which isn't available from this site. Open the matter from the {brand} portal to preview it as the client sees it."
+                        }
+                    },
                 }
                 p {
+                    if kind == Kind::ForbiddenPreview {
+                        a { class: "nav-btn nav-btn--primary", href: "/app/projects", "Back to the client’s matters" }
+                    }
+                    if kind == Kind::ClientPreview {
+                        a { class: "nav-btn nav-btn--primary", href: "{matter_href}", "Back to the matter" }
+                    }
                     if kind == Kind::SignInNotProvisioned {
                         a { class: "nav-btn nav-btn--primary", href: "/contact", "Contact us" }
                     }
@@ -306,6 +378,40 @@ mod tests {
         ] {
             assert!(html.contains(">Return home<"), "escape hatch: {html}");
         }
+    }
+
+    #[test]
+    fn a_preview_on_another_brands_portal_explains_itself_and_leads_back_to_the_matter() {
+        let html = body_of(super::client_preview_unavailable(
+            "Daybridge",
+            "/app/projects/sample-divorce",
+        ));
+        assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+        assert!(html.contains("| Client preview</title>"), "{html}");
+        assert!(html.contains("Daybridge"), "{html}");
+        assert!(
+            html.contains(r#"href="/app/projects/sample-divorce""#),
+            "{html}"
+        );
+        assert!(html.contains(">Back to the matter<"), "{html}");
+    }
+
+    #[test]
+    fn a_refusal_during_a_client_preview_keeps_the_banner_and_its_stop_button() {
+        let html = body_of(super::forbidden_while_viewing_as(
+            crate::components::ClientDriView {
+                target_name: "Cleo Client".into(),
+                target_email: "client@example.com".into(),
+                csrf_token: "tok".into(),
+            },
+        ));
+        assert!(html.contains("Viewing as Cleo Client"), "{html}");
+        assert!(
+            html.contains(r#"action="/app/view-as-client/stop""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"value="tok""#), "{html}");
+        assert!(html.contains(r#"href="/app/projects""#), "{html}");
     }
 
     #[test]

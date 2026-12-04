@@ -12,12 +12,32 @@ pub enum ExpenseCategory {
     Transcript,
     CertifiedMailAndPostage,
     ProcessService,
+    Copies,
+    Travel,
+    Mileage,
+    ExpertFees,
     /// AI model usage passed through from a [Matter Workspace](https://www.neonlaw.com/glossary/matter-workspace).
     AiModelUsage,
     Other,
 }
 
 impl ExpenseCategory {
+    /// Every category, in the order the New expense drawer offers them.
+    pub const ALL: [Self; 12] = [
+        Self::CourtFilingFee,
+        Self::EFilingServiceFee,
+        Self::DepositionAndCourtReporter,
+        Self::Transcript,
+        Self::CertifiedMailAndPostage,
+        Self::ProcessService,
+        Self::Copies,
+        Self::Travel,
+        Self::Mileage,
+        Self::ExpertFees,
+        Self::AiModelUsage,
+        Self::Other,
+    ];
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -27,6 +47,10 @@ impl ExpenseCategory {
             Self::Transcript => "Transcript",
             Self::CertifiedMailAndPostage => "Certified mail and postage",
             Self::ProcessService => "Process service",
+            Self::Copies => "Copies",
+            Self::Travel => "Travel",
+            Self::Mileage => "Mileage",
+            Self::ExpertFees => "Expert fees",
             Self::AiModelUsage => "AI model usage",
             Self::Other => "Other expense",
         }
@@ -637,5 +661,49 @@ mod onboarding_envelope_tests {
             validate_onboarding_envelope("letter", signing, Some(uuid::Uuid::from_u128(123)))
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod expense_category_tests {
+    use super::ExpenseCategory;
+
+    /// `ALL` lists each category once: adding a variant fails this match until it is listed.
+    #[test]
+    fn all_expense_categories_are_listed_once() {
+        for (index, category) in ExpenseCategory::ALL.iter().enumerate() {
+            let position = match category {
+                ExpenseCategory::CourtFilingFee => 0,
+                ExpenseCategory::EFilingServiceFee => 1,
+                ExpenseCategory::DepositionAndCourtReporter => 2,
+                ExpenseCategory::Transcript => 3,
+                ExpenseCategory::CertifiedMailAndPostage => 4,
+                ExpenseCategory::ProcessService => 5,
+                ExpenseCategory::Copies => 6,
+                ExpenseCategory::Travel => 7,
+                ExpenseCategory::Mileage => 8,
+                ExpenseCategory::ExpertFees => 9,
+                ExpenseCategory::AiModelUsage => 10,
+                ExpenseCategory::Other => 11,
+            };
+            assert_eq!(position, index, "{category:?}");
+        }
+    }
+
+    #[test]
+    fn hand_entered_categories_store_and_read_by_name() {
+        for (category, stored, label) in [
+            (ExpenseCategory::Copies, "copies", "Copies"),
+            (ExpenseCategory::Travel, "travel", "Travel"),
+            (ExpenseCategory::Mileage, "mileage", "Mileage"),
+            (ExpenseCategory::ExpertFees, "expert_fees", "Expert fees"),
+        ] {
+            assert_eq!(serde_json::to_value(category).unwrap(), stored);
+            assert_eq!(
+                serde_json::from_value::<ExpenseCategory>(stored.into()).unwrap(),
+                category
+            );
+            assert_eq!(category.label(), label);
+        }
     }
 }

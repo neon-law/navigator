@@ -123,6 +123,8 @@ pub struct Field {
     /// A link set on the label's row, opposite the label (see
     /// [`Field::label_link`]).
     label_link: Option<(String, String)>,
+    /// The id of the `<form>` the control posts with, when it sits outside that form (see [`Field::form`]).
+    form_owner: Option<String>,
 }
 
 impl Field {
@@ -162,6 +164,7 @@ impl Field {
             error: None,
             control_id: None,
             label_link: None,
+            form_owner: None,
         }
     }
 
@@ -578,6 +581,15 @@ impl Field {
         self
     }
 
+    /// Post the control with the `<form>` whose id is `form`, though it is laid out elsewhere — the New matter page
+    /// puts its inline "New client" and "New entity" controls in the Client step, inside the matter-open form, and
+    /// forms do not nest. Rendered on input and select fields.
+    #[must_use]
+    pub fn form(mut self, form: impl Into<String>) -> Self {
+        self.form_owner = Some(form.into());
+        self
+    }
+
     /// The control's DOM id — the override when set, else `name`.
     fn control_id(&self) -> String {
         self.control_id.clone().unwrap_or_else(|| self.name.clone())
@@ -795,6 +807,7 @@ impl Field {
                         class: "nav-select",
                         id: "{control_id}",
                         name: "{name}",
+                        form: self.form_owner.clone(),
                         required,
                         disabled: *disabled,
                         "aria-describedby": described_by,
@@ -915,6 +928,7 @@ impl Field {
                             r#type: "{input_type}",
                             id: "{control_id}",
                             name: "{name}",
+                            form: self.form_owner.clone(),
                             value: input_value.clone(),
                             placeholder: placeholder.clone(),
                             step: step.clone(),
@@ -934,6 +948,7 @@ impl Field {
                         r#type: "{input_type}",
                         id: "{control_id}",
                         name: "{name}",
+                            form: self.form_owner.clone(),
                         value: input_value.clone(),
                         placeholder: placeholder.clone(),
                         step: step.clone(),
@@ -1275,6 +1290,25 @@ mod tests {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    /// A control laid out outside its form names that form, so it posts with it; a control without one names none.
+    #[test]
+    fn a_field_can_post_with_a_form_it_sits_outside() {
+        let input = dioxus_ssr::render_element(
+            Field::email("Email", "client_email", "")
+                .form("nm-new-client")
+                .render(),
+        );
+        assert!(input.contains(r#"form="nm-new-client""#), "{input}");
+        let select = dioxus_ssr::render_element(
+            Field::select("Type", "kind", vec![Choice::new("a", "A")], None)
+                .form("nm-new-entity")
+                .render(),
+        );
+        assert!(select.contains(r#"form="nm-new-entity""#), "{select}");
+        let plain = dioxus_ssr::render_element(Field::text("Name", "name", "").render());
+        assert!(!plain.contains("form="), "{plain}");
     }
 
     #[test]

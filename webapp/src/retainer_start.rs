@@ -187,7 +187,6 @@ pub fn LawyerRetainerStart() -> Element {
 /// `POST` card. Split from the component so the tests render a fixed view
 /// without standing up the server function.
 fn start_body(view: &RetainerStartView) -> Element {
-    let role = view.role;
     // A matter opens on an onboarding template; the dropdown is the canonical
     // picker so lawyers choose by title rather than typing a code. Default the
     // selection to the Firm's Library retainer, or the shared generic one.
@@ -221,8 +220,8 @@ fn start_body(view: &RetainerStartView) -> Element {
         document::Title { "{view.firm_name} | Lawyer | Retainers | New" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "retainer-new", destinations: crate::app_chrome::app_destinations(role) }
-        main { id: "retainer-new", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "retainer-new", tabindex: "-1", class: "nav-theme",
             if let Some(error) = view.error.as_ref() {
                 p { class: "nav-form-error", role: "alert", "{error}" }
             }
@@ -241,6 +240,7 @@ fn start_body(view: &RetainerStartView) -> Element {
                 fields,
             }
             p { a { href: "/app/lawyer", "← Cancel" } }
+        }
         }
     }
 }

@@ -742,12 +742,8 @@ fn lawyer_dashboard_body(view: &DashboardView) -> Element {
         }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            main_id: "lawyer-dashboard",
-            destinations: crate::app_chrome::app_destinations(role),
-            logo: view.logo.clone(),
-        }
-        main { id: "lawyer-dashboard", class: "nav-theme", tabindex: "-1",
+        crate::redesign::AppShell { active: "Home", path: "/app/lawyer",
+        div { id: "lawyer-dashboard", class: "nav-theme",
             header { class: "page-header", h1 { "Lawyer workbench" } a { class: "nav-link", href: billing::PATH, "Billing" }
                 if let Some(id) = view.person_id { a { class: "nav-link", href: "/app/people/{id}/graph", "My relationship graph" } }
             }
@@ -795,6 +791,7 @@ fn lawyer_dashboard_body(view: &DashboardView) -> Element {
             }
             ConflictsSection { findings: view.conflict_findings.clone() }
             DashboardDetails { role }
+        }
         }
     }
 }
@@ -1449,34 +1446,16 @@ mod tests {
         assert!(admin.contains(r#"rel="noopener""#), "{admin}");
     }
 
-    /// The navbar the workbench renders is the shared `/app` row: the workbench
-    /// itself is offered to lawyer (the destination the hand-written nav dropped),
-    /// the admin desk only to an admin, and the mark comes from the view.
+    /// The workbench sits inside the shared shell (its sidebar is tested in `redesign`), so it draws no navbar of
+    /// its own.
     #[test]
-    fn the_navbar_offers_the_role_appropriate_app_destinations() {
+    fn the_workbench_draws_no_navbar_of_its_own() {
         let lawyer = dioxus_ssr::render_element(lawyer_dashboard_body(&view()));
-        assert!(lawyer.contains(r#"href="/app/projects""#), "{lawyer}");
-        assert!(lawyer.contains(r#"href="/app/home""#), "{lawyer}");
-        assert!(lawyer.contains(r#"href="/auth/logout""#), "{lawyer}");
-        assert!(!lawyer.contains(r#"href="/app/admin""#), "{lawyer}");
-        assert!(!lawyer.contains("lawyer-nav__brand"), "no mark configured");
-
-        // The row does not grow with authority: the workbench and admin doors
-        // are cards on the Team home, so an Admin's navbar is a Lawyer's.
-        let admin = dioxus_ssr::render_element(lawyer_dashboard_body(&DashboardView {
-            role: ViewerRole::Admin,
-            logo: Some(crate::components::AppLogo {
-                src: "/public/brand/firm-logo.svg".to_string(),
-                href: "/".to_string(),
-                brand_name: "Example Law".to_string(),
-            }),
-            ..view()
-        }));
-        assert!(admin.contains(r#"href="/app/admin""#), "{admin}");
-        assert!(admin.contains(r#"href="/app/home""#), "{admin}");
+        assert!(lawyer.contains(r#"id="lawyer-dashboard""#), "{lawyer}");
+        assert!(!lawyer.contains("lawyer-nav"), "{lawyer}");
         assert!(
-            admin.contains(r#"src="/public/brand/firm-logo.svg""#),
-            "{admin}"
+            !lawyer.contains("<main"),
+            "the shell owns the page's main landmark: {lawyer}"
         );
     }
 

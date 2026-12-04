@@ -164,11 +164,11 @@ pub fn team_home_body(view: &TeamHomeView) -> Element {
             a {
                 key: "{d.id}",
                 id: "{d.id}",
-                class: "team-home__card",
+                class: "card team-home__card",
                 href: "{d.href}",
                 download: d.download,
-                h2 { class: "team-home__card-title", "{d.title}" }
-                p { class: "team-home__card-desc", "{d.description}" }
+                div { class: "card-head", h2 { class: "team-home__card-title", "{d.title}" } }
+                p { class: "card-body team-home__card-desc", style: "margin:0", "{d.description}" }
             }
         }
     });
@@ -178,23 +178,21 @@ pub fn team_home_body(view: &TeamHomeView) -> Element {
         document::Meta { name: "description", content: DESCRIPTION }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            main_id: "team-home",
-            destinations: crate::app_chrome::app_destinations(role),
-            logo: view.logo.clone(),
-        }
-        main { id: "team-home", class: "nav-theme", tabindex: "-1",
-            header { class: "page-header",
-                h1 { "Team home" }
-                p { class: "page-subtitle",
-                    "Your team together with Neon Law Navigator."
+        crate::redesign::AppShell { active: "Home", path: "/app/team",
+            div { id: "team-home",
+                div { class: "page-head",
+                    div {
+                        h1 { "Team home" }
+                        p { "Your team together with Neon Law Navigator." }
+                    }
+                    if role != ViewerRole::Client {
+                        div { class: "actions", a { class: "btn", href: crate::billing_dashboard::PATH, "Open billing dashboard" } }
+                    }
                 }
-                if role != ViewerRole::Client {
-                    a { class: "nav-link", href: crate::billing_dashboard::PATH, "Open billing dashboard" }
+                nav { class: "team-home__cards", "aria-label": "Team destinations",
+                    style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px",
+                    {cards}
                 }
-            }
-            nav { class: "team-home__cards", "aria-label": "Team destinations",
-                {cards}
             }
         }
     }

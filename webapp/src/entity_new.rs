@@ -153,8 +153,8 @@ fn entity_new_body(view: &EntityNewView) -> Element {
         document::Title { "{view.firm_name} | Lawyer | Entities | Add entity" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "entity-new", destinations: crate::app_chrome::app_destinations(view.role) }
-        main { id: "entity-new", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "entity-new", tabindex: "-1", class: "nav-theme",
             if let Some(error) = view.error.as_ref() {
                 p { class: "nav-form-error", role: "alert", "{error}" }
             }
@@ -166,6 +166,7 @@ fn entity_new_body(view: &EntityNewView) -> Element {
                 fields,
             }
             p { a { href: "/app/admin/entities", "← Cancel" } }
+        }
         }
     }
 }

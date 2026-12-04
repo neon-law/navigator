@@ -250,8 +250,8 @@ fn entity_edit_body(view: &EntityEditView) -> Element {
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar { main_id: "entity-edit", destinations: crate::app_chrome::app_destinations(view.role) }
-        main { id: "entity-edit", tabindex: "-1", class: "nav-theme",
+        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+        div { id: "entity-edit", tabindex: "-1", class: "nav-theme",
             if let Some(error) = error.as_ref() {
                 p { class: "nav-form-error", role: "alert", "{error}" }
             }
@@ -303,6 +303,7 @@ fn entity_edit_body(view: &EntityEditView) -> Element {
                     p { a { href: "/app/admin/entities", "← Back to entities" } }
                 },
             }
+        }
         }
     }
 }

@@ -395,16 +395,12 @@ fn render_document(resource: &Resource<Result<DocumentDetailView, ServerFnError>
             }
         }
     };
-    let role = view.role;
 
     rsx! {
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::AppNavbar {
-            destinations: crate::app_chrome::app_destinations(role),
-            logo: view.logo.clone(),
-        }
-        main { id: "project-document", class: "nav-theme",
+        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+        div { id: "project-document", class: "nav-theme",
             if let Some(doc) = view.document.as_ref() {
                 {document_body(doc, &view.firm_name)}
             } else if view.failed {
@@ -416,6 +412,7 @@ fn render_document(resource: &Resource<Result<DocumentDetailView, ServerFnError>
                 h1 { "Not found" }
                 p { "No document is available at this address." }
             }
+        }
         }
     }
 }

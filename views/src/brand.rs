@@ -1517,6 +1517,44 @@ pub fn project_origin(brand: &str, base: &str) -> Option<String> {
         .map(|_| key.public_home_href_for(Some(host)))
 }
 
+/// The base URL a request on `authority` (its `Host` header) is answered
+/// from: the mounted brand bundle's `base_url`, then `NAV_BASE_URL`, then the
+/// authority itself (`http` on loopback, `https` elsewhere). `None` when none
+/// of the three is known.
+#[must_use]
+pub fn request_base_url(authority: Option<&str>) -> Option<String> {
+    if !base_url().is_empty() {
+        return Some(base_url().to_string());
+    }
+    if let Ok(explicit) = std::env::var("NAV_BASE_URL") {
+        if !explicit.is_empty() {
+            return Some(explicit);
+        }
+    }
+    let authority = authority.filter(|a| !a.is_empty())?;
+    // Loopback hosts are dev-only and never TLS-terminated.
+    let scheme = if authority.starts_with("localhost")
+        || authority.starts_with("127.0.0.1")
+        || authority.starts_with("0.0.0.0")
+    {
+        "http"
+    } else {
+        "https"
+    };
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// Where a Project of `brand` opens for a request on `authority`: that
+/// brand's portal origin, or `None` when it cannot be reached from here (a
+/// brand not live on this deployment, or one with no local port in
+/// development). The client preview handler and the matter page's View as
+/// client button both ask this, so the button is never offered for a preview
+/// the handler would refuse.
+#[must_use]
+pub fn project_origin_for_request(brand: &str, authority: Option<&str>) -> Option<String> {
+    project_origin(brand, &request_base_url(authority)?)
+}
+
 /// The key whose *apex* this host is, if any — **registry order, not launch
 /// order**. `None` for a host that is either served (see
 /// [`registered_brand_key`]) or unknown.
@@ -2332,6 +2370,24 @@ pub fn deployed_release() -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Waleed (2026-12-03): View as client on a Daybridge matter dead-ended in a bare 409 locally, where no
+    /// Daybridge portal runs. The rule that answers where a preview opens is one function both the matter page and
+    /// the preview handler ask.
+    #[test]
+    fn a_brand_portal_that_is_not_reachable_from_here_has_no_preview_origin() {
+        assert_eq!(super::project_origin_for_request("daybridge", None), None);
+        if std::env::var("NAVIGATOR_LOCAL_DAYBRIDGE_PORT").is_err() {
+            assert_eq!(
+                super::project_origin_for_request("daybridge", Some("localhost:20679")),
+                None
+            );
+        }
+        assert_eq!(
+            super::project_origin_for_request("not-a-brand", Some("localhost:20679")),
+            None
+        );
+    }
     /// LAW-329: a notation is filled from the Firm's office in its
     /// jurisdiction; a jurisdiction with no office falls back to the one
     /// default office, flagged so the fallback is never silent.
