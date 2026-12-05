@@ -331,6 +331,7 @@ fn refusal(status: StatusCode, error: &str, message: &str) -> Response {
 pub(super) struct PacketDraft {
     #[serde(default)]
     firm: Option<Uuid>,
+    project_id: Option<Uuid>,
     subject: String,
     document_name: String,
     document_base64: String,
@@ -460,12 +461,21 @@ impl PacketDraft {
 /// Create a Signature Packet's unsent draft in the caller's Firm DocuSign
 /// account, with every field at the position the packet reported. Nothing
 /// is sent: the lawyer reviews and sends it from the returned sender view.
+#[allow(clippy::too_many_lines)] // Persist the Project binding before opening the provider's sender view.
 pub(super) async fn create_packet_draft(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
     headers: axum::http::HeaderMap,
-    Json(input): Json<PacketDraft>,
+    Json(mut input): Json<PacketDraft>,
 ) -> Result<Response, ApiError> {
+    let project = match input.project_id {
+        Some(project_id) => {
+            let project = packet_project(&state, &lawyer, project_id, &mut input).await?;
+            input.firm = project.firm_id;
+            Some(project)
+        }
+        None => None,
+    };
     let body = match input.envelope_body() {
         Ok(body) => body,
         Err(message) => {
@@ -517,10 +527,66 @@ pub(super) async fn create_packet_draft(
             .and_then(|value| value.to_str().ok()),
     );
     let return_url = format!("{}/app/lawyer", base.trim_end_matches('/'));
-    let (envelope_id, sender_view_url) = provider
-        .create_packet_draft(&body, &return_url)
+    let account = if let Some(project) = project.as_ref() {
+        use crate::signature_adoption::internal;
+        let firm = project.firm_id.ok_or(ApiError::NotFound)?;
+        if !crate::docusign_completion::unique_account(
+            db,
+            state.signature_provider.as_ref(),
+            firm,
+            provider.account_id(),
+        )
+        .await
+        .map_err(internal)?
+        {
+            return Ok(refusal(
+                StatusCode::CONFLICT,
+                "ambiguous_docusign_account",
+                "The DocuSign account does not uniquely belong to this Firm",
+            ));
+        }
+        Some((
+            firm,
+            provider.account_id().parse::<Uuid>().map_err(internal)?,
+        ))
+    } else {
+        None
+    };
+    let envelope_id = provider
+        .create_packet_draft(&body)
         .await
         .map_err(ApiError::SignatureUnavailable)?;
+    if let (Some((firm, account)), Some(project)) = (account, project) {
+        use crate::signature_adoption::internal;
+        let pg = store::postgres::PostgresDb::application()
+            .await
+            .map_err(internal)?;
+        if !store::project_envelopes::record_packet_draft(
+            &pg,
+            firm,
+            account,
+            project.id,
+            envelope_id,
+        )
+        .await
+        .map_err(internal)?
+        {
+            return Ok(refusal(
+                StatusCode::CONFLICT,
+                "envelope_project_conflict",
+                "The draft could not be linked to this Project in the owning account",
+            ));
+        }
+    }
+    let sender_view_url = provider.packet_sender_view(envelope_id, &return_url).await;
+    let sender_view_url = match sender_view_url {
+        Ok(url) => Some(url),
+        Err(error) if input.project_id.is_some() => {
+            tracing::warn!(%envelope_id, %error, "saved draft could not open the sender view");
+            None
+        }
+        Err(error) => return Err(ApiError::SignatureUnavailable(error)),
+    };
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -530,6 +596,45 @@ pub(super) async fn create_packet_draft(
         })),
     )
         .into_response())
+}
+
+async fn packet_project(
+    state: &ApiState,
+    lawyer: &LawyerSession,
+    id: Uuid,
+    packet: &mut PacketDraft,
+) -> Result<store::projects::Project, ApiError> {
+    use crate::signature_adoption::internal;
+    if !super::participates_as_firm(state, lawyer, id).await {
+        return Err(ApiError::NotFound);
+    }
+    let db = &state.application_store;
+    let project = store::projects::find_by_id(db, id)
+        .await
+        .map_err(internal)?
+        .filter(|project| matches!(project.status.as_str(), "pitch" | "open"))
+        .filter(|project| {
+            project.firm_id.is_some()
+                && packet.firm.is_none_or(|firm| Some(firm) == project.firm_id)
+        })
+        .ok_or(ApiError::NotFound)?;
+    let mut seen = std::collections::HashSet::new();
+    for signer in &mut packet.signers {
+        let person = store::persons::find_by_email_ci(db, signer.email.trim())
+            .await
+            .map_err(internal)?
+            .ok_or(ApiError::EnvelopeAdoption(
+                "Use an existing Person's primary email for each signer.",
+            ))?;
+        if !seen.insert(person.id) {
+            return Err(ApiError::EnvelopeAdoption(
+                "Use one role per signing Person.",
+            ));
+        }
+        signer.name = person.name;
+        signer.email = person.email;
+    }
+    Ok(project)
 }
 
 #[cfg(test)]

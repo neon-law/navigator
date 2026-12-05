@@ -371,6 +371,30 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
 /// A Signature Packet's draft lands in the Firm account unsent, with each
 /// field at the absolute page and position the packet reported; a field off
 /// the packet's pages is refused before DocuSign is called.
+async fn mount_unsent_packet(http: &MockServer, envelopes: &str, envelope: Uuid) {
+    Mock::given(method("POST"))
+        .and(path(envelopes))
+        .and(wiremock::matchers::body_partial_json(json!({
+            "status": "created",
+            "recipients": {"signers": [{"email":"pat@example.com","routingOrder":"1","tabs":{"signHereTabs":[
+                {"documentId":"1","pageNumber":"1","xPosition":"72","yPosition":"300","tabLabel":"nlsig-manager-signature-1"}
+            ]}}]},
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"envelopeId":envelope,"status":"created"})))
+        .expect(2)
+        .mount(http)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{envelopes}/{envelope}/views/sender")))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(json!({"url":"https://docusign.example/sender"})),
+        )
+        .expect(2)
+        .mount(http)
+        .await;
+}
+
 #[tokio::test]
 async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() {
     use base64::Engine as _;
@@ -423,34 +447,51 @@ async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() 
     assert_eq!(json(response).await["error"], "invalid_packet");
     assert!(http.received_requests().await.unwrap().is_empty());
 
+    fx.participate().await;
+    fx.assign_project_firm(firm).await;
+    sqlx::query(
+        "INSERT INTO person(name,email,role) VALUES('Pat Sample','pat@example.com','client')",
+    )
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+
     let envelopes = format!("/v2.1/accounts/{account}/envelopes");
-    Mock::given(method("POST"))
-        .and(path(envelopes.clone()))
-        .and(wiremock::matchers::body_partial_json(json!({
-            "status": "created",
-            "recipients": {"signers": [{"email":"pat@example.com","routingOrder":"1","tabs":{"signHereTabs":[
-                {"documentId":"1","pageNumber":"1","xPosition":"72","yPosition":"300","tabLabel":"nlsig-manager-signature-1"}
-            ]}}]},
-        })))
-        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"envelopeId":envelope,"status":"created"})))
-        .expect(1)
-        .mount(&http)
-        .await;
-    Mock::given(method("POST"))
-        .and(path(format!("{envelopes}/{envelope}/views/sender")))
-        .respond_with(
-            ResponseTemplate::new(201)
-                .set_body_json(json!({"url":"https://docusign.example/sender"})),
-        )
-        .expect(1)
-        .mount(&http)
-        .await;
+    mount_unsent_packet(&http, &envelopes, envelope).await;
     let response = post_json(&fx, route(), packet(1)).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let body = json(response).await;
     assert_eq!(body["envelopeId"], envelope.to_string());
     assert_eq!(body["status"], "created");
     assert_eq!(body["senderViewUrl"], "https://docusign.example/sender");
+    let mut bound = packet(1);
+    bound["project_id"] = json!(fx.project);
+    bound["signers"][0]["name"] = json!("Unverified input");
+    let bound = post_json(&fx, route(), bound).await;
+    assert_eq!(bound.status(), StatusCode::CREATED, "{}", json(bound).await);
+    assert_eq!(
+        store::project_envelopes::packet_project(&fx.pg, firm, account, envelope)
+            .await
+            .unwrap(),
+        Some(fx.project),
+    );
+    assert_eq!(
+        store::project_envelopes::for_project(&fx.pg, fx.project)
+            .await
+            .unwrap()[0]
+            .status,
+        "created"
+    );
+    let captured = http
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() == envelopes)
+        .last()
+        .unwrap();
+    let posted: serde_json::Value = serde_json::from_slice(&captured.body).unwrap();
+    assert_eq!(posted["recipients"]["signers"][0]["name"], "Pat Sample");
     let sends = http
         .received_requests()
         .await

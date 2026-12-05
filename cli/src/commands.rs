@@ -1899,6 +1899,26 @@ pub enum ProjectEnvelopeCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Prepare an unsent `DocuSign` draft from a reviewed Project PDF.
+    PreparePdf {
+        project_code: String,
+        pdf: PathBuf,
+        /// Signature field in top-left page points as EMAIL=PAGE,X,Y. Repeat as needed.
+        #[arg(
+            long = "sign",
+            value_name = "EMAIL=PAGE,X,Y",
+            required_unless_present = "anchor"
+        )]
+        sign: Vec<String>,
+        /// Bind an embedded nlsig role to a Person as ROLE=EMAIL. Repeat as needed.
+        #[arg(long, value_name = "ROLE=EMAIL", conflicts_with = "sign")]
+        anchor: Vec<String>,
+        /// Open the unsent envelope in `DocuSign` for review.
+        #[arg(long)]
+        open: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Refresh recorded envelopes, or read one directly from the Firm account by ID.
     Status {
         project_code: String,
@@ -3195,6 +3215,24 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             } => {
                 projects::signature_packet::run(host.host.as_deref(), &spec, out.as_deref(), draft)
                     .await
+            }
+            ProjectEnvelopeCmd::PreparePdf {
+                project_code,
+                pdf,
+                sign,
+                anchor,
+                open,
+                host,
+            } => {
+                projects::signature_packet::prepare_pdf(
+                    host.host.as_deref(),
+                    &project_code,
+                    &pdf,
+                    &sign,
+                    &anchor,
+                    open,
+                )
+                .await
             }
             ProjectEnvelopeCmd::Status {
                 project_code,

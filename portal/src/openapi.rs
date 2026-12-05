@@ -115,11 +115,12 @@ fn add_packet_draft_operation(document: &mut Value) {
     document["paths"]["/app/api/envelopes"] = json!({
       "post": {
         "summary": "Create a Signature Packet's unsent draft in the caller's Firm DocuSign account",
-        "description": "`navigator project envelope packet --draft` posts one merged PDF, its signers, and every field at an absolute page and position in points from the page's top-left. The envelope is created with status `created` and never sent; the lawyer reviews and sends it from the returned sender view. `firm` is required only when the caller reaches more than one Firm DocuSign account. Authorization: lawyer tier, plus firm_envelopes on the Firm.",
+        "description": "`navigator project envelope packet --draft` posts one merged PDF, its signers, and every field at an absolute page and position in points from the page's top-left. The envelope is created with status `created` and never sent; the lawyer reviews and sends it from the returned sender view. `firm` is required only when the caller reaches more than one Firm DocuSign account. Supply project_id to bind a reviewed PDF to a Project. Project requests use the Firm's connection and resolve the signers' primary Person emails. Authorization: lawyer tier, plus firm_envelopes on the Firm and firm-side participation for a Project draft.",
         "requestBody": { "required": true, "content": { "application/json": { "schema": {
           "type": "object", "required": ["subject", "document_name", "document_base64", "signers", "tabs"],
           "properties": {
             "firm": { "type": "string", "format": "uuid" },
+            "project_id": { "type": "string", "format": "uuid" },
             "subject": { "type": "string", "maxLength": 100 },
             "document_name": { "type": "string" },
             "document_base64": { "type": "string" },
@@ -133,6 +134,7 @@ fn add_packet_draft_operation(document: &mut Value) {
           "201": { "description": "`envelopeId`, `status` (`created`), and `senderViewUrl`" },
           "401": { "description": "No authenticated session" },
           "403": { "description": "Lawyer tier required" },
+          "404": { "description": "The Project is unavailable or outside the caller's scope" },
           "409": { "description": "choose_firm: more than one reachable Firm DocuSign account and no `firm`" },
           "422": { "description": "invalid_packet: an unreadable PDF, a field off the packet's pages, an undeclared role, or a signer with no signature field" },
           "503": { "description": "docusign_not_configured" }

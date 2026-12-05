@@ -6449,6 +6449,21 @@ async fn read_project_envelope(
         .await
         .map_err(|_| ApiError::NotFound)?;
     if notation.is_none() {
+        let pg = store::postgres::PostgresDb::application()
+            .await
+            .map_err(internal)?;
+        let account = provider.account_id().parse().map_err(internal)?;
+        if let Some(project) =
+            store::project_envelopes::packet_project(&pg, firm, account, envelope_id)
+                .await
+                .map_err(internal)?
+        {
+            return if project == id {
+                Ok((envelope, None))
+            } else {
+                Err(ApiError::NotFound)
+            };
+        }
         let (fields, names) = provider
             .envelope_project_hints(envelope_id)
             .await
