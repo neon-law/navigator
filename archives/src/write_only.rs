@@ -802,7 +802,7 @@ mod behavior {
                             reason: "ordinary view rebuilt from base tables".into(),
                         }
                     } else {
-                        crate::coverage::Rule::Export(relation)
+                        crate::coverage::Rule::navigator_export(relation)
                     }
                 })
                 .collect(),

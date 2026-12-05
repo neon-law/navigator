@@ -2,11 +2,13 @@
 use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{ensure, Context, Result};
+use arrow::array::Array as _;
 use iceberg::spec::{
     DataContentType, DataFileFormat, FormatVersion, Manifest, ManifestContentType, ManifestList,
     ManifestStatus, TableMetadata,
 };
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ProjectionMask};
+use store::postgres::archive_rows::ArchiveRows;
 
 use super::Inventory;
 use crate::iceberg::{POSTGRES_FIELD_IDS_PROPERTY, POSTGRES_RELATION_PROPERTY};
@@ -36,7 +38,7 @@ impl<'a> Closed<'a> {
         Ok(bytes)
     }
 
-    fn table(&mut self, uri: &str) -> Result<()> {
+    fn table(&mut self, inventory: &Inventory, uri: &str) -> Result<()> {
         let metadata: TableMetadata = serde_json::from_slice(self.bytes(uri)?)?;
         let location = uri
             .strip_suffix("/metadata/v1.metadata.json")
@@ -104,6 +106,10 @@ impl<'a> Closed<'a> {
                 && entry.file_path() == format!("{location}/data/snapshot.parquet"),
             "unexpected or foreign data/delete/encryption reference"
         );
+        let data_key = entry
+            .file_path()
+            .strip_prefix(&format!("{}/", self.root))
+            .context("foreign Parquet URI")?;
         let data = self.bytes(entry.file_path())?;
         let reader = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::copy_from_slice(data))?;
         let rows = u64::try_from(reader.metadata().file_metadata().num_rows())?;
@@ -128,8 +134,68 @@ impl<'a> Closed<'a> {
         if let Some(relation) = reader.schema().metadata().get(POSTGRES_RELATION_PROPERTY) {
             crate::iceberg::validate_postgres_metadata_mapping(&metadata, relation)?;
         }
-        Ok(())
+        verify_chat_retention(inventory, data_key, reader)
     }
+}
+
+fn verify_chat_retention(
+    inventory: &Inventory,
+    key: &str,
+    reader: ParquetRecordBatchReaderBuilder<bytes::Bytes>,
+) -> Result<()> {
+    let (table, chat_schema) = match &inventory.paired {
+        Some(paired) => {
+            let navigator = paired
+                .databases
+                .iter()
+                .find(|database| database.database == "navigator")
+                .context("Navigator watermark missing")?;
+            let table = navigator
+                .tables
+                .iter()
+                .find(|entry| entry.key == key)
+                .and_then(|entry| entry.table.strip_prefix("public."));
+            let chat_schema = navigator
+                .tables
+                .iter()
+                .any(|entry| entry.table == "public.assistant_chat");
+            (table, chat_schema)
+        }
+        None => (
+            key.strip_suffix("/data/snapshot.parquet")
+                .and_then(|key| key.rsplit('/').next()),
+            inventory.objects.iter().any(|object| {
+                object
+                    .key
+                    .ends_with("/assistant_chat/data/snapshot.parquet")
+            }),
+        ),
+    };
+    match ArchiveRows::navigator("public", table.unwrap_or_default()) {
+        ArchiveRows::All => {}
+        ArchiveRows::ChatSchemaOnly => ensure!(
+            reader.metadata().file_metadata().num_rows() == 0
+                && reader.metadata().num_row_groups() == 0,
+            "Assistant Chat export must contain only its schema"
+        ),
+        ArchiveRows::StandaloneAssistantTurns => {
+            let field = reader.schema().index_of("assistant_chat_id");
+            // A snapshot from before Assistant Chat has only standalone turns.
+            let index = match field {
+                Err(_) if !chat_schema => return Ok(()),
+                field => field.context("Assistant Turn export is missing the Chat link column")?,
+            };
+            let projection = ProjectionMask::roots(reader.parquet_schema(), [index]);
+            for batch in reader.with_projection(projection).build()? {
+                let batch = batch?;
+                ensure!(
+                    batch.column(0).null_count() == batch.num_rows(),
+                    "Assistant Turn export contains a Chat link"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// All typed URI references must be bound, supplied, hashed, schema/row consistent
@@ -172,7 +238,7 @@ pub(super) fn validate(
         visited: BTreeSet::new(),
     };
     for metadata in &inventory.metadata {
-        closed.table(metadata)?;
+        closed.table(inventory, metadata)?;
     }
     ensure!(
         closed.visited.len() == closed.objects.len(),

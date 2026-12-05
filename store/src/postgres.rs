@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 /// PostgreSQL authority for the accounting domain — Matter Invoices, IOLTA
 /// accounts and withdrawals, and the finance aggregate.
 pub mod accounting;
+pub mod archive_rows;
 /// PostgreSQL authority for the litigation domain — cases, docket entries,
 /// discovery, and filings.
 pub mod cases;

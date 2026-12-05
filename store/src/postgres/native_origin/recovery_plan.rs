@@ -1,5 +1,6 @@
 //! Snapshot-bound native recovery plans and independent target verification.
 use super::{authority_contract, database_name, schema_contract, OriginError};
+use crate::postgres::archive_rows::ArchiveRows;
 use futures::TryStreamExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -198,6 +199,8 @@ impl RecoveryPlan {
                     .bytes()
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
                 || !["r", "p", "m", "S", "v"].contains(&r.kind.as_str())
+                || (ArchiveRows::navigator(&r.schema, &r.name) == ArchiveRows::ChatSchemaOnly
+                    && (r.rows != 0 || r.sha256 != hex::encode(Sha256::digest([]))))
             {
                 return refusal();
             }
@@ -211,8 +214,15 @@ fn ident(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 
+#[derive(Clone, Copy)]
+enum Observation {
+    ArchiveSource,
+    RecoveryTarget,
+}
+
 async fn observed(
     tx: &mut Transaction<'_, Postgres>,
+    observation: Observation,
 ) -> Result<Vec<RecoveryRelation>, OriginError> {
     let catalog: Vec<(String,String,String,bool)> = sqlx::query_as(
         "SELECT n.nspname::text,c.relname::text,c.relkind::text,has_schema_privilege(n.oid,'USAGE') AND CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'SELECT') ELSE has_table_privilege(c.oid,'SELECT') AND NOT row_security_active(c.oid) END FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','m','S','v','f') AND ((n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_toast' AND n.nspname !~ '^pg_temp_') OR (n.nspname='pg_catalog' AND c.relname IN ('pg_largeobject','pg_largeobject_metadata'))) ORDER BY n.nspname,c.relname"
@@ -226,12 +236,15 @@ async fn observed(
             return refusal();
         }
     }
+    let chat_schema = catalog.iter().any(|(schema, name, _, _)| {
+        ArchiveRows::navigator(schema, name) == ArchiveRows::ChatSchemaOnly
+    });
     let mut result = Vec::new();
     for (schema, name, kind, accessible) in catalog {
         if !accessible || kind == "f" {
             return refusal();
         }
-        let columns = sqlx::query_as("SELECT a.attname::text,pg_catalog.format_type(a.atttypid,a.atttypmod) FROM pg_catalog.pg_attribute a WHERE a.attrelid=pg_catalog.to_regclass(pg_catalog.quote_ident($1)||'.'||pg_catalog.quote_ident($2)) AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum")
+        let columns: Vec<(String, String)> = sqlx::query_as("SELECT a.attname::text,pg_catalog.format_type(a.atttypid,a.atttypmod) FROM pg_catalog.pg_attribute a WHERE a.attrelid=pg_catalog.to_regclass(pg_catalog.quote_ident($1)||'.'||pg_catalog.quote_ident($2)) AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum")
             .bind(&schema).bind(&name).fetch_all(&mut **tx).await?;
         let column_contract:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_array(a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),a.attnotnull,a.attidentity,a.attgenerated,a.attinhcount,a.attislocal,cn.nspname,co.collname,pg_catalog.pg_get_expr(d.adbin,d.adrelid)) FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum LEFT JOIN pg_catalog.pg_collation co ON co.oid=a.attcollation LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid=co.collnamespace WHERE a.attrelid=pg_catalog.to_regclass(pg_catalog.quote_ident($1)||'.'||pg_catalog.quote_ident($2)) AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum")
             .bind(&schema).bind(&name).fetch_all(&mut **tx).await?;
@@ -246,13 +259,29 @@ async fn observed(
             None
         };
         let qualified = format!("{}.{}", ident(&schema), ident(&name));
+        let projection = match observation {
+            Observation::ArchiveSource => {
+                let projection = ArchiveRows::navigator(&schema, &name);
+                if projection == ArchiveRows::StandaloneAssistantTurns
+                    && !chat_schema
+                    && !columns
+                        .iter()
+                        .any(|(column, _)| column == "assistant_chat_id")
+                {
+                    ArchiveRows::All
+                } else {
+                    projection
+                }
+            }
+            Observation::RecoveryTarget => ArchiveRows::All,
+        };
         let select = match (schema.as_str(),name.as_str(),kind.as_str()) {
             (_,_,"v") => None,
             (_,_,"S") => Some(format!("SELECT jsonb_build_array(last_value,is_called)::text FROM {qualified}")),
             ("ag_catalog","ag_graph",_) => Some("SELECT jsonb_build_array(name,namespace::regnamespace::text)::text FROM ag_catalog.ag_graph".into()),
             ("ag_catalog","ag_label",_) => Some("SELECT jsonb_build_array(l.name,g.name,l.id,l.kind,l.relation::regclass::text,l.seq_name)::text FROM ag_catalog.ag_label l LEFT JOIN ag_catalog.ag_graph g ON g.graphid=l.graph".into()),
             ("pg_catalog","pg_largeobject_metadata",_) => Some("SELECT jsonb_build_array(oid,lomowner::regrole::text,lomacl::text)::text FROM pg_catalog.pg_largeobject_metadata".into()),
-            _ => Some(format!("SELECT row_to_json(r)::text FROM ONLY {qualified} r")),
+            _ => Some(format!("SELECT row_to_json(r)::text FROM ONLY {qualified} r{}", projection.predicate())),
         };
         let mut hash = Sha256::new();
         let mut rows = 0u64;
@@ -448,7 +477,7 @@ pub async fn capture(
         source_upgrades,
         source_migrations: source_migrations.ok_or(OriginError::Recovery)?,
         prior_recovery,
-        relations: observed(tx).await?,
+        relations: observed(tx, Observation::ArchiveSource).await?,
         constraints: constraints(tx).await?,
         large_objects: sqlx::query_as("SELECT l.oid::bigint,r.rolname::text,l.lomacl::text FROM pg_catalog.pg_largeobject_metadata l JOIN pg_catalog.pg_roles r ON r.oid=l.lomowner ORDER BY l.oid").fetch_all(&mut **tx).await?,
     };
@@ -560,7 +589,7 @@ pub(super) async fn verify_target(
     plan: &RecoveryPlan,
 ) -> Result<(), OriginError> {
     sqlx::raw_sql("SET LOCAL TimeZone='UTC'; SET LOCAL DateStyle='ISO, YMD'; SET LOCAL extra_float_digits=3; SET LOCAL bytea_output='hex'; SET LOCAL IntervalStyle='iso_8601'; SET LOCAL lc_monetary='C'; SET LOCAL search_path=pg_catalog") .execute(&mut **tx).await?;
-    let target = observed(tx).await?;
+    let target = observed(tx, Observation::RecoveryTarget).await?;
     if constraints(tx).await? != plan.constraints {
         return refusal();
     }

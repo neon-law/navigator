@@ -982,6 +982,7 @@ async fn dbos_schedules(
         project_recovery,
         source_imports,
         retention_purge,
+        assistant_chat_purge: Some(store::postgres::PostgresDb::application().await?),
         deadline_mirror,
         plan_retainers: Some({
             Arc::new(crate::plan_retainers::PlanRetainers(rt.state.clone()))

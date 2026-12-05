@@ -91,7 +91,7 @@ pub async fn rehydrate(
     sqlx::raw_sql("SET LOCAL TimeZone='UTC'; SET LOCAL DateStyle='ISO, YMD'; SET LOCAL extra_float_digits=3; SET LOCAL bytea_output='hex'; SET LOCAL IntervalStyle='iso_8601'; SET LOCAL lc_monetary='C'; SET LOCAL search_path=pg_catalog") .execute(&mut *tx).await?;
     // One catalog snapshot before writes; includes empty and inaccessible relations.
     let actual = crate::coverage::inventory(&mut tx).await?;
-    db.coverage.verify(&actual)?;
+    db.coverage.verify_source(&actual, true)?;
     let entries = ordered_entries(&mut tx, db, plan).await?;
     let role: String = sqlx::query_scalar("SELECT current_user::text")
         .fetch_one(&mut *tx)

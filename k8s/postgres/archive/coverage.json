@@ -317,11 +317,24 @@
         "accessible": true
       },
       {
-        "action": "export",
-        "schema": "public",
-        "name": "assistant_turn",
-        "kind": "table",
-        "accessible": true
+        "action": "assistant_chat_retention",
+        "relation": {
+          "schema": "public",
+          "name": "assistant_chat",
+          "kind": "table",
+          "accessible": true
+        },
+        "reason": "Assistant Chats expire without an archival copy. Preserve only the relation schema."
+      },
+      {
+        "action": "assistant_chat_retention",
+        "relation": {
+          "schema": "public",
+          "name": "assistant_turn",
+          "kind": "table",
+          "accessible": true
+        },
+        "reason": "Preserve standalone transcripts. Assistant Turns linked to a Chat expire with their Chat."
       },
       {
         "action": "export",

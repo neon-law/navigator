@@ -338,10 +338,20 @@ async fn assert_relations_equal(
         } else {
             format!("SELECT md5(COALESCE(string_agg(row_to_json(t)::text, ',' ORDER BY row_to_json(t)::text), '')),count(*)::bigint FROM ONLY {relation} t")
         };
-        let original: (String, i64) = sqlx::query_as(sqlx::AssertSqlSafe(statement.as_str()))
-            .fetch_one(source)
-            .await
-            .unwrap();
+        let source_statement = if db.database == "navigator" {
+            let projection = store::postgres::archive_rows::ArchiveRows::navigator(
+                &schema.relation.schema,
+                &schema.relation.name,
+            );
+            format!("{statement}{}", projection.predicate())
+        } else {
+            statement.clone()
+        };
+        let original: (String, i64) =
+            sqlx::query_as(sqlx::AssertSqlSafe(source_statement.as_str()))
+                .fetch_one(source)
+                .await
+                .unwrap();
         let restored: (String, i64) = sqlx::query_as(sqlx::AssertSqlSafe(statement.as_str()))
             .fetch_one(target)
             .await
