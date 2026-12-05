@@ -106,3 +106,90 @@ fn test_turn(person_id: Uuid, kind: TurnKind, content: &str) -> NewTurn {
         output_tokens: None,
     }
 }
+
+#[tokio::test]
+async fn expiry_is_fixed_and_purge_only_removes_due_chat_rows_and_turns() {
+    let (options, database) = fresh_schema().await.expect("synthetic PostgreSQL");
+    let pg = connect(&options, &database).await;
+    let owner = person(&pg).await;
+    let due = create(&pg, owner).await.unwrap();
+    let younger = create(&pg, owner).await.unwrap();
+    let prompt = test_turn(owner, TurnKind::Prompt, "Fixture prompt");
+    for id in [due.id, younger.id] {
+        append_turns(&pg, owner, id, std::slice::from_ref(&prompt))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assistant_turns::postgres::append(&pg, &prompt)
+        .await
+        .unwrap();
+
+    let now = Utc::now();
+    let created = now - chrono::TimeDelta::days(29);
+    let expiry = created + chrono::TimeDelta::days(30);
+    let expiry = sqlx::query_scalar::<_, DateTime<Utc>>(
+        "UPDATE assistant_chat SET created_at = $1, expires_at = $2 WHERE id = $3 RETURNING expires_at",
+    )
+    .bind(created)
+    .bind(expiry)
+    .bind(younger.id)
+    .fetch_one(pg.pool()).await.unwrap();
+    let due_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+        "UPDATE assistant_chat SET created_at = $1, expires_at = $2 WHERE id = $3 RETURNING expires_at",
+    )
+    .bind(now - chrono::TimeDelta::days(30))
+    .bind(now)
+    .bind(due.id)
+    .fetch_one(pg.pool()).await.unwrap();
+
+    assert!(get_for(&pg, owner, due.id).await.unwrap().is_none());
+    assert!(turns(&pg, owner, due.id).await.unwrap().is_none());
+    assert!(
+        append_turns(&pg, owner, due.id, std::slice::from_ref(&prompt))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(list_for(&pg, owner).await.unwrap()[0].id, younger.id);
+    append_turns(&pg, owner, younger.id, &[prompt])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        get_for(&pg, owner, younger.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .expires_at,
+        expiry
+    );
+
+    assert_eq!(
+        purge_expired(&pg, due_at - chrono::TimeDelta::microseconds(1))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(purge_expired(&pg, due_at).await.unwrap(), 1);
+    assert_eq!(purge_expired(&pg, due_at).await.unwrap(), 0);
+    let due_turns: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM assistant_turn WHERE assistant_chat_id = $1")
+            .bind(due.id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    assert_eq!(due_turns, 0);
+    assert_eq!(
+        turns(&pg, owner, younger.id).await.unwrap().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        assistant_turns::postgres::history(&pg, owner)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    pg.pool().close().await;
+}

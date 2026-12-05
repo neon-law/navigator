@@ -122,7 +122,15 @@ impl CronJobEntry {
     }
 }
 
-/// The `CronJob`s Neon Law Navigator ships, in display order.
+const ASSISTANT_CHAT_PURGE: CronJobEntry = CronJobEntry {
+    name: "Assistant Chat purge",
+    schedule: "05 4 * * *",
+    cadence: "Daily · 04:05 UTC",
+    description: "Permanently deletes expired Assistant Chats and their turns.",
+    slug: Some("assistant-chat-purge"),
+};
+
+/// The Kubernetes triggers and DBOS schedules Navigator lists for operators.
 ///
 /// Derived from the deployment render — see [`RENDERED_CRON_JOBS`]. To put a
 /// row on this page, add the manifest to
@@ -143,6 +151,7 @@ pub fn cron_jobs() -> Vec<CronJobEntry> {
             }
         })
         .collect();
+    jobs.push(ASSISTANT_CHAT_PURGE);
     jobs.sort_by_key(|job| job.name);
     jobs
 }
@@ -420,8 +429,8 @@ mod tests {
         let html = dioxus_ssr::render_element(schedules_body(&view()));
         assert_eq!(
             cron_jobs().len(),
-            rendered.len(),
-            "the page renders {} rows for {} rendered CronJobs",
+            rendered.len() + 1,
+            "the page renders {} rows for {} rendered CronJobs and one DBOS schedule",
             cron_jobs().len(),
             rendered.len()
         );

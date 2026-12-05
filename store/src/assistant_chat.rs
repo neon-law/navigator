@@ -165,5 +165,17 @@ pub async fn delete_for(
     Ok(result.rows_affected() == 1)
 }
 
+/// Hard-delete expired chats and their turns, returning the number of chats removed.
+/// The caller supplies a fixed UTC cutoff for durable retries.
+pub async fn purge_expired(pg: &PostgresDb, cutoff: DateTime<Utc>) -> Result<u64, sqlx::Error> {
+    Ok(
+        sqlx::query("DELETE FROM assistant_chat WHERE expires_at <= $1")
+            .bind(cutoff)
+            .execute(pg.pool())
+            .await?
+            .rows_affected(),
+    )
+}
+
 #[cfg(test)]
 mod tests;
