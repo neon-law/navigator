@@ -67,7 +67,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use include_dir::{include_dir, Dir};
@@ -1669,26 +1669,44 @@ fn ensure_ordered_service_objects(
     dry_run: bool,
     _deployment: &super::deployments::Deployment,
 ) -> Result<()> {
-    let required = ORDERED_SERVICE_OBJECTS
-        .iter()
-        .copied()
-        .chain([DBOS_SERVICE_OBJECT]);
     if dry_run {
         eprintln!("DRY-RUN: would verify service prerequisites before apply");
         return Ok(());
     }
+    let required = ORDERED_SERVICE_OBJECTS
+        .iter()
+        .copied()
+        .chain([DBOS_SERVICE_OBJECT]);
+    check_required_service_objects(required, |kind, name| {
+        kubectl(cfg)
+            .args(["get", kind, name, "-o", "name"])
+            .output()
+            .context("run kubectl get")
+    })
+}
+
+fn check_required_service_objects<'a>(
+    required: impl IntoIterator<Item = (&'a str, &'a str)>,
+    mut get: impl FnMut(&str, &str) -> Result<Output>,
+) -> Result<()> {
     let mut missing = Vec::new();
     for (kind, name) in required {
-        let result = kubectl(cfg)
-            .arg("get")
-            .arg(kind)
-            .arg(name)
-            .arg("-o")
-            .arg("name")
-            .output()
+        let output = retry_preflight_kubectl(|| get(kind, name))
             .with_context(|| format!("check required {kind}/{name}"))?;
-        if !result.status.success() {
+        if output.status.success() {
+            continue;
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr
+            .lines()
+            .any(|line| line.starts_with("Error from server (NotFound):"))
+        {
             missing.push(format!("{kind}/{name}"));
+        } else {
+            bail!(
+                "could not check required {kind}/{name}: {}",
+                kubectl_failure(&output)
+            );
         }
     }
     ensure!(
@@ -2878,6 +2896,47 @@ fn check_ship_permissions(
 fn review_ship_permission(cfg: &ShipConfig, permission: &ShipPermission) -> Result<bool> {
     use std::io::Write;
     use std::process::Stdio;
+    let request = serde_json::json!({
+        "apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
+        "spec": { "resourceAttributes": {
+            "namespace": permission.namespace, "group": permission.group,
+            "resource": permission.resource, "verb": permission.verb
+        }}
+    });
+    let request = request.to_string();
+    access_review_with_retry(|| {
+        let mut child = kubectl_ctx(cfg)
+            .args([
+                "create",
+                "--raw",
+                "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
+                "-f",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("start SelfSubjectAccessReview")?;
+        let write_result = child
+            .stdin
+            .take()
+            .context("open access review input")
+            .and_then(|mut stdin| {
+                stdin
+                    .write_all(request.as_bytes())
+                    .context("write access review")
+            });
+        let output = child.wait_with_output().context("wait for access review")?;
+        // Early kubectl failures can close stdin. Preserve their actual response.
+        if output.status.success() {
+            write_result?;
+        }
+        Ok(output)
+    })
+}
+
+fn access_review_with_retry(run: impl FnMut() -> Result<Output>) -> Result<bool> {
     #[derive(serde::Deserialize)]
     struct Review {
         status: ReviewStatus,
@@ -2889,40 +2948,11 @@ fn review_ship_permission(cfg: &ShipConfig, permission: &ShipPermission) -> Resu
         #[serde(default)]
         evaluation_error: String,
     }
-    let request = serde_json::json!({
-        "apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
-        "spec": { "resourceAttributes": {
-            "namespace": permission.namespace, "group": permission.group,
-            "resource": permission.resource, "verb": permission.verb
-        }}
-    });
-    let mut child = kubectl_ctx(cfg)
-        .args([
-            "create",
-            "--raw",
-            "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
-            "-f",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("start SelfSubjectAccessReview")?;
-    let write_result = child
-        .stdin
-        .take()
-        .context("open access review input")
-        .and_then(|mut stdin| {
-            stdin
-                .write_all(request.to_string().as_bytes())
-                .context("write access review")
-        });
-    let output = child.wait_with_output().context("wait for access review")?;
-    write_result?;
+    let output = retry_preflight_kubectl(run)?;
     ensure!(
         output.status.success(),
-        "SelfSubjectAccessReview request failed; check cluster connectivity and authentication"
+        "SelfSubjectAccessReview request failed: {}",
+        kubectl_failure(&output)
     );
     let review: Review =
         serde_json::from_slice(&output.stdout).context("parse SelfSubjectAccessReview response")?;
@@ -2931,6 +2961,45 @@ fn review_ship_permission(cfg: &ShipConfig, permission: &ShipPermission) -> Resu
         "SelfSubjectAccessReview could not evaluate access"
     );
     Ok(review.status.allowed)
+}
+
+/// Retry these read-only preflight requests on transient client transport errors.
+fn retry_preflight_kubectl(mut run: impl FnMut() -> Result<Output>) -> Result<Output> {
+    use std::time::Duration;
+
+    for delay_ms in [200, 400] {
+        let output = run()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() || !kubectl_transport_error(&stderr) {
+            return Ok(output);
+        }
+        std::thread::sleep(Duration::from_millis(delay_ms));
+    }
+    run()
+}
+
+fn kubectl_transport_error(stderr: &str) -> bool {
+    !stderr
+        .lines()
+        .any(|line| line.starts_with("Error from server ("))
+        && [
+            "TLS handshake timeout",
+            "connection refused",
+            "connection reset",
+            "i/o timeout",
+        ]
+        .iter()
+        .any(|reason| stderr.contains(reason))
+}
+
+fn kubectl_failure(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        output.status.to_string()
+    } else {
+        stderr.to_string()
+    }
 }
 
 fn cloud_context_command(cfg: &ShipConfig) -> Command {
@@ -5877,6 +5946,90 @@ mod tests {
             .to_string()
             .contains("permissions could not be checked"));
         assert!(!error.to_string().contains("missing Kubernetes permissions"));
+    }
+
+    fn kubectl_result(status: i32, stdout: &str, stderr: &str) -> std::process::Output {
+        use std::os::unix::process::ExitStatusExt;
+
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(status << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn permission_review_retries_transport_errors_and_accepts_authoritative_denials() {
+        let mut results = [
+            kubectl_result(
+                1,
+                "",
+                "Unable to connect to the server: net/http: TLS handshake timeout",
+            ),
+            kubectl_result(0, r#"{"status":{"allowed":true}}"#, ""),
+        ]
+        .into_iter();
+        assert!(access_review_with_retry(|| Ok(results.next().unwrap())).unwrap());
+        assert!(results.next().is_none());
+
+        let denial = kubectl_result(0, r#"{"status":{"allowed":false}}"#, "");
+        let mut results = [denial].into_iter();
+        assert!(!access_review_with_retry(|| Ok(results.next().unwrap())).unwrap());
+        assert!(results.next().is_none());
+    }
+
+    #[test]
+    fn prerequisite_checks_retry_transport_errors_and_only_report_authoritative_absence() {
+        let mut results = [
+            kubectl_result(
+                1,
+                "",
+                "Unable to connect to the server: connection reset by peer",
+            ),
+            kubectl_result(0, "secret/example\n", ""),
+        ]
+        .into_iter();
+        check_required_service_objects([("secret", "example")], |_, _| Ok(results.next().unwrap()))
+            .unwrap();
+        assert!(results.next().is_none());
+
+        let missing = kubectl_result(
+            1,
+            "",
+            r#"Error from server (NotFound): secrets "example" not found"#,
+        );
+        let mut results = [missing].into_iter();
+        let error = check_required_service_objects([("secret", "example")], |_, _| {
+            Ok(results.next().unwrap())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("prerequisites are missing"));
+        assert!(error.to_string().contains("secret/example"));
+
+        let forbidden = kubectl_result(1, "", "Error from server (Forbidden): access denied");
+        let mut results = [forbidden].into_iter();
+        let error = check_required_service_objects([("secret", "example")], |_, _| {
+            Ok(results.next().unwrap())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("(Forbidden): access denied"));
+        assert!(!error.to_string().contains("prerequisites are missing"));
+    }
+
+    #[test]
+    fn preflight_transport_failure_preserves_final_kubectl_stderr_after_bounded_retries() {
+        let mut attempts = 0;
+        let error = access_review_with_retry(|| {
+            attempts += 1;
+            Ok(kubectl_result(
+                1,
+                "",
+                &format!("Unable to connect to the server: i/o timeout ({attempts})"),
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 3);
+        assert!(error.to_string().contains("i/o timeout (3)"));
     }
 
     #[test]
