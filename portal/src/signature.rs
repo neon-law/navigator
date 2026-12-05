@@ -2196,23 +2196,33 @@ impl DocuSignSignatureProvider {
         Ok(view.url)
     }
 
-    /// Create a Signature Packet's unsent draft (`body` carries
-    /// `status: created`) and open the sender view on it, where the lawyer
-    /// reviews the fields and sends it from DocuSign. Returns the envelope
-    /// id and the sender-view URL.
+    /// Create an unsent PDF draft before requesting the review view.
     pub(crate) async fn create_packet_draft(
         &self,
         body: &serde_json::Value,
-        return_url: &str,
-    ) -> Result<(String, String), SignatureError> {
+    ) -> Result<Uuid, SignatureError> {
         let summary = self.post_envelope(Uuid::now_v7(), body).await?;
+        if summary.status.as_deref() != Some("created") {
+            return Err(SignatureError::Provider(
+                "DocuSign did not return an unsent draft".into(),
+            ));
+        }
+        summary.envelope_id.parse().map_err(|_| {
+            SignatureError::Provider("DocuSign returned an invalid envelope ID".into())
+        })
+    }
+
+    pub(crate) async fn packet_sender_view(
+        &self,
+        envelope_id: Uuid,
+        return_url: &str,
+    ) -> Result<String, SignatureError> {
         let view = serde_json::json!({
             "returnUrl": return_url,
             "viewAccess": "envelope",
             "settings": { "startingScreen": "Tagger" }
         });
-        let url = self.sender_view(&summary.envelope_id, &view).await?;
-        Ok((summary.envelope_id, url))
+        self.sender_view(&envelope_id.to_string(), &view).await
     }
 
     pub(crate) fn account_id(&self) -> &str {

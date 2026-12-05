@@ -94,19 +94,25 @@ async fn observe_progress(
     }
     let started = Utc::now();
     let envelope = provider.read_external_envelope(id).await?;
-    let project_id =
-        if let Some(signature) = signatures::by_provider(db, DocuSign, &id.to_string()).await? {
-            let notation = store::notations::find_by_id(db, signature.notation_id)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("Missing Notation"))?;
-            notation.project_id
-        } else {
-            let (fields, names) = provider.envelope_project_hints(id).await?;
-            let Ok(project) = identify_project(db, firm, &envelope, &fields, &names).await? else {
-                return Ok(());
-            };
-            project.id
+    let project_id = if let Some(signature) =
+        signatures::by_provider(db, DocuSign, &id.to_string()).await?
+    {
+        let notation = store::notations::find_by_id(db, signature.notation_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Missing Notation"))?;
+        notation.project_id
+    } else if let Some(project) =
+        store::project_envelopes::packet_project(&PostgresDb::from_env().await?, firm, account, id)
+            .await?
+    {
+        project
+    } else {
+        let (fields, names) = provider.envelope_project_hints(id).await?;
+        let Ok(project) = identify_project(db, firm, &envelope, &fields, &names).await? else {
+            return Ok(());
         };
+        project.id
+    };
     let pg = PostgresDb::from_env().await?;
     store::project_envelopes::observe(&pg, firm, account, project_id, started, &envelope).await?;
     Ok(())
@@ -392,6 +398,44 @@ async fn reconcile(state: &AppState, receipt: &Receipt) -> anyhow::Result<Outcom
         )
         .await?;
         return Ok(Outcome::Filed(project.id));
+    }
+
+    let pg = PostgresDb::from_env().await?;
+    if let Some(project) = store::project_envelopes::packet_project(
+        &pg,
+        receipt.firm_id,
+        receipt.account_id,
+        receipt.envelope_id,
+    )
+    .await?
+    {
+        if receipt
+            .project_id
+            .is_some_and(|assigned| assigned != project)
+        {
+            return Ok(Outcome::Review("assigned_project_unavailable"));
+        }
+        store::project_envelopes::observe(
+            &pg,
+            receipt.firm_id,
+            receipt.account_id,
+            project,
+            started,
+            &envelope,
+        )
+        .await?;
+        let docs = provider
+            .fetch_completed_documents(&crate::signature::SignatureRequestId(envelope_key))
+            .await?;
+        crate::esignature_webhook::file_external_completion(
+            db,
+            &state.storage,
+            project,
+            &envelope,
+            docs,
+        )
+        .await?;
+        return Ok(Outcome::Filed(project));
     }
 
     let (fields, names) = provider.envelope_project_hints(receipt.envelope_id).await?;

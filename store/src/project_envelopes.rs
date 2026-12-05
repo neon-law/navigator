@@ -55,7 +55,11 @@ pub async fn observe(
         "INSERT INTO project_envelope (firm_id, account_id, envelope_id, project_id, observed_at, evidence)
          SELECT $1,$2,$3,id,$5,$6 FROM project WHERE id=$4 AND firm_id=$1
          ON CONFLICT (firm_id, account_id, envelope_id) DO UPDATE SET
-           observed_at=excluded.observed_at, evidence=excluded.evidence, project_id=excluded.project_id
+           observed_at=excluded.observed_at, project_id=excluded.project_id,
+           evidence=excluded.evidence || CASE
+             WHEN project_envelope.project_id=excluded.project_id
+             AND project_envelope.evidence @> jsonb_build_object('navigatorPacket',true)
+             THEN jsonb_build_object('navigatorPacket',true) ELSE '{}'::jsonb END
          WHERE project_envelope.observed_at<=excluded.observed_at AND
            (project_envelope.project_id=excluded.project_id OR EXISTS (
              SELECT 1 FROM signature s JOIN notation n ON n.id=s.notation_id
@@ -65,6 +69,41 @@ pub async fn observe(
     .bind(firm).bind(account).bind(envelope.envelope_id).bind(project)
     .bind(started_at).bind(Json(envelope)).execute(db.pool()).await?;
     Ok(())
+}
+
+/// Bind a Project PDF draft directly to its owning Firm and provider account.
+pub async fn record_packet_draft(
+    db: &PostgresDb,
+    firm: Uuid,
+    account: Uuid,
+    project: Uuid,
+    envelope: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO project_envelope (firm_id,account_id,project_id,envelope_id,observed_at,evidence)
+         SELECT $1,$2,id,$4,now(),jsonb_build_object('envelopeId',$4::uuid,'status','created','navigatorPacket',true)
+         FROM project WHERE id=$3 AND firm_id=$1
+         ON CONFLICT (firm_id,account_id,envelope_id) DO UPDATE SET
+           evidence=project_envelope.evidence || jsonb_build_object('navigatorPacket',true)
+         WHERE project_envelope.project_id=excluded.project_id",
+    )
+    .bind(firm).bind(account).bind(project).bind(envelope).execute(db.pool()).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// A provider envelope prepared directly on a Project in the owning account.
+pub async fn packet_project(
+    db: &PostgresDb,
+    firm: Uuid,
+    account: Uuid,
+    envelope: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT e.project_id FROM project_envelope e JOIN project p ON p.id=e.project_id AND p.firm_id=e.firm_id
+         WHERE e.firm_id=$1 AND e.account_id=$2 AND e.envelope_id=$3
+         AND e.evidence @> jsonb_build_object('navigatorPacket',true)",
+    )
+    .bind(firm).bind(account).bind(envelope).fetch_optional(db.pool()).await
 }
 
 pub async fn for_project(
