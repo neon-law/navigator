@@ -2051,6 +2051,11 @@ fn executed_onboarding(root: &Path) -> Option<PathBuf> {
     entries
         .into_iter()
         .filter(|path| crate::document_sync::is_pointer_path(path))
+        .filter(|path| {
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with("_signed.pdf") || name.ends_with("_signed"))
+        })
         .find(|path| {
             crate::document_sync::read_pointer(path)
                 .ok()
@@ -6547,6 +6552,10 @@ jobs:
         for pointers in [
             Vec::new(),
             vec![("letters/notice_signed.yaml", signed_pointer_yaml("letter"))],
+            vec![(
+                "onboarding/2026.12.04_engagement-letter_certificate.pdf.yaml",
+                signed_pointer_yaml("onboarding"),
+            )],
         ] {
             let checkout = onboarding_checkout(&pointers);
             assert_eq!(super::executed_onboarding(checkout.path()), None);

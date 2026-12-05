@@ -92,6 +92,18 @@ async fn a_completed_envelope_files_one_canonical_copy_and_a_missing_copy_is_fla
                 "2026.11.02_engagement-letter_signed.pdf"
             ]
         );
+        let id = envelope.parse().unwrap();
+        let recovered = store::assets::for_docusign_envelope(&db, project, id)
+            .await
+            .unwrap();
+        assert_eq!(names(&filed), names(&recovered));
+        for asset in &recovered {
+            let original = filed.iter().find(|row| row.id == asset.id).unwrap();
+            assert_eq!(asset.sha256_hex, original.sha256_hex);
+            if asset.slug.as_deref().unwrap().ends_with("_certificate.pdf") {
+                assert_eq!(asset.visibility, "internal");
+            }
+        }
         let pg = store::postgres::PostgresDb::application().await.unwrap();
         let before = store::onboarding::evidence(&pg, project).await.unwrap();
         assert!(!before.official, "not official until the envelope completes");
@@ -103,6 +115,10 @@ async fn a_completed_envelope_files_one_canonical_copy_and_a_missing_copy_is_fla
         assert_eq!(
             evidence.signed_pdf.as_deref(),
             Some("2026.11.02_engagement-letter_signed.pdf")
+        );
+        assert_eq!(
+            evidence.certificate.as_deref(),
+            Some("2026.11.02_engagement-letter_certificate.pdf")
         );
         assert!(evidence.missing.is_empty(), "{:?}", evidence.missing);
 
