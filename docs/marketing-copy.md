@@ -80,12 +80,12 @@ contact page offers booking, phone, and email. The homepage features published D
 links to Vesta Estate Planning for a review after divorce under a separate engagement. The services page explains the
 limits on joint representation and identifies expenses that are separate from the written retainer. It opens with the
 2027 price graph: $500 if the spouses agree, $10,000 if they do not (through the final judgment, written discovery, the
-parenting plan, and up to 10 remote hearings; document production costs are separate), then mediation, trial
-preparation, trial days, a QDRO for each retirement plan, and post-judgment motions. Remote hearings past ten,
-depositions, emergency motions, protection orders, and one-motion engagements are listed with their prices beneath it.
-Annulments are priced as divorces, the graph shows a settlement branch reachable from every contested stage, and a court
-fee-waiver application is prepared at no charge. It also describes the client's matter workspace: AI models on Vertex
-AI, grounded in the client's file, with model charges passed through as an itemized cost without markup.
+parenting plan, and up to 5 remote hearings; document production costs are separate), then mediation, trial preparation,
+trial days, a QDRO for each retirement plan, and post-judgment motions. Remote hearings past five, depositions,
+emergency motions, protection orders, and one-motion engagements are listed with their prices beneath it. Annulments are
+priced as divorces, the graph shows a settlement branch reachable from every contested stage, and a court fee-waiver
+application is prepared at no charge. It also describes the client's matter workspace: AI models on Vertex AI, grounded
+in the client's file, with model charges passed through as an itemized cost without markup.
 
 [Nevada conflict rules](https://www.leg.state.nv.us/courtrules/rpc.html) restrict claims between clients in the same
 proceeding. The copy preserves that limit.

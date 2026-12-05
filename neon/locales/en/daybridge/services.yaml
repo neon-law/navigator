@@ -1,6 +1,6 @@
 head_title: "{site_name} | Divorce services"
 meta_description: >-
-  $500 flat if you agree. $10,000 flat if you do not, with up to 10 remote
+  $500 flat if you agree. $10,000 flat if you do not, with up to 5 remote
   hearings. Every later stage has a published price, with PPP discounts for
   qualifying incomes. Attorney advertisement.
 title: Divorce services
@@ -42,7 +42,7 @@ bands:
         body:
           - - text: >-
                 One of you retains us for the case through the final judgment. The fee covers
-                motions, written discovery, the parenting plan, and up to 10 remote hearings.
+                motions, written discovery, the parenting plan, and up to 5 remote hearings.
                 You pay in installments set out in your retainer.
       - title: Mediation
         id: mediation
@@ -105,7 +105,7 @@ bands:
         cadence: each
         body:
           - - text: >-
-                Each remote hearing after the tenth.
+                Each remote hearing after the fifth.
       - title: A deposition
         price: "$1,500"
         cadence: each
@@ -191,7 +191,7 @@ bands:
       - - text: >-
             Your written retainer defines the work and fees. The contested flat
             fee covers the case through the final judgment, including motions,
-            written discovery, the parenting plan, and up to 10 remote hearings. Work beyond that
+            written discovery, the parenting plan, and up to 5 remote hearings. Work beyond that
             is charged at the published price for each stage. The fee pays for
             legal work, not a particular result.
   - kind: cards
