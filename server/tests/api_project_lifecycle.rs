@@ -1046,10 +1046,13 @@ async fn assert_deadline_batch_includes_only_participating_projects(
 
     // Use the second Firm's policy even when this read uses the first Firm's hostname.
     sqlx::query(
-        "INSERT INTO firm_calendar_settings(firm_id,deadline_buffer_minutes,deadline_end_of_business)
-         SELECT firm_id,45,'18:00:00' FROM project WHERE id=$1",
+        "INSERT INTO firm_calendar_settings(firm_id,deadline_buffer_minutes,deadline_end_of_business,hearing_policy)
+         SELECT firm_id,45,'18:00:00',$2 FROM project WHERE id=$1",
     )
     .bind(outside)
+    .bind(sqlx::types::Json(serde_json::json!({
+        "remote_buffer_minutes": 25, "in_person_buffer_minutes": 75, "daily_cap": 2
+    })))
     .execute(fx.pg.pool())
     .await
     .unwrap();
@@ -1069,14 +1072,8 @@ async fn assert_deadline_batch_includes_only_participating_projects(
         .iter()
         .map(|row| row["id"].as_str().unwrap().parse::<Uuid>().unwrap())
         .collect::<Vec<_>>();
-    assert!(
-        project_ids.contains(&outside),
-        "include the participating second Firm"
-    );
-    assert!(
-        !project_ids.contains(&inaccessible),
-        "exclude the nonparticipating Project"
-    );
+    assert!(project_ids.contains(&outside));
+    assert!(!project_ids.contains(&inaccessible));
     let inventory = fx
         .get(
             "/app/api/lawyer/deadline-projects?scope=participating",
@@ -1116,4 +1113,15 @@ async fn assert_deadline_batch_includes_only_participating_projects(
         "a legacy Project uses the Firm that owns its Brand"
     );
     assert!(policies.get(inaccessible.to_string().as_str()).is_none());
+    let hearing = &batch["project_hearing_policies"];
+    assert_eq!(hearing[fx.project.to_string().as_str()]["daily_cap"], 3);
+    for project in [outside, legacy] {
+        assert_eq!(
+            hearing[project.to_string().as_str()],
+            serde_json::json!({
+                "remote_buffer_minutes": 25, "in_person_buffer_minutes": 75, "daily_cap": 2
+            })
+        );
+    }
+    assert!(hearing.get(inaccessible.to_string().as_str()).is_none());
 }

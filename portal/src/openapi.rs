@@ -1502,6 +1502,26 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/firms/{id}/hearing-policy": {
+          "put": {
+            "summary": "Set a Firm's hearing buffers and daily cap",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "additionalProperties": false,
+              "required": ["remote_buffer_minutes", "in_person_buffer_minutes", "daily_cap"],
+              "properties": {
+                "remote_buffer_minutes": { "type": "integer", "minimum": 0, "maximum": 720 },
+                "in_person_buffer_minutes": { "type": "integer", "minimum": 0, "maximum": 720 },
+                "daily_cap": { "type": "integer", "minimum": 1, "maximum": 30 }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "Saved Firm hearing policy" },
+              "400": { "description": "Invalid hearing policy" },
+              "404": { "description": "Firm unavailable to the caller" }
+            }
+          }
+        },
         "/app/api/firms/{id}/calendar-owner": {
           "get": {
             "operationId": "getFirmCalendarOwner",

@@ -166,10 +166,65 @@ where
 pub struct Hearing {
     pub duration_minutes: Option<std::num::NonZeroU32>,
     pub location: Option<String>,
+    /// Reviewed attendance evidence for a court hearing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attendance: Option<HearingAttendance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<Appearance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prep: Option<Vec<PreparationDeadline>>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HearingMode {
+    Remote,
+    InPerson,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HearingAttendance {
+    pub mode: Option<HearingMode>,
+    pub remote_allowed: Option<bool>,
+    pub in_person_reason: Option<String>,
+    #[serde(default)]
+    pub travel_minutes: u16,
+    pub request_cutoff: Option<DateTime<FixedOffset>>,
+}
+
+impl HearingAttendance {
+    #[must_use]
+    pub fn mode(&self) -> HearingMode {
+        self.mode.unwrap_or(if self.remote_allowed == Some(true) {
+            HearingMode::Remote
+        } else {
+            HearingMode::Unknown
+        })
+    }
+
+    fn validate(&self, start: DateTime<FixedOffset>) -> Result<(), &'static str> {
+        match self.mode() {
+            HearingMode::Remote if self.remote_allowed != Some(true) => {
+                return Err("record the reviewed authorization for remote appearance");
+            }
+            HearingMode::InPerson
+                if self
+                    .in_person_reason
+                    .as_deref()
+                    .is_none_or(|reason| reason.trim().is_empty()) =>
+            {
+                return Err("give the reason for appearing in person");
+            }
+            _ => {}
+        }
+        if self.travel_minutes > 720 || self.request_cutoff.is_some_and(|cutoff| cutoff >= start) {
+            return Err("hearing travel is limited to 720 minutes and the request cutoff must precede the hearing");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -265,6 +320,9 @@ impl Hearing {
         category: Option<Category>,
         start: DateTime<FixedOffset>,
     ) -> Result<(), &'static str> {
+        if let Some(attendance) = &self.attendance {
+            attendance.validate(start)?;
+        }
         match (&self.appearance, category) {
             (
                 Some(Appearance::TrialDay {
@@ -315,12 +373,56 @@ impl Hearing {
     }
 }
 
+/// Firm policy for court hearings. Other scheduled events retain the ordinary Deadline buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HearingPolicy {
+    pub remote_buffer_minutes: u16,
+    pub in_person_buffer_minutes: u16,
+    pub daily_cap: u8,
+}
+
+impl Default for HearingPolicy {
+    fn default() -> Self {
+        Self {
+            remote_buffer_minutes: 30,
+            in_person_buffer_minutes: 60,
+            daily_cap: 3,
+        }
+    }
+}
+
+impl HearingPolicy {
+    pub fn validate(self) -> Result<Self, &'static str> {
+        if self.daily_cap == 0
+            || self.daily_cap > 30
+            || self.remote_buffer_minutes > 720
+            || self.in_person_buffer_minutes > 720
+        {
+            return Err("hearing buffers must be at most 720 minutes and the daily cap must be between 1 and 30");
+        }
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn buffer_minutes(self, hearing: Option<&Hearing>) -> i64 {
+        let attendance = hearing.and_then(|value| value.attendance.as_ref());
+        match attendance.map_or(HearingMode::Unknown, HearingAttendance::mode) {
+            HearingMode::Remote | HearingMode::Unknown => self.remote_buffer_minutes.into(),
+            HearingMode::InPerson => u32::from(self.in_person_buffer_minutes)
+                .saturating_add(attendance.map_or(0, |value| u32::from(value.travel_minutes)))
+                .into(),
+        }
+    }
+}
+
 /// The firm's internal calendar targets preserve the deadline's recorded legal date.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(try_from = "(i64, NaiveTime)", into = "(i64, NaiveTime)")]
 pub struct SchedulingPolicy {
     buffer_minutes: i64,
     end_of_business: NaiveTime,
+    hearing: HearingPolicy,
 }
 
 impl Default for SchedulingPolicy {
@@ -328,6 +430,7 @@ impl Default for SchedulingPolicy {
         Self {
             buffer_minutes: 15,
             end_of_business: NaiveTime::from_hms_opt(17, 0, 0).unwrap_or(NaiveTime::MIN),
+            hearing: HearingPolicy::default(),
         }
     }
 }
@@ -354,7 +457,19 @@ impl SchedulingPolicy {
         Ok(Self {
             buffer_minutes,
             end_of_business,
+            hearing: HearingPolicy::default(),
         })
+    }
+
+    #[must_use]
+    pub const fn with_hearing_policy(mut self, hearing: HearingPolicy) -> Self {
+        self.hearing = hearing;
+        self
+    }
+
+    #[must_use]
+    pub const fn hearing_policy(self) -> HearingPolicy {
+        self.hearing
     }
 
     #[must_use]
@@ -373,12 +488,20 @@ impl SchedulingPolicy {
         start: DateTime<FixedOffset>,
         duration_minutes: u32,
     ) -> Option<(DateTime<FixedOffset>, DateTime<FixedOffset>)> {
-        let buffer = chrono::TimeDelta::minutes(self.buffer_minutes);
-        let end = chrono::TimeDelta::minutes(i64::from(duration_minutes)) + buffer;
-        Some((
-            start.checked_sub_signed(buffer)?,
-            start.checked_add_signed(end)?,
-        ))
+        appearance_window(start, duration_minutes, self.buffer_minutes)
+    }
+
+    #[must_use]
+    pub fn hearing(
+        self,
+        start: DateTime<FixedOffset>,
+        details: Option<&Hearing>,
+    ) -> Option<(DateTime<FixedOffset>, DateTime<FixedOffset>)> {
+        appearance_window(
+            start,
+            details.map_or(60, Hearing::minutes),
+            self.hearing.buffer_minutes(details),
+        )
     }
 
     #[must_use]
@@ -400,9 +523,28 @@ impl SchedulingPolicy {
     }
 }
 
+fn appearance_window(
+    start: DateTime<FixedOffset>,
+    duration_minutes: u32,
+    buffer_minutes: i64,
+) -> Option<(DateTime<FixedOffset>, DateTime<FixedOffset>)> {
+    let buffer = chrono::TimeDelta::minutes(buffer_minutes);
+    let end = chrono::TimeDelta::minutes(i64::from(duration_minutes)) + buffer;
+    Some((
+        start.checked_sub_signed(buffer)?,
+        start.checked_add_signed(end)?,
+    ))
+}
+
 #[must_use]
 pub fn is_appearance(role: &str, category: Option<Category>) -> bool {
     role == "hearing" || category.is_some_and(Category::is_appearance)
+}
+
+#[must_use]
+pub fn is_court_hearing(role: &str, category: Option<Category>) -> bool {
+    matches!(category, Some(Category::Hearing | Category::TrialDay))
+        || (role == "hearing" && category.is_none())
 }
 
 impl Category {

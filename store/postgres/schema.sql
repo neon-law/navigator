@@ -7525,3 +7525,7 @@ ALTER TABLE brand ADD CONSTRAINT brand_publication_defaults_pair CHECK ((publica
 -- Migration: 20261204235900_deadline_task_disposition.sql
 ALTER TABLE project_deadlines ADD COLUMN task_disposition JSONB;
 ALTER TABLE project_deadlines ADD CONSTRAINT deadline_task_disposition_cancelled CHECK (task_disposition IS NULL OR (status = 'cancelled' AND jsonb_typeof(task_disposition) = 'object'));
+
+-- Migration: 20261204235930_firm_hearing_policy.sql
+ALTER TABLE firm_calendar_settings ADD COLUMN hearing_policy JSONB NOT NULL DEFAULT '{"remote_buffer_minutes":30,"in_person_buffer_minutes":60,"daily_cap":3}';
+ALTER TABLE firm_calendar_settings ADD CONSTRAINT firm_calendar_hearing_policy_object CHECK (jsonb_typeof(hearing_policy) = 'object');

@@ -209,6 +209,7 @@ fn scheduled_row(
 ) -> serde_json::Value {
     let mut value = serde_json::json!(row);
     value["scheduling_policy"] = serde_json::json!(policy);
+    value["hearing_policy"] = serde_json::json!(policy.hearing_policy());
     value
 }
 

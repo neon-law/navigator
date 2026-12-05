@@ -402,8 +402,8 @@ pub async fn scheduling_policy(
         return Ok(SchedulingPolicy::default());
     };
     let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
-    let settings = sqlx::query_as::<_, (i32, String)>(
-        "SELECT deadline_buffer_minutes, deadline_end_of_business FROM firm_calendar_settings WHERE firm_id = $1",
+    let settings = sqlx::query_as::<_, (i32, String, sqlx::types::Json<model::project_deadlines::HearingPolicy>)>(
+        "SELECT deadline_buffer_minutes, deadline_end_of_business, hearing_policy FROM firm_calendar_settings WHERE firm_id = $1",
     )
     .bind(firm_id)
     .fetch_optional(pg.pool())
@@ -411,11 +411,15 @@ pub async fn scheduling_policy(
     .map_err(PgError::from)?;
     settings.map_or_else(
         || Ok(SchedulingPolicy::default()),
-        |(buffer, end)| {
+        |(buffer, end, sqlx::types::Json(hearing))| {
             let end = end.parse().map_err(|_| {
                 DeadlineError::Invalid("invalid stored end-of-business time".into())
             })?;
+            let hearing = hearing
+                .validate()
+                .map_err(|error| DeadlineError::Invalid(error.into()))?;
             SchedulingPolicy::new(i64::from(buffer), end)
+                .map(|policy| policy.with_hearing_policy(hearing))
                 .map_err(|error| DeadlineError::Invalid(error.into()))
         },
     )
@@ -457,6 +461,16 @@ impl Deadline {
     }
 
     #[must_use]
+    pub fn is_court_hearing(&self) -> bool {
+        model::project_deadlines::is_court_hearing(
+            &self.calendar_role,
+            self.category
+                .as_deref()
+                .and_then(|value| value.parse().ok()),
+        )
+    }
+
+    #[must_use]
     pub fn buffered_window(
         &self,
         policy: model::project_deadlines::SchedulingPolicy,
@@ -472,8 +486,19 @@ impl Deadline {
         {
             return None;
         }
-        let start = self.due_at.parse().ok()?;
-        policy.appearance(start, self.hearing.as_ref().map_or(60, Hearing::minutes))
+        self.appearance_window(self.due_at.parse().ok()?, policy)
+    }
+
+    pub(crate) fn appearance_window(
+        &self,
+        start: DateTime<FixedOffset>,
+        policy: SchedulingPolicy,
+    ) -> Option<(DateTime<FixedOffset>, DateTime<FixedOffset>)> {
+        if self.is_court_hearing() {
+            policy.hearing(start, self.hearing.as_ref())
+        } else {
+            policy.appearance(start, self.hearing.as_ref().map_or(60, Hearing::minutes))
+        }
     }
 }
 
@@ -1218,6 +1243,7 @@ pub async fn update(
         (Some(changes), Some(current)) => Some(Hearing {
             duration_minutes: changes.duration_minutes.or(current.duration_minutes),
             location: changes.location.clone().or(current.location),
+            attendance: changes.attendance.clone().or(current.attendance),
             appearance: changes.appearance.clone().or(current.appearance),
             prep: current.prep,
         }),

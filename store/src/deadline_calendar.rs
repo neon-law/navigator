@@ -684,15 +684,7 @@ fn event_with_policy(
         .and_then(|value| value.parse().ok());
     let appearance = is_appearance(&deadline.calendar_role, category);
     let window = (appearance && deadline.status == project_deadlines::STATUS_OPEN)
-        .then(|| {
-            policy.appearance(
-                start,
-                deadline
-                    .hearing
-                    .as_ref()
-                    .map_or(60, model::project_deadlines::Hearing::minutes),
-            )
-        })
+        .then(|| deadline.appearance_window(start, policy))
         .flatten();
     let submit_by = (!appearance && deadline.status == project_deadlines::STATUS_OPEN)
         .then(|| policy.submit_by(start, deadline.due_on.as_ref()))

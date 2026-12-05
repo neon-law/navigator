@@ -648,6 +648,35 @@ async fn save_calendar_owner(
     Ok(())
 }
 
+/// Save the Firm Owner's court hearing buffers and daily cap.
+pub async fn set_hearing_policy(
+    db: &ApplicationStore,
+    actor_role: Role,
+    actor_person_id: Option<Uuid>,
+    firm_id: Uuid,
+    policy: model::project_deadlines::HearingPolicy,
+) -> Result<model::project_deadlines::HearingPolicy, FirmError> {
+    if actor_role != Role::Owner {
+        return Err(FirmError::NotAuthorized);
+    }
+    authorize_manage_firm(db, actor_role, actor_person_id, firm_id).await?;
+    let policy = policy
+        .validate()
+        .map_err(|_| FirmError::InvalidDeadlineSchedulingPolicy)?;
+    let db = crate::postgres::PostgresDb::application()
+        .await
+        .map_err(|_| FirmError::CalendarSettingsUnavailable)?;
+    sqlx::query(
+        "INSERT INTO firm_calendar_settings (firm_id,hearing_policy) VALUES ($1,$2)
+         ON CONFLICT (firm_id) DO UPDATE SET hearing_policy=EXCLUDED.hearing_policy",
+    )
+    .bind(firm_id)
+    .bind(sqlx::types::Json(policy))
+    .execute(db.pool())
+    .await?;
+    Ok(policy)
+}
+
 /// Save the Firm Owner's working cutoff and minimum appearance buffer.
 pub async fn set_deadline_scheduling_policy(
     application_store: &ApplicationStore,

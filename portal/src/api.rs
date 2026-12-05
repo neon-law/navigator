@@ -228,6 +228,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(firm_journal_api::solana),
         ),
         ("GET", "/app/api/entities", get(list_entities)),
+        ("PUT", "/app/api/firms/{id}/hearing-policy", put(crate::firm_admin_api::set_hearing_policy)),
         ("GET", "/app/api/firms/{id}/calendar-owner", get(crate::firm_admin_api::calendar_owner)),
         ("PUT", "/app/api/firms/{id}/calendar-owner", put(crate::firm_admin_api::set_calendar_owner)),
         ("GET", "/app/api/firms/{id}/secrets", get(crate::firm_secret_api::list)),
@@ -3427,14 +3428,18 @@ async fn lawyer_deadline_projects(
         let mut response = serde_json::json!({"projects": rows, "deadlines": deadlines});
         if query.participating {
             response["scope"] = serde_json::json!("participating");
-            response["project_scheduling_policies"] = serde_json::json!(
-                deadline_project_policies(&state.application_store, &projects).await?
-            );
+            let policies = deadline_project_policies(&state.application_store, &projects).await?;
+            response["project_hearing_policies"] = serde_json::json!(policies
+                .iter()
+                .map(|(id, policy)| (*id, policy.hearing_policy()))
+                .collect::<std::collections::BTreeMap<_, _>>());
+            response["project_scheduling_policies"] = serde_json::json!(policies);
         } else {
             let policy = store::project_deadlines::scheduling_policy(Some(firm_id))
                 .await
                 .map_err(|error| ApiError::Db(error.to_string()))?;
             response["scheduling_policy"] = serde_json::json!(policy);
+            response["hearing_policy"] = serde_json::json!(policy.hearing_policy());
         }
         if let (Some(zone), Some(person)) = (query.deadline_schedule_timezone, lawyer.0.person_id) {
             response["work_schedule"] = match crate::deadline_scheduling::plan(

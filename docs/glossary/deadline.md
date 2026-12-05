@@ -69,11 +69,11 @@ saved keep their form until they are rescheduled. A hearing requires a timed sta
 `--hearing-minutes` and its courtroom address with `--hearing-location`. When the duration is unknown, the calendar
 reserves one hour.
 
-**Scheduling.** Firm Settings sets the buffer in minutes, with a default of 15 and a minimum of 10. A timed hearing,
-trial day, deposition, conference, consult, or call reserves Busy time on both sides of its scheduled duration. Filing
-Deadlines have a submit-by target one buffer before their recorded cutoff. A civil date without a legal cutoff uses the
-Firm's end of business in the matter's zone for its submit-by target. ICS preserves the recorded date and exports the
-submit-by alarm or buffered appearance window.
+**Scheduling.** Timed appearances reserve Busy time on each side of the scheduled duration. Court hearings and trial
+days use the Firm's hearing policy. The defaults are 30 minutes for remote or unknown attendance, and 60 minutes plus
+recorded travel for in-person attendance. Other appointments and the filing submit-by target use the Firm's ordinary
+buffer, which defaults to 15 minutes. A civil date without a legal cutoff uses the Firm's end of business in the
+matter's zone for its submit-by target. ICS preserves the recorded date and exports its alarm or appearance window.
 
 **Calendar description.** Google Calendar, the ICS export, and focus blocks render one description in a fixed order:
 *What*, *Binds* (hard with its authority, or soft for an internal target), *Due*, *Notes*, the source document, the
@@ -107,6 +107,10 @@ is a no-op; a complete row cannot be reopened. The one exception is the check-of
 Deadline is completed, `POST /app/api/projects/{id}/deadlines/{deadline_id}/undo` returns it to open; after that the
 completion is final. Replaying a cancelled row refuses without changing it and directs the caller to reopen first.
 Replaying a complete row updates its fields while preserving complete status.
+
+A reviewed Task disposition retains the cancelled Deadline and records the reviewer, applied revision, and related Task
+when one exists. Use `navigator project deadline task-disposition preview` before converting or retiring old internal
+work. Preserve externally binding dates and appearances for review.
 
 `navigator project deadline create` uses the supplied replay key or generates one for the request. If the response is
 lost, Navigator reads the original Project and checks the key and requested fields. It returns the saved row when
