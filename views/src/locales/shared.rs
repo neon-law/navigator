@@ -39,6 +39,9 @@ pub const SUPPORTED_PLACEHOLDERS: &[&str] = &["site_name", "firm_email"];
 /// Absence is a validation failure, not a fallback: a missing headline is a
 /// blank page, and a blank page is worse than a failed build.
 pub const REQUIRED_KEYS: &[&str] = &[
+    "assistant_chat.disclaimer",
+    "assistant_chat.retention",
+    "assistant_chat.deletes_on",
     "signup.password_label",
     "signup.existing",
     "signup.invalid",
@@ -154,6 +157,12 @@ fn check_value(key: &str, value: &str) -> Result<(), String> {
             "shared: `{key}` contains a double quote, which cannot be substituted into a quoted scalar"
         ));
     }
+    if key == "assistant_chat.deletes_on" {
+        if placeholders(value) != ["date"] {
+            return Err("shared: assistant_chat.deletes_on requires one {date}".into());
+        }
+        return Ok(());
+    }
     for placeholder in placeholders(value) {
         if !SUPPORTED_PLACEHOLDERS.contains(&placeholder.as_str()) {
             return Err(format!(
@@ -267,9 +276,29 @@ mod tests {
     fn fixture() -> String {
         let mut yaml = String::from("catalog_version: 1\nentries:\n");
         for key in REQUIRED_KEYS {
-            writeln!(yaml, "  {key}: Words for {key}.").expect("write to a String");
+            let value = if *key == "assistant_chat.deletes_on" {
+                "Deletes on {date}".to_owned()
+            } else {
+                format!("Words for {key}.")
+            };
+            writeln!(yaml, "  {key}: {value}").expect("write to a String");
         }
         yaml
+    }
+
+    #[test]
+    fn assistant_chat_retention_copy_is_definite_and_requires_one_date() {
+        let catalog =
+            SharedCatalog::parse(include_str!("../../../neon/locales/en/shared.yaml")).unwrap();
+        let retention = catalog
+            .lookup("neon", "assistant_chat.retention")
+            .unwrap()
+            .to_lowercase();
+        for hedge in ["may", "approximately", "up to"] {
+            assert!(!retention.contains(hedge));
+        }
+        let invalid = fixture().replace("Deletes on {date}", "Deletes soon");
+        assert!(SharedCatalog::parse(&invalid).is_err());
     }
 
     #[test]

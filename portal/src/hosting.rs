@@ -577,6 +577,7 @@ pub async fn build_from_env(brand_seed: store::seed::BrandSeed) -> anyhow::Resul
         // Production picks the router from env inside `bootstrap`
         // (Vertex when configured, else Null); no override here.
         a2a_router: None,
+        assistant_chat_router: None,
         plausible_conversions: crate::plausible::ConversionReporter::live(),
         hcaptcha,
     };
@@ -982,6 +983,7 @@ async fn dbos_schedules(
         project_recovery,
         source_imports,
         retention_purge,
+        assistant_chat_purge: Some(store::postgres::PostgresDb::application().await?),
         deadline_mirror,
         plan_retainers: Some({
             Arc::new(crate::plan_retainers::PlanRetainers(rt.state.clone()))

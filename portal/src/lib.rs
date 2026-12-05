@@ -78,6 +78,7 @@ pub mod agent_router;
 pub mod api;
 pub mod api_audit;
 pub(crate) mod assets_api;
+mod assistant_chat;
 pub mod attachment_scanner;
 pub mod audit_fields;
 pub mod auth;
@@ -592,6 +593,8 @@ pub struct AppState {
     /// deterministically — exercising the loop, the real tools, and the
     /// real email side-effects — without a live LLM.
     pub a2a_router: Option<Arc<dyn agent_router::AgentRouter>>,
+    /// Optional Assistant Chat provider override for synthetic test hosts.
+    pub assistant_chat_router: Option<Arc<dyn agent_router::AgentRouter>>,
     /// Reports confirmed lead-generating conversions to Plausible's
     /// server-side Events API. Gated the same way page views are
     /// ([`plausible::enabled_from`]); tests point it at a `wiremock`
@@ -2430,6 +2433,7 @@ pub fn bootstrap_with_forgejo_oidc(
     // chain below.
     let sandbox = legal_sandbox::routes(&state);
     let workspace = matter_workspace::routes(&state);
+    let assistant_chat = assistant_chat::routes(&state);
     let firm_context_store = state.application_store.clone();
     let mut router = mount_brand_assets(router, brand_bundle.as_ref())
         .route("/site-brand.json", get(site_brand::site_brand))
@@ -2452,7 +2456,8 @@ pub fn bootstrap_with_forgejo_oidc(
         .merge(cli_auth)
         .merge(seed_token_auth)
         .merge(sandbox)
-        .merge(workspace);
+        .merge(workspace)
+        .merge(assistant_chat);
     if let Some(oauth) = oauth_routes {
         router = router.merge(oauth);
     }

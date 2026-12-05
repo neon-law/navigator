@@ -95,7 +95,10 @@ async fn start_manual_schedule(
     if request.run_key != format!("manual-{id}")
         || !matches!(
             request.service.as_str(),
-            "BillingCanary" | "BillingDigest" | "NotationReset"
+            "BillingCanary"
+                | "BillingDigest"
+                | "NotationReset"
+                | workflows::dbos_engine::assistant_chat_purge::WORKFLOW
         )
     {
         return Err(StatusCode::BAD_REQUEST);

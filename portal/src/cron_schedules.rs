@@ -17,6 +17,10 @@ struct ManualJob {
 
 const MANUAL_JOBS: &[ManualJob] = &[
     ManualJob {
+        slug: "assistant-chat-purge",
+        service: workflows::dbos_engine::assistant_chat_purge::WORKFLOW,
+    },
+    ManualJob {
         slug: "billing-canary",
         service: "BillingCanary",
     },
@@ -97,6 +101,22 @@ mod tests {
             .expect("redirect location")
             .to_str()
             .expect("ASCII redirect location")
+    }
+
+    #[test]
+    fn assistant_chat_purge_has_a_manual_console_control_at_the_dbos_schedule() {
+        let job = webapp::schedules::cron_jobs()
+            .into_iter()
+            .find(|job| job.slug == Some("assistant-chat-purge"))
+            .unwrap();
+        assert_eq!(
+            job.schedule,
+            workflows::dbos_engine::assistant_chat_purge::SCHEDULE
+        );
+        assert_eq!(
+            job.manual_run().as_deref(),
+            Some("/app/admin/schedules/assistant-chat-purge/run")
+        );
     }
 
     #[tokio::test]

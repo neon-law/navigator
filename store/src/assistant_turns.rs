@@ -1,38 +1,12 @@
-//! The Legal Sandbox transcript: one subscriber's Assistant Chat as
-//! append-only rows the subscriber owns.
-//!
-//! The [glossary's Assistant
-//! Turn](../../docs/glossary/assistant-turn.md) is one ordered entry in
-//! an [Assistant Chat](../../docs/glossary/assistant-chat.md): a prompt
-//! the subscriber typed, a reply the assistant gave, or the tool call /
-//! tool result pair from the session loop's read-only search detours.
-//! This module is the only writer and the only reader — the table has
-//! `PERMISSIONS NONE`, so the SurrealDB layer never serves a row to a
-//! scope that did not come through here — and every read is scoped to
-//! the owning Person. Another caller asking for a chat gets the same
-//! answer as for a chat that does not exist, which is the glossary's
-//! ownership rule.
-//!
-//! Order is the record id: ids are minted UUIDv7s, time-ordered, so
-//! `history` orders by id and the parallel tool turns of one exchange
-//! keep their append order without a `max(seq) + 1` race.
-//!
-//! Retention is a policy question the spec leaves open. The purge seam
-//! ([`purge`]) removes one subscriber's whole chat in one statement, so
-//! whatever retention rule the product settles on is a caller of that
-//! seam — not a schema migration.
-//!
-//! PostgreSQL holds the transcript whenever `NAVIGATOR_POSTGRES_HOST` is set
-//! ([`PostgresDb::configured`]); without a PostgreSQL host the same calls use
-//! the SurrealDB table. Turns SurrealDB still holds reach PostgreSQL through
-//! the Mirror Backfill's born-in-PostgreSQL arm.
+//! The standalone Legal Sandbox transcript, ordered by UUIDv7 and scoped to its Person.
+//! Each row lives in PostgreSQL. Assistant Chat uses the same turn format and table.
 
 use crate::application_store::ApplicationStore;
 use crate::postgres::PostgresDb;
 use strum::EnumString;
 use uuid::Uuid;
 
-/// The SurrealDB table holding Assistant Turns.
+/// The PostgreSQL table holding Assistant Turns.
 pub(crate) const TABLE: &str = "assistant_turn";
 const SELECT: &str = "id, person_id, kind, content, tool_name, input_tokens, output_tokens, \
                       inserted_at, updated_at";
@@ -61,7 +35,7 @@ pub enum TurnKind {
 pub struct AssistantTurn {
     /// The row's minted UUIDv7 id; ascending ids are the chat's order.
     pub id: Uuid,
-    /// The one Person who owns this chat.
+    /// The Person who owns this turn.
     pub person_id: Uuid,
     /// Which of the glossary's four kinds the turn is.
     pub kind: TurnKind,
@@ -86,7 +60,7 @@ pub struct AssistantTurn {
 /// caller cannot collide with an existing row by carrying an id.
 #[derive(Clone, Debug)]
 pub struct NewTurn {
-    /// The one Person who owns this chat.
+    /// The Person who owns this turn.
     pub person_id: Uuid,
     /// Which of the glossary's four kinds the turn is.
     pub kind: TurnKind,
@@ -119,11 +93,11 @@ pub enum AssistantTurnError {
     WriteReturnedNothing,
 }
 
-/// Append one turn to a subscriber's chat and return the stored row.
+/// Append one turn to a Person's standalone transcript.
 ///
 /// # Errors
 ///
-/// [`AssistantTurnError::Db`] when SurrealDB refuses the write, or
+/// [`AssistantTurnError::Sql`] when PostgreSQL refuses the write, or
 /// [`AssistantTurnError::WriteReturnedNothing`] when a write that claimed
 /// success returns no usable row.
 pub async fn append(
@@ -134,7 +108,7 @@ pub async fn append(
     Box::pin(postgres::append(&pg, &turn)).await
 }
 
-/// The most recent turns in a subscriber's chat, in chronological order.
+/// The most recent turns in a Person's standalone transcript, in chronological order.
 ///
 /// # Ownership
 ///
@@ -144,7 +118,7 @@ pub async fn append(
 ///
 /// # Errors
 ///
-/// [`AssistantTurnError::Db`] when SurrealDB cannot read the transcript;
+/// [`AssistantTurnError::Sql`] when PostgreSQL cannot read the transcript;
 /// unrepresentable rows are skipped, mirroring the sibling ledger reads.
 pub async fn history(
     _db: &ApplicationStore,
@@ -158,12 +132,11 @@ pub async fn history(
 /// page renders, not a full export.
 const HISTORY_LIMIT: i64 = 200;
 
-/// Remove a subscriber's whole chat in one statement — the seam the
-/// retention policy will call once the product settles it.
+/// Remove a Person's standalone transcript in one statement.
 ///
 /// # Errors
 ///
-/// [`AssistantTurnError::Db`] when SurrealDB cannot run the delete.
+/// [`AssistantTurnError::Sql`] when PostgreSQL cannot run the delete..
 pub async fn purge(_db: &ApplicationStore, person_id: Uuid) -> Result<u64, AssistantTurnError> {
     let pg = PostgresDb::application().await?;
     Box::pin(postgres::purge(&pg, person_id)).await

@@ -7529,3 +7529,24 @@ ALTER TABLE project_deadlines ADD CONSTRAINT deadline_task_disposition_cancelled
 -- Migration: 20261204235930_firm_hearing_policy.sql
 ALTER TABLE firm_calendar_settings ADD COLUMN hearing_policy JSONB NOT NULL DEFAULT '{"remote_buffer_minutes":30,"in_person_buffer_minutes":60,"daily_cap":3}';
 ALTER TABLE firm_calendar_settings ADD CONSTRAINT firm_calendar_hearing_policy_object CHECK (jsonb_typeof(hearing_policy) = 'object');
+
+-- Migration: 20261205084000_create_assistant_chat.sql
+CREATE TABLE assistant_chat (
+    id UUID PRIMARY KEY,
+    person_id UUID NOT NULL REFERENCES person (id),
+    title TEXT,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (id, person_id),
+    CHECK (expires_at = created_at + INTERVAL '720 hours')
+);
+
+CREATE INDEX assistant_chat_owner ON assistant_chat (person_id, updated_at DESC, id DESC);
+CREATE INDEX assistant_chat_expiry ON assistant_chat (expires_at);
+
+ALTER TABLE assistant_turn ADD COLUMN assistant_chat_id UUID;
+ALTER TABLE assistant_turn ADD COLUMN position BIGINT;
+ALTER TABLE assistant_turn ADD CONSTRAINT assistant_turn_chat_owner FOREIGN KEY (assistant_chat_id, person_id) REFERENCES assistant_chat(id, person_id) ON DELETE CASCADE;
+ALTER TABLE assistant_turn ADD CONSTRAINT assistant_turn_chat_position CHECK ((assistant_chat_id IS NULL AND position IS NULL) OR (assistant_chat_id IS NOT NULL AND position IS NOT NULL AND position > 0));
+CREATE UNIQUE INDEX assistant_turn_chat_position_unique ON assistant_turn (assistant_chat_id, position);

@@ -7,13 +7,16 @@
 # Rules, enforced by `views::locales::shared` through `navigator project gate`
 # (`Y002`): the version is explicit, every key in `REQUIRED_KEYS` must be
 # present, a value is one line with no double quote, and the only placeholders
-# are `{site_name}` and `{firm_email}`.
+# are `{site_name}` and `{firm_email}`; the Assistant Chat deletion date uses `{date}`.
 #
 # Copy that differs between the two renderers today is deliberately *not*
 # here. This catalog removes duplication; it does not decide wording.
 catalog_version: 1
 
 entries:
+  assistant_chat.disclaimer: The assistant can be wrong. Its answers are not legal advice.
+  assistant_chat.retention: Every chat is permanently deleted 30 days after it starts.
+  assistant_chat.deletes_on: Deletes on {date}
   world.description: Explore a calculated astrocartography specimen map and resolve birth places to map coordinates. Birth details are processed within your request.
   world.intro: Explore the calculated specimen map, then find map coordinates for your birth details.
   signup.age_label: How old are you?
