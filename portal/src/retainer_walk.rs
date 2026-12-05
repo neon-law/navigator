@@ -4515,6 +4515,82 @@ Sign: {{client.signature}}";
         assert!(pdf.starts_with(b"%PDF"));
     }
 
+    #[tokio::test]
+    async fn retainer_review_uses_the_project_brand_and_preserves_pinned_clause_wording() {
+        use store::test_support::{
+            seed_compiled_brands_postgres, seed_entity, with_required_postgres,
+        };
+
+        with_required_postgres(async {
+            let store = store::application_store::ApplicationStore::uninitialized();
+            seed_compiled_brands_postgres(&store).await;
+            let project = store::projects::create(
+                &store,
+                &store::projects::NewProject {
+                    code: "synthetic-retainer".into(),
+                    name: "Synthetic Retainer".into(),
+                    status: "open".into(),
+                    brand: views::brand::BrandKey::GuiebShook.as_str().into(),
+                    entity_id: seed_entity(&store).await,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+            let template = "---
+kind: onboarding
+jurisdiction: NV
+questionnaire: [jurisdiction__governing_law, jurisdiction__arbitration_seat]
+clauses:
+  technology:
+    source: engagement_technology@1
+    inputs:
+      law: jurisdiction__governing_law
+  arbitration:
+    source: engagement_arbitration@1
+    inputs:
+      law: jurisdiction__governing_law
+      seat: jurisdiction__arbitration_seat
+---
+
+{{> technology}}
+
+{{> arbitration}}
+";
+            let compiled = rules::clauses::compile(template).unwrap();
+            let bold = compiled.replace(
+                "The law of {{jurisdiction__governing_law}} governs",
+                "The law of **{{jurisdiction__governing_law}}** governs",
+            );
+            let answers = BTreeMap::from([
+                ("jurisdiction__governing_law".into(), "Nevada".into()),
+                (
+                    "jurisdiction__arbitration_seat".into(),
+                    "Reno, Nevada".into(),
+                ),
+            ]);
+            let format = pdf::OutputFormat::Letter(pdf::LetterBlocks::default());
+            let letterhead = super::project_letterhead(&store, project.id, template, &format)
+                .await
+                .unwrap();
+            let render_source = |body| {
+                super::typst_body_with_letterhead(body, &answers, &answers, &format, &letterhead)
+            };
+            let regular = render_source(&compiled);
+            let bold = render_source(&bold);
+
+            assert_eq!(letterhead.mark, pdf::LetterheadMark::GuiebShook);
+            assert!(regular.contains("The law of Nevada governs this letter."));
+            assert!(bold.contains("The law of *Nevada* governs this letter."));
+            assert_eq!(regular, bold.replace("*Nevada*", "Nevada"));
+            assert!(regular.contains("our professional obligations in Nevada"));
+            assert!(regular.contains("Reno, Nevada"));
+            assert!(pdf::render(&regular).unwrap().starts_with(b"%PDF-"));
+        })
+        .await;
+    }
+
     #[test]
     fn typst_body_from_template_renders_plain_for_an_unset_or_unknown_kind() {
         let ctx = BTreeMap::new();

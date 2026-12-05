@@ -150,6 +150,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/nyc-special-education-hearings/SKILL.md"),
     ),
     (
+        "onboarding-retainer",
+        include_str!("../../.agents/skills/onboarding-retainer/SKILL.md"),
+    ),
+    (
         "outlook-triage",
         include_str!("../../.agents/skills/outlook-triage/SKILL.md"),
     ),
