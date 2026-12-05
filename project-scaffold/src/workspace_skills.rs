@@ -14,6 +14,14 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/arag-cases/SKILL.md"),
     ),
     (
+        "arag-consult-only",
+        include_str!("../../.agents/skills/arag-consult-only/SKILL.md"),
+    ),
+    (
+        "arag-consult-unaccepted",
+        include_str!("../../.agents/skills/arag-consult-unaccepted/SKILL.md"),
+    ),
+    (
         "benton-county-wa-efiling",
         include_str!("../../.agents/skills/benton-county-wa-efiling/SKILL.md"),
     ),
