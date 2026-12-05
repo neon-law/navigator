@@ -22,6 +22,7 @@ pub mod attachments;
 mod drafts;
 mod email_attachment;
 mod login;
+mod outlook;
 mod outlook_auth;
 mod packet;
 mod provider;
@@ -54,7 +55,7 @@ const MAIL_DIRECTORY: &str = "mail";
 const DEFAULT_PARSE_UPLOAD_KIND: &str = "letter";
 
 const PARSE_HELP: &str = "\
-How a Gmail message or local .eml files:
+How a mailbox message or local .eml files:
   The message is parsed locally, then its bytes travel through the document
   lane into object storage — never inside the filing request. The full raw
   message files as an internal matter document with a dated .eml pointer in
@@ -133,28 +134,27 @@ impl DraftSignatureOptions {
 
 #[derive(Subcommand)]
 pub enum MailAction {
-    /// Search Gmail threads, scoped to the current Project when possible:
-    /// mail from or to the client contact, or naming one of the manifest's
-    /// `dockets:` case numbers, so the court's notices on the matter appear.
+    /// Search mail in the Firm provider's native syntax. Gmail searches the
+    /// current Project's client and dockets when a manifest defines them.
     Search {
         query: String,
         /// Search the whole mailbox, without the Project scope — for
         /// counterparty or claims-agent mail that names neither.
         #[arg(long)]
         unscoped: bool,
-        /// Follow Gmail pagination through every matching thread.
+        /// Follow provider pagination through every matching thread.
         #[arg(long)]
         all: bool,
     },
-    /// List the Gmail Inbox's threads and pending messages, oldest first.
+    /// List the selected mailbox's Inbox threads and pending messages, oldest first.
     InboxPreview {
         /// Print at most this many threads after ordering the whole Inbox.
         #[arg(long)]
         limit: Option<NonZeroUsize>,
     },
-    /// Read a Gmail thread as plain text using its API ID or Gmail web URL.
+    /// Read a mailbox thread as plain text using its provider ID or web link.
     Read {
-        /// Gmail thread ID or conversation URL copied from Gmail.
+        /// Gmail thread ID, Outlook message ID, or provider web link.
         thread: String,
     },
     /// List unsent Gmail drafts with their recipients and attachments.
@@ -311,7 +311,7 @@ pub enum MailAction {
         #[arg(long)]
         watch: bool,
     },
-    /// File every message in a Gmail thread as a matter Communication.
+    /// File every non-draft message in a mailbox thread as a matter Communication.
     File {
         thread: String,
         /// Matter code. Defaults to project.name in navigator.yaml.
@@ -325,11 +325,11 @@ pub enum MailAction {
         #[arg(long, value_parser = crate::parse_asset_kind)]
         kind: Option<String>,
     },
-    /// File one message as a matter Communication: a Gmail web-URL message, a
+    /// File one provider message as a matter Communication, or upload a
     /// local .eml, or a PDF/file path through the document-upload lane.
     #[command(after_long_help = PARSE_HELP)]
     Parse {
-        /// Gmail web URL (copied from the browser), a local .eml path, or a
+        /// Provider message ID or web link, a local .eml path, or a
         /// local PDF/file path to upload as a document.
         reference: String,
         /// Matter code. Defaults to project.name in navigator.yaml.
@@ -362,23 +362,23 @@ pub enum MailAction {
         #[arg(long)]
         land: bool,
     },
-    /// Save a Gmail message's .eml copy under the git-ignored mail/ folder.
+    /// Save a message's original .eml copy under the git-ignored mail/ folder.
     Save {
-        /// Gmail web URL or Gmail message id.
+        /// Provider web link or message ID.
         reference: String,
         /// Directory to save into. Defaults to mail/.
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Output filename. The default adds the Gmail message ID on a filename collision.
+        /// Output filename. The default adds a provider reference on a filename collision.
         #[arg(long)]
         name: Option<String>,
     },
-    /// Write each attachment of a Gmail message into a directory.
+    /// Write each attachment of a mailbox message into a directory.
     ///
     /// Never clobbers; prints name, byte count, and sha256 per file. Nothing
     /// is uploaded.
     Attachments {
-        /// Gmail web URL or Gmail message id.
+        /// Provider web link or message ID.
         reference: String,
         /// Directory to write the attachments into.
         #[arg(long)]
@@ -2156,7 +2156,36 @@ fn finish(result: Result<()>) -> ExitCode {
 }
 
 pub async fn run(action: MailAction) -> ExitCode {
-    finish(run_inner(action, &|| client().boxed()).await)
+    finish(run_selected(action).await)
+}
+
+async fn run_selected(action: MailAction) -> Result<()> {
+    let host = match &action {
+        MailAction::Parse { reference, .. } if Path::new(reference).is_file() => {
+            return run_inner(action, &|| client().boxed()).await
+        }
+        MailAction::Setup { .. }
+        | MailAction::Login { .. }
+        | MailAction::Ingest { .. }
+        | MailAction::Draft { eml: Some(_), .. }
+        | MailAction::Packet { dry_run: true, .. } => {
+            return run_inner(action, &|| client().boxed()).await
+        }
+        MailAction::Parse { host, .. }
+        | MailAction::File { host, .. }
+        | MailAction::ImportInbox { host, .. }
+        | MailAction::Sync { host, .. } => host.as_deref(),
+        MailAction::Draft { signature, .. } | MailAction::Packet { signature, .. } => {
+            signature.host.as_deref()
+        }
+        _ => None,
+    };
+    let settings = provider_settings::selected(host).await?;
+    if let Some(binding) = outlook_auth::Binding::from_site(settings.as_ref())? {
+        let host = provider_settings::selected_host(host);
+        return outlook::run(action, binding, host.as_deref()).await;
+    }
+    run_inner(action, &|| client().boxed()).await
 }
 
 /// The label `inbox process --apply` removes to archive a Gmail copy.
@@ -3002,7 +3031,7 @@ async fn create_draft(
         thread_id: thread,
         raw,
     };
-    let result = Provider::save_draft(&gmail, &draft).await?;
+    let result = Provider::save_draft(gmail, &draft).await?;
     Ok(SavedDraft {
         id: result.id,
         account,

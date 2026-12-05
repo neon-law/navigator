@@ -79,6 +79,29 @@ impl Binding {
         Ok(())
     }
 
+    pub async fn access(&self, client: &reqwest::Client) -> Result<String> {
+        let account = self.storage_key();
+        let refresh = keychain_read(TOKEN_SERVICE, &account)?
+            .context("Outlook authorization is missing; run navigator mail login")?;
+        let id = self.client_id.to_string();
+        let grant = token(
+            client,
+            &self.identity_endpoint("token"),
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", &id),
+                ("refresh_token", &refresh),
+                ("scope", SCOPES),
+            ],
+        )
+        .await?;
+        verify_mailbox(client, GRAPH_API, &grant.access_token, &self.mailbox).await?;
+        if let Some(rotated) = grant.refresh_token {
+            keychain_write(TOKEN_SERVICE, &account, &rotated)?;
+        }
+        Ok(grant.access_token)
+    }
+
     pub async fn login(&self) -> Result<()> {
         ensure!(
             std::io::stdin().is_terminal(),
