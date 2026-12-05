@@ -3447,6 +3447,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
             "/app/deadlines",
             "/app/tasks",
             "/app/projects",
+            webapp::assistant_chat::PATH,
             "/app/inbox",
             "/app/contacts",
             "/app/documents",
@@ -3717,7 +3718,13 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
     assert_eq!(state["filterFocused"], true, "{state}");
     assert_eq!(
         state["rows"],
-        serde_json::json!(["/app/projects", "/notations", "/purchases", "/app/profile"]),
+        serde_json::json!([
+            "/app/projects",
+            webapp::assistant_chat::PATH,
+            "/notations",
+            "/purchases",
+            "/app/profile"
+        ]),
         "the client's palette is not the client's destination set: {state}"
     );
 
