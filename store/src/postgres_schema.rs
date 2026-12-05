@@ -259,6 +259,9 @@ pub fn parse_schema(sql: &str) -> Result<BTreeMap<String, Table>, Error> {
                 if let Some((_, foreign)) = declaration.split_once(" FOREIGN KEY (") {
                     let invalid = || Error::UnsupportedSql(line.to_string());
                     let foreign = foreign.strip_suffix(" NOT VALID").unwrap_or(foreign);
+                    let foreign = foreign
+                        .strip_suffix(" ON DELETE CASCADE")
+                        .unwrap_or(foreign);
                     let (local, reference) =
                         foreign.split_once(") REFERENCES ").ok_or_else(invalid)?;
                     let (target, referenced) = reference.split_once('(').ok_or_else(invalid)?;
@@ -1581,6 +1584,7 @@ mod tests {
             ("20261204171000_brand_social_publication_defaults.sql", include_str!("../postgres/migrations/20261204171000_brand_social_publication_defaults.sql")),
             ("20261204235900_deadline_task_disposition.sql", include_str!("../postgres/migrations/20261204235900_deadline_task_disposition.sql")),
             ("20261204235930_firm_hearing_policy.sql", include_str!("../postgres/migrations/20261204235930_firm_hearing_policy.sql")),
+            ("20261205084000_create_assistant_chat.sql", include_str!("../postgres/migrations/20261205084000_create_assistant_chat.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

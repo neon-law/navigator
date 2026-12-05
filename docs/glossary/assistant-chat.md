@@ -14,3 +14,7 @@ never attributed to a Project.
 While it answers, the assistant may call read-only tools from the [Navigator MCP](navigator-mcp.md) catalog, such as the
 glossary lookups `navigator glossary list` and `navigator glossary show` offer on the command line. It is never offered
 a tool that writes.
+
+The table is `assistant_chat`.
+
+Schema: [`assistant_chat`](../../store/postgres/schema.sql).

@@ -12,7 +12,7 @@ use crate::postgres::PostgresDb;
 
 /// `None` for a kind outside the glossary's four; the table's check refuses
 /// one, so only a hand-edited row reaches here.
-fn turn(row: &PgRow) -> Result<Option<AssistantTurn>, sqlx::Error> {
+pub(crate) fn turn(row: &PgRow) -> Result<Option<AssistantTurn>, sqlx::Error> {
     let kind: String = row.try_get("kind")?;
     let Ok(kind) = TurnKind::from_str(&kind) else {
         return Ok(None);
@@ -31,7 +31,7 @@ fn turn(row: &PgRow) -> Result<Option<AssistantTurn>, sqlx::Error> {
 }
 
 /// See [`super::append`].
-pub(super) async fn append(
+pub(crate) async fn append(
     pg: &PostgresDb,
     turn_row: &NewTurn,
 ) -> Result<AssistantTurn, AssistantTurnError> {
@@ -52,12 +52,12 @@ pub(super) async fn append(
 }
 
 /// See [`super::history`].
-pub(super) async fn history(
+pub(crate) async fn history(
     pg: &PostgresDb,
     person_id: Uuid,
 ) -> Result<Vec<AssistantTurn>, AssistantTurnError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {SELECT} FROM {TABLE} WHERE person_id = $1 ORDER BY id DESC LIMIT $2"
+        "SELECT {SELECT} FROM {TABLE} WHERE person_id = $1 AND assistant_chat_id IS NULL ORDER BY id DESC LIMIT $2"
     )))
     .bind(person_id)
     .bind(HISTORY_LIMIT)
@@ -71,9 +71,9 @@ pub(super) async fn history(
 }
 
 /// See [`super::purge`].
-pub(super) async fn purge(pg: &PostgresDb, person_id: Uuid) -> Result<u64, AssistantTurnError> {
+pub(crate) async fn purge(pg: &PostgresDb, person_id: Uuid) -> Result<u64, AssistantTurnError> {
     Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DELETE FROM {TABLE} WHERE person_id = $1"
+        "DELETE FROM {TABLE} WHERE person_id = $1 AND assistant_chat_id IS NULL"
     )))
     .bind(person_id)
     .execute(&pg.0)

@@ -18,6 +18,7 @@ pub mod access;
 pub mod addresses;
 pub mod answers;
 pub mod assets;
+pub mod assistant_chat;
 pub mod assistant_turns;
 pub mod attestations;
 pub mod attorney_rates;
