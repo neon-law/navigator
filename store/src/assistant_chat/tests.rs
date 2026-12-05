@@ -193,3 +193,50 @@ async fn expiry_is_fixed_and_purge_only_removes_due_chat_rows_and_turns() {
     );
     pg.pool().close().await;
 }
+
+#[tokio::test]
+async fn interleaved_requests_keep_their_replies_after_the_right_prompt() {
+    let (options, database) = fresh_schema().await.expect("synthetic PostgreSQL");
+    let pg = connect(&options, &database).await;
+    let owner = person(&pg).await;
+    let chat = create(&pg, owner).await.unwrap();
+    let first = start_exchange(&pg, chat.id, test_turn(owner, TurnKind::Prompt, "First"))
+        .await
+        .unwrap()
+        .unwrap();
+    let second = start_exchange(&pg, chat.id, test_turn(owner, TurnKind::Prompt, "Second"))
+        .await
+        .unwrap()
+        .unwrap();
+    let first_reply = test_turn(owner, TurnKind::Reply, "First answer");
+    let second_reply = test_turn(owner, TurnKind::Reply, "Second answer");
+    assert!(
+        finish_exchange(&pg, owner, chat.id, second.id, &[second_reply])
+            .await
+            .unwrap()
+    );
+    assert!(finish_exchange(
+        &pg,
+        owner,
+        chat.id,
+        first.id,
+        std::slice::from_ref(&first_reply)
+    )
+    .await
+    .unwrap());
+    assert!(
+        !finish_exchange(&pg, owner, chat.id, first.id, &[first_reply])
+            .await
+            .unwrap()
+    );
+    let transcript = turns(&pg, owner, chat.id).await.unwrap().unwrap();
+    let content: Vec<_> = transcript
+        .iter()
+        .map(|turn| turn.content.as_str())
+        .collect();
+    assert_eq!(
+        content,
+        ["First", "First answer", "Second", "Second answer"]
+    );
+    pg.pool().close().await;
+}

@@ -23,6 +23,7 @@ pub mod admin_listings;
 pub mod admin_people_new;
 pub mod admin_unassigned_project_detail;
 pub mod app_chrome;
+pub mod assistant_chat;
 pub mod astrocartography;
 pub mod astrology_chart;
 #[cfg(feature = "server")]
