@@ -28,6 +28,10 @@ pub const UNMAPPED_PREFIX: &str = "unmapped__";
 /// layer, tied to the exact bytes by the sibling `.sha256` pin.
 const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
     (
+        "wa__gr34_financial_statement",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__gr34_financial_statement.fields"),
+    ),
+    (
         "wa__domestic_case_cover_sheet",
         include_str!("../../templates/notations/forms/united_states/washington/family/wa__domestic_case_cover_sheet.fields"),
     ),

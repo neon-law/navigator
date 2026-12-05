@@ -5,6 +5,7 @@ respondent_type: person_and_entity
 jurisdiction: US
 origin_url: https://www.irs.gov/pub/irs-pdf/fw9.pdf
 confidential: true
+public_preview: false
 output: form
 form: us__form_w9
 questionnaire:

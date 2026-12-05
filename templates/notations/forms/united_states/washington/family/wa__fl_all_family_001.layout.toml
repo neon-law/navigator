@@ -137,3 +137,27 @@ rect = [391, 82, 520, 95]
 name = "custom_text__item_5_unavailable_explanation"
 page = 2
 rect = [218, 208, 534, 226]
+
+[[field]]
+name = "custom_yes_no__item_4_petitioner"
+page = 1
+rect = [338, 433, 347, 442]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_4_respondent"
+page = 1
+rect = [406, 433, 415, 442]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_5_petitioner"
+page = 1
+rect = [382, 204, 391, 213]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_5_respondent"
+page = 1
+rect = [450, 204, 459, 213]
+checkbox = true

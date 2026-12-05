@@ -6,6 +6,7 @@ jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/?fa=forms.contribute&formID=13
 revision: 2025-07
 confidential: true
+public_preview: false
 output: form
 form: wa__fl_divorce_223
 questionnaire:

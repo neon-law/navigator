@@ -1,0 +1,118 @@
+form_code = "wa__gr34_financial_statement"
+
+[[field]]
+name = "custom_text__caption"
+page = 1
+rect = [145, 706, 309, 722]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [424, 706, 538, 722]
+
+[[field]]
+name = "person__item_1_applicant.name"
+page = 1
+rect = [149, 659, 306, 672]
+
+[[field]]
+name = "custom_yes_no__item_3_employed"
+page = 1
+rect = [125, 609, 134, 618]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_3_unemployed"
+page = 1
+rect = [246, 609, 255, 618]
+checkbox = true
+
+[[field]]
+name = "custom_usd__item_3_gross_income"
+page = 1
+rect = [245, 579, 302, 593]
+
+[[field]]
+name = "custom_usd__item_3_take_home_income"
+page = 1
+rect = [245, 550, 302, 564]
+
+[[field]]
+name = "custom_usd__item_4_other_income"
+page = 1
+rect = [245, 389, 302, 403]
+
+[[field]]
+name = "custom_usd__item_5_cash"
+page = 1
+rect = [246, 307, 303, 322]
+
+[[field]]
+name = "custom_usd__item_5_checking"
+page = 1
+rect = [246, 292, 303, 307]
+
+[[field]]
+name = "custom_usd__item_5_savings"
+page = 1
+rect = [246, 277, 303, 292]
+
+[[field]]
+name = "custom_usd__item_5_asset_total"
+page = 1
+rect = [246, 116, 303, 129]
+
+[[field]]
+name = "custom_usd__item_6_housing_expense"
+page = 1
+rect = [471, 606, 534, 621]
+
+[[field]]
+name = "custom_usd__item_6_household_expenses"
+page = 1
+rect = [471, 352, 534, 366]
+
+[[field]]
+name = "custom_usd__item_7_other_expenses"
+page = 1
+rect = [471, 240, 534, 253]
+
+[[field]]
+name = "custom_usd__item_8_other_debts"
+page = 1
+rect = [471, 140, 534, 154]
+
+[[field]]
+name = "custom_usd__item_3_total_income"
+page = 1
+rect = [247, 341, 302, 357]
+
+[[field]]
+name = "schedule__item_5_fund_access.first_asset"
+page = 1
+rect = [113, 204, 235, 218]
+
+[[field]]
+name = "schedule__item_5_fund_access.first_amount"
+page = 1
+rect = [246, 204, 303, 218]
+
+[[field]]
+name = "schedule__item_5_fund_access.second_asset"
+page = 1
+rect = [113, 188, 235, 202]
+
+[[field]]
+name = "schedule__item_5_fund_access.second_amount"
+page = 1
+rect = [246, 188, 303, 202]
+
+[[field]]
+name = "schedule__item_5_fund_access.third_asset"
+page = 1
+rect = [113, 172, 235, 186]
+
+[[field]]
+name = "schedule__item_5_fund_access.third_amount"
+page = 1
+rect = [246, 172, 303, 186]

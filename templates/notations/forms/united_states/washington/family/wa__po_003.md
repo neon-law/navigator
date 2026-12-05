@@ -6,6 +6,7 @@ jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/
 revision: 2026-03
 confidential: true
+public_preview: false
 output: form
 form: wa__po_003
 questionnaire:

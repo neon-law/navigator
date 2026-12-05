@@ -49,14 +49,10 @@ fn collect_templates(dir: &Path, root: &Path, out: &mut Vec<ShelfTemplate>) {
         {
             let relative = path.strip_prefix(root).unwrap_or(&path);
             let contents = std::fs::read_to_string(&path).expect("read forms-shelf template");
-            // forms/<country>/<jurisdiction>/<office>/<code>.md — the office
-            // decides whether the template is an agency form or a court form.
-            let office = path
-                .parent()
-                .and_then(Path::file_name)
-                .expect("template has a parent directory")
-                .to_string_lossy()
-                .to_string();
+            let shelf_path = relative
+                .strip_prefix("templates/notations")
+                .expect("forms are inside the notation shelf");
+            let office = registry_office(shelf_path).to_owned();
             out.push(ShelfTemplate {
                 code: path
                     .file_stem()
@@ -75,6 +71,23 @@ fn collect_templates(dir: &Path, root: &Path, out: &mut Vec<ShelfTemplate>) {
                 display: relative.display().to_string(),
             });
         }
+    }
+}
+
+/// The office segment identifies the filing authority, even when a later segment versions an asset.
+fn registry_office(shelf_path: &Path) -> &str {
+    let mut parts = shelf_path
+        .strip_prefix("forms/united_states")
+        .expect("government forms are on the U.S. forms shelf")
+        .iter();
+    let jurisdiction = parts.next().and_then(|part| part.to_str());
+    let office = parts
+        .next()
+        .and_then(|part| part.to_str())
+        .expect("the form shelf identifies its filing office");
+    match (jurisdiction, office) {
+        (Some("washington"), "family") => "washington_supreme_court",
+        _ => office,
     }
 }
 
@@ -229,14 +242,8 @@ fn vendored_formmeta_agrees_with_the_registry() {
     for form in forms::registry().expect("vendored form registry loads") {
         // An agency office decides its own fees; only court filings carry
         // registry rows.
-        let office = form
-            .object_path
-            .trim_start_matches("forms/")
-            .split('/')
-            .nth(2)
-            .expect("object paths sit two directories deep")
-            .to_string();
-        if AGENCY_OFFICES.contains(&office.as_str()) {
+        let office = registry_office(Path::new(form.object_path));
+        if AGENCY_OFFICES.contains(&office) {
             continue;
         }
         let row = by_code.get(form.code).unwrap_or_else(|| {
@@ -247,6 +254,11 @@ fn vendored_formmeta_agrees_with_the_registry() {
             )
         });
         let (court, registry_form) = *row;
+        assert_eq!(
+            court.key, office,
+            "`{}` must resolve to its filing authority",
+            form.code
+        );
         assert_eq!(
             form.origin_url, registry_form.source_url,
             "`{}` under `{}`: the vendored origin_url must match the \

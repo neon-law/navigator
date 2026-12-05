@@ -441,7 +441,7 @@ fn notation_start_offers() -> Vec<portal::start_door::NotationOffer> {
 }
 
 /// Every bundled notation's show-page content — the sample letters, fixture
-/// filings, and every government form — the content
+/// filings, and public government-form previews — the content
 /// [`portal::dioxus_app::notation_preview_router`] serves at
 /// `/notations/{slug}`.
 #[allow(clippy::too_many_lines)]
@@ -827,6 +827,7 @@ fn notation_preview_docs() -> Vec<webapp::notation_preview::PreviewDoc> {
             FORM_WA_BENTON_COUNTY_DECLARATION,
         ),
     ]);
+    docs.retain(|doc| views::notations::allows_public_preview(&doc.source));
     docs
 }
 
@@ -840,7 +841,7 @@ fn notations_about_content() -> webapp::notations_about::NotationsAboutContent {
 }
 
 /// The public `/notations` catalog: the bundled letters and filings, plus
-/// every government form in `templates/notations/forms/`.
+/// the public preview templates from `templates/notations/forms/`.
 #[allow(clippy::too_many_lines)] // The literal public inventory stays aligned with the preview catalog above.
 fn notations_index_content() -> webapp::catalog_index::CatalogIndexContent {
     let mut content = webapp::catalog_index::CatalogIndexContent {
@@ -2428,6 +2429,10 @@ mod notation_catalog_tests {
             if path.is_dir() {
                 collect_markdown_paths(&path, base, paths);
             } else if path.extension().is_some_and(|extension| extension == "md") {
+                let source = fs::read_to_string(&path).expect("read notation visibility");
+                if !views::notations::allows_public_preview(&source) {
+                    continue;
+                }
                 paths.insert(
                     path.strip_prefix(base)
                         .expect("legal template is beneath templates/")
@@ -2569,7 +2574,7 @@ mod notation_catalog_tests {
         let templates_root = repository_root.join("templates");
         let notations_root = templates_root.join("notations");
         let mut intended_paths = BTreeSet::new();
-        // These shelves supply the public previews. Firm workflows live in their own subdirectory.
+        // These shelves supply previews unless a template opts out. The Firm shelf stays private.
         for shelf in ["forms", "neon_law"] {
             collect_markdown_paths(
                 &notations_root.join(shelf),

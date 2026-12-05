@@ -2846,8 +2846,8 @@ enum FormsAction {
     /// every rename, checkbox-pair → radio merge, and pre-printed
     /// literal; unmapped fields land in the `unmapped__` namespace.
     /// Writes the transformed working copy to `templates/notations/<object_path>`
-    /// plus its diffable `.fields` manifest; visual QA, `forms sync`,
-    /// and deleting the consumed `.fields.toml` remain human steps.
+    /// plus its diffable `.fields` manifest. Review a sample before syncing.
+    /// A source-pinned layout can add fields to a flat official PDF.
     ReAuthor {
         /// Original government PDF, verified against the source pin in this checkout.
         #[arg(long)]

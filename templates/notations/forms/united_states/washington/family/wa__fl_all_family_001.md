@@ -6,6 +6,7 @@ jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20001%20Confidential%20Info%20Form_2026_01.pdf
 revision: 2026-01
 confidential: true
+public_preview: false
 output: form
 form: wa__fl_all_family_001
 questionnaire:
@@ -62,6 +63,26 @@ questionnaire:
   custom_phone__item_5_phone:
     _: custom_text__item_5_unavailable_explanation
   custom_text__item_5_unavailable_explanation:
+    _: custom_yes_no__item_4_petitioner
+  custom_yes_no__item_4_petitioner:
+    _: custom_yes_no__item_4_respondent
+  custom_yes_no__item_4_respondent:
+    _: custom_yes_no__item_5_petitioner
+  custom_yes_no__item_5_petitioner:
+    _: custom_yes_no__item_5_respondent
+  custom_yes_no__item_5_respondent:
+    _: custom_single_choice__item_4_residence_basis
+  custom_single_choice__item_4_residence_basis:
+    _: custom_single_choice__item_4_mailing_type
+  custom_single_choice__item_4_mailing_type:
+    _: custom_yes_no__item_4_care_of_approved
+  custom_yes_no__item_4_care_of_approved:
+    _: custom_single_choice__item_5_residence_basis
+  custom_single_choice__item_5_residence_basis:
+    _: custom_single_choice__item_5_mailing_type
+  custom_single_choice__item_5_mailing_type:
+    _: custom_yes_no__item_5_care_of_approved
+  custom_yes_no__item_5_care_of_approved:
     _: END
   END: {}
 prompts:
@@ -91,6 +112,31 @@ prompts:
   item_5_contact: "What email address belongs in item 5?"
   item_5_phone: "What phone number belongs in item 5?"
   item_5_unavailable_explanation: "Why is the other party’s information unavailable?"
+  item_4_petitioner: "Is the person in item 4 the Petitioner?"
+  item_4_respondent: "Is the person in item 4 the Respondent?"
+  item_5_petitioner: "Is the person in item 5 the Petitioner?"
+  item_5_respondent: "Is the person in item 5 the Respondent?"
+  item_4_residence_basis: "What is the confirmed relationship between the home and mailing addresses?"
+  item_4_mailing_type: "What type of mailing address is approved?"
+  item_4_care_of_approved: "Has the lawyer approved the office care-of mailing address?"
+  item_5_residence_basis: "What is the confirmed relationship between the home and mailing addresses?"
+  item_5_mailing_type: "What type of mailing address is approved?"
+  item_5_care_of_approved: "Has the lawyer approved the office care-of mailing address?"
+choices:
+  item_4_residence_basis:
+    same_as_mailing: "Same as the mailing address"
+    separate: "Separate residence"
+    no_fixed_residence: "No fixed residence"
+  item_4_mailing_type:
+    ordinary: "Regular mailing address"
+    care_of_office: "Lawyer’s office care-of address"
+  item_5_residence_basis:
+    same_as_mailing: "Same as the mailing address"
+    separate: "Separate residence"
+    no_fixed_residence: "No fixed residence"
+  item_5_mailing_type:
+    ordinary: "Regular mailing address"
+    care_of_office: "Lawyer’s office care-of address"
 workflow:
   BEGIN:
     _: lawyer_review

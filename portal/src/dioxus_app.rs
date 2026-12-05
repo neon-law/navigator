@@ -3968,10 +3968,15 @@ fn free_resources_form_row(
             .or_else(|| form.filing_fee.as_ref().map(fee_display)),
         fee_waiver,
         source_url: form.source_url.clone(),
-        blank_url: views::assets::bucket_asset_url(&format!(
-            "forms/{jurisdiction_slug}/{}/{}.pdf",
-            court.key, form.code
-        )),
+        blank_url: forms::get(&form.code).ok().flatten().map_or_else(
+            || {
+                views::assets::bucket_asset_url(&format!(
+                    "forms/{jurisdiction_slug}/{}/{}.pdf",
+                    court.key, form.code
+                ))
+            },
+            |vendored| views::assets::bucket_asset_url(vendored.object_path),
+        ),
     }
 }
 
@@ -4221,6 +4226,16 @@ mod free_resources_guards {
                     assert_eq!(row.title, form.title);
                     assert_eq!(row.filing_office, form.filing_office);
                     assert_eq!(row.source_url, form.source_url);
+                    if let Some(vendored) =
+                        forms::get(&form.code).expect("vendored forms registry loads")
+                    {
+                        assert_eq!(
+                            row.blank_url,
+                            views::assets::bucket_asset_url(vendored.object_path),
+                            "{} points at its exact vendored blank",
+                            form.code
+                        );
+                    }
                     assert_eq!(
                         row.fee,
                         form.fee_note

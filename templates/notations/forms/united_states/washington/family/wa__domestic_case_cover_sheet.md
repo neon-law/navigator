@@ -6,6 +6,7 @@ jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/documents/Domestic%20Case%20Cover%20Sheet%20Superior%20Court_202605.pdf
 revision: 2026-05
 confidential: true
+public_preview: false
 output: form
 form: wa__domestic_case_cover_sheet
 questionnaire:

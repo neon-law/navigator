@@ -6,6 +6,7 @@ jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20140%20Parenting%20Plan%2007.2025.pdf
 revision: 2025-07
 confidential: true
+public_preview: false
 output: form
 form: wa__fl_all_family_140
 questionnaire:

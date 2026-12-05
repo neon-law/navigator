@@ -6,6 +6,7 @@ jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/documents/FL%20Divorce%20200%20Summons%202026.09.pdf
 revision: 2026-09
 confidential: true
+public_preview: false
 output: form
 form: wa__fl_divorce_200
 questionnaire:

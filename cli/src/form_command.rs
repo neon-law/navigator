@@ -27,11 +27,27 @@ pub(crate) enum FormCmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// List statewide Washington dissolution forms and the supplied local filing configuration.
+    WaPlan(crate::form_washington::Plan),
+    /// Check a private Washington family-law review PDF against confirmed Answers.
+    Check {
+        form: String,
+        #[arg(long)]
+        answers_file: PathBuf,
+        #[arg(long)]
+        pdf: PathBuf,
+    },
 }
 
 pub(crate) async fn run(action: FormCmd) -> ExitCode {
     let result = match action {
         FormCmd::Fill { form, project, out } => fill(&form, &project, out.as_deref()).await,
+        FormCmd::WaPlan(plan) => plan.render(),
+        FormCmd::Check {
+            form,
+            answers_file,
+            pdf,
+        } => crate::form_washington::check(&form, &answers_file, &pdf),
     };
     crate::billing::finish("form", result)
 }

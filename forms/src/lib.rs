@@ -17,6 +17,7 @@ pub mod fieldmap;
 mod irs;
 pub mod notation;
 pub mod reauthor;
+pub mod washington;
 
 pub use fieldmap::{parse_field_map, FieldMap, FieldMapError, FieldRule};
 pub use reauthor::{manifest, resolve_reauthored, ReauthorPlanError, UNMAPPED_PREFIX};
@@ -34,7 +35,11 @@ pub fn fill_values(
 ) -> Result<Option<std::collections::BTreeMap<String, String>>, FieldMapError> {
     match reauthor::manifest(form_code) {
         Some(names) => {
-            let normalized = irs::form_answers(form_code, answers)?;
+            let normalized = if washington::is_family_form(form_code) {
+                washington::form_answers(form_code, &names, answers)?
+            } else {
+                irs::form_answers(form_code, answers)?
+            };
             let answers = normalized.as_ref().unwrap_or(answers);
             let names: Vec<String> = names.into_iter().map(ToString::to_string).collect();
             Ok(Some(reauthor::resolve_reauthored_with_title_defaults(
@@ -170,6 +175,16 @@ const NV_SOS_FORMS_URL: &str =
 const USCIS_N400_URL: &str = "https://www.uscis.gov/n-400";
 
 const BUNDLED: &[FormMeta] = &[
+    FormMeta {
+        code: "wa__gr34_financial_statement",
+        jurisdiction: "WA",
+        title: "GR 34 Financial Statement (Attachment)",
+        origin_url: "https://www.courts.wa.gov/forms/documents/GR%2034_0300%20Financial%20Statement%2802%29.pdf",
+        object_path: "forms/united_states/washington/family/wa__gr34_financial_statement.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__gr34_financial_statement.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
     FormMeta {
         code: "wa__domestic_case_cover_sheet",
         jurisdiction: "WA",

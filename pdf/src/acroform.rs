@@ -784,8 +784,14 @@ pub fn with_positioned_fields(
         ids.push(Object::Reference(field_id));
     }
     let font = doc.add_object(helvetica_font());
+    let mut marks = Dictionary::new();
+    marks.set("Type", Object::Name(b"Font".to_vec()));
+    marks.set("Subtype", Object::Name(b"Type1".to_vec()));
+    marks.set("BaseFont", Object::Name(b"ZapfDingbats".to_vec()));
+    let marks = doc.add_object(marks);
     let mut fonts = Dictionary::new();
     fonts.set("Helv", Object::Reference(font));
+    fonts.set("ZaDb", Object::Reference(marks));
     let mut resources = Dictionary::new();
     resources.set("Font", fonts);
     let mut form = Dictionary::new();

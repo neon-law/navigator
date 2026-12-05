@@ -85,7 +85,7 @@ enum Command {
         #[command(subcommand)]
         action: crate::counsel::CounselCmd,
     },
-    /// Fill official court forms from a Project and the signed-in Counsel.
+    /// Prepare and check official government forms.
     Form {
         #[command(subcommand)]
         action: crate::form_command::FormCmd,
