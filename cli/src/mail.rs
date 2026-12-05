@@ -76,7 +76,7 @@ Signature:
   prints the provenance line naming its source and revision. Use --host to
   select a deployment when several are signed in. Offline, the command
   announces a fallback to NAVIGATOR_GMAIL_SIGNATURE. Use --gmail-signature
-  for the Gmail account's default signature or --no-signature for the body
+  for the Gmail account's original HTML signature or --no-signature for the body
   alone. A matching signature embedded before other text requires review before
   saving. The signature is the close: a sign-off line (\"Thanks!\", \"Best,\")
   directly above it is warned about on stderr.
@@ -654,16 +654,13 @@ impl GmailClient {
         self.call(Operation::ReadProfile, None, &[], None).await
     }
 
-    /// The account's default signature as plain text — blank when Gmail
-    /// holds none.
+    /// The HTML signature stored on the sending account.
     async fn send_as_signature(&self, address: &str) -> Result<String> {
         let send_as: SendAs = self
             .call(Operation::ReadSendAs, Some(address), &[], None)
             .await
             .context("read the Gmail account's default signature")?;
-        Ok(mail_parser::decoders::html::html_to_text(
-            send_as.signature.as_deref().unwrap_or_default(),
-        ))
+        Ok(send_as.signature.unwrap_or_default())
     }
 
     async fn save_draft(&self, draft: &DraftMessage) -> Result<DraftResponse> {
@@ -2736,6 +2733,7 @@ where
             None,
         )
     };
+    let html = html.or_else(|| signed.html_footer.as_ref().map(|_| html_text(&text)));
     let (body, html) = with_history(&signed, html.as_deref(), quoted.as_ref(), has_signature);
     let raw = draft_raw(
         &to,
@@ -2761,32 +2759,33 @@ where
     })
 }
 
-/// The signed body: `signed` when a configured signature already signed it,
-/// else `text` signed with the Gmail account's default signature. Warns when
-/// a sign-off line sits directly above the signature.
+struct SignedDraftBody {
+    text: String,
+    html_footer: Option<String>,
+}
+
+/// Uses the prepared text, or applies the sending account's Gmail footer when requested.
 async fn account_signed(
     gmail: &GmailClient,
     account: &str,
     text: &str,
     signed: Option<String>,
     has_signature: bool,
-) -> Result<String> {
-    let signed = if let Some(signed) = signed {
-        signed
+) -> Result<SignedDraftBody> {
+    let (text, html_footer) = if let Some(signed) = signed {
+        (signed, None)
     } else {
-        let block = gmail.send_as_signature(account).await?;
-        signature::with_signature(text, Some(&block))?
+        let html = gmail.send_as_signature(account).await?;
+        let block = mail_parser::decoders::html::html_to_text(&html);
+        (signature::with_signature(text, Some(&block))?, Some(html))
     };
-    if let Some(line) = has_signature
-        .then(|| signature::sign_off(&signed))
-        .flatten()
-    {
+    if let Some(line) = has_signature.then(|| signature::sign_off(&text)).flatten() {
         eprintln!(
             "navigator mail: the body ends with the sign-off `{line}` above the signature; \
              the signature is the close, so remove it"
         );
     }
-    Ok(signed)
+    Ok(SignedDraftBody { text, html_footer })
 }
 
 /// The replied-to message a reply quotes: its attribution line and its
@@ -2823,12 +2822,12 @@ fn html_text(text: &str) -> String {
 /// history after the signature. The HTML part is the lawyer's HTML with the
 /// same signature and history appended.
 fn with_history(
-    signed: &str,
+    signed: &SignedDraftBody,
     html: Option<&str>,
     quoted: Option<&QuotedHistory>,
     has_signature: bool,
 ) -> (String, Option<String>) {
-    let mut text = signed.to_owned();
+    let mut text = signed.text.clone();
     if let Some(quoted) = quoted {
         let lines: Vec<String> = quoted
             .text
@@ -2839,8 +2838,15 @@ fn with_history(
     }
     let html = html.map(|html| {
         let mut tail = String::new();
-        if let Some((_, block)) = has_signature.then(|| signed.rsplit_once("-- \n")).flatten() {
-            let _ = write!(tail, "<br><br>-- <br>{}", html_text(block));
+        if let Some((_, block)) = has_signature
+            .then(|| signed.text.rsplit_once("-- \n"))
+            .flatten()
+        {
+            let footer = signed
+                .html_footer
+                .clone()
+                .unwrap_or_else(|| html_text(block));
+            let _ = write!(tail, "<br><br>-- <br>{footer}");
         }
         if let Some(quoted) = quoted {
             let _ = write!(
@@ -6206,7 +6212,8 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
 
     #[tokio::test]
     async fn an_html_reply_carries_both_parts_the_signature_and_quoted_history() {
-        let server = signature_stub("Example Attorney").await;
+        let footer = r#"<div><strong>Example Attorney</strong><br><a href="https://example.test">Contact</a></div>"#;
+        let server = signature_stub(footer).await;
         let dir = tempfile::tempdir().unwrap();
         let body_file = write_file(
             dir.path(),
@@ -6239,7 +6246,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
         assert!(!text.contains("<b>"), "{text}");
         assert!(
             text.contains(
-                "-- \nExample Attorney\n\nOn Mon, 9 Nov 2026 09:00:00 -0800, \
+                "-- \nExample Attorney\nContact\n\nOn Mon, 9 Nov 2026 09:00:00 -0800, \
                  Client <client@example.test> wrote:\n\
                  > Can you send the engagement letter?\n> Thank you."
             ),
@@ -6247,7 +6254,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
         );
         let html = message.body_html(0).unwrap();
         assert!(html.contains("<b>Engagement</b>"), "{html}");
-        assert!(html.contains("-- <br>Example Attorney"), "{html}");
+        assert!(html.contains(&format!("-- <br>{footer}")), "{html}");
         assert!(
             html.contains("<blockquote") && html.contains("Can you send the engagement letter?"),
             "{html}"

@@ -180,7 +180,8 @@ Pass `--gmail-signature` to explicitly use the sending account's [Gmail signatur
 setting](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.sendAs), or
 `--no-signature` to leave the draft unsigned. Draft output ends with the signature source.
 The CLI appends one copy, replacing repeated matching trailing copies without changing other prose or quoted context.
-Signature insertion preserves the draft's recipients, reply headers and attachment bytes.
+Signature insertion preserves the draft's recipients, reply headers and attachment bytes. With `--gmail-signature`,
+the HTML part preserves the account signature's original formatting and links. The plain-text part carries its text.
 
 A matching signature on its own lines before quoted history or other text requires review. The CLI refuses before
 contacting Gmail, leaving any existing draft untouched. Clearly quoted lines prefixed with `>` and inline prose stay
