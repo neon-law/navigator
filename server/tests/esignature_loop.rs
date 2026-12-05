@@ -37,6 +37,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use workflows::{InMemoryRuntime, MachineKind, StateMachineRuntime};
 
 const TEMPLATE_CODE: &str = "onboarding__letter";
+const DECLARATION_COURT: &str = "Superior Court of Washington";
 const HMAC_KEY: &str = "loop-test-hmac-key";
 const ENVELOPE_ID: &str = "ca01e447-9c64-46f2-99d7-173b9cb6d460";
 
@@ -212,7 +213,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
     .unwrap();
     let tmpl = if declaration {
         let caption = serde_json::from_value(serde_json::json!({
-            "court": ["Superior Court of Washington", "Benton County"],
+            "court": [DECLARATION_COURT, "Benton County"],
             "parties": [
                 {"name": "Libra", "role": "Petitioner"},
                 {"name": "Synthetic Respondent", "role": "Respondent"}
@@ -699,11 +700,10 @@ async fn assert_declaration_draft(docusign: &MockServer) {
         .decode(body["documents"][0]["documentBase64"].as_str().unwrap())
         .unwrap();
     assert!(rendered.starts_with(b"%PDF-"));
-    assert!(
-        ["Benton", "BENTON"]
-            .into_iter()
-            .any(|word| { pdf::tokens(&rendered, word).is_ok_and(|tokens| !tokens.is_empty()) }),
-        "The approved document carries the court caption"
+    assert_eq!(
+        pdf::occurrence_count(&rendered, DECLARATION_COURT).unwrap(),
+        1,
+        "The approved document carries the configured court caption"
     );
 }
 
