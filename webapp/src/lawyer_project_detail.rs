@@ -364,7 +364,7 @@ pub struct LawyerDetailView {
     #[serde(default)]
     pub billing_claims: Vec<crate::project_billing::PlanClaimRow>,
     #[serde(default)]
-    pub billing_plan_linked: bool,
+    pub billing_legal_plan: Option<String>,
     #[serde(default)]
     pub billing_annotations: Vec<crate::project_billing::AnnotationRow>,
     /// The Billing tab's resolved fee structure — the reader's hourly rate
@@ -788,7 +788,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             ),
             _ => Default::default(),
         };
-    let (billing_plan_linked, billing_claims) =
+    let (billing_legal_plan, billing_claims) =
         match pg.as_ref().filter(|_| active_tab.is_financial()) {
             Some(pg) => {
                 crate::project_billing::read_claims(
@@ -801,7 +801,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 )
                 .await?
             }
-            None => (false, Vec::new()),
+            None => (None, Vec::new()),
         };
     let running_timer = match (pg.as_ref(), person_id) {
         (Some(pg), Some(person_id)) => {
@@ -1202,7 +1202,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         stage,
         billing_entries,
         billing_claims,
-        billing_plan_linked,
+        billing_legal_plan,
         billing_annotations,
         billing_fees,
         billing_invoices,
@@ -1525,7 +1525,7 @@ pub fn LawyerProjectDetail() -> Element {
                             timer: view.running_timer.clone(),
                             entries: view.billing_entries.clone(),
                             claims: view.billing_claims.clone(),
-                            plan_linked: view.billing_plan_linked,
+                            legal_plan: view.billing_legal_plan.clone(),
                             annotations: view.billing_annotations.clone(),
                             fees: view.billing_fees.clone(),
                             invoices: view.billing_invoices.clone(),

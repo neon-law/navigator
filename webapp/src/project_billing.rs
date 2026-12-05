@@ -28,13 +28,13 @@ pub(crate) async fn read_claims(
     viewer: store::access::MatterViewer,
     role: store::persons::Role,
     person: Option<uuid::Uuid>,
-) -> Result<(bool, Vec<PlanClaimRow>), ServerFnError> {
+) -> Result<(Option<String>, Vec<PlanClaimRow>), ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use crate::portal_project_detail::format_usd;
     use store::firm_capability::FirmCapability;
 
     let Some(firm) = project.firm_id.filter(|_| viewer.is_firm_side()) else {
-        return Ok((false, Vec::new()));
+        return Ok((None, Vec::new()));
     };
     if !FirmCapability::ViewDirectory
         .resolve(application_store, role, person, firm)
@@ -42,11 +42,24 @@ pub(crate) async fn read_claims(
         .map_err(server_error)?
         .is_allowed()
     {
-        return Ok((false, Vec::new()));
+        return Ok((None, Vec::new()));
     }
+    let legal_plan = match project.legal_plan_id {
+        Some(plan) => {
+            let name = store::legal_plans::find(pg, firm, plan)
+                .await
+                .map_err(server_error)?
+                .map_or_else(|| "Legal Plan".to_owned(), |plan| plan.name);
+            Some(match &project.plan_case_number {
+                Some(case) => format!("{name} · case {case}"),
+                None => name,
+            })
+        }
+        None => None,
+    };
     let mut connection = pg.pool().acquire().await.map_err(server_error)?;
     Ok((
-        project.legal_plan_id.is_some(),
+        legal_plan,
         store::plan_claims::for_matter_billing(&mut connection, project, firm)
             .await
             .map_err(server_error)?
@@ -730,7 +743,8 @@ pub fn BillingTab(
     timer: Option<TimerView>,
     entries: Vec<TimeEntryRow>,
     #[props(default)] claims: Vec<PlanClaimRow>,
-    #[props(default)] plan_linked: bool,
+    /// The linked Legal Plan as "<plan> · case <number>"; `None` when the matter has no Legal Plan.
+    #[props(default)] legal_plan: Option<String>,
     #[props(default)] annotations: Vec<AnnotationRow>,
     fees: FeeStructureView,
     invoices: Vec<InvoiceRow>,
@@ -748,6 +762,7 @@ pub fn BillingTab(
     #[props(default)]
     expense: Option<crate::billing_expenses::ExpenseForm>,
 ) -> Element {
+    let plan_linked = legal_plan.is_some();
     let linked_claims: std::collections::HashMap<_, _> = claims
         .iter()
         .flat_map(|claim| {
@@ -807,6 +822,11 @@ pub fn BillingTab(
             if section != crate::sections::page::MatterTab::Transactions {
             section { id: "fee-structure", class: "lawyer-detail__subsection matter-billing-fees",
                 h3 { "Fee structure" }
+                if let Some(plan) = legal_plan {
+                    p { class: "matter-billing-basis", "Billed through a Legal Plan: " strong { "{plan}" } "." }
+                } else {
+                    p { class: "matter-billing-basis", "No Legal Plan. The client is billed directly under this matter's own fee terms." }
+                }
                 if let Some(rate) = fees.hourly_rate.clone() {
                     p { class: "matter-billing-current-rate", "Effective today, your hourly rate is " strong { "{rate} per hour" } "." }
                 } else if !plan_linked {
@@ -2266,7 +2286,8 @@ mod tests {
         let html = dioxus_ssr::render_element(rsx! {
             BillingTab {
                 code: "acme".to_owned(), csrf: "synthetic".to_owned(), timer: None,
-                entries: Vec::new(), claims, annotations, plan_linked: true,
+                entries: Vec::new(), claims, annotations,
+                legal_plan: Some("Synthetic Plan · case SP-1".to_owned()),
                 fees: FeeStructureView::default(), invoices: Vec::new(), expenses: Vec::new(),
                 trust: TrustView::default(), generate: GenerateInvoiceView::default(),
                 today: "2026-11-04".to_owned(),
@@ -2278,6 +2299,15 @@ mod tests {
         assert!(!html.contains(&format!("value=\"{stale}\"")));
         assert!(html.contains("18 of 240 used"));
         assert!(!html.contains("No hourly rate is on file"));
+        assert!(html.contains("Billed through a Legal Plan: <strong>Synthetic Plan · case SP-1</strong>"));
+        assert!(!html.contains("No Legal Plan"));
+    }
+
+    #[test]
+    fn a_matter_without_a_legal_plan_says_so() {
+        let html = ssr_billing_fees(Vec::new(), Vec::new(), Some("$300.00"), GenerateInvoiceView::default(), false);
+        assert!(html.contains("No Legal Plan"));
+        assert!(!html.contains("Billed through a Legal Plan"));
     }
 
     #[test]
