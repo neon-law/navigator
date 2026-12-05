@@ -806,14 +806,23 @@
    branches a matter can take. Wide graphs scroll sideways on a phone rather
    than shrinking their text. */
 .stage-graph {
-  max-width: 64rem;
   margin: 0 auto 2rem;
   overflow-x: auto;
 }
 
 .stage-graph__svg {
   display: block;
+  max-width: 100%;
+  height: auto;
   margin-inline: auto;
+}
+
+/* On a phone the graph keeps its natural size and scrolls sideways, so its
+   labels stay readable. */
+@media (max-width: 40rem) {
+  .stage-graph__svg {
+    max-width: none;
+  }
 }
 
 .stage-graph__node {

@@ -81,18 +81,46 @@ bands:
     overline: 2027 prices
     heading: Estate plans, priced
     description: >-
+      Start with the basic plan and add each asset you want it to cover.
       These are our 2027 prices. We publish each year's prices by September 30 of the year
       before. We confirm the services and fee in writing before you engage us.
       If your income qualifies, purchasing power parity (PPP) lowers every price here by 50%, 90%, or 100%.
     items:
-      - title: A basic estate plan for one person
-        price: "From $1,111"
+      - title: A basic estate plan
+        id: plan
+        price: "$1,111"
         cadence: flat fee
         body:
           - - text: >-
-                A will, financial power of attorney, health-care directive, and health-care
+                For one person: a will, financial power of attorney, health-care directive, and health-care
                 power of attorney, with a planning meeting, attorney preparation and review,
-                one round of revisions, and signing guidance.
+                one round of revisions, and signing guidance. Naming your beneficiaries and
+                the conditions on what each receives are included.
+      - title: Real property with a title
+        id: property
+        after: [plan]
+        price: "$300"
+        cadence: each
+        body:
+          - - text: >-
+                A home or land with a recorded title, planned into your estate.
+      - title: A car with a title
+        id: car
+        after: [plan]
+        price: "$300"
+        cadence: each
+        body:
+          - - text: >-
+                A car or other titled vehicle, planned into your estate.
+      - title: A collection of images
+        id: images
+        after: [plan]
+        price: "$300"
+        cadence: each
+        body:
+          - - text: >-
+                A collection of photos or digital images, with your wishes for who keeps
+                them.
       - title: Living trusts and Nevada asset protection trusts
         body:
           - - text: >-

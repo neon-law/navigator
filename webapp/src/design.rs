@@ -1273,7 +1273,7 @@ fn BandShowcase() -> Element {
             p {
                 "A steps band whose items carry a price renders as one path of stages, "
                 "each with its price tag. Steps that name the steps they follow also draw "
-                "the stages as a graph. Daybridge, Vesta, and Aegis publish their prices this way."
+                "the stages as a graph. Daybridge and Vesta publish their prices this way."
             }
             Bands {
                 items: vec![Band::Steps {

@@ -19,7 +19,7 @@ bands:
     overline: 2027 prices
     heading: Each stage of a divorce, priced
     description: >-
-      You pay for the stages your case reaches. Annulments are priced the same way as a divorce.
+      You pay for the stages your case reaches, and you can settle at any time. Annulments are priced the same way as a divorce.
       These are our 2027 prices. We publish each year's prices by September 30 of the year
       before. If your income qualifies, purchasing power parity (PPP) lowers every price here by
       50%, 90%, or 100%. Court fees, document production costs, and discovery expenses,
@@ -61,6 +61,13 @@ bands:
         body:
           - - text: >-
                 The trial brief, witness and exhibit lists, and the readiness hearing.
+      - title: Settle at any time
+        id: settle
+        after: [contested, mediation, trialprep]
+        body:
+          - - text: >-
+                You can settle at any point in a contested case, before or during trial.
+                The fee for the stages you reached covers the written settlement.
       - title: In-person hearings and trial
         id: trial
         after: [trialprep]
@@ -71,7 +78,7 @@ bands:
                 Each day in the courtroom, including preparation.
       - title: Final judgment
         id: judgment
-        after: [agree, mediation, trial]
+        after: [agree, settle, trial]
         body:
           - - text: >-
                 Every path ends here. The judgment is included in the fee for the stage that
