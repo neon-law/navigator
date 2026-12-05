@@ -945,3 +945,92 @@ async fn project_rows_derive_the_lawyer_and_firm_graphs() {
     );
     assert!(derived_rows(&pg).await.is_empty());
 }
+
+/// The replay arrives through the same checked loader as an ordinary write.
+async fn replay_relationship(
+    pg: &PostgresDb,
+    payload: serde_json::Value,
+) -> Result<(), crate::postgres_graph::GraphError> {
+    let mut connection = pg.pool().acquire().await.unwrap();
+    crate::postgres_graph::load_edge(&mut connection, "relationship", payload).await
+}
+
+#[tokio::test]
+async fn age_rebuild_converges_after_duplicate_and_stale_relationship_replays() {
+    use crate::conflicts::NodeRef;
+    use crate::postgres_graph::{
+        firm_conflict_traversal, project_graph, validate_graph, GraphError,
+    };
+    use serde_json::json;
+
+    let (options, database) = fresh_schema().await.expect("require real AGE fixture");
+    let pg = connect(&options, &database).await;
+    let f = seed(&pg).await;
+    let source_id: String =
+        sqlx::query_scalar("SELECT source_id #>> '{}' FROM relationship WHERE kind = 'adverse_to'")
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    let payload = |kind, target, confidence, source_kind, source_id| {
+        json!({
+            "from_id": f.lead, "from_kind": "person", "to_id": target, "to_kind": "person",
+            "kind": kind, "confidence_pct": confidence, "source_kind": source_kind,
+            "source_id": source_id, "detail": null,
+        })
+    };
+    let retained = payload(
+        "adverse_to",
+        f.client,
+        80,
+        "manual",
+        Some(source_id.as_str()),
+    );
+    let deleted = payload("related_party", f.opposing, 60, "disclosure", None);
+    assert!(validate_graph(&pg).await.unwrap().is_clean());
+
+    // Simulate redelivery in reverse source order, including a duplicate.
+    for replay in [&deleted, &retained, &retained] {
+        replay_relationship(&pg, replay.clone()).await.unwrap();
+    }
+    assert!(!validate_graph(&pg).await.unwrap().is_clean());
+
+    sqlx::query("DELETE FROM relationship WHERE kind = 'related_party'")
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let stale = replay_relationship(&pg, deleted).await.unwrap_err();
+    let GraphError::Store(sqlx::Error::Database(stale)) = stale else {
+        panic!("deleted source must be rejected by the checked AGE loader");
+    };
+    assert_eq!(stale.code().as_deref(), Some("23514"));
+
+    for _ in 0..2 {
+        let projection = project_graph(&pg).await.unwrap();
+        assert_eq!(projection.edges.get("RELATIONSHIP"), Some(&1));
+        let validation = validate_graph(&pg).await.unwrap();
+        assert!(validation.is_clean(), "{validation:?}");
+
+        let anchors = [NodeRef::person(f.lead)];
+        let own = firm_conflict_traversal(&pg, f.firm_a, &anchors)
+            .await
+            .unwrap();
+        let [edge] = own.as_slice() else {
+            panic!("the rebuild retains one attributed relationship");
+        };
+        assert_eq!(edge.kind, "adverse_to");
+        assert_eq!(edge.confidence_pct, 80);
+        assert_eq!(edge.to_id, f.client.to_string());
+        assert!(firm_conflict_traversal(&pg, f.firm_b, &anchors)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let projected_sources: Vec<String> = sqlx::query_scalar(
+            "SELECT properties::text::jsonb->>'source_id' FROM navigator_graph.\"RELATIONSHIP\"",
+        )
+        .fetch_all(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(projected_sources, [source_id.as_str()]);
+    }
+}
