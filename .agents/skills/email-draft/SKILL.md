@@ -21,11 +21,9 @@ voice; without one, read a few recent messages in `in:sent` before drafting anyt
   sentence, usually the ask, and the signature follows.
 - Do not type the signature, paste it from an earlier message, or end the body with `--`; that prints it twice.
 - **Never add or edit the signature by hand**, even when the tool leaves the draft without one. Apply it only through
-  the Gmail connector's `includeSignature: true`. If that yields no signature, leave the draft unsigned and tell the
-  lawyer, who adds it in Gmail.
-- Prefer the Gmail connector (`create_draft`, `includeSignature: true`, `replyToMessageId`) over `navigator mail
-  draft` for client mail when the CLI would flatten the signature to plain text. To change a draft, delete it and create
-  a new one rather than updating it.
+  the Gmail connector's `includeSignature: true` or the CLI's `--gmail-signature`. If neither yields a signature, leave
+  the draft unsigned and tell the lawyer, who adds it in Gmail.
+- Pass `--gmail-signature` when the draft needs the account signature's original formatting and links.
 
 ## Structure
 
@@ -57,7 +55,7 @@ history. Create a draft and never send.
 - The Gmail connector takes attachments only as inline base64 typed into the call, which cannot be checked against
   the file on disk. Do not attach a contract or other client document that way.
 - `navigator mail draft --attach <path>` reads the file from disk; use it when it runs. It refuses without a stored
-  signature or `NAVIGATOR_GMAIL_SIGNATURE`, and its body is plain text only.
+  signature, `NAVIGATOR_GMAIL_SIGNATURE`, or an explicit choice to use the Gmail signature or omit it.
 - Otherwise, leave the draft without the attachment: copy the file to `~/Downloads` under a client-facing name
   (`<Client> - <Document> - <Counterparty>.docx`), confirm it matches the rendered source byte for byte, open it, and
   tell the lawyer to drag it in.

@@ -172,16 +172,16 @@ search convenience, not an authorization boundary. Filing compares the message p
 when they do not match. The authenticated Navigator API still enforces Project participation. The message idempotency
 key combines the normalized Gmail profile address and Gmail message id; reusing it in a different Project is rejected.
 
-For drafting, provide the substantive message body. The draft wears the attorney's stored signature: when the
-authenticated deployment is reachable, the row for the sending account's own Person signs the draft and stderr prints
-`signature: source=runtime person=<person id> revision=<row updated_at>`; the attorney edits that row on their own
-portal account page. When the site API is unreachable, the command falls back to `NAVIGATOR_GMAIL_SIGNATURE` — the
-fallback is announced on stderr, never silent, and the provenance line reads `source=env`. With neither set, the draft
-signs with the sending Gmail account's default signature, read from Gmail's [send-as
-settings](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.sendAs) under the
-`gmail.readonly` grant, and the provenance line reads `source=gmail`. Only when that is blank too is the draft refused.
-The CLI appends one copy, replacing repeated matching trailing copies without changing other prose or quoted context.
-Signature insertion preserves the draft's recipients, reply headers and attachment bytes.
+For drafting, provide the substantive message body. The command uses the stored signature for the sending account's
+Person and reports `signature: source=runtime person=<person id> revision=<row updated_at>`. The attorney edits that row
+on their account page. With multiple Navigator sessions, pass `--host <site>` to select the deployment. If the selected
+site cannot supply a signature, the command reports the cause and uses `NAVIGATOR_GMAIL_SIGNATURE` when set. Pass
+`--gmail-signature` to explicitly use the sending account's [Gmail signature
+setting](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.sendAs), or `--no-signature`
+to leave the draft unsigned. Draft output ends with the signature source. The CLI appends one copy, replacing repeated
+matching trailing copies without changing other prose or quoted context. Signature insertion preserves the draft's
+recipients, reply headers and attachment bytes. With `--gmail-signature`, the HTML part preserves the account
+signature's original formatting and links. The plain-text part carries its text.
 
 A matching signature on its own lines before quoted history or other text requires review. The CLI refuses before
 contacting Gmail, leaving any existing draft untouched. Clearly quoted lines prefixed with `>` and inline prose stay
@@ -194,11 +194,18 @@ headings; the draft carries it with a plain-text part derived from it, and the s
 attorney reviews the complete unsent draft and confirms one signature before personally sending. Do not insert another
 signature during that review.
 
+### Read a Gmail conversation
+
+`navigator mail read <thread>` accepts a Gmail API thread ID or a conversation URL copied from Gmail, including
+`https://mail.google.com/mail/u/0/#inbox/<thread>`. For a message-specific Gmail URL, the CLI looks up the message's
+thread before displaying it. If Gmail's browser token cannot be resolved, run `navigator mail search` to find the API
+thread ID.
+
 ## Recipients
 
 `--to`, `--cc`, and `--bcc` each repeat or take a comma-separated list. For two parties, pass `--to a@example.test --to
-b@example.test --cc c@example.test`. An update with `--draft-id` replaces the whole draft, so pass every recipient
-again. When Gmail is not set up, the error lists every missing setting at once.
+b@example.test --cc c@example.test`. Omit recipient flags to compose before you know the destination. With `--draft-id
+<id> --to <address>`, add a recipient to that draft. Other recipient headers are retained.
 
 ## Attachments
 
@@ -217,10 +224,25 @@ navigator mail draft --to client@example.test --subject "Engagement letter" --bo
 - **Size.** Gmail's limit is 25 MB (25,000,000 bytes) for the encoded message. The CLI checks each file and the whole
   draft against it from file sizes, before any network call, and names the oversized file when one alone is too large.
 - **Replies.** With `--thread`, the draft keeps the thread ID and the `In-Reply-To` and `References` headers.
-- **Updates replace.** An update with `--draft-id` replaces the whole draft. The `--attach` list given to that update
-  becomes the draft's attachments. An update without `--attach` leaves the draft with none.
+- **Updates.** An explicit attachment list replaces existing attachments. An update without an attachment flag
+  keeps the existing attachment bytes. A recipient-only update retains the existing body.
+
+Attach files from the checkout or session temporary directory. `--attach-notation <path>` renders a PDF and prints the
+source path, checkout commit, and attachment SHA-256. `--project <code>` stores the association with the Gmail draft ID
+in the local CLI state. After the lawyer sends the message, apply the Project's Gmail label and use `navigator mail
+sync` to file the sent Communication.
 
 The draft stays unsent; there is still no send operation.
+
+### Review and remove unsent Gmail drafts
+
+`navigator mail drafts` lists unsent drafts with their draft and thread IDs, To and Cc addresses, subject, timestamp,
+attachment names and sizes, and known Project. Pass `--project <code>` to see drafts associated with that Project. The
+CLI can also match recipients to the client contact in the current Project checkout.
+
+`navigator mail draft --delete <draft-id> --dry-run` verifies the draft ID and previews the removal. Omit `--dry-run` to
+permanently delete that unsent draft. The command verifies Gmail's draft label and uses the [dedicated draft
+endpoint](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/delete).
 
 ### A local `.eml` draft
 
