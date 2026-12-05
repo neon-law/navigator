@@ -298,6 +298,9 @@ pub enum MailAction {
         /// YAML receipt details for the rendered body.
         #[arg(long, requires = "body_as", value_parser = crate::matter_site::read_receipt_metadata)]
         receipt: Option<model::documents::ReceiptMetadata>,
+        /// Land the generated Pointers through the Project's protected review lane.
+        #[arg(long)]
+        land: bool,
     },
     /// Save a Gmail message's .eml copy under the git-ignored mail/ folder.
     Save {
@@ -2352,11 +2355,13 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             project,
             host,
             kind,
+            land,
         } => {
             parse_command(
                 &reference,
                 (project.as_deref(), host.as_deref()),
                 ParseOptions {
+                    land,
                     kind: kind.as_deref(),
                     visibility: visibility.as_deref(),
                     thread_id: gmail_thread_id.as_deref(),
@@ -3133,6 +3138,7 @@ struct FileTarget<'a> {
 
 #[derive(Default)]
 struct ParseOptions<'a> {
+    land: bool,
     kind: Option<&'a str>,
     visibility: Option<&'a str>,
     thread_id: Option<&'a str>,
@@ -3177,6 +3183,7 @@ async fn parse_command(
         options.kind,
         options.body_receipt,
         connect,
+        options.land,
     )
     .await
 }
@@ -3262,6 +3269,7 @@ async fn parse_gmail_message(
     kind: Option<&str>,
     body_receipt: receipt_body::Request<'_>,
     connect: Connect<'_>,
+    land: bool,
 ) -> Result<()> {
     let kind = kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     let project = FilingProject::resolve(flags).await?;
@@ -3274,6 +3282,13 @@ async fn parse_gmail_message(
             crate::credentials::base_url(host) == project.base,
             "the selected host differs from the Project checkout"
         );
+    }
+    if land {
+        anyhow::ensure!(
+            checkout.is_some(),
+            "--land requires this Project's checkout"
+        );
+        crate::projects::pointer_land::require_checkout(Path::new("."))?;
     }
     let gmail = connect().await?;
     let profile = gmail.profile().await?;
@@ -3327,6 +3342,7 @@ async fn parse_gmail_message(
             gmail_message_id: Some(message_id),
             sent,
             body_receipt,
+            land,
         },
     )
     .await?;
@@ -3355,7 +3371,7 @@ async fn parse_local_file(
     );
     let kind = options.kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     println!("Uploading {} as a {kind} document", path.display());
-    let exit = crate::remote::document_upload(
+    let exit = crate::remote::document_upload_landing(
         host,
         project_code,
         path,
@@ -3367,6 +3383,7 @@ async fn parse_local_file(
         None,
         &crate::remote::DocumentExecution::default(),
         None,
+        options.land,
     )
     .await;
     if exit == std::process::ExitCode::SUCCESS {
@@ -3392,6 +3409,13 @@ async fn parse_eml_file(
             crate::credentials::base_url(explicit) == crate::credentials::base_url(declared),
             "the selected host differs from the Project checkout"
         );
+    }
+    if options.land {
+        anyhow::ensure!(
+            checkout.is_some(),
+            "--land requires this Project's checkout"
+        );
+        crate::projects::pointer_land::require_checkout(&target.root)?;
     }
     let host = host.or_else(|| manifest.as_ref().and_then(|m| m.host.as_deref()));
     let source = source::SourceFile {
@@ -3421,6 +3445,7 @@ async fn parse_eml_file(
             gmail_message_id: None,
             sent,
             body_receipt: options.body_receipt,
+            land: options.land,
         },
     )
     .await?;
@@ -3441,6 +3466,7 @@ fn print_parse_summary(filed: &serde_json::Value, attachment_count: usize) {
 }
 
 struct EmlFiling<'a> {
+    land: bool,
     kind: &'a str,
     mailbox: Option<&'a str>,
     gmail_message_id: Option<&'a str>,
@@ -3463,6 +3489,7 @@ async fn upload_and_file_eml(
     filing: EmlFiling<'_>,
 ) -> Result<serde_json::Value> {
     let EmlFiling {
+        land,
         kind,
         mailbox,
         gmail_message_id,
@@ -3537,6 +3564,7 @@ async fn upload_and_file_eml(
     }
     let filed = post_eml(client.base(), client.token(), client.project_id(), &request).await?;
     if let Some(root) = source.checkout {
+        let mut selected = Vec::new();
         for (slug, mut pointer) in std::iter::once((source_slug, source_pointer)).chain(attachments)
         {
             // The upload can return existing bytes. A filed pointer still
@@ -3549,7 +3577,13 @@ async fn upload_and_file_eml(
                 recorded.source.clone_from(&evidence.source);
             }
             let path = crate::document_sync::write_uploaded_pointer(root, &slug, &pointer)?;
-            println!("Filed pointer {}", path.display());
+            println!("Staged pointer {}", path.display());
+            selected.push(path);
+        }
+        if land {
+            crate::projects::pointer_land::land(root, &selected).await?;
+        } else {
+            println!("Pointers are staged; use --land or project repository push to land them.");
         }
     }
     Ok(filed)
@@ -6405,6 +6439,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
             &parsed,
             raw,
             EmlFiling {
+                land: false,
                 kind: "letter",
                 mailbox: Some("lawyer@example.test"),
                 gmail_message_id: None,
@@ -7143,6 +7178,7 @@ Can I sign electronically?\r\n\
             None,
             receipt_body::Request::Skip,
             &no_gmail,
+            false,
         )
         .await
         .unwrap_err();

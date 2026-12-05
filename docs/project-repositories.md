@@ -169,6 +169,12 @@ remain authoritative. Bytes whose `sha256` already matches the committed pointer
 bytes is a no-op at the API, so an interrupted run can safely continue. `--dry-run` names every action and question
 without writing or uploading.
 
+Pass `--land` to a single-file document upload, `navigator mail parse`, or `navigator project docket ingest` to deliver
+the generated Pointers through repository review. Navigator copies the selected Pointers to a separate worktree, gates
+the change, and follows the review through merge and mirror verification. Without this flag, the command reports that
+the Pointers are staged. If local edits already match the fetched `origin/main`, run `navigator project repository
+reconcile-local` to check them. Pass `--apply` to retain a Git stash backup and fast-forward local `main` when possible.
+
 The pointer records `kind`, desired `visibility`, current revision metadata, and the previous asset id when the chain
 has one. It never contains an object-storage coordinate or legal-document bytes. Folder conventions infer `filing` for
 `pleadings/`, `exhibit` for `exhibits/`, `agreement` for `agreements/`, and `invoice` for `invoices/`; other paths use

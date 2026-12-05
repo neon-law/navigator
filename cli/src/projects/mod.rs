@@ -56,6 +56,7 @@ pub mod mirror_status;
 pub mod pages_init;
 pub mod participant;
 pub mod pinned_gate;
+pub(crate) mod pointer_land;
 pub mod push;
 pub mod reference;
 pub(crate) mod release_preflight;

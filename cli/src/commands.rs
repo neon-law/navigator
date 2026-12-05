@@ -1925,6 +1925,14 @@ pub enum ProjectRepositoryCmd {
         #[arg(long)]
         review: u64,
     },
+    /// Check whether local edits already exist on fetched origin/main.
+    ReconcileLocal {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Fast-forward with a Git stash backup if the edits already match.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Restore missing or drifted canonical Agent Skills, `AGENTS.md`, and
     /// the root `.gitignore` lines this release requires.
     SyncSkills {
@@ -2051,6 +2059,9 @@ pub enum DocketCmd {
         /// Print the plan without downloading, uploading, or writing anything.
         #[arg(long)]
         dry_run: bool,
+        /// Land the generated Pointers through the Project's protected review lane.
+        #[arg(long, conflicts_with = "dry_run")]
+        land: bool,
         /// File only this docket entry number. Repeatable.
         #[arg(long)]
         only: Vec<String>,
@@ -3197,20 +3208,24 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 DocketCmd::Ingest {
                     notices,
                     dry_run,
+                    land,
                     only,
                     skip_pattern,
                     kind,
                     host,
                 },
         } => {
-            projects::docket::ingest::run(projects::docket::ingest::Options {
-                notices,
-                dry_run,
-                only,
-                skip_patterns: skip_pattern,
-                kind,
-                host: host.host,
-            })
+            projects::docket::ingest::run(
+                projects::docket::ingest::Options {
+                    notices,
+                    dry_run,
+                    only,
+                    skip_patterns: skip_pattern,
+                    kind,
+                    host: host.host,
+                },
+                land,
+            )
             .await
         }
         ProjectsCmd::Docket {
@@ -4246,6 +4261,15 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
             ProjectRepositoryCmd::Reconcile { dir, review } => {
                 match projects::push::reconcile(&dir, review).await {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("navigator: {error:#}");
+                        ExitCode::from(2)
+                    }
+                }
+            }
+            ProjectRepositoryCmd::ReconcileLocal { dir, apply } => {
+                match projects::pointer_land::reconcile_local(&dir, apply) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!("navigator: {error:#}");

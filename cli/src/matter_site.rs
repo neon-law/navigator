@@ -198,6 +198,9 @@ pub enum DocumentAction {
         /// Transcript quality marker. Only accepted when `--kind transcript`.
         #[arg(long, value_parser = parse_transcript_quality)]
         quality: Option<String>,
+        /// Land the generated Pointer through the Project's protected review lane.
+        #[arg(long, conflicts_with = "dir")]
+        land: bool,
         #[command(flatten)]
         execution: ExecutionArgs,
     },
@@ -881,6 +884,7 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
             folder,
             quality,
             execution,
+            land,
         } => {
             if let Some(dir) = dir {
                 return remote::document_upload_directory(
@@ -900,7 +904,7 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
             let Some(file) = file else {
                 return ExitCode::from(2);
             };
-            remote::document_upload(
+            remote::document_upload_landing(
                 host.host.as_deref(),
                 &project,
                 &file,
@@ -912,6 +916,7 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
                 quality.as_deref(),
                 &execution.record(),
                 folder,
+                land,
             )
             .await
         }
@@ -1181,6 +1186,7 @@ mod tests {
     #[tokio::test]
     async fn an_upload_without_a_file_or_directory_stops() {
         let code = run_document(DocumentAction::Upload {
+            land: false,
             host: HostOpt { host: None },
             project: "sample-matter".into(),
             file: None,

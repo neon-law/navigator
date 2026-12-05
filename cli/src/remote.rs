@@ -2659,6 +2659,39 @@ pub async fn document_upload(
     execution: &DocumentExecution,
     folder: Option<model::document_pointers::MatterFolder>,
 ) -> ExitCode {
+    document_upload_landing(
+        host,
+        project_code,
+        file,
+        kind,
+        visibility,
+        description,
+        content_type,
+        slug,
+        transcript_quality,
+        execution,
+        folder,
+        false,
+    )
+    .await
+}
+
+/// The single-file upload followed by opt-in protected pointer landing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn document_upload_landing(
+    host: Option<&str>,
+    project_code: &str,
+    file: &Path,
+    kind: &str,
+    visibility: Option<&str>,
+    description: Option<&str>,
+    content_type: Option<&str>,
+    slug: Option<&str>,
+    transcript_quality: Option<&str>,
+    execution: &DocumentExecution,
+    folder: Option<model::document_pointers::MatterFolder>,
+    land: bool,
+) -> ExitCode {
     if let Err(error) = model::documents::validate_onboarding_envelope(
         kind,
         execution.signing,
@@ -2680,6 +2713,7 @@ pub async fn document_upload(
         transcript_quality,
         execution,
         folder,
+        land,
     )
     .await
 }
@@ -2698,12 +2732,33 @@ async fn document_upload_from(
     transcript_quality: Option<&str>,
     execution: &DocumentExecution,
     folder: Option<model::document_pointers::MatterFolder>,
+    land: bool,
 ) -> ExitCode {
     run(async {
         if transcript_quality.is_some() && kind != "transcript" {
             return Err(anyhow!("--quality is valid only with --kind transcript"));
         }
         let target = crate::upload_slug::resolve(root, project_code, file, slug)?;
+        let landing = if land {
+            let root = crate::projects::pointer_land::require_checkout(&target.root)?;
+            let manifest =
+                crate::projects::manifest::read(&root).context("read Project manifest")?;
+            anyhow::ensure!(
+                manifest.project.as_deref() == Some(project_code),
+                "the document does not belong to this checkout"
+            );
+            if let (Some(provided), Some(declared)) = (host, manifest.host.as_deref()) {
+                anyhow::ensure!(
+                    crate::credentials::base_url(provided)
+                        == crate::credentials::base_url(declared),
+                    "the selected host differs from the Project checkout"
+                );
+            }
+            Some((root, manifest.host))
+        } else {
+            None
+        };
+        let host = host.or_else(|| landing.as_ref().and_then(|(_, host)| host.as_deref()));
         validate_streaming_upload_size(document_file_size(&target.file)?)?;
         let bytes = std::fs::read(&target.file)
             .with_context(|| format!("read {}", target.file.display()))?;
@@ -2721,7 +2776,17 @@ async fn document_upload_from(
             execution,
             folder,
         )
-        .await
+        .await?;
+        if let Some((root, _)) = landing {
+            let name = target
+                .slug
+                .as_deref()
+                .or_else(|| target.file.file_name().and_then(std::ffi::OsStr::to_str))
+                .context("the document has no stable pointer path")?;
+            let pointer = crate::document_sync::pointer_path_for_slug(&root, Path::new(name));
+            crate::projects::pointer_land::land(&root, &[pointer]).await?;
+        }
+        Ok(())
     })
     .await
 }
@@ -2809,7 +2874,10 @@ async fn file_upload_target(
         let document_slug = slug.unwrap_or(filename);
         let pointer_path =
             crate::document_sync::write_uploaded_pointer(root, document_slug, &pointer)?;
-        println!("staged {}", pointer_path.display());
+        println!(
+            "staged {}; landing requires --land or project repository push",
+            pointer_path.display()
+        );
     }
     print!("{}", pointer.to_yaml()?);
     Ok(())
@@ -8375,6 +8443,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 Some(store::document_pointers::MatterFolder::Discovery),
+                false,
             )
             .await,
             ExitCode::SUCCESS
@@ -8463,6 +8532,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 None,
+                false,
             )
             .await,
             ExitCode::SUCCESS
@@ -8548,6 +8618,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 None,
+                false,
             )
             .await,
             ExitCode::SUCCESS
@@ -8658,14 +8729,14 @@ mod tests {
                 None,
                 &execution,
                 None,
+                false,
             )
             .await,
             ExitCode::SUCCESS
         );
-        let pointer = store::document_pointers::DocumentPointer::from_yaml(
-            &std::fs::read_to_string(dir.path().join("blobs/note.txt.yaml")).unwrap(),
-        )
-        .unwrap();
+        let pointer = crate::document_sync::read_pointer(&dir.path().join("blobs/note.txt.yaml"))
+            .unwrap()
+            .unwrap();
         assert_eq!(pointer.docusign_envelope_id, execution.envelope_id);
         assert_eq!(pointer.signing, execution.signing);
         assert_eq!(pointer.notarization, execution.notarization);
@@ -8791,6 +8862,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 None,
+                false,
             )
             .await,
             ExitCode::SUCCESS
@@ -12127,6 +12199,7 @@ mod tests {
             None,
             &DocumentExecution::default(),
             None,
+            false,
         )
         .await;
         let posted_slugs = server

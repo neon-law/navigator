@@ -38,6 +38,7 @@ fn the_repository_archive_has_a_read_only_preview_and_close_has_an_opt_out() {
             "migrate-folders",
             "push",
             "reconcile",
+            "reconcile-local",
             "repair-mirror",
             "sync-skills",
             "help"
@@ -47,6 +48,7 @@ fn the_repository_archive_has_a_read_only_preview_and_close_has_an_opt_out() {
     let close = help(&["project", "close", "--help"]);
     assert!(close.contains("--dry-run") && close.contains("--no-archive"));
     assert!(help(&["project", "repository", "archive", "--help"]).contains("--dry-run"));
+    assert!(help(&["project", "repository", "reconcile-local", "--help"]).contains("--apply"));
 }
 
 #[test]
