@@ -101,6 +101,17 @@ pub async fn turns(
     Ok(Some(transcript))
 }
 
+// Reserve enough positions for one model exchange so concurrent completions
+// stay with their prompts even when the provider returns out of order.
+const EXCHANGE_WIDTH: i64 = 32;
+
+#[derive(Clone, Copy)]
+enum Placement {
+    End,
+    Prompt,
+    Answer { prompt_id: Uuid },
+}
+
 /// Append entries atomically, serializing writers through the chat row.
 pub async fn append_turns(
     pg: &PostgresDb,
@@ -108,36 +119,94 @@ pub async fn append_turns(
     chat_id: Uuid,
     entries: &[NewTurn],
 ) -> Result<Option<Vec<AssistantTurn>>, AssistantTurnError> {
+    append_at(pg, person_id, chat_id, entries, Placement::End).await
+}
+
+/// Record a prompt before requesting an answer. Its reserved positions keep
+/// the answer and its tool calls together in the transcript.
+pub async fn start_exchange(
+    pg: &PostgresDb,
+    chat_id: Uuid,
+    prompt: NewTurn,
+) -> Result<Option<AssistantTurn>, AssistantTurnError> {
+    if prompt.kind != crate::assistant_turns::TurnKind::Prompt {
+        return Ok(None);
+    }
+    Ok(
+        append_at(pg, prompt.person_id, chat_id, &[prompt], Placement::Prompt)
+            .await?
+            .and_then(|turns| turns.into_iter().next()),
+    )
+}
+
+/// Record one reply and its tool turns in the associated prompt's range.
+pub async fn finish_exchange(
+    pg: &PostgresDb,
+    person_id: Uuid,
+    chat_id: Uuid,
+    prompt_id: Uuid,
+    entries: &[NewTurn],
+) -> Result<bool, AssistantTurnError> {
+    if entries.is_empty() || entries.len() >= usize::try_from(EXCHANGE_WIDTH).unwrap_or(0) {
+        return Ok(false);
+    }
+    Ok(append_at(
+        pg,
+        person_id,
+        chat_id,
+        entries,
+        Placement::Answer { prompt_id },
+    )
+    .await?
+    .is_some())
+}
+
+async fn append_at(
+    pg: &PostgresDb,
+    person_id: Uuid,
+    chat_id: Uuid,
+    entries: &[NewTurn],
+    placement: Placement,
+) -> Result<Option<Vec<AssistantTurn>>, AssistantTurnError> {
     if entries.iter().any(|entry| entry.person_id != person_id) {
         return Ok(None);
     }
+    let title = match placement {
+        Placement::Prompt => entries
+            .first()
+            .map(|entry| entry.content.chars().take(60).collect::<String>()),
+        _ => None,
+    };
     let mut transaction = pg.pool().begin().await?;
     let updated = sqlx::query(
-        "UPDATE assistant_chat SET updated_at = clock_timestamp()
+        "UPDATE assistant_chat SET updated_at = clock_timestamp(), title = COALESCE(title, $3)
          WHERE id = $1 AND person_id = $2 AND expires_at > clock_timestamp()",
     )
     .bind(chat_id)
     .bind(person_id)
+    .bind(title)
     .execute(&mut *transaction)
     .await?;
     if updated.rows_affected() == 0 {
         return Ok(None);
     }
 
+    let Some(mut position) = first_position(&mut transaction, chat_id, placement).await? else {
+        return Ok(None);
+    };
     let mut written = Vec::with_capacity(entries.len());
     for entry in entries {
         let row = sqlx::query(
             "INSERT INTO assistant_turn (id, person_id, assistant_chat_id, position, kind,
                                          content, tool_name, input_tokens, output_tokens)
-             VALUES ($1, $2, $3, (
-                 SELECT COALESCE(MAX(position), 0) + 1 FROM assistant_turn WHERE assistant_chat_id = $3
-             ), $4, $5, $6, $7, $8)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
              RETURNING id, person_id, kind, content, tool_name, input_tokens, output_tokens,
                        inserted_at, updated_at",
         )
         .bind(Uuid::now_v7())
         .bind(person_id)
         .bind(chat_id)
+        .bind(position)
         .bind(entry.kind.to_string())
         .bind(&entry.content)
         .bind(&entry.tool_name)
@@ -146,9 +215,39 @@ pub async fn append_turns(
         .fetch_one(&mut *transaction)
         .await?;
         written.push(turn(&row)?.ok_or(AssistantTurnError::WriteReturnedNothing)?);
+        position += 1;
     }
     transaction.commit().await?;
     Ok(Some(written))
+}
+
+async fn first_position(
+    transaction: &mut sqlx::PgTransaction<'_>,
+    chat_id: Uuid,
+    placement: Placement,
+) -> Result<Option<i64>, sqlx::Error> {
+    if let Placement::Answer { prompt_id } = placement {
+        return sqlx::query_scalar(
+            "SELECT prompt.position + 1 FROM assistant_turn prompt
+             WHERE prompt.id = $1 AND prompt.assistant_chat_id = $2 AND prompt.kind = 'prompt'
+               AND NOT EXISTS (SELECT 1 FROM assistant_turn answer
+                   WHERE answer.assistant_chat_id = $2 AND answer.position = prompt.position + 1)",
+        )
+        .bind(prompt_id)
+        .bind(chat_id)
+        .fetch_optional(&mut **transaction)
+        .await;
+    }
+    let last: Option<i64> =
+        sqlx::query_scalar("SELECT MAX(position) FROM assistant_turn WHERE assistant_chat_id = $1")
+            .bind(chat_id)
+            .fetch_one(&mut **transaction)
+            .await?;
+    let next = match (placement, last) {
+        (Placement::Prompt, Some(last)) => ((last - 1) / EXCHANGE_WIDTH + 1) * EXCHANGE_WIDTH + 1,
+        (_, last) => last.unwrap_or(0) + 1,
+    };
+    Ok(Some(next))
 }
 
 /// Delete one chat and its Assistant Turns for the owning Person.

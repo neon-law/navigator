@@ -64,6 +64,8 @@ impl RoutedCall {
 pub enum Turn {
     /// The human's free-form request. Always the first entry.
     User(String),
+    /// A previous answer already delivered to the Person.
+    Assistant(String),
     /// A tool the router chose and the handler then executed this round.
     Call(RoutedCall),
     /// The result that call returned, fed back to the model so it can
@@ -120,6 +122,13 @@ pub enum RouterError {
     InvalidResponse(String),
 }
 
+/// Token counts reported for one successful provider request.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+}
+
 #[async_trait]
 pub trait AgentRouter: Send + Sync {
     /// Decide the next step given the conversation so far. The first
@@ -134,6 +143,18 @@ pub trait AgentRouter: Send + Sync {
     /// thus the DB — entirely on the handler side, so the router stays
     /// a pure brain with no `McpState` dependency.
     async fn next_step(&self, history: &[Turn], skills: &[Value]) -> Result<Step, RouterError>;
+
+    /// Run one hop and return any token counts this provider reported.
+    async fn measured_step(
+        &self,
+        history: &[Turn],
+        skills: &[Value],
+    ) -> Result<(Step, TokenUsage), RouterError> {
+        Ok((
+            self.next_step(history, skills).await?,
+            TokenUsage::default(),
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -146,6 +167,9 @@ pub trait AgentRouter: Send + Sync {
 pub struct ToolLoopOutcome {
     pub text: String,
     pub history: Vec<Turn>,
+    /// One provider count for each newly requested tool, in history order.
+    pub call_usage: Vec<TokenUsage>,
+    pub reply_usage: TokenUsage,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -176,9 +200,18 @@ where
     F: FnMut(String, Value) -> Fut,
     Fut: std::future::Future<Output = Value>,
 {
+    let mut call_usage = Vec::new();
     for _ in 0..max_steps {
-        match router.next_step(&history, tools).await? {
-            Step::Done(text) => return Ok(ToolLoopOutcome { text, history }),
+        let (step, usage) = router.measured_step(&history, tools).await?;
+        match step {
+            Step::Done(text) => {
+                return Ok(ToolLoopOutcome {
+                    text,
+                    history,
+                    call_usage,
+                    reply_usage: usage,
+                });
+            }
             Step::Call(chosen) => {
                 let offered = tools
                     .iter()
@@ -189,6 +222,7 @@ where
                     serde_json::json!({ "error": "that tool was not offered to this chat" })
                 };
                 history.extend(Turn::exchange(chosen, content));
+                call_usage.push(usage);
             }
         }
     }

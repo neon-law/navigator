@@ -14,6 +14,7 @@
 catalog_version: 1
 
 entries:
+  assistant_chat.disclaimer: The assistant can be wrong. Its answers are not legal advice.
   world.description: Explore a calculated astrocartography specimen map and resolve birth places to map coordinates. Birth details are processed within your request.
   world.intro: Explore the calculated specimen map, then find map coordinates for your birth details.
   signup.age_label: How old are you?

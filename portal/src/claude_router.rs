@@ -16,14 +16,13 @@ use async_trait::async_trait;
 use cloud::{ClaudeChatRequest, ClaudeMessage, ClaudeToolResult, ClaudeVertexAdapter, VertexError};
 use serde_json::Value;
 
-use crate::agent_router::{AgentRouter, RoutedCall, RouterError, Step, Turn};
+use crate::agent_router::{AgentRouter, RoutedCall, RouterError, Step, TokenUsage, Turn};
 
 /// The standing instruction for the Assistant Chat.
 const SYSTEM_PROMPT: &str = "You are the assistant inside Neon Law Navigator, talking with a \
      signed-in person. Use Navigator's tools to ground answers in the firm's own vocabulary: \
      look terms up with glossary_list and glossary_show rather than guessing what a Navigator \
-     word means. Use list_public_pages for neonlaw.com URLs. Use list_templates to match \
-     document requests to public Templates. Ask a clarifying \
+     word means. Use only the tools available in this chat. Ask a clarifying \
      question when the user's goal is ambiguous. Give general information and say when a question \
      calls for a lawyer's judgment rather than giving legal advice.";
 
@@ -61,9 +60,21 @@ impl ClaudeVertexRouter {
 #[async_trait]
 impl AgentRouter for ClaudeVertexRouter {
     async fn next_step(&self, history: &[Turn], skills: &[Value]) -> Result<Step, RouterError> {
-        if let Some(Turn::User(intent)) = history.last() {
-            if let Some(question) = mcp::tools::list_templates::clarify_intent(intent) {
-                return Ok(Step::Done(question.to_owned()));
+        self.measured_step(history, skills)
+            .await
+            .map(|(step, _)| step)
+    }
+
+    async fn measured_step(
+        &self,
+        history: &[Turn],
+        skills: &[Value],
+    ) -> Result<(Step, TokenUsage), RouterError> {
+        if skills.iter().any(|tool| tool["name"] == "list_templates") {
+            if let Some(Turn::User(intent)) = history.last() {
+                if let Some(question) = mcp::tools::list_templates::clarify_intent(intent) {
+                    return Ok((Step::Done(question.to_owned()), TokenUsage::default()));
+                }
             }
         }
         let request = ClaudeChatRequest {
@@ -77,24 +88,31 @@ impl AgentRouter for ClaudeVertexRouter {
             one_tool_per_turn: true,
         };
         let reply = self.adapter.send(&request).await.map_err(router_error)?;
+        let usage = TokenUsage {
+            input: reply.input_tokens,
+            output: reply.output_tokens,
+        };
         if reply.stop_reason.as_deref() == Some("refusal") {
-            return Ok(Step::Done(REFUSAL_TEXT.to_string()));
+            return Ok((Step::Done(REFUSAL_TEXT.to_string()), usage));
         }
         let mut uses = reply.tool_uses().into_iter();
         let Some(tool_use) = uses.next() else {
-            return Ok(Step::Done(reply.text()));
+            return Ok((Step::Done(reply.text()), usage));
         };
         if uses.next().is_some() {
             return Err(RouterError::InvalidResponse(
                 "more than one tool call in one turn".into(),
             ));
         }
-        Ok(Step::Call(RoutedCall {
-            tool_name: tool_use.name,
-            arguments: tool_use.input,
-            call_id: tool_use.id,
-            provider_turn: Some(Value::Array(reply.content)),
-        }))
+        Ok((
+            Step::Call(RoutedCall {
+                tool_name: tool_use.name,
+                arguments: tool_use.input,
+                call_id: tool_use.id,
+                provider_turn: Some(Value::Array(reply.content)),
+            }),
+            usage,
+        ))
     }
 }
 
@@ -105,6 +123,9 @@ fn messages_for(history: &[Turn]) -> Vec<ClaudeMessage> {
         .iter()
         .map(|turn| match turn {
             Turn::User(text) => ClaudeMessage::user_text(text.clone()),
+            Turn::Assistant(text) => ClaudeMessage::assistant(vec![serde_json::json!({
+                "type": "text", "text": text,
+            })]),
             Turn::Call(call) => ClaudeMessage::assistant(match &call.provider_turn {
                 Some(Value::Array(blocks)) => blocks.clone(),
                 _ => vec![serde_json::json!({

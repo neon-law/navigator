@@ -157,6 +157,7 @@ pub async fn app_state(application_store: store::application_store::ApplicationS
         identity_password: None,
         identity_admin: None,
         a2a_router: None,
+        assistant_chat_router: None,
         plausible_conversions: crate::plausible::ConversionReporter::live(),
         hcaptcha: None,
     }

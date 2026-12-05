@@ -39,6 +39,7 @@ pub const SUPPORTED_PLACEHOLDERS: &[&str] = &["site_name", "firm_email"];
 /// Absence is a validation failure, not a fallback: a missing headline is a
 /// blank page, and a blank page is worse than a failed build.
 pub const REQUIRED_KEYS: &[&str] = &[
+    "assistant_chat.disclaimer",
     "signup.password_label",
     "signup.existing",
     "signup.invalid",

@@ -593,6 +593,8 @@ pub struct AppState {
     /// deterministically — exercising the loop, the real tools, and the
     /// real email side-effects — without a live LLM.
     pub a2a_router: Option<Arc<dyn agent_router::AgentRouter>>,
+    /// Optional Assistant Chat provider override for synthetic test hosts.
+    pub assistant_chat_router: Option<Arc<dyn agent_router::AgentRouter>>,
     /// Reports confirmed lead-generating conversions to Plausible's
     /// server-side Events API. Gated the same way page views are
     /// ([`plausible::enabled_from`]); tests point it at a `wiremock`
