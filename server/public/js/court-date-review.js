@@ -414,7 +414,14 @@
           if (this.dialog.open) this.dialog.close();
           this.message.textContent = row.title + " · " + responseMessage;
           await this.load(next);
-        } else throw new Error("Decision could not be verified (" + response.status + ").");
+        } else {
+          const refusal = await response.json().catch(() => ({}));
+          throw new Error(
+            typeof refusal.message === "string"
+              ? "The decision was refused: " + refusal.message + "."
+              : "Decision could not be verified (" + response.status + ").",
+          );
+        }
         this.focusRow();
       } catch (err) {
         this.busy = false;

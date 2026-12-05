@@ -190,7 +190,7 @@ async fn mirror_after_write(state: &ApiState, project_id: Uuid) {
     }
 }
 
-pub(crate) async fn policy(
+async fn policy(
     state: &ApiState,
     project_id: Uuid,
 ) -> Result<model::project_deadlines::SchedulingPolicy, ApiError> {

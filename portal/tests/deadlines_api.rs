@@ -27,10 +27,14 @@ async fn fixture() -> Fixture {
     fixture_with_integrations(None).await
 }
 async fn fixture_with_integrations(mock: Option<&wiremock::MockServer>) -> Fixture {
-    fixture_for_calendar(mock, mock.is_some()).await
+    fixture_for_calendar(mock, mock.is_some(), None).await
 }
 
-async fn fixture_for_calendar(mock: Option<&wiremock::MockServer>, with_firm: bool) -> Fixture {
+async fn fixture_for_calendar(
+    mock: Option<&wiremock::MockServer>,
+    with_firm: bool,
+    calendar: Option<cloud::FakeCalendar>,
+) -> Fixture {
     let application_store = store::application_store::ApplicationStore::uninitialized();
     let firm = if with_firm {
         store::test_support::seed_compiled_brands_postgres(&application_store).await;
@@ -87,17 +91,11 @@ async fn fixture_for_calendar(mock: Option<&wiremock::MockServer>, with_firm: bo
     .await
     .unwrap();
     let state = portal::test_support::app_state(application_store).await;
-    let mut providers = state.integration_providers.clone();
-    if let Some(mock) = mock {
-        let firm = store::firms::find_by_id(&state.application_store, firm.unwrap())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut fake = portal::integrations::FakeIntegrations::new();
-        fake.forgejo =
-            Some(cloud::ForgejoForge::new(&mock.uri(), &firm.slug, "fixture-secret").unwrap());
-        providers = std::sync::Arc::new(fake);
-    }
+    let providers = if mock.is_some() || calendar.is_some() {
+        fake_providers(&state.application_store, firm, mock, calendar).await
+    } else {
+        state.integration_providers.clone()
+    };
     let app = portal::api::routes().with_state(ApiState {
         jev: None,
         application_store: state.application_store.clone(),
@@ -128,6 +126,25 @@ async fn fixture_for_calendar(mock: Option<&wiremock::MockServer>, with_firm: bo
             ..portal::SessionData::fresh("deadline-outsider@example.com", Role::Lawyer)
         },
     }
+}
+
+async fn fake_providers(
+    application_store: &store::application_store::ApplicationStore,
+    firm: Option<Uuid>,
+    mock: Option<&wiremock::MockServer>,
+    calendar: Option<cloud::FakeCalendar>,
+) -> std::sync::Arc<portal::integrations::FakeIntegrations> {
+    let mut fake = portal::integrations::FakeIntegrations::new();
+    if let Some(mock) = mock {
+        let firm = store::firms::find_by_id(application_store, firm.unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        fake.forgejo =
+            Some(cloud::ForgejoForge::new(&mock.uri(), &firm.slug, "fixture-secret").unwrap());
+    }
+    fake.calendar = calendar.unwrap_or_default();
+    std::sync::Arc::new(fake)
 }
 
 fn body(authority: &str) -> Vec<u8> {
@@ -179,7 +196,7 @@ async fn send(
 #[tokio::test]
 async fn calendar_sync_names_the_owning_firm_only_for_an_authorized_project() {
     with_postgres(async {
-        let fixture = fixture_for_calendar(None, true).await;
+        let fixture = fixture_for_calendar(None, true, None).await;
         let db = store::application_store::ApplicationStore::uninitialized();
         let pg = store::postgres::PostgresDb::from_env().await.unwrap();
         let project = store::projects::find_by_id(&db, fixture.project_id)
@@ -402,6 +419,77 @@ async fn a_court_date_submitted_directly_requires_lawyer_review() {
             .contains("review queue"));
         let (_, rows) = send(&fixture.app, "GET", &uri, &fixture.participant, Vec::new()).await;
         assert!(rows.as_array().unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_lawyer_confirms_a_court_hearing_that_overlaps_a_busy_calendar_hold() {
+    with_postgres(async {
+        use cloud::CalendarService as _;
+        let calendar = cloud::FakeCalendar::default();
+        let fixture = fixture_for_calendar(None, true, Some(calendar.clone())).await;
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let project = store::projects::find_by_id(&db, fixture.project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let held = calendar
+            .create_calendar(&project.code, "UTC")
+            .await
+            .unwrap();
+        store::projects::set_calendar_id(&db, project.id, &held.id)
+            .await
+            .unwrap();
+        let start = chrono::DateTime::parse_from_rfc3339("2030-07-16T10:00:00-04:00").unwrap();
+        calendar
+            .insert_event(
+                &held.id,
+                &cloud::calendar::CalendarEvent {
+                    summary: "Hearing hold".into(),
+                    description: None,
+                    location: None,
+                    color_id: None,
+                    start,
+                    timing: cloud::calendar::EventTiming::BusyUntil(
+                        start + chrono::TimeDelta::hours(3),
+                    ),
+                    sequence: 0,
+                    cancelled: false,
+                    reminder_minutes: Vec::new(),
+                    private_properties: std::collections::BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let project_url = format!("/app/api/projects/{}", fixture.project_id);
+        let queue = format!("{project_url}/court-date-proposals");
+        let evidence = file_synthetic_order(&fixture, &project_url).await;
+        let submission = json!({
+            "request_id": Uuid::new_v4(),
+            "draft": {"kind":"signed_order","title":"Due process hearing","category":"hearing",
+                "calendar_role":"hearing","due_at":start.to_rfc3339(),"timezone":"America/New_York",
+                "hearing":{"duration_minutes":180},"evidence":[evidence]}
+        });
+        let (status, proposal) = send(
+            &fixture.app,
+            "POST",
+            &queue,
+            &fixture.participant,
+            serde_json::to_vec(&submission).unwrap(),
+        )
+        .await;
+        assert_eq!(status, 201, "{proposal}");
+        let (status, confirmed) = send(
+            &fixture.app,
+            "POST",
+            &format!("{queue}/{}/confirm", proposal["id"].as_str().unwrap()),
+            &fixture.participant,
+            serde_json::to_vec(&json!({"revision":proposal["revision"]})).unwrap(),
+        )
+        .await;
+        assert_eq!(status, 200, "{confirmed}");
+        assert_eq!(confirmed["status"], "approved");
     })
     .await;
 }
