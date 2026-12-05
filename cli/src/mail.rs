@@ -23,7 +23,9 @@ mod drafts;
 mod email_attachment;
 mod login;
 mod packet;
+mod provider;
 mod provider_settings;
+use provider::Provider;
 mod receipt_body;
 mod signature;
 mod source;
@@ -668,7 +670,7 @@ impl GmailClient {
             .collect())
     }
 
-    async fn thread(&self, id: &str) -> Result<GmailThread> {
+    async fn thread(&self, id: &str) -> Result<MailThread> {
         self.call(Operation::ReadThread, Some(id), &[("format", "full")], None)
             .await
     }
@@ -697,7 +699,7 @@ impl GmailClient {
 
     /// One message in `format=full`, the shape `mail file` and `mail parse`
     /// read headers, bodies, and attachments from.
-    async fn message(&self, id: &str) -> Result<GmailMessage> {
+    async fn message(&self, id: &str) -> Result<MailMessage> {
         self.call(
             Operation::ReadMessage,
             Some(id),
@@ -724,7 +726,7 @@ impl GmailClient {
         )
     }
 
-    async fn profile(&self) -> Result<GmailProfile> {
+    async fn profile(&self) -> Result<MailProfile> {
         self.call(Operation::ReadProfile, None, &[], None).await
     }
 
@@ -871,9 +873,9 @@ struct InboxPreviewMessage {
 }
 
 #[derive(Debug, Deserialize)]
-struct GmailThread {
+struct MailThread {
     id: String,
-    messages: Vec<GmailMessage>,
+    messages: Vec<MailMessage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -889,7 +891,7 @@ struct RawGmailMessage {
 }
 
 #[derive(Debug, Deserialize)]
-struct GmailMessage {
+struct MailMessage {
     id: String,
     #[serde(default, rename = "labelIds")]
     label_ids: Vec<String>,
@@ -920,7 +922,7 @@ struct MessageBody {
 }
 
 #[derive(Debug, Deserialize)]
-struct GmailProfile {
+struct MailProfile {
     #[serde(rename = "emailAddress")]
     email_address: String,
 }
@@ -961,7 +963,7 @@ struct DraftMessage {
     raw: String,
 }
 
-fn header<'a>(message: &'a GmailMessage, name: &str) -> Option<&'a str> {
+fn header<'a>(message: &'a MailMessage, name: &str) -> Option<&'a str> {
     message
         .payload
         .as_ref()?
@@ -1312,7 +1314,7 @@ fn attachment_entity(
     Ok(raw)
 }
 
-fn now_or_message_date(message: &GmailMessage) -> Result<String> {
+fn now_or_message_date(message: &MailMessage) -> Result<String> {
     let millis = message
         .internal_date
         .as_deref()
@@ -1383,7 +1385,7 @@ fn email_from_address(value: &str) -> Option<String> {
     addresses(value).next()
 }
 
-fn message_mentions_contact(message: &GmailMessage, contact: &str) -> bool {
+fn message_mentions_contact(message: &MailMessage, contact: &str) -> bool {
     ["From", "To", "Cc", "Reply-To"]
         .iter()
         .filter_map(|name| header(message, name))
@@ -1400,7 +1402,7 @@ enum ProjectThreadFit {
 }
 
 fn project_thread_fit(
-    thread: &GmailThread,
+    thread: &MailThread,
     project: Option<&str>,
     contact: Option<&str>,
 ) -> ProjectThreadFit {
@@ -1422,7 +1424,7 @@ fn project_thread_fit(
 }
 
 fn project_thread_warning(
-    thread: &GmailThread,
+    thread: &MailThread,
     project: Option<&str>,
     contact: Option<&str>,
 ) -> Option<&'static str> {
@@ -1438,7 +1440,7 @@ fn project_thread_warning(
 }
 
 fn warn_if_project_thread_unverified(
-    thread: &GmailThread,
+    thread: &MailThread,
     project: Option<&str>,
     contact: Option<&str>,
 ) {
@@ -1448,11 +1450,11 @@ fn warn_if_project_thread_unverified(
 }
 
 async fn read_project_thread(
-    gmail: &GmailClient,
+    gmail: &impl Provider,
     thread_id: &str,
     project: Option<&str>,
     contact: Option<&str>,
-) -> Result<GmailThread> {
+) -> Result<MailThread> {
     let thread = gmail.thread(thread_id).await?;
     warn_if_project_thread_unverified(&thread, project, contact);
     Ok(thread)
@@ -2172,7 +2174,7 @@ pub async fn archive(reference: &str) -> Result<()> {
         )
     })?;
     let client = client().await?;
-    client.archive_message(&id).await
+    Provider::archive_message(&client, &id).await
 }
 
 /// Save the lawyer's unsent first-contact reply on the exact inbound Gmail thread.
@@ -2292,7 +2294,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 SearchScope::from_manifest()
             };
             let scoped = scoped_query(&query, &scope);
-            let threads = connect().await?.search(&scoped, all).await?;
+            let threads = provider::search(&connect().await?, &scoped, all).await?;
             if threads.is_empty() && scoped != query {
                 eprintln!(
                     "navigator mail: no threads matched within this Project's scope (its client \
@@ -2306,7 +2308,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
         }
         MailAction::InboxPreview { limit } => {
             let limit = limit.map_or(usize::MAX, NonZeroUsize::get);
-            for thread in connect().await?.inbox_preview(limit).await? {
+            for thread in Provider::inbox_preview(&connect().await?, limit).await? {
                 println!("{}", serde_json::to_string(&thread)?);
             }
             Ok(())
@@ -2994,7 +2996,7 @@ async fn create_draft(
         thread_id: thread,
         raw,
     };
-    let result = gmail.save_draft(&draft).await?;
+    let result = Provider::save_draft(&gmail, &draft).await?;
     Ok(SavedDraft {
         id: result.id,
         account,
@@ -3003,7 +3005,7 @@ async fn create_draft(
     })
 }
 
-fn latest_reply_message(thread: &GmailThread) -> Result<&GmailMessage> {
+fn latest_reply_message(thread: &MailThread) -> Result<&MailMessage> {
     thread
         .messages
         .iter()
@@ -3056,7 +3058,7 @@ struct QuotedHistory {
 
 /// The latest thread message as quoted history, the way the Gmail client
 /// quotes it; `None` when it carries no readable text.
-fn quoted_history(message: &GmailMessage) -> Option<QuotedHistory> {
+fn quoted_history(message: &MailMessage) -> Option<QuotedHistory> {
     let text = plain_text(message.payload.as_ref()?)?;
     let from = header(message, "From").unwrap_or("the sender");
     let attribution = match header(message, "Date") {
@@ -3133,7 +3135,7 @@ fn reply_subject(subject: &str) -> String {
     }
 }
 
-fn print_thread(thread: &GmailThread) {
+fn print_thread(thread: &MailThread) {
     for message in &thread.messages {
         let from = header(message, "From").unwrap_or("unknown sender");
         let subject = header(message, "Subject").unwrap_or("(no subject)");
@@ -3388,7 +3390,7 @@ async fn file_thread(
     let kind = kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     let project = FilingProject::resolve(flags).await?;
     let gmail = connect().await?;
-    let profile = gmail.profile().await?;
+    let profile = Provider::profile(&gmail).await?;
     let thread = read_project_thread(
         &gmail,
         thread_id,
@@ -3410,9 +3412,9 @@ async fn file_thread(
 }
 
 async fn file_thread_messages(
-    gmail: &GmailClient,
+    gmail: &impl Provider,
     target: &FileTarget<'_>,
-    thread: &GmailThread,
+    thread: &MailThread,
     kind: &str,
 ) -> Result<(usize, usize)> {
     let mut messages = 0;
@@ -3436,9 +3438,9 @@ async fn file_thread_messages(
 /// `kind`. The door dedupes on the message's own Message-ID, so a re-run
 /// writes nothing twice.
 async fn file_raw_message(
-    gmail: &GmailClient,
+    gmail: &impl Provider,
     target: &FileTarget<'_>,
-    message: &GmailMessage,
+    message: &MailMessage,
     kind: &str,
 ) -> Result<EmlFiled> {
     let raw = gmail.raw_message_bytes(&message.id).await?;
@@ -3569,7 +3571,7 @@ async fn resolve_gmail_message<T>(
 }
 
 async fn read_only_thread_message<T>(
-    thread: &GmailThread,
+    thread: &MailThread,
     read_message: &impl AsyncFn(&str) -> Result<T>,
 ) -> Result<(String, T)> {
     let message = match thread.messages.as_slice() {
@@ -3623,7 +3625,7 @@ async fn parse_gmail_message(
     let profile = gmail.profile().await?;
     let (message_id, message) =
         resolve_gmail_message(&gmail, message_id, names_conversation, async |id| {
-            gmail.message(id).await
+            Provider::message(&gmail, id).await
         })
         .await?;
     let message_id = message_id.as_str();
@@ -4358,8 +4360,8 @@ mod tests {
         assert!(Mail::try_parse_from(base.iter().chain(&["--eml", "d.eml"])).is_ok());
     }
 
-    fn synthetic_message(headers: &[(&str, &str)]) -> GmailMessage {
-        GmailMessage {
+    fn synthetic_message(headers: &[(&str, &str)]) -> MailMessage {
+        MailMessage {
             id: "message-1".into(),
             label_ids: Vec::new(),
             internal_date: None,
@@ -4400,7 +4402,7 @@ mod tests {
             .and(body_partial_json(json!({"gmail_message_id": "sent-msg1", "gmail_sent": true, "raw_base64": base64::engine::general_purpose::STANDARD.encode(raw), "kind": "letter"})))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({"filed": [], "deduped": false})))
             .expect(1).mount(&server).await;
-        let thread: GmailThread = serde_json::from_value(json!({"id": "thread1", "messages": [
+        let thread: MailThread = serde_json::from_value(json!({"id": "thread1", "messages": [
             {"id": "sent-msg1", "labelIds": ["SENT"]},
             {"id": "draft-msg1", "labelIds": ["DRAFT"]}
         ]}))
@@ -5102,7 +5104,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
                 "Client Team <CLIENT@example.test>, Another <next@example.test>",
             ),
         ]);
-        let thread = GmailThread {
+        let thread = MailThread {
             id: "thread-1".into(),
             messages: vec![unrelated, matching],
         };
@@ -5113,7 +5115,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
         );
         assert_eq!(
             project_thread_fit(
-                &GmailThread {
+                &MailThread {
                     id: "thread-2".into(),
                     messages: vec![synthetic_message(&[(
                         "To",
@@ -5129,7 +5131,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
 
     #[test]
     fn no_project_or_usable_contact_does_not_claim_a_thread_mismatch() {
-        let thread = GmailThread {
+        let thread = MailThread {
             id: "thread-1".into(),
             messages: vec![synthetic_message(&[("From", "other@example.test")])],
         };
@@ -5876,8 +5878,8 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
         assert!(!body.contains("eprintln!") && !body.contains("println!(\"{account"));
     }
 
-    fn message_with_body(mime_type: &str, body_data: &str) -> GmailMessage {
-        GmailMessage {
+    fn message_with_body(mime_type: &str, body_data: &str) -> MailMessage {
+        MailMessage {
             id: "message-1".into(),
             label_ids: Vec::new(),
             internal_date: None,
@@ -5904,13 +5906,13 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
     fn thread_printing_survives_missing_bodies_and_names_attachments() {
         let text = message_with_body("text/plain", &encoded(b"Can I sign electronically?"));
         let html_only = message_with_body("text/html", &encoded(b"<p>Confirmed</p>"));
-        let no_payload = GmailMessage {
+        let no_payload = MailMessage {
             id: "message-3".into(),
             label_ids: Vec::new(),
             internal_date: None,
             payload: None,
         };
-        let with_attachment = GmailMessage {
+        let with_attachment = MailMessage {
             id: "message-4".into(),
             label_ids: Vec::new(),
             internal_date: None,
@@ -5931,7 +5933,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
                 filename: None,
             }),
         };
-        print_thread(&GmailThread {
+        print_thread(&MailThread {
             id: "thread-1".into(),
             messages: vec![text, html_only, no_payload, with_attachment],
         });
