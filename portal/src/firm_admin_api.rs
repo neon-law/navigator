@@ -162,7 +162,10 @@ pub(crate) async fn mail_provider(
     let settings = store::firms::mail_provider(firm)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;
-    Ok(Json(serde_json::json!({"firm_id": firm, "mail": settings})))
+    let mailbox = session.email.filter(|_| session.email_verified);
+    Ok(Json(
+        serde_json::json!({"firm_id": firm, "mail": settings, "mailbox": mailbox}),
+    ))
 }
 
 pub(crate) async fn set_mail_provider(

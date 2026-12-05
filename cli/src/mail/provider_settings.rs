@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub(super) struct SiteMail {
     pub firm_id: Uuid,
     pub mail: MailProvider,
+    pub mailbox: Option<String>,
 }
 
 pub(super) async fn selected(host: Option<&str>) -> Result<Option<SiteMail>> {
