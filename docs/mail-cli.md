@@ -172,14 +172,13 @@ search convenience, not an authorization boundary. Filing compares the message p
 when they do not match. The authenticated Navigator API still enforces Project participation. The message idempotency
 key combines the normalized Gmail profile address and Gmail message id; reusing it in a different Project is rejected.
 
-For drafting, provide the substantive message body. The draft wears the attorney's stored signature: when the
-authenticated deployment is reachable, the row for the sending account's own Person signs the draft and stderr prints
-`signature: source=runtime person=<person id> revision=<row updated_at>`; the attorney edits that row on their own
-portal account page. When the site API is unreachable, the command falls back to `NAVIGATOR_GMAIL_SIGNATURE` — the
-fallback is announced on stderr, never silent, and the provenance line reads `source=env`. With neither set, the draft
-signs with the sending Gmail account's default signature, read from Gmail's [send-as
-settings](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.sendAs) under the
-`gmail.readonly` grant, and the provenance line reads `source=gmail`. Only when that is blank too is the draft refused.
+For drafting, provide the substantive message body. The command uses the stored signature for the sending account's
+Person and reports `signature: source=runtime person=<person id> revision=<row updated_at>`. The attorney edits that
+row on their account page. With multiple Navigator sessions, pass `--host <site>` to select the deployment. If the
+selected site cannot supply a signature, the command reports the cause and uses `NAVIGATOR_GMAIL_SIGNATURE` when set.
+Pass `--gmail-signature` to explicitly use the sending account's [Gmail signature
+setting](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.sendAs), or
+`--no-signature` to leave the draft unsigned. Draft output ends with the signature source.
 The CLI appends one copy, replacing repeated matching trailing copies without changing other prose or quoted context.
 Signature insertion preserves the draft's recipients, reply headers and attachment bytes.
 
