@@ -162,7 +162,16 @@ pub(crate) async fn mail_provider(
     let settings = store::firms::mail_provider(firm)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;
-    let mailbox = session.email.filter(|_| session.email_verified);
+    // Read the enrolled Person address. Microsoft sign-in deliberately
+    // does not mark its mutable email claim as verified.
+    let mailbox = match (&settings, session.person_id) {
+        (model::mail_provider::MailProvider::Outlook { .. }, Some(person_id)) => {
+            store::persons::find_by_id(&state.application_store, person_id)
+                .await?
+                .map(|person| person.email)
+        }
+        _ => None,
+    };
     Ok(Json(
         serde_json::json!({"firm_id": firm, "mail": settings, "mailbox": mailbox}),
     ))
@@ -357,4 +366,71 @@ pub(crate) async fn delete_brand(
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request};
+    use model::mail_provider::MailProvider;
+    use store::{application_store::ApplicationStore, persons::Role};
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn mail_provider_door_limits_reads_and_writes_to_the_firm() {
+        store::test_support::with_required_postgres(async {
+            let db = store::postgres::PostgresDb::application().await.unwrap();
+            let firm: Uuid = sqlx::query_scalar(
+                "INSERT INTO firm (name, status, slug) VALUES ('Synthetic Mail Firm','active','synthetic-mail') RETURNING id",
+            ).fetch_one(db.pool()).await.unwrap();
+            let other_firm: Uuid = sqlx::query_scalar(
+                "INSERT INTO firm (name, status, slug) VALUES ('Synthetic Other Firm','active','synthetic-mail-other') RETURNING id",
+            ).fetch_one(db.pool()).await.unwrap();
+            let brand = views::brand::BrandKey::default();
+            store::test_support::seed_project_brand(&db, firm, brand.as_str()).await;
+            let actor = |name: &'static str, email: &'static str, role: &'static str| {
+                sqlx::query_scalar::<_, Uuid>("INSERT INTO person (name,email,role) VALUES ($1,$2,$3) RETURNING id")
+                    .bind(name).bind(email).bind(role).fetch_one(db.pool())
+            };
+            let lawyer = actor("Synthetic Lawyer", "lawyer@example.test", "lawyer").await.unwrap();
+            let outsider = actor("Synthetic Other Lawyer", "other@example.test", "lawyer").await.unwrap();
+            let owner = actor("Synthetic Owner", "owner@example.test", "owner").await.unwrap();
+            for (person, firm) in [(lawyer, firm), (outsider, other_firm)] {
+                sqlx::query("INSERT INTO person_firm_role (person_id, firm_id, membership) VALUES ($1,$2,'lawyer')")
+                    .bind(person).bind(firm).execute(db.pool()).await.unwrap();
+            }
+            let mut state = crate::test_support::app_state(ApplicationStore::uninitialized()).await;
+            state.policy = crate::policy::PolicyClient::embedded().unwrap();
+            let sessions = state.sessions.clone();
+            let router = crate::router(state);
+            let write_path = format!("/app/api/firms/{firm}/mail-provider");
+            let payload = serde_json::to_vec(&MailProvider::Outlook {
+                tenant_id: Uuid::from_u128(1), client_id: Uuid::from_u128(2),
+            }).unwrap();
+            let request = async |method: &str, path: &str, person: Uuid, role: Role| {
+                let mut session = crate::SessionData::fresh("synthetic-subject", role);
+                session.person_id = Some(person);
+                session.source = crate::session::SessionSource::Cli;
+                let bearer = format!("Bearer {}", sessions.encode(&session));
+                let body = if method == "PUT" { Body::from(payload.clone()) } else { Body::empty() };
+                router.clone().oneshot(
+                    Request::builder().method(method).uri(path)
+                        .header(header::AUTHORIZATION, bearer)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(body).unwrap(),
+                ).await.unwrap()
+            };
+            assert_eq!(request("PUT", &write_path, lawyer, Role::Lawyer).await.status(), StatusCode::FORBIDDEN);
+            assert_eq!(request("PUT", &write_path, owner, Role::Owner).await.status(), StatusCode::NO_CONTENT);
+            let read_path = "/app/api/mail-provider";
+            assert_eq!(request("GET", read_path, outsider, Role::Lawyer).await.status(), StatusCode::NOT_FOUND);
+            let response = request("GET", read_path, lawyer, Role::Lawyer).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_slice(
+                &to_bytes(response.into_body(), 4_096).await.unwrap(),
+            ).unwrap();
+            assert_eq!(body["firm_id"], firm.to_string());
+            assert_eq!(body["mail"]["provider"], "outlook");
+            assert_eq!(body["mailbox"], "lawyer@example.test");
+        }).await;
+    }
+}

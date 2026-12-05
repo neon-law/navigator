@@ -65,11 +65,8 @@ mod tests {
 
     #[tokio::test]
     async fn firm_mail_defaults_to_gmail_and_outlook_requires_the_firm_own_admin() {
-        let (options, database) = crate::postgres::fixtures::fresh_schema()
-            .await
-            .expect("PostgreSQL fixture");
-        let pg = crate::postgres::fixtures::connect(&options, &database).await;
-        crate::postgres::PostgresDb::with_test_db(pg.clone(), async {
+        crate::test_support::with_required_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
             let firm: Uuid = sqlx::query_scalar(
                 "INSERT INTO firm (name, slug, status) VALUES ('Example Firm','example-mail','active') RETURNING id",
             )

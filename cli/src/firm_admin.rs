@@ -148,6 +148,22 @@ impl Site {
             .ok_or_else(|| anyhow!("no Firm visible to this caller wears the Brand {key:?}"))
     }
 
+    async fn set_mail_provider(
+        &self,
+        slug: &str,
+        settings: model::mail_provider::MailProvider,
+    ) -> Result<String> {
+        let firm = self.firm(slug).await?;
+        self.send(
+            reqwest::Method::PUT,
+            &format!("/app/api/firms/{}/mail-provider", firm.id),
+            &serde_json::to_value(settings)?,
+            "set Firm Mail Provider",
+        )
+        .await?;
+        Ok("Firm Mail Provider saved.".into())
+    }
+
     async fn send(
         &self,
         method: reqwest::Method,
@@ -226,17 +242,7 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
                 _ => bail!("quarantine did not return a recognized outcome"),
             }
         }
-        Action::MailProvider { slug, settings } => {
-            let firm = site.firm(slug).await?;
-            site.send(
-                Method::PUT,
-                &format!("/app/api/firms/{}/mail-provider", firm.id),
-                &serde_json::to_value(settings)?,
-                "set Firm Mail Provider",
-            )
-            .await?;
-            Ok("Firm Mail Provider saved.".into())
-        }
+        Action::MailProvider { slug, settings } => site.set_mail_provider(slug, settings).await,
         Action::Rename { slug, name } => {
             let firm = site.firm(slug).await?;
             let body = serde_json::json!({ "name": name });
@@ -712,6 +718,28 @@ pub enum SiteBrandCmd {
     },
 }
 
+async fn set_mail_provider(
+    host: Option<&str>,
+    slug: &str,
+    provider: &str,
+    tenant_id: Option<uuid::Uuid>,
+    client_id: Option<uuid::Uuid>,
+) -> ExitCode {
+    use model::mail_provider::MailProvider;
+    let settings = match (provider, tenant_id, client_id) {
+        ("gmail", None, None) => MailProvider::Gmail,
+        ("outlook", Some(tenant_id), Some(client_id)) => MailProvider::Outlook {
+            tenant_id,
+            client_id,
+        },
+        _ => {
+            eprintln!("Outlook requires --tenant-id and --client-id; Gmail takes neither.");
+            return ExitCode::FAILURE;
+        }
+    };
+    run(host, Action::MailProvider { slug, settings }).await
+}
+
 pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
     match action {
         SiteFirmCmd::MailProvider {
@@ -720,28 +748,7 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
             tenant_id,
             client_id,
             host,
-        } => {
-            use model::mail_provider::MailProvider;
-            let settings = match (provider.as_str(), tenant_id, client_id) {
-                ("gmail", None, None) => MailProvider::Gmail,
-                ("outlook", Some(tenant_id), Some(client_id)) => MailProvider::Outlook {
-                    tenant_id,
-                    client_id,
-                },
-                _ => {
-                    eprintln!("Outlook requires --tenant-id and --client-id; Gmail takes neither.");
-                    return ExitCode::FAILURE;
-                }
-            };
-            run(
-                host.host.as_deref(),
-                Action::MailProvider {
-                    slug: &slug,
-                    settings,
-                },
-            )
-            .await
-        }
+        } => set_mail_provider(host.host.as_deref(), &slug, &provider, tenant_id, client_id).await,
         SiteFirmCmd::HearingPolicy {
             slug,
             remote_buffer_minutes,
