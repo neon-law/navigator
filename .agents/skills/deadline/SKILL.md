@@ -17,8 +17,9 @@ navigator glossary show "Deadline"
 ```
 
 A Deadline is a dated obligation or scheduled event on the firm's docket. Record it once in Navigator so the matter
-page, calendar, and applicable reminders use the same record. Record the work leading up to the date as a Task with a
-due date on the Project's Tasks tab. Review both daily and update Navigator when the schedule or work plan changes.
+page, calendar, and applicable reminders use the same record. Record internal preparation, verification, release
+handoffs, and follow-up as Tasks with due dates on the Project's Tasks tab. Review both daily and update Navigator when
+the schedule or work plan changes.
 
 ## 1. Read what is already recorded
 
@@ -28,6 +29,11 @@ navigator project deadline list
 
 The command reads the Project code from `navigator.yaml`. Match the new date against existing rows by authority,
 calendar role, and due date before writing. Use its ID when amending an existing date.
+
+Review legacy internal Deadline rows with `navigator project deadline task-disposition preview`. Inspect each row's
+recorded authority, source, due date, and Task matches. The one-minute filter narrows the review. Use the source to
+decide the action. Apply `convert`, `retire-completed`, or `retire-superseded` to the reviewed ID and `updated_at`
+value. Preserve external dates, appearances, and rows with mixed evidence for lawyer review.
 
 ## 2. Verify the date and its authority
 
@@ -119,10 +125,10 @@ writes that row as a calendar file. `--location` requires `--ics` and copies a c
 only. Keep the file outside Git: a registration link may be personal. If export fails after the write, the error names
 the saved Deadline; update that row or export the feed instead of creating a replacement.
 
-Reopen only when a cancelled date applies again. It restores the same row (id, replay key, and fields) to open.
-Reopening an open row is a no-op; a complete row cannot be reopened. Replaying a cancelled row refuses until you reopen
-it; then update or replay the same key. Never create a replacement row. Replaying a complete row updates its fields and
-keeps it complete.
+Reopen only when a cancelled date applies again. It restores the same row (id, replay key, and fields) to open. A
+reviewed Task disposition closes a legacy Deadline permanently and keeps the disposition with the row. Reopening an open
+row is a no-op; a complete row cannot be reopened. Replaying a cancelled row refuses until you reopen it; then update or
+replay the same key. Never create a replacement row. Replaying a complete row updates its fields and keeps it complete.
 
 ## 4. Check the matter page
 

@@ -2440,6 +2440,15 @@ pub enum ServiceCmd {
 
 #[derive(Subcommand)]
 pub enum DeadlineCmd {
+    /// Preview, convert, or retire legacy internal Deadlines after reviewing their source.
+    TaskDisposition {
+        #[command(subcommand)]
+        action: projects::deadline_disposition::Action,
+        #[arg(long, global = true)]
+        project: Option<String>,
+        #[arg(long, global = true)]
+        host: Option<String>,
+    },
     /// Stage and inspect court dates awaiting lawyer review.
     Review {
         #[command(subcommand)]
@@ -3478,6 +3487,14 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         },
         ProjectsCmd::Labels { args } => projects::labels::run(args).await,
         ProjectsCmd::Deadline { action } => match action {
+            DeadlineCmd::TaskDisposition {
+                action,
+                project,
+                host,
+            } => {
+                projects::deadline_disposition::run(host.as_deref(), project.as_deref(), action)
+                    .await
+            }
             DeadlineCmd::Review {
                 action,
                 host,

@@ -286,6 +286,28 @@ pub(crate) async fn persist_preparation(
 }
 
 #[allow(clippy::too_many_lines)]
+pub(crate) fn next_sequence(row: &Deadline) -> Result<i64, DeadlineError> {
+    row.calendar_sequence
+        .unwrap_or_else(|| {
+            DateTime::parse_from_rfc3339(&row.updated_at).map_or(0, |time| time.timestamp().max(0))
+        })
+        .checked_add(1)
+        .filter(|sequence| *sequence <= i64::from(i32::MAX))
+        .ok_or_else(|| DeadlineError::Invalid("calendar revision is exhausted".into()))
+}
+
+pub(crate) async fn lock_project(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+) -> Result<(), DeadlineError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(1312902739, hashtext($1::text))")
+        .bind(project)
+        .execute(conn)
+        .await
+        .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
+    Ok(())
+}
+
 pub(crate) async fn persist_on(
     conn: &mut sqlx::PgConnection,
     requested_id: Uuid,
@@ -295,15 +317,20 @@ pub(crate) async fn persist_on(
 ) -> Result<Deadline, DeadlineError> {
     use crate::postgres::matter::{self, MatterAuthorityError as PgError};
     let n = stored.normalized;
-    sqlx::query("SELECT pg_advisory_xact_lock(1312902739, hashtext($1::text))")
-        .bind(project)
-        .execute(&mut *conn)
-        .await
-        .map_err(PgError::from)?;
+    lock_project(conn, project).await?;
     let old: Option<(serde_json::Value, bool)> = sqlx::query_as("SELECT to_jsonb(d), d.due_at IS NOT DISTINCT FROM $4::timestamptz FROM project_deadlines d WHERE project_id=$1 AND (id=$2 OR ($3::text IS NOT NULL AND replay_key=$3)) ORDER BY id LIMIT 1 FOR UPDATE")
         .bind(project).bind(requested_id).bind(&n.replay_key).bind(&n.due_at)
         .fetch_optional(&mut *conn).await.map_err(PgError::from)?;
     let (old, same_due) = old.map_or((None, false), |(row, same_due)| (Some(row), same_due));
+    if stored.status != STATUS_CANCELLED
+        && old
+            .as_ref()
+            .is_some_and(|row| !row["task_disposition"].is_null())
+    {
+        return Err(DeadlineError::Invalid(
+            "a reviewed Task disposition has closed this Deadline".into(),
+        ));
+    }
     let old: Option<Deadline> = old
         .map(serde_json::from_value)
         .transpose()
@@ -359,20 +386,7 @@ pub(crate) async fn persist_on(
         let id = old.as_ref().map_or(requested_id, |row| row.id);
         check_appearance_conflicts(conn, project, id, stored).await?;
     }
-    let sequence = old
-        .as_ref()
-        .map(|row| {
-            row.calendar_sequence
-                .unwrap_or_else(|| {
-                    DateTime::parse_from_rfc3339(&row.updated_at)
-                        .map_or(0, |time| time.timestamp().max(0))
-                })
-                .checked_add(1)
-                .filter(|sequence| *sequence <= i64::from(i32::MAX))
-                .ok_or_else(|| DeadlineError::Invalid("calendar revision is exhausted".into()))
-        })
-        .transpose()?
-        .unwrap_or(0);
+    let sequence = old.as_ref().map(next_sequence).transpose()?.unwrap_or(0);
     let id = old.as_ref().map_or(requested_id, |row| row.id);
     let inserted = old
         .as_ref()

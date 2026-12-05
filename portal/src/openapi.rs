@@ -4270,6 +4270,42 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/deadlines/task-dispositions": {
+          "get": {
+            "summary": "Preview legacy internal Deadlines and matching Tasks",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "only_one_minute", "in": "query", "schema": { "type": "boolean" } }
+            ],
+            "responses": {
+              "200": { "description": "Candidates with original evidence, civil due dates and Task matches" },
+              "404": { "description": "No accessible Project" }
+            }
+          }
+        },
+        "/app/api/projects/{id}/deadlines/{deadline_id}/task-disposition": {
+          "post": {
+            "summary": "Apply a reviewed internal Deadline disposition",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "deadline_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["action", "reviewed_updated_at"], "additionalProperties": false,
+              "properties": {
+                "action": { "type": "string", "enum": ["convert", "retire_completed", "retire_superseded"] },
+                "reviewed_updated_at": { "type": "string", "format": "date-time" },
+                "existing_task_id": { "type": "string", "format": "uuid", "nullable": true }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "Saved disposition receipt" },
+              "400": { "description": "The Deadline or selected Task is ineligible" },
+              "404": { "description": "No accessible Deadline" },
+              "409": { "description": "The review revision or disposition conflicts with the saved record" }
+            }
+          }
+        },
         "/app/api/projects/{id}/deadlines/{deadline_id}/triage": {
           "post": {
             "summary": "Complete or cancel an overdue Deadline",

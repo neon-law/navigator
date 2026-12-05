@@ -1036,6 +1036,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::deadlines_api::undo_complete_deadline),
         ),
         (
+            "GET",
+            "/app/api/projects/{id}/deadlines/task-dispositions",
+            get(crate::deadlines_api::preview_task_dispositions),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/deadlines/{deadline_id}/task-disposition",
+            post(crate::deadlines_api::apply_task_disposition),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/deadlines/{deadline_id}/triage",
             post(crate::deadlines_api::triage_deadline),
@@ -11957,6 +11967,7 @@ pub enum ApiError {
     /// A Deadline write the caller can correct: a missing citation, a due
     /// instant with no offset, or a lead time that is out of order.
     DeadlineInvalid(String),
+    DeadlineDispositionConflict,
     /// The proposal or its evidence changed after the lawyer opened it.
     CourtDateConflict,
     CourtDateSourceUnavailable,
@@ -13126,6 +13137,10 @@ impl IntoResponse for ApiError {
             Self::CourtDateConflict => (
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({"error":"stale_proposal","message":"Reload the court date and its sources before reviewing again."})),
+            ).into_response(),
+            Self::DeadlineDispositionConflict => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({"error":"stale_deadline_disposition","message":"Review the current Deadline and matching Tasks before applying a disposition."})),
             ).into_response(),
             Self::DeadlineInvalid(message)
             | Self::EfilingInvalid(message)

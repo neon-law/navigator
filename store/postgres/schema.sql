@@ -7521,3 +7521,7 @@ ALTER TABLE post ADD COLUMN x_caption TEXT;
 ALTER TABLE brand ADD COLUMN publication_default_time TIME;
 ALTER TABLE brand ADD COLUMN publication_default_zone TEXT;
 ALTER TABLE brand ADD CONSTRAINT brand_publication_defaults_pair CHECK ((publication_default_time IS NULL) = (publication_default_zone IS NULL));
+
+-- Migration: 20261204235900_deadline_task_disposition.sql
+ALTER TABLE project_deadlines ADD COLUMN task_disposition JSONB;
+ALTER TABLE project_deadlines ADD CONSTRAINT deadline_task_disposition_cancelled CHECK (task_disposition IS NULL OR (status = 'cancelled' AND jsonb_typeof(task_disposition) = 'object'));
