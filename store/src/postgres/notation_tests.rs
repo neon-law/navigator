@@ -787,3 +787,107 @@ async fn native_notation_query_shapes_preserve_project_person_and_template_isola
     .await;
     pg.pool().close().await;
 }
+
+#[tokio::test]
+async fn retired_notation_keeps_history_and_releases_its_template_for_replacement() {
+    use crate::answers::{self, NewAnswer};
+    use crate::notation_machine_state::operations;
+    use crate::notations::{self, NewNotation, NotationError, RETIRED};
+
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let (person, id, question) = workflow_fixture(&pg).await;
+    crate::postgres::fixtures::activate_family(&pg, Family::Notation).await;
+    let db = crate::application_store::ApplicationStore::uninitialized();
+    with_test_db(pg.clone(), async {
+        let first = notations::find_by_id(&db, id).await.unwrap().unwrap();
+
+        let project = first.project_id;
+        let account = NewAnswer::new(question, person, serde_json::json!("synthetic"))
+            .in_notation(id, "person__client");
+        answers::record(&db, &account).await.unwrap();
+        assert_eq!(
+            notations::unfinished_run(&db, project, first.template_id, None)
+                .await
+                .unwrap(),
+            Some(id)
+        );
+
+        let next_version: Uuid = sqlx::query_scalar(
+            "INSERT INTO template (id,code,title,respondent_type,is_current,inserted_at,updated_at)
+             SELECT $2,code,title || ' revised',respondent_type,false,now(),now() FROM template WHERE id=$1
+             RETURNING id",
+        )
+        .bind(first.template_id)
+        .bind(Uuid::now_v7())
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        for (candidate_project, candidate_version, candidate_person) in [
+            (project, next_version, Some(person)),
+            (project, first.template_id, Some(Uuid::new_v4())),
+            (Uuid::new_v4(), first.template_id, Some(person)),
+        ] {
+            assert!(notations::unfinished_run(
+                &db,
+                candidate_project,
+                candidate_version,
+                candidate_person,
+            )
+            .await
+            .unwrap()
+            .is_none());
+        }
+
+        let operation = Uuid::new_v4();
+        operations::admit(&pg, operation, id, &"a".repeat(64))
+            .await
+            .unwrap();
+        assert!(matches!(
+            notations::retire_draft(&db, id).await,
+            Err(NotationError::RetirementRefused)
+        ));
+        operations::discard_unstarted(&pg, operation).await.unwrap();
+
+        notations::retire_draft(&db, id).await.unwrap();
+        notations::retire_draft(&db, id).await.unwrap();
+        assert_eq!(
+            notations::find_by_id(&db, id).await.unwrap().unwrap().state,
+            RETIRED
+        );
+        assert_eq!(answers::for_notation(&db, id).await.unwrap().len(), 1);
+        assert!(notations::exists_for_project(&db, project).await.unwrap());
+        assert!(!notations::has_unretired_run(&db, project).await.unwrap());
+        assert!(
+            notations::unfinished_run(&db, project, first.template_id, Some(person))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let replacement = notations::create(
+            &db,
+            &NewNotation::new(first.template_id, person, project, "BEGIN"),
+        )
+        .await
+        .unwrap();
+        assert_ne!(replacement.id, id);
+        assert_eq!(
+            notations::unfinished_run(&db, project, first.template_id, Some(person))
+                .await
+                .unwrap(),
+            Some(replacement.id)
+        );
+        notations::update_state(&db, replacement.id, "lawyer_review")
+            .await
+            .unwrap();
+        assert!(matches!(
+            notations::retire_draft(&db, replacement.id).await,
+            Err(NotationError::RetirementRefused)
+        ));
+    })
+    .await;
+    pg.pool().close().await;
+}

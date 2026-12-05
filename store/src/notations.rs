@@ -23,6 +23,9 @@ pub(crate) const TABLE: &str = "notation";
 /// Captive client recipient: reaches the signing link through Navigator.
 pub const DELIVERY_EMBEDDED: &str = "embedded";
 
+/// A lawyer retired an early draft while keeping its intake history.
+pub const RETIRED: &str = "retired";
+
 /// Non-captive client recipient: DocuSign emails a signing link the client
 /// opens from their own inbox.
 pub const DELIVERY_EMAILED: &str = "emailed";
@@ -160,6 +163,12 @@ impl NewNotation {
 pub enum NotationError {
     #[error("notation {0} is protected from deletion")]
     ProtectedFromDeletion(Uuid),
+    #[error(
+        "Notation retirement requires an unrendered draft with no pending operation or signature"
+    )]
+    RetirementRefused,
+    #[error(transparent)]
+    Machine(#[from] crate::notation_machine_state::MachineStateError),
     #[error("PostgreSQL notation operation failed")]
     Postgres(#[from] sqlx::Error),
     #[error("PostgreSQL notation configuration is unavailable")]
@@ -372,8 +381,7 @@ pub(crate) fn progress_rank(state: &str) -> u8 {
 
 /// The state of whichever of one matter's Notations has progressed furthest
 /// through its workflow, ignoring any Notation parked at the terminal `END`
-/// state — a closed Notation is never what the matter is currently waiting
-/// on. `None` for an empty set, or when every state given is `END`.
+/// state and retired drafts. `None` when no Notation is waiting on work.
 #[must_use]
 pub fn furthest_along_state<'a, I>(states: I) -> Option<&'a str>
 where
@@ -381,7 +389,7 @@ where
 {
     states
         .into_iter()
-        .filter(|state| *state != "END")
+        .filter(|state| !matches!(*state, "END" | RETIRED))
         .max_by_key(|state| progress_rank(state))
 }
 
@@ -436,6 +444,60 @@ pub async fn find_by_project_template_person(
 ) -> Result<Option<Notation>, NotationError> {
     let pg = matter::authority_for(TABLE).await?;
     sqlx::query("SELECT to_jsonb(n) - CASE WHEN n.questionnaire_snapshot IS NULL THEN ARRAY['questionnaire_snapshot'] ELSE ARRAY[]::text[] END AS row FROM notation n WHERE project_id=$1 AND template_id=$2 AND person_id=$3 ORDER BY inserted_at DESC LIMIT 1").bind(project_id).bind(template_id).bind(person_id).fetch_optional(pg.pool()).await?.as_ref().map(postgres_notation).transpose()
+}
+
+/// An unfinished run for the exact immutable Template version.
+/// A respondent filter is omitted only for a Project's engagement.
+///
+/// # Errors
+/// A PostgreSQL read failure.
+pub async fn unfinished_run(
+    _db: &ApplicationStore,
+    project: Uuid,
+    template_id: Uuid,
+    person: Option<Uuid>,
+) -> Result<Option<Uuid>, NotationError> {
+    let pg = matter::authority_for(TABLE).await?;
+    Ok(sqlx::query_scalar(
+        "SELECT n.id FROM notation n
+         WHERE n.project_id=$1 AND n.template_id=$2 AND n.state NOT IN ('END', $4)
+           AND ($3::uuid IS NULL OR n.person_id=$3)
+         ORDER BY n.inserted_at DESC, n.id DESC LIMIT 1",
+    )
+    .bind(project)
+    .bind(template_id)
+    .bind(person)
+    .bind(RETIRED)
+    .fetch_optional(pg.pool())
+    .await?)
+}
+
+/// Retire an early draft without deleting its answers, events, or identity.
+///
+/// # Errors
+/// Refuses a non-draft, one with unfinished durable work, or a failed store write.
+pub async fn retire_draft(_db: &ApplicationStore, id: Uuid) -> Result<(), NotationError> {
+    let pg = matter::authority_for(TABLE).await?;
+    let _lane = crate::notation_machine_state::acquire_lane(&pg, id).await?;
+    crate::postgres::notations::retire_draft(&pg, id).await
+}
+
+/// Whether an active or completed Notation can satisfy engagement ordering.
+///
+/// # Errors
+/// A PostgreSQL read failure.
+pub async fn has_unretired_run(
+    _db: &ApplicationStore,
+    project: Uuid,
+) -> Result<bool, NotationError> {
+    let pg = matter::authority_for(TABLE).await?;
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notation WHERE project_id=$1 AND state <> $2)",
+    )
+    .bind(project)
+    .bind(RETIRED)
+    .fetch_one(pg.pool())
+    .await?)
 }
 
 /// Whether any notation exists on this Project — the matter-delete guard.

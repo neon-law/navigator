@@ -392,14 +392,192 @@ async fn run_inner(
     let name = out
         .file_name()
         .map_or_else(|| "packet.pdf".into(), |n| n.to_string_lossy().into_owned());
+    submit_draft(host, None, draft_request(&spec, &packet, &name), false).await
+}
+
+/// Prepare a reviewed Project PDF, with anchor roles or absolute field positions.
+pub async fn prepare_pdf(
+    host: Option<&str>,
+    project: &str,
+    path: &Path,
+    signers: &[String],
+    anchors: &[String],
+    open: bool,
+    filing: bool,
+) -> ExitCode {
+    let result = async {
+        let name = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or_else(|| anyhow!("Give the reviewed PDF a filename"))?;
+        let pdf = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        let (spec, packet) = reviewed_pdf(name, pdf, signers, anchors)?;
+        let mut request = draft_request(&spec, &packet, name);
+        if filing {
+            request["filing"] = serde_json::json!(true);
+        }
+        submit_draft(host, Some(project), request, open).await
+    }
+    .await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator project envelope prepare-pdf: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)] // Coordinate and anchored placement validate the same PDF and signer set.
+fn reviewed_pdf(
+    name: &str,
+    pdf: Vec<u8>,
+    coordinates: &[String],
+    anchors: &[String],
+) -> Result<(Spec, Packet)> {
+    pdf::validate_pdf(&pdf).map_err(|e| anyhow!("{e}"))?;
+    let pages = pdf::page_count(&pdf).map_err(|e| anyhow!("{e}"))?;
+    let mut signers = Vec::new();
+    let mut placements = Vec::new();
+    if anchors.is_empty() {
+        for entry in coordinates {
+            let (email, position) = entry
+                .split_once('=')
+                .ok_or_else(|| anyhow!("Use --sign EMAIL=PAGE,X,Y"))?;
+            let mut position = position.split(',');
+            let page: usize = position
+                .next()
+                .ok_or_else(|| anyhow!("Missing page"))?
+                .parse()?;
+            let x: u32 = position
+                .next()
+                .ok_or_else(|| anyhow!("Missing x"))?
+                .parse()?;
+            let y: u32 = position
+                .next()
+                .ok_or_else(|| anyhow!("Missing y"))?
+                .parse()?;
+            ensure!(
+                (1..=pages).contains(&page) && position.next().is_none(),
+                "Use a page from 1 to {pages} and an x and y position"
+            );
+            let role = if let Some(signer) = signers
+                .iter()
+                .find(|signer: &&Signer| signer.email.eq_ignore_ascii_case(email))
+            {
+                signer.role.clone()
+            } else {
+                let role = format!("signer-{}", signers.len() + 1);
+                signers.push(email_signer(&role, email));
+                role
+            };
+            let anchor = word::paper::signature_anchor(&role, "signature", placements.len() + 1);
+            placements.push(Placement {
+                role,
+                field: "signature".into(),
+                anchor,
+                part: name.into(),
+                page,
+                x: f64::from(x),
+                y: f64::from(y),
+                width: 0.0,
+                height: 0.0,
+                tab_x: i64::from(x),
+                tab_y: i64::from(y),
+            });
+        }
+    } else {
+        for entry in anchors {
+            let (role, email) = entry
+                .split_once('=')
+                .ok_or_else(|| anyhow!("Use --anchor ROLE=EMAIL"))?;
+            ensure!(
+                !role.is_empty() && !signers.iter().any(|s: &Signer| s.role == role),
+                "Bind each anchor role exactly once"
+            );
+            signers.push(email_signer(role, email));
+        }
+        let found = pdf::tokens(&pdf, ANCHOR_PREFIX).map_err(|e| anyhow!("{e}"))?;
+        let declared = found
+            .iter()
+            .map(|token| {
+                let text = token.text.strip_prefix(ANCHOR_PREFIX).unwrap_or_default();
+                let parts: Vec<_> = text.rsplitn(3, '-').collect();
+                let [number, field, role] = parts.as_slice() else {
+                    bail!(
+                        "Malformed signature anchor on page {}",
+                        token.page_index + 1
+                    );
+                };
+                ensure!(
+                    number.parse::<usize>().is_ok_and(|n| n > 0)
+                        && matches!(*field, "signature" | "initials" | "date")
+                        && signers.iter().any(|signer| signer.role == *role),
+                    "Malformed or unbound signature anchor on page {}",
+                    token.page_index + 1
+                );
+                Ok(word::paper::SigningLine {
+                    signer: (*role).into(),
+                    field: (*field).into(),
+                    anchor: token.text.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        placements = check_part(name, &declared, &found, 0)?;
+    }
+    ensure!(
+        !signers.is_empty()
+            && signers.iter().all(|signer| {
+                signer.email.contains('@')
+                    && placements.iter().any(|placement| {
+                        placement.role == signer.role
+                            && matches!(placement.field.as_str(), "signature" | "initials")
+                    })
+            }),
+        "Each Person email needs at least one signature or initials field"
+    );
+    let spec = Spec {
+        subject: None,
+        signers,
+        parts: Vec::new(),
+    };
+    Ok((
+        spec,
+        Packet {
+            pdf,
+            pages,
+            placements,
+        },
+    ))
+}
+
+fn email_signer(role: &str, email: &str) -> Signer {
+    Signer {
+        role: role.into(),
+        name: String::new(),
+        email: email.trim().into(),
+        routing_order: None,
+    }
+}
+
+async fn submit_draft(
+    host: Option<&str>,
+    project: Option<&str>,
+    mut request: serde_json::Value,
+    open: bool,
+) -> Result<()> {
     let (base, token) = crate::remote::resolve(host)?;
+    if let Some(code) = project {
+        request["project_id"] =
+            serde_json::json!(super::surfaces::resolve_project_id(&base, &token, code).await?);
+    }
     let client = crate::remote::authenticated_client_builder(&base)?
         .timeout(std::time::Duration::from_secs(120))
         .build()?;
     let response = client
         .post(format!("{base}/app/api/envelopes"))
         .bearer_auth(token)
-        .json(&draft_request(&spec, &packet, &name))
+        .json(&request)
         .send()
         .await
         .context("create the DocuSign draft")?;
@@ -417,6 +595,18 @@ async fn run_inner(
     );
     if let Some(url) = value["senderViewUrl"].as_str() {
         println!("review and send in DocuSign: {url}");
+        if open {
+            let review = url::Url::parse(url)?;
+            ensure!(
+                review.scheme() == "https",
+                "Expected a secure DocuSign review URL"
+            );
+            if !crate::host::open_browser(url) {
+                println!("Open the printed URL to review the recorded draft.");
+            }
+        }
+    } else {
+        println!("Open the recorded draft in DocuSign to review it.");
     }
     Ok(())
 }
@@ -424,6 +614,49 @@ async fn run_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reviewed_pdf_draft_keeps_the_bytes_and_binds_two_roles_without_sending() {
+        let bytes =
+            pdf::render("nlsig-client-signature-1\n\nnlsig-co-counsel-signature-1").unwrap();
+        let (spec, packet) = reviewed_pdf(
+            "notice.pdf",
+            bytes.clone(),
+            &[],
+            &[
+                "client=client@example.test".into(),
+                "co-counsel=counsel@example.test".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(packet.pdf, bytes);
+        assert_eq!(spec.signers.len(), 2);
+        assert_eq!(packet.placements.len(), 2);
+        assert!(reviewed_pdf(
+            "notice.pdf",
+            bytes,
+            &[],
+            &["client=client@example.test".into()],
+        )
+        .is_err());
+        let bytes = pdf::render("A single reviewed page").unwrap();
+        let (_, packet) = reviewed_pdf(
+            "notice.pdf",
+            bytes.clone(),
+            &["client@example.test=1,40,150".into()],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(packet.placements[0].page, 1);
+        assert_eq!(packet.placements[0].tab_y, 150);
+        assert!(reviewed_pdf(
+            "notice.pdf",
+            bytes,
+            &["client@example.test=2,40,150".into()],
+            &[]
+        )
+        .is_err());
+    }
 
     fn write(dir: &Path, name: &str, bytes: &[u8]) {
         std::fs::write(dir.join(name), bytes).expect("write fixture");

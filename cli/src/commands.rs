@@ -1248,6 +1248,20 @@ pub enum ProjectsCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Audit a manifest's filed `DocuSign` retainer against the Firm's completed envelope.
+    ReconcileRetainer {
+        /// Existing Project checkouts. Defaults to the current directory.
+        #[arg(value_name = "PROJECT_DIR")]
+        dirs: Vec<PathBuf>,
+        /// Record verified evidence on the existing revision.
+        #[arg(long, conflicts_with = "dry_run")]
+        apply: bool,
+        /// Verify the provider and exact revision without recording evidence. This is the default.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Start or read the finance aggregate run.
     Finance {
         #[command(subcommand)]
@@ -1896,6 +1910,29 @@ pub enum ProjectEnvelopeCmd {
         /// at the reported positions. Sending stays the lawyer's act.
         #[arg(long)]
         draft: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Prepare an unsent `DocuSign` draft from a reviewed Project PDF.
+    PreparePdf {
+        project_code: String,
+        pdf: PathBuf,
+        /// Signature field in top-left page points as EMAIL=PAGE,X,Y. Repeat as needed.
+        #[arg(
+            long = "sign",
+            value_name = "EMAIL=PAGE,X,Y",
+            required_unless_present = "anchor"
+        )]
+        sign: Vec<String>,
+        /// Bind an embedded nlsig role to a Person as ROLE=EMAIL. Repeat as needed.
+        #[arg(long, value_name = "ROLE=EMAIL", conflicts_with = "sign")]
+        anchor: Vec<String>,
+        /// Open the unsent envelope in `DocuSign` for review.
+        #[arg(long)]
+        open: bool,
+        /// File the completed PDF and certificate as internal Filings.
+        #[arg(long)]
+        filing: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -3196,6 +3233,26 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 projects::signature_packet::run(host.host.as_deref(), &spec, out.as_deref(), draft)
                     .await
             }
+            ProjectEnvelopeCmd::PreparePdf {
+                project_code,
+                pdf,
+                sign,
+                anchor,
+                open,
+                filing,
+                host,
+            } => {
+                projects::signature_packet::prepare_pdf(
+                    host.host.as_deref(),
+                    &project_code,
+                    &pdf,
+                    &sign,
+                    &anchor,
+                    open,
+                    filing,
+                )
+                .await
+            }
             ProjectEnvelopeCmd::Status {
                 project_code,
                 envelope_id,
@@ -4004,6 +4061,12 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         } => {
             projects::lifecycle_read::run(host.host.as_deref(), project_code.as_deref(), json).await
         }
+        ProjectsCmd::ReconcileRetainer {
+            dirs,
+            apply,
+            dry_run: _,
+            host,
+        } => projects::onboarding_reconciliation::run(host.host.as_deref(), &dirs, apply).await,
         ProjectsCmd::Finance { action } => match action {
             FinanceCmd::Run { project_code, host } => {
                 projects::finance::run(host.host.as_deref(), project_code.as_deref()).await

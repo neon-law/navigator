@@ -393,7 +393,7 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "documents"
-    input.path[6] in {"reclassify", "verify-dropbox-sign"}
+    input.path[6] in {"reclassify", "reconcile-retainer", "verify-dropbox-sign"}
     count(input.path) == 7
     input.method == "POST"
     is_lawyer(input.session)
@@ -2311,6 +2311,17 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "notations"
     input.path[4] == "intake"
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+# Retiring an early Notation requires a Lawyer and firm-side Project participation.
+route_allow if {
+    count(input.path) == 5
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "notations"
+    input.path[4] == "retirement"
     input.method == "POST"
     is_lawyer(input.session)
 }

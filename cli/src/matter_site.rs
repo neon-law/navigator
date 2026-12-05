@@ -597,6 +597,12 @@ pub enum NotationAction {
         #[arg(long)]
         envelope: uuid::Uuid,
     },
+    /// Retire an unrendered intake draft, keeping its identity and history.
+    Retire {
+        notation_id: uuid::Uuid,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Resume filling a Notation's questionnaire from a saved answers file.
     #[command(after_long_help = crate::answers_file::ANSWERS_FILE_HELP)]
     Fill {
@@ -825,6 +831,9 @@ pub async fn run_notation(action: NotationAction) -> ExitCode {
             envelope,
         } => {
             remote::notation_adopt_envelope(host.host.as_deref(), &project, &draft, envelope).await
+        }
+        NotationAction::Retire { notation_id, host } => {
+            remote::notation_retire(host.host.as_deref(), notation_id).await
         }
         NotationAction::Fill {
             notation_id,

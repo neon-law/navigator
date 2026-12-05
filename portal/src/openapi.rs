@@ -115,11 +115,13 @@ fn add_packet_draft_operation(document: &mut Value) {
     document["paths"]["/app/api/envelopes"] = json!({
       "post": {
         "summary": "Create a Signature Packet's unsent draft in the caller's Firm DocuSign account",
-        "description": "`navigator project envelope packet --draft` posts one merged PDF, its signers, and every field at an absolute page and position in points from the page's top-left. The envelope is created with status `created` and never sent; the lawyer reviews and sends it from the returned sender view. `firm` is required only when the caller reaches more than one Firm DocuSign account. Authorization: lawyer tier, plus firm_envelopes on the Firm.",
+        "description": "`navigator project envelope packet --draft` posts one merged PDF, its signers, and every field at an absolute page and position in points from the page's top-left. The envelope is created with status `created` and never sent; the lawyer reviews and sends it from the returned sender view. `firm` is required only when the caller reaches more than one Firm DocuSign account. Supply project_id to bind a reviewed PDF to a Project. Project requests use the Firm's connection and resolve the signers' primary Person emails. Authorization: lawyer tier, plus firm_envelopes on the Firm and firm-side participation for a Project draft.",
         "requestBody": { "required": true, "content": { "application/json": { "schema": {
           "type": "object", "required": ["subject", "document_name", "document_base64", "signers", "tabs"],
           "properties": {
             "firm": { "type": "string", "format": "uuid" },
+            "project_id": { "type": "string", "format": "uuid" },
+            "filing": { "type": "boolean", "default": false, "description": "File both completed PDFs as internal Filings. Requires project_id." },
             "subject": { "type": "string", "maxLength": 100 },
             "document_name": { "type": "string" },
             "document_base64": { "type": "string" },
@@ -133,8 +135,9 @@ fn add_packet_draft_operation(document: &mut Value) {
           "201": { "description": "`envelopeId`, `status` (`created`), and `senderViewUrl`" },
           "401": { "description": "No authenticated session" },
           "403": { "description": "Lawyer tier required" },
+          "404": { "description": "The Project is unavailable or outside the caller's scope" },
           "409": { "description": "choose_firm: more than one reachable Firm DocuSign account and no `firm`" },
-          "422": { "description": "invalid_packet: an unreadable PDF, a field off the packet's pages, an undeclared role, or a signer with no signature field" },
+          "422": { "description": "invalid_packet: an unreadable PDF, a field off the packet's pages, an undeclared role, or a signer with no signature field. filing_project_required: filing needs project_id" },
           "503": { "description": "docusign_not_configured" }
         }
       }
@@ -5238,6 +5241,9 @@ fn canonical_document(base: &str) -> Value {
               } }
             },
             "responses": {
+              "200": { "description": "The unfinished Notation's id; no changes applied", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/CreateNotationResponse" }
+              } } },
               "201": { "description": "The opened notation's id", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/CreateNotationResponse" }
               } } },
@@ -5647,6 +5653,23 @@ fn canonical_document(base: &str) -> Value {
               "500": { "description": "The intake could not be dispatched (database error)", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } }
+            }
+          }
+        },
+        "/app/api/notations/{id}/retirement": {
+          "post": {
+            "summary": "Retire an unrendered Notation draft and preserve its history",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": {
+              "200": { "description": "The retired Notation and its state", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/NotationLifecycleResponse" }
+              } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "No such Notation or no firm-side Project participation" },
+              "409": { "description": "The Notation is past intake, has a document or signature, or has an unfinished operation" }
             }
           }
         },
@@ -6719,6 +6742,30 @@ fn canonical_document(base: &str) -> Value {
               "404": { "description": "No such matter or asset, or out of scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "409": { "description": "The row's kind is not accepted (`kind_not_accepted`), or the target is the current kind (`kind_unchanged`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "500": { "description": "The document could not be updated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
+        "/app/api/projects/{id}/documents/{asset_id}/reconcile-retainer": {
+          "post": {
+            "summary": "Verify previously filed DocuSign onboarding evidence",
+            "description": "Verify the current Project revision, Project client, owning Firm account, complete signer records, and exact completed PDF. With apply, record the provider timestamp on the existing revision.",
+            "parameters": [
+              {"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},
+              {"name":"asset_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}
+            ],
+            "requestBody":{"required":true,"content":{"application/json":{"schema":{
+              "type":"object","required":["slug","sha256","envelope_id"],
+              "properties":{
+                "slug":{"type":"string"},"sha256":{"type":"string"},"envelope_id":{"type":"string","format":"uuid"},
+                "apply":{"type":"boolean","default":false}
+              }
+            }}}},
+            "responses":{
+              "200":{"description":"Completion evidence verified"},
+              "401":{"description":"No authenticated session"},
+              "403":{"description":"Lawyer tier required"},
+              "404":{"description":"Project unavailable or outside the caller's scope"},
+              "422":{"description":"The signed retainer could not be verified"}
             }
           }
         },
@@ -7905,10 +7952,10 @@ fn canonical_document(base: &str) -> Value {
           },
           "CreateNotationResponse": {
             "type": "object",
-            "required": ["notation_id"],
+            "required": ["notation_id", "created"],
             "properties": {
-              "notation_id": { "type": "string", "format": "uuid",
-                               "description": "The opened notation. Drive its questionnaire next." }
+              "notation_id": { "type": "string", "format": "uuid" },
+              "created": { "type": "boolean", "description": "False when the unsigned run already exists and the requested email was not applied." }
             }
           },
           "AnswerStepRequest": {
