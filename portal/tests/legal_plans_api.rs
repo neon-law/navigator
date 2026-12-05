@@ -165,6 +165,7 @@ async fn run() {
     let (status, created) = send(&app, &owner, "POST", &plans, Some(arag.clone())).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     assert_eq!(created["portal"], "https://plan.example.com/account");
+    claim_form_versions(&app, &owner, &outsider, &plans, &created["id"]).await;
     assert_eq!(
         send(&app, &owner, "POST", &plans, Some(arag)).await.0,
         StatusCode::CONFLICT
@@ -443,4 +444,104 @@ async fn verify_legal_ease_benefit(
     assert_eq!(updated["benefit_code"], "SAMPLE-BENEFIT");
     assert_eq!(updated["benefit_terms"], terms);
     assert_eq!(send(app, owner, "GET", link, None).await, (status, updated));
+}
+
+async fn claim_form_versions(
+    app: &Router,
+    owner: &portal::SessionData,
+    outsider: &portal::SessionData,
+    plans: &str,
+    plan: &Value,
+) {
+    use base64::Engine as _;
+    use pdf::acroform::{blank_acroform_with, FieldSpec};
+
+    let route = format!("{plans}/{}/claim-forms", plan.as_str().unwrap());
+    let pdf = blank_acroform_with(&[
+        FieldSpec::Text {
+            name: "billing_name".into(),
+        },
+        FieldSpec::Radio {
+            name: "service".into(),
+            options: vec!["review".into(), "advice".into()],
+        },
+    ]);
+    let pdf_base64 = base64::engine::general_purpose::STANDARD.encode(&pdf);
+    let one = json!({
+        "provider_version": "edition-1", "pdf_base64": pdf_base64,
+        "fields": [
+            { "source": "lawyer_name", "field": "billing_name", "kind": "text" },
+            { "source": "service_kind", "field": "service", "kind": "button", "values": ["review"] }
+        ]
+    });
+    let (status, first) = send(app, owner, "POST", &route, Some(one.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    assert_eq!(first["sha256"], store::documents::sha256_hex(&pdf));
+    assert_eq!(first["active"], true);
+
+    let mut two = one.clone();
+    two["provider_version"] = json!("edition-2");
+    for (key, value, reason) in [
+        ("field", json!("wrong_field"), "field_name"),
+        ("kind", json!("text"), "field_type"),
+        ("values", json!(["missing"]), "field_selection"),
+    ] {
+        let mut invalid = two.clone();
+        invalid["fields"][1][key] = value;
+        let (status, body) = send(app, owner, "POST", &route, Some(invalid)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["field"], reason);
+    }
+    let (_, listed) = send(app, owner, "GET", &route, None).await;
+    assert_eq!(listed, json!([first.clone()]));
+    let (status, second) = send(app, owner, "POST", &route, Some(two.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+    assert_ne!(second["id"], first["id"]);
+    let (status, replay) = send(app, owner, "POST", &route, Some(one)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["id"], first["id"]);
+    assert_eq!(replay["active"], false);
+    let (_, listed) = send(app, owner, "GET", &route, None).await;
+    assert_eq!(listed, json!([second.clone(), replay]));
+
+    let mut conflicting = two.clone();
+    conflicting["fields"][1]["values"] = json!(["advice"]);
+    assert_eq!(
+        send(app, owner, "POST", &route, Some(conflicting)).await.0,
+        StatusCode::CONFLICT
+    );
+    let download = format!("{route}/{}", first["id"].as_str().unwrap());
+    assert_eq!(
+        send(app, outsider, "GET", &route, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(app, outsider, "POST", &route, Some(two)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(app, outsider, "GET", &download, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(download)
+                .extension(owner.clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), pdf.len())
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), pdf.as_slice());
 }

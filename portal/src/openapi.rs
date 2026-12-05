@@ -1840,6 +1840,26 @@ fn canonical_document(base: &str) -> Value {
             "responses": { "200": { "description": "The plan with its filing rules" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Plan or Firm outside the caller's capability" }, "422": { "description": "Invalid filing rules" } }
           }
         },
+        "/app/api/firms/{id}/legal-plans/{plan_id}/claim-forms": {
+          "get": {
+            "summary": "List the Firm's active and previous ARAG claim form versions",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "plan_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Stored version IDs, active status, checksums, and field maps" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Plan or Firm outside the caller's capability" } }
+          },
+          "post": {
+            "summary": "Register and activate an approved ARAG claim blank and field map",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "plan_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["provider_version", "pdf_base64", "fields"], "properties": { "provider_version": { "type": "string" }, "pdf_base64": { "type": "string", "format": "byte" }, "fields": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["source", "field", "kind"], "properties": { "source": { "type": "string" }, "field": { "type": "string" }, "kind": { "enum": ["text", "button", "choice"] }, "values": { "type": "array", "items": { "type": "string" } } } } } } } } } },
+            "responses": { "200": { "description": "Repeated registration of an identical version" }, "201": { "description": "New active version" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Plan or Firm outside the caller's capability" }, "409": { "description": "Provider version already registered with different content" }, "422": { "description": "Invalid PDF or field map" } }
+          }
+        },
+        "/app/api/firms/{id}/legal-plans/{plan_id}/claim-forms/{version}": {
+          "get": {
+            "summary": "Read the exact blank PDF for a pinned version",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "plan_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "version", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "The approved blank PDF", "content": { "application/pdf": { "schema": { "type": "string", "format": "binary" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Version, Plan, or Firm outside the caller's capability" } }
+          }
+        },
         "/app/api/projects/{id}/legal-plan": {
           "get": {
             "summary": "Read how a Project is paid",
