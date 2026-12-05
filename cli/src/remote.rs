@@ -3125,15 +3125,39 @@ async fn document_transcribe_from(
             crate::document_sync::pointer_path_for_slug(root, Path::new(&source_slug));
         let pointer = crate::document_sync::read_pointer(&pointer_path)?
             .ok_or_else(|| anyhow!("{} does not exist", pointer_path.display()))?;
-        if !source_slug.to_ascii_lowercase().ends_with(".pdf") {
-            return Err(anyhow!("transcribe requires a PDF document pointer"));
+        let media = crate::media_transcribe::known_format(Path::new(&source_slug)).is_some();
+        if !media && !source_slug.to_ascii_lowercase().ends_with(".pdf") {
+            return Err(anyhow!(
+                "transcribe requires a PDF or supported recording pointer"
+            ));
         }
         let reviewed = text_file.map(read_reviewed_transcript).transpose()?;
+        if media {
+            anyhow::ensure!(
+                pointer.visibility == "internal",
+                "the source recording must be internal"
+            );
+            let text = reviewed.as_deref().context(
+                "run transcribe-media locally, then pass the reviewed text using --text-file",
+            )?;
+            crate::media_transcribe::verify_review(text, &pointer.current_version.sha256)?;
+        }
         let client = DocumentClient::connect(Some(host), project).await?;
         let revisions = client.list_revisions(&source_slug).await?;
         let source = source_revision(&pointer.current_version, &revisions.revisions)?;
+        if media {
+            anyhow::ensure!(
+                source.visibility == "internal",
+                "the live source recording must be internal"
+            );
+        }
         let (transcript, quality, description) = if let Some(transcript) = reviewed {
-            (transcript, "proofread", "Reviewed against the source scan.")
+            let description = if media {
+                "Reviewed against the source recording."
+            } else {
+                "Reviewed against the source scan."
+            };
+            (transcript, "proofread", description)
         } else {
             let bytes = client.download_revision(source.asset_id).await?;
             let digest = model::documents::sha256_hex(&bytes);
@@ -3157,6 +3181,11 @@ async fn document_transcribe_from(
             description,
         )
         .await?;
+        if media {
+            crate::document_sync::validate_upload_receipt(&filed, transcript.as_bytes())?;
+            let slug = transcript_slug(&source_slug)?;
+            crate::document_sync::write_uploaded_pointer(root, &slug, &filed)?;
+        }
         print!("{}", filed.to_yaml()?);
         Ok(())
     })
@@ -3177,7 +3206,7 @@ async fn upload_transcript(
         .filter(|stem| !stem.is_empty())
         .ok_or_else(|| anyhow!("source document slug has no filename stem"))?;
     let filename = format!("{stem}.transcript.md");
-    let transcript_slug = format!("transcripts/{filename}");
+    let transcript_slug = transcript_slug(source_slug)?;
     let derived_from = serde_json::json!({
         "document_id": source.asset_id,
         "version": source.version,
@@ -3199,6 +3228,18 @@ async fn upload_transcript(
             None,
         )
         .await
+}
+
+fn transcript_slug(source_slug: &str) -> Result<String> {
+    let source = Path::new(source_slug);
+    let stem = source
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .context("source document has no filename stem")?;
+    if crate::media_transcribe::known_format(source).is_some() {
+        return Ok(format!("transcripts/{source_slug}.transcript.md"));
+    }
+    Ok(format!("transcripts/{stem}.transcript.md"))
 }
 
 fn source_revision<'a>(
@@ -9591,6 +9632,100 @@ mod tests {
             document_transcribe_from(root.path(), &pointer_path, None).await,
             ExitCode::from(2)
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_proofread_recording_transcript_carries_the_exact_internal_source_revision() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let host = server.uri();
+        let _env = CredentialsEnv::new(&host);
+        let project = Uuid::now_v7();
+        let source_id = Uuid::now_v7();
+        let transcript_id = Uuid::now_v7();
+        let source_hash = "a".repeat(64);
+        let reviewed = format!("Reviewed against the recording.\nSource SHA-256: `{source_hash}`\nSynthetic transcript.\n");
+        let transcript_hash = model::documents::sha256_hex(reviewed.as_bytes());
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        std::fs::write(
+            root.join("navigator.yaml"),
+            format!("host: {host}\nproject: acme\n"),
+        )
+        .unwrap();
+        let slug = "Client Production/recording.wav";
+        let linked = "transcripts/Client Production/recording.wav.transcript.md";
+        let source_pointer = root.join(format!("blobs/{slug}.yaml"));
+        std::fs::create_dir_all(source_pointer.parent().unwrap()).unwrap();
+        let revision = |id, sha: &str, size, name: &str| {
+            serde_json::json!({
+                "version": 1, "asset_id": id, "created_at": "2026-12-01T00:00:00Z",
+                "sha256": sha, "size_bytes": size, "filename": name, "operative": true,
+                "visibility": "internal"
+            })
+        };
+        let source = revision(source_id, &source_hash, 100, "recording.wav");
+        let pointer_yaml = |kind: &str, version: serde_json::Value| {
+            let current = serde_json::json!({
+                "version": version["version"], "asset_id": version["asset_id"],
+                "created_at": version["created_at"], "sha256": version["sha256"],
+                "size_bytes": version["size_bytes"],
+            });
+            serde_json::json!({"kind": kind, "visibility": "internal", "current_version": current})
+        };
+        std::fs::write(
+            &source_pointer,
+            serde_yaml::to_string(&pointer_yaml("exhibit", source.clone())).unwrap(),
+        )
+        .unwrap();
+        let text = root.join("review.md");
+        std::fs::write(&text, &reviewed).unwrap();
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([{"id": project, "code": "acme"}])),
+            )
+            .mount(&server)
+            .await;
+        let collection = format!("/app/api/projects/{project}/documents");
+        let revisions = format!("{collection}/revisions");
+        Mock::given(method("GET"))
+            .and(path(&revisions))
+            .and(wiremock::matchers::query_param("slug", slug))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"kind":"exhibit","revisions":[source]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(&revisions))
+            .and(wiremock::matchers::query_param("slug", linked))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"kind":"transcript","revisions":[]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST")).and(path(&collection)).and(wiremock::matchers::body_partial_json(
+            serde_json::json!({"kind":"transcript","slug":linked,"visibility":"internal",
+                "transcript_quality":"proofread","derived_from":{"document_id":source_id,"version":1,"sha256":source_hash}})
+        )).respond_with(ResponseTemplate::new(201).set_body_json(pointer_yaml("transcript",
+            revision(transcript_id, &transcript_hash, reviewed.len(), "recording.transcript.md")
+        ))).expect(1).mount(&server).await;
+        assert_eq!(
+            document_transcribe_from(root, &source_pointer, Some(&text)).await,
+            ExitCode::SUCCESS
+        );
+        assert!(root.join(format!("blobs/{linked}.yaml")).is_file());
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| { !request.url.path().ends_with("/download") }));
     }
 
     #[tokio::test(flavor = "current_thread")]

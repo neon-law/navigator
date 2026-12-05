@@ -32,6 +32,7 @@ pub mod legal_plans;
 pub mod letterhead;
 pub mod login;
 pub mod matter_site;
+mod media_transcribe;
 pub mod palette;
 pub mod pii_audit;
 pub mod projects;

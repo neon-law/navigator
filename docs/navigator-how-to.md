@@ -45,6 +45,32 @@ Use `navigator project status --all` for readiness across participating open and
 the next seven days of Deadlines across Projects and indexes each Project’s drafts. Use `--json` to inspect the recorded
 agreements for each scope, billing and calendar access, and the sources that could not be read.
 
+## Set up local recording transcription
+
+Install the media tools on your Mac:
+
+```sh
+brew install whisper-cpp ffmpeg
+```
+
+Follow the [whisper.cpp model instructions](https://github.com/ggml-org/whisper.cpp#quick-start) to download
+`ggml-large-v3-turbo.bin` once. Keep the model on your Mac and pass its local path to Navigator.
+
+```sh
+navigator site document transcribe-media --file ./recording.wav --model /path/to/model.bin --out ./recording-review.md
+```
+
+The recording and conversion stay local. The Markdown draft records the source SHA-256 and timecodes. Check quiet or
+short answers and identify speakers against the recording. For a video with no audio, keep a timecoded visual log.
+
+In the Project checkout, file the source recording as internal. Keep the draft's SHA-256 line and replace its warning
+with `Reviewed against the recording.` after comparing the transcript with the recording. File the reviewed text by
+naming the recording's Pointer.
+
+```sh
+navigator site document transcribe blobs/path/recording.wav.yaml --text-file ./recording-review.md
+```
+
 ## Set up a Project checkout with Jujutsu
 
 On macOS, get the repository URL from the Project’s Navigator page. Replace the example URL and code in these commands

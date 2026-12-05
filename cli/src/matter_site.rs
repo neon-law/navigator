@@ -222,12 +222,24 @@ pub enum DocumentAction {
         #[arg(long)]
         record: bool,
     },
-    /// OCR a PDF revision locally or file a reviewed transcript.
+    /// Create a timecoded, unverified recording transcript locally with Whisper.
+    TranscribeMedia {
+        /// Local audio or video recording.
+        #[arg(long)]
+        file: PathBuf,
+        /// Already installed whisper.cpp model file.
+        #[arg(long)]
+        model: PathBuf,
+        /// New Markdown path for the unverified transcript.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// OCR a PDF revision locally or file a reviewed PDF or recording transcript.
     #[command(after_long_help = DOCUMENT_TRANSCRIBE_HELP)]
     Transcribe {
         /// Source document pointer under `blobs/`, or its bytes under `documents/`.
         pointer: PathBuf,
-        /// File a UTF-8 transcript already reviewed against this source PDF.
+        /// File a UTF-8 transcript reviewed against this exact source revision.
         #[arg(long)]
         text_file: Option<PathBuf>,
     },
@@ -927,6 +939,9 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
             letterhead,
             record,
         } => crate::document_sanitize::run(project, file, out, letterhead, record).await,
+        DocumentAction::TranscribeMedia { file, model, out } => {
+            crate::media_transcribe::run(file, model, out).await
+        }
         DocumentAction::Transcribe { pointer, text_file } => {
             remote::document_transcribe(&pointer, text_file.as_deref()).await
         }
