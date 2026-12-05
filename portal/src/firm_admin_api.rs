@@ -19,7 +19,7 @@ use store::brands::BrandError;
 use store::firms::FirmError;
 use uuid::Uuid;
 
-use crate::api::{AdminSession, ApiError, ApiState};
+use crate::api::{AdminSession, ApiError, ApiState, LawyerSession};
 
 fn conflict(message: &str) -> Response {
     (
@@ -129,6 +129,65 @@ pub(crate) async fn set_hearing_policy(
                 "hearing buffers must be at most 720 minutes and the daily cap must be between 1 and 30".into()
             ).into_response()
         },
+        Err(error) => firm_refusal(&error),
+    }
+}
+
+/// Resolve the serving Brand to the Firm this account is admitted to read.
+pub(crate) async fn mail_provider(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    brand: Option<axum::Extension<views::brand::BrandKey>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+        return Err(ApiError::Forbidden);
+    }
+    let brand = brand.ok_or(ApiError::NotFound)?;
+    let firm = store::firms::firm_id_for_brand_key(&state.application_store, brand.0.as_str())
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let allowed = store::firm_capability::FirmCapability::ViewDirectory
+        .resolve(
+            &state.application_store,
+            session.role,
+            session.person_id,
+            firm,
+        )
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    if !allowed.is_allowed() {
+        return Err(ApiError::NotFound);
+    }
+    let settings = store::firms::mail_provider(firm)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    Ok(Json(serde_json::json!({"firm_id": firm, "mail": settings})))
+}
+
+pub(crate) async fn set_mail_provider(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(id): Path<Uuid>,
+    Json(settings): Json<model::mail_provider::MailProvider>,
+) -> Response {
+    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+        return ApiError::Forbidden.into_response();
+    }
+    match store::firms::set_mail_provider(
+        &state.application_store,
+        session.role,
+        session.person_id,
+        id,
+        settings,
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(FirmError::InvalidMailProvider) => ApiError::MalformedBody(
+            "Outlook requires a nonzero tenant id and public client id".into(),
+        )
+        .into_response(),
         Err(error) => firm_refusal(&error),
     }
 }
