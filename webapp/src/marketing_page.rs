@@ -2321,23 +2321,26 @@ mod tests {
                 overline: "2027 prices".to_string(),
                 heading: "Each stage, priced".to_string(),
                 description: None,
-                items: vec![Step {
-                    title: "If you agree".to_string(),
-                    body: Vec::new(),
-                    image: None,
-                    price: Some("$500".to_string()),
-                    cadence: Some("flat fee".to_string()),
-                    id: Some("agree".to_string()),
-                    after: Vec::new(),
-                }, Step {
-                    title: "Final judgment".to_string(),
-                    body: Vec::new(),
-                    image: None,
-                    price: None,
-                    cadence: None,
-                    id: Some("judgment".to_string()),
-                    after: vec!["agree".to_string()],
-                }],
+                items: vec![
+                    Step {
+                        title: "If you agree".to_string(),
+                        body: Vec::new(),
+                        image: None,
+                        price: Some("$500".to_string()),
+                        cadence: Some("flat fee".to_string()),
+                        id: Some("agree".to_string()),
+                        after: Vec::new(),
+                    },
+                    Step {
+                        title: "Final judgment".to_string(),
+                        body: Vec::new(),
+                        image: None,
+                        price: None,
+                        cadence: None,
+                        id: Some("judgment".to_string()),
+                        after: vec!["agree".to_string()],
+                    },
+                ],
             }];
             rsx! {
                 MarketingPage {
@@ -2349,8 +2352,14 @@ mod tests {
             }
         }
         let out = render(app);
-        assert!(out.contains(r#"<ol class="fm-steps fm-steps--path""#), "{out}");
-        assert!(out.contains(r#"<span class="fm-step__amount">$500</span>"#), "{out}");
+        assert!(
+            out.contains(r#"<ol class="fm-steps fm-steps--path""#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"<span class="fm-step__amount">$500</span>"#),
+            "{out}"
+        );
         assert!(out.contains("flat fee"), "{out}");
         assert!(out.contains(r#"class="stage-graph""#), "graph: {out}");
         assert!(out.contains("url(#prices-arrow)"), "edge: {out}");

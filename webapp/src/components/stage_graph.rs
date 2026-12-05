@@ -24,7 +24,7 @@ pub(crate) struct StageNode {
     pub after: Vec<String>,
 }
 
-const NODE_W: f64 = 216.0;
+const NODE_W: f64 = 256.0;
 const NODE_H: f64 = 64.0;
 const GAP_X: f64 = 24.0;
 const GAP_Y: f64 = 56.0;
@@ -93,14 +93,9 @@ fn runs_left(x: f64, width: f64, centred_left: bool) -> bool {
 
 /// The SVG path for the edge from `from` to `to`. A skipping edge runs down
 /// the side margin in its own `lane`, outward from the nodes, so two of them
-/// never share a line.
+/// never share a line. Lane 0 is innermost.
 #[allow(clippy::cast_precision_loss)]
-fn edge_path(
-    from: (f64, f64),
-    to: (f64, f64),
-    skip: Option<(bool, usize)>,
-    width: f64,
-) -> String {
+fn edge_path(from: (f64, f64), to: (f64, f64), skip: Option<(bool, usize)>, width: f64) -> String {
     let (fx, fy) = from;
     let (tx, ty) = to;
     let Some((left, lane)) = skip else {
@@ -117,31 +112,52 @@ fn edge_path(
     format!("M{start},{sy} H{side} V{ey} H{end}")
 }
 
+/// Every edge's SVG path. An edge that skips a row runs down a side margin;
+/// on each side the shorter skips take the inner lanes, so a longer one runs
+/// outside them and no two cross.
+fn edges(nodes: &[StageNode], rank: &[usize], positions: &[(f64, f64)], width: f64) -> Vec<String> {
+    let (mut lefts, mut rights) = (0usize, 0usize);
+    let mut links = Vec::new();
+    for (child, node) in nodes.iter().enumerate() {
+        for parent in node
+            .after
+            .iter()
+            .filter_map(|id| nodes.iter().position(|n| &n.id == id))
+        {
+            let side = (rank[child] > rank[parent] + 1).then(|| {
+                let left = runs_left(positions[parent].0, width, lefts <= rights);
+                *if left { &mut lefts } else { &mut rights } += 1;
+                left
+            });
+            links.push((parent, child, side));
+        }
+    }
+    let span = |(parent, child): (usize, usize)| rank[child] - rank[parent];
+    links
+        .iter()
+        .enumerate()
+        .map(|(i, &(parent, child, side))| {
+            let skip = side.map(|left| {
+                let mine = (span((parent, child)), i);
+                let lane = links
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, (p, c, s))| *s == Some(left) && (span((*p, *c)), *j) < mine)
+                    .count();
+                (left, lane)
+            });
+            edge_path(positions[parent], positions[child], skip, width)
+        })
+        .collect()
+}
+
 /// The stage graph. `id_prefix` keeps the arrowhead marker's id unique when a
 /// page carries more than one graph.
 #[component]
 pub(crate) fn StageGraph(nodes: Vec<StageNode>, id_prefix: String) -> Element {
     let (width, height, positions, rank) = layout(&nodes);
     let marker = format!("{id_prefix}-arrow");
-    let edges: Vec<String> = nodes
-        .iter()
-        .enumerate()
-        .flat_map(|(child, node)| {
-            node.after
-                .iter()
-                .filter_map(|id| nodes.iter().position(|n| &n.id == id))
-                .map(move |parent| (parent, child))
-        })
-        .scan((0usize, 0usize), |(lefts, rights), (parent, child)| {
-            let skip = (rank[child] > rank[parent] + 1).then(|| {
-                let left = runs_left(positions[parent].0, width, lefts <= rights);
-                let lanes = if left { &mut *lefts } else { &mut *rights };
-                *lanes += 1;
-                (left, *lanes - 1)
-            });
-            Some(edge_path(positions[parent], positions[child], skip, width))
-        })
-        .collect();
+    let edges = edges(&nodes, &rank, &positions, width);
     rsx! {
         div { class: "stage-graph", "aria-hidden": "true",
             svg {
@@ -220,7 +236,11 @@ mod tests {
 
     #[test]
     fn a_cycle_or_unknown_id_does_not_hang_the_layout() {
-        let nodes = vec![node("a", &["b"]), node("b", &["a"]), node("c", &["missing"])];
+        let nodes = vec![
+            node("a", &["b"]),
+            node("b", &["a"]),
+            node("c", &["missing"]),
+        ];
         let rank = ranks(&nodes);
         assert!(rank.iter().all(|&r| r < nodes.len()), "{rank:?}");
         assert_eq!(rank[2], 0);
