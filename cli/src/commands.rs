@@ -5310,8 +5310,13 @@ pub fn run_validate_fix(dir: &std::path::Path) -> ExitCode {
 #[must_use]
 pub fn run_validate_scan(dir: &std::path::Path, errors_only: bool) -> ExitCode {
     let question_codes = rules::canonical_question_codes();
+    let form_pins = forms::registry()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|form| (form.code.to_string(), form.pinned_sha256().to_string()));
     let mut report = match rules::ClassifiedRuleEngine::new()
         .with_question_codes(question_codes)
+        .with_form_pins(form_pins)
         .lint_directory(dir)
     {
         Ok(report) => report,

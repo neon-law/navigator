@@ -123,11 +123,22 @@ fn sample_answers(form_code: &str) -> BTreeMap<String, String> {
             ),
             ("people__trustees", two_people()),
         ],
+        code if code.starts_with("wa__fl_")
+            || matches!(
+                code,
+                "wa__domestic_case_cover_sheet" | "wa__po_003" | "wa__gr34_financial_statement"
+            ) =>
+        {
+            vec![("custom_text__case_number", "SYNTHETIC-CASE".to_string())]
+        }
         "us__form_4626" => vec![
             ("entity__client.name", "Example Manufacturing".to_string()),
             ("custom_datetime__first_year_end", "2025-12-31".to_string()),
             ("custom_yes_no__above_threshold", "no".to_string()),
-            ("schedule__part_i", r#"[{"line":"1a","a":15,"b":0}]"#.to_string()),
+            (
+                "schedule__part_i",
+                r#"[{"line":"1a","a":15,"b":0}]"#.to_string(),
+            ),
         ],
         "us__form_w9" => vec![
             ("entity__taxpayer.name", "Example Manufacturing".to_string()),
@@ -1482,6 +1493,14 @@ fn flattened_text_smoke_values(form_code: &str) -> &'static [&'static str] {
     match form_code {
         "nv__llc_formation" | "nv__profit_corp_formation" | "nv__business_trust_formation" => {
             &["Neon Law Services", "Aries Client"]
+        }
+        code if code.starts_with("wa__fl_")
+            || matches!(
+                code,
+                "wa__domestic_case_cover_sheet" | "wa__po_003" | "wa__gr34_financial_statement"
+            ) =>
+        {
+            &["SYNTHETIC-CASE"]
         }
         "us__form_4626" | "us__form_w9" => &["Example Manufacturing"],
         "us__naturalization" => &["1990-04-12", "maria@example.com", "Santos Gómez", "María"],

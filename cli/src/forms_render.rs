@@ -120,6 +120,14 @@ fn render(
         None => project_blank(file, frontmatter, &code, &origin_url)?,
     };
 
+    if form.is_some() {
+        if let Some(pin) = rules::frontmatter::field(frontmatter, "form_sha256") {
+            forms::verify_sha256(&pin, &blank).map_err(|_| {
+                format!("the notation pins a superseded revision of `{code}`; review the current official blank")
+            })?;
+        }
+    }
+
     // Structural verification: strip a static XFA packet when present
     // (the same preprocessing `forms re-author` applies) and require the
     // result to parse as an AcroForm. Unreadable bytes refuse loudly —

@@ -170,6 +170,20 @@ pub const ALLOWED_CUSTOM_TEXT_ROLES: &[&str] = &[
     // State Bar of Nevada RPC 7.5A registration exhibits: firm-supplied narratives the Bar asks for as prose.
     "attorney_licensure", // Exhibit A: each attorney's licensing jurisdictions and good standing
     "pending_discipline", // Exhibit B: pending discipline or investigation, or a statement that there is none
+    // Printed Washington family-law boxes answered with case-specific words.
+    "item_1_petitioner_county",
+    "item_1_respondent_county",
+    "item_2_hearing_calendar",
+    "item_2_hearing_department",
+    "item_2_hearing_time",
+    "item_2_immediate_harm",
+    "item_2_marriage_location",
+    "item_3_hearing_purpose",
+    "item_3_notice_facts",
+    "item_3_privacy_reason",
+    "item_4_custodian",
+    "item_5_unavailable_explanation",
+    "item_filing_county",
     // Wave-two court blanks: composed caption and address lines, court and
     // collections-agency labels, and narrative detail boxes that the blanks
     // print as single lines but the intake keeps typed in the matter record.

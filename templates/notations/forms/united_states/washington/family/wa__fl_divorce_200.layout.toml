@@ -1,0 +1,60 @@
+form_code = "wa__fl_divorce_200"
+
+[[field]]
+name = "custom_text__county"
+page = 1
+rect = [361, 555, 527, 569]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [362, 518, 535, 532]
+
+[[field]]
+name = "person__petitioner.name"
+page = 1
+rect = [82, 498, 304, 513]
+
+[[field]]
+name = "person__respondent.name"
+page = 1
+rect = [82, 452, 304, 467]
+
+[[field]]
+name = "custom_yes_no__item_end_marriage"
+page = 1
+rect = [112, 369, 121, 378]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_end_domestic_partnership"
+page = 1
+rect = [112, 356, 121, 365]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_valid_marriage"
+page = 1
+rect = [301, 369, 310, 378]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_valid_domestic_partnership"
+page = 1
+rect = [301, 356, 310, 365]
+checkbox = true
+
+[[field]]
+name = "address__item_service_mailing.formatted"
+page = 1
+rect = [80, 238, 531, 255]
+
+[[field]]
+name = "custom_text__item_filing_county"
+page = 1
+rect = [317, 140, 529, 155]
+
+[[field]]
+name = "address__item_filing_mailing.formatted"
+page = 1
+rect = [79, 106, 530, 123]

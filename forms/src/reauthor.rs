@@ -28,6 +28,46 @@ pub const UNMAPPED_PREFIX: &str = "unmapped__";
 /// layer, tied to the exact bytes by the sibling `.sha256` pin.
 const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
     (
+        "wa__domestic_case_cover_sheet",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__domestic_case_cover_sheet.fields"),
+    ),
+    (
+        "wa__fl_divorce_200",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_200.fields"),
+    ),
+    (
+        "wa__fl_divorce_201",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_201.fields"),
+    ),
+    (
+        "wa__fl_divorce_221",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_221.fields"),
+    ),
+    (
+        "wa__fl_divorce_222",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_222.fields"),
+    ),
+    (
+        "wa__fl_divorce_223",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_223.fields"),
+    ),
+    (
+        "wa__fl_all_family_001",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_all_family_001.fields"),
+    ),
+    (
+        "wa__fl_all_family_140",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_all_family_140.fields"),
+    ),
+    (
+        "wa__fl_all_family_185",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_all_family_185.fields"),
+    ),
+    (
+        "wa__po_003",
+        include_str!("../../templates/notations/forms/united_states/washington/family/wa__po_003.fields"),
+    ),
+    (
         "us__form_4626",
         include_str!("../../templates/notations/forms/united_states/federal/irs/us__form_4626.fields"),
     ),

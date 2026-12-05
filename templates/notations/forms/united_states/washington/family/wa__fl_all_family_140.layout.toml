@@ -1,0 +1,42 @@
+form_code = "wa__fl_all_family_140"
+
+[[field]]
+name = "custom_text__county"
+page = 1
+rect = [361, 555, 527, 569]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [362, 531, 535, 545]
+
+[[field]]
+name = "person__petitioner.name"
+page = 1
+rect = [82, 504, 304, 519]
+
+[[field]]
+name = "person__respondent.name"
+page = 1
+rect = [82, 454, 304, 469]
+
+[[field]]
+name = "custom_yes_no__item_1_temporary_order"
+page = 1
+rect = [128.0, 325.0, 137.0, 334.0]
+checkbox = true
+
+[[field]]
+name = "person__item_2_first_child.name"
+page = 1
+rect = [128, 227, 267, 242]
+
+[[field]]
+name = "person__item_2_second_child.name"
+page = 1
+rect = [340, 227, 482, 242]
+
+[[field]]
+name = "custom_text__item_4_custodian"
+page = 2
+rect = [120, 660, 530, 674]

@@ -1,0 +1,26 @@
+form_code = "wa__po_003"
+
+[[field]]
+name = "custom_text__county"
+page = 1
+rect = [128, 579, 534, 594]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [135, 559, 522, 576]
+
+[[field]]
+name = "person__item_1_restrained_person.name"
+page = 1
+rect = [75, 485, 428, 501]
+
+[[field]]
+name = "person__item_4_protected_person.name"
+page = 2
+rect = [75, 293, 430, 310]
+
+[[field]]
+name = "custom_datetime__item_4_protected_birth_date"
+page = 2
+rect = [442, 293, 535, 310]

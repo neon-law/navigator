@@ -1,0 +1,49 @@
+form_code = "wa__fl_divorce_221"
+
+[[field]]
+name = "custom_text__county"
+page = 1
+rect = [361, 555, 527, 569]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [362, 533, 535, 547]
+
+[[field]]
+name = "person__petitioner.name"
+page = 1
+rect = [82, 497, 304, 512]
+
+[[field]]
+name = "person__respondent.name"
+page = 1
+rect = [82, 455, 304, 470]
+
+[[field]]
+name = "custom_yes_no__item_1_petitioner_moves"
+page = 2
+rect = [215.0, 709.0, 224.0, 718.0]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_1_respondent_moves"
+page = 2
+rect = [284.0, 709.0, 293.0, 718.0]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_1_children_protected"
+page = 2
+rect = [108.5, 678.0, 117.5, 687.0]
+checkbox = true
+
+[[field]]
+name = "custom_text__item_2_immediate_harm"
+page = 2
+rect = [111, 472, 527, 556]
+
+[[field]]
+name = "custom_text__item_3_notice_facts"
+page = 2
+rect = [127, 254, 532, 298]

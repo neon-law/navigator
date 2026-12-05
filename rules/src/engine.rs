@@ -249,6 +249,7 @@ impl RuleEngine {
 pub struct ClassifiedRuleEngine {
     filter: Box<dyn FileFilter>,
     valid_question_codes: Vec<String>,
+    form_pins: std::collections::BTreeMap<String, String>,
 }
 
 impl ClassifiedRuleEngine {
@@ -257,6 +258,7 @@ impl ClassifiedRuleEngine {
         Self {
             filter: Box::new(DefaultFileFilter::default()),
             valid_question_codes: canonical_question_codes(),
+            form_pins: std::collections::BTreeMap::new(),
         }
     }
 
@@ -269,6 +271,13 @@ impl ClassifiedRuleEngine {
     #[must_use]
     pub fn with_filter(mut self, filter: Box<dyn FileFilter>) -> Self {
         self.filter = filter;
+        self
+    }
+
+    /// Compare explicitly pinned form notations to the current published pins.
+    #[must_use]
+    pub fn with_form_pins(mut self, pins: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.form_pins = pins.into_iter().collect();
         self
     }
 
@@ -306,10 +315,32 @@ impl ClassifiedRuleEngine {
                 &file,
                 &self.valid_question_codes,
             ));
+            report
+                .violations
+                .extend(form_pin_warning(&file, &self.form_pins));
             report.files_scanned += 1;
         }
         Ok(report)
     }
+}
+
+fn form_pin_warning(
+    file: &SourceFile,
+    pins: &std::collections::BTreeMap<String, String>,
+) -> Option<Violation> {
+    let frontmatter = crate::frontmatter::extract(&file.contents)?;
+    let code = crate::frontmatter::field(frontmatter, "form")?;
+    let declared = crate::frontmatter::field(frontmatter, "form_sha256")?;
+    let expected = pins.get(&code)?;
+    (declared != *expected).then(|| Violation {
+        path: file.path.clone(),
+        line: 1,
+        range: 0..0,
+        code: "N135",
+        message: format!(
+            "form `{code}` pins a superseded revision; review the current official blank"
+        ),
+    })
 }
 
 impl Default for ClassifiedRuleEngine {

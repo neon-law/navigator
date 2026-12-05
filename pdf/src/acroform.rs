@@ -690,6 +690,170 @@ pub fn blank_acroform_with(specs: &[FieldSpec]) -> Vec<u8> {
     out
 }
 
+/// An AcroForm field placed on an official PDF that has no existing field layer.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionedField {
+    pub name: String,
+    /// One-based page in the published blank.
+    pub page: u32,
+    /// Native PDF box from the page's lower-left in points.
+    pub rect: [f32; 4],
+    /// A printed checkbox with `yes` as its checked value.
+    #[serde(default)]
+    pub checkbox: bool,
+}
+
+/// Add a field layer while keeping the official blank's page content and geometry.
+///
+/// # Errors
+/// Refuses an existing field layer, a repeated name, a missing page, or a rectangle outside it.
+pub fn with_positioned_fields(
+    bytes: &[u8],
+    fields: &[PositionedField],
+) -> Result<Vec<u8>, PdfError> {
+    let mut doc = Document::load_mem(bytes).map_err(|error| PdfError::Lopdf(error.to_string()))?;
+    let catalog = doc
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .map_err(|error| PdfError::Lopdf(error.to_string()))?;
+    let existing = doc
+        .get_dictionary(catalog)
+        .map_err(|error| PdfError::Lopdf(error.to_string()))?
+        .get(b"AcroForm")
+        .ok();
+    let empty = existing.is_none()
+        || resolve_dict(&doc, existing)
+            .and_then(|form| form.get(b"Fields").ok())
+            .and_then(|fields| {
+                fields
+                    .as_reference()
+                    .ok()
+                    .map_or(Some(fields), |id| doc.get_object(id).ok())
+            })
+            .and_then(|fields| fields.as_array().ok())
+            .is_some_and(Vec::is_empty);
+    if !empty || fields.is_empty() {
+        return Err(PdfError::Reauthor(
+            "positioned fields need an unfillable PDF and a nonempty layout".into(),
+        ));
+    }
+    let pages = doc.get_pages();
+    let mut names = BTreeSet::new();
+    let mut ids = Vec::with_capacity(fields.len());
+    let mut appearances = None;
+    for field in fields {
+        if field.name.is_empty() || !names.insert(&field.name) {
+            return Err(PdfError::Reauthor(format!(
+                "empty or repeated field name `{}`",
+                field.name
+            )));
+        }
+        let page = *pages.get(&field.page).ok_or_else(|| {
+            PdfError::Reauthor(format!("missing page {} for `{}`", field.page, field.name))
+        })?;
+        let page_dict = doc
+            .get_dictionary(page)
+            .map_err(|error| PdfError::Lopdf(error.to_string()))?;
+        let bounds = crate::passage::inherited(&doc, page_dict, b"CropBox")
+            .or_else(|| crate::passage::inherited(&doc, page_dict, b"MediaBox"));
+        let [left, bottom, right, top] = four_floats(bounds.as_ref())
+            .ok_or_else(|| PdfError::Reauthor("missing official page box".into()))?;
+        let [x0, y0, x1, y1] = field.rect;
+        if !(left <= x0 && bottom <= y0 && x0 < x1 && y0 < y1 && x1 <= right && y1 <= top) {
+            return Err(PdfError::Reauthor(format!(
+                "field `{}` is outside page {}",
+                field.name, field.page
+            )));
+        }
+        let field_id = if field.checkbox {
+            let field_id = add_checkbox_field(&mut doc, page, &field.name, "yes");
+            let ap = appearances.get_or_insert_with(|| pointed_check_appearance(&mut doc));
+            doc.get_dictionary_mut(field_id)
+                .map_err(|error| PdfError::Lopdf(error.to_string()))?
+                .set("AP", ap.clone());
+            field_id
+        } else {
+            add_text_field(&mut doc, page, &field.name)
+        };
+        doc.get_dictionary_mut(field_id)
+            .map_err(|error| PdfError::Lopdf(error.to_string()))?
+            .set("Rect", Object::Array(field.rect.map(Object::Real).to_vec()));
+        append_widget_annotation(&mut doc, page, field_id)?;
+        ids.push(Object::Reference(field_id));
+    }
+    let font = doc.add_object(helvetica_font());
+    let mut fonts = Dictionary::new();
+    fonts.set("Helv", Object::Reference(font));
+    let mut resources = Dictionary::new();
+    resources.set("Font", fonts);
+    let mut form = Dictionary::new();
+    form.set("Fields", Object::Array(ids));
+    form.set("DA", Object::string_literal("/Helv 0 Tf 0 g"));
+    form.set("DR", resources);
+    let form = doc.add_object(form);
+    doc.get_dictionary_mut(catalog)
+        .map_err(|error| PdfError::Lopdf(error.to_string()))?
+        .set("AcroForm", Object::Reference(form));
+    let mut out = Vec::new();
+    doc.save_to(&mut out)
+        .map_err(|error| PdfError::Lopdf(error.to_string()))?;
+    Ok(out)
+}
+
+fn append_widget_annotation(
+    doc: &mut Document,
+    page: ObjectId,
+    field_id: ObjectId,
+) -> Result<(), PdfError> {
+    let object = Object::Reference(field_id);
+    match annots_slot(doc, page) {
+        Some(AnnotsSlot::Indirect(id)) => {
+            let annots = doc
+                .objects
+                .get_mut(&id)
+                .and_then(|entry| entry.as_array_mut().ok())
+                .ok_or_else(|| PdfError::Reauthor("malformed indirect page annotations".into()))?;
+            annots.push(object);
+        }
+        slot => {
+            let page = doc
+                .get_dictionary_mut(page)
+                .map_err(|error| PdfError::Lopdf(error.to_string()))?;
+            if slot.is_none() {
+                page.set("Annots", Object::Array(Vec::new()));
+            }
+            page.get_mut(b"Annots")
+                .and_then(Object::as_array_mut)
+                .map_err(|error| PdfError::Lopdf(error.to_string()))?
+                .push(object);
+        }
+    }
+    Ok(())
+}
+
+fn pointed_check_appearance(doc: &mut Document) -> Object {
+    let mut form = Dictionary::new();
+    form.set("Type", Object::Name(b"XObject".to_vec()));
+    form.set("Subtype", Object::Name(b"Form".to_vec()));
+    form.set(
+        "BBox",
+        Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]),
+    );
+    let marked = doc.add_object(Stream::new(
+        form.clone(),
+        b"q 0 G 1 w 1 5 m 4 2 l 9 9 l S Q".to_vec(),
+    ));
+    let empty = doc.add_object(Stream::new(form, Vec::new()));
+    let mut states = Dictionary::new();
+    states.set("yes", Object::Reference(marked));
+    states.set("Off", Object::Reference(empty));
+    let mut appearances = Dictionary::new();
+    appearances.set("N", states);
+    Object::Dictionary(appearances)
+}
+
 /// Read back the `/V` value of a top-level field by `/T` name. A test
 /// helper for round-trip assertions; returns `None` if the field or its
 /// value is absent. A `Btn` field's Name-typed `/V` reads back as the
@@ -3006,6 +3170,29 @@ mod tests {
             .as_deref(),
             Some("Off")
         );
+    }
+
+    #[test]
+    fn positioned_fields_replace_empty_forms_and_keep_existing_page_geometry() {
+        let flat = blank_acroform(&[]);
+        let fields = [super::PositionedField {
+            name: "custom_yes_no__item_consent".into(),
+            page: 1,
+            rect: [40.0, 550.0, 49.0, 559.0],
+            checkbox: true,
+        }];
+        let authored = super::with_positioned_fields(&flat, &fields).unwrap();
+        let checked = fill_acroform(
+            &authored,
+            &self::fields(&[("custom_yes_no__item_consent", "yes")]),
+        )
+        .unwrap();
+        let printed = flatten(&checked).unwrap();
+        assert_eq!(widget_annotation_count(&printed).unwrap(), 0);
+        let doc = Document::load_mem(&printed).unwrap();
+        let page = doc.get_pages()[&1];
+        assert!(String::from_utf8_lossy(&doc.get_page_content(page)).contains("NavFlatX0"));
+        assert!(super::with_positioned_fields(&authored, &fields).is_err());
     }
 
     #[test]

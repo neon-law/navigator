@@ -95,16 +95,38 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 /// `NAVIGATOR_ASSETS_BUCKET` env var — the public `<project>-assets`
 /// bucket, deliberately distinct from the documents bucket so blanks
 /// never land in the confidential lane (and vice versa).
-pub fn run_sync(bucket: Option<&str>) -> ExitCode {
+pub fn run_sync(bucket: Option<&str>, selected: &[String], sources: Option<&Path>) -> ExitCode {
     with_assets_storage("forms sync", bucket, |storage| async move {
-        sync_all(storage.as_ref(), &workspace_root()?).await
+        sync_all(storage.as_ref(), &workspace_root()?, selected, sources).await
     })
 }
 
-/// The body of `hudson forms sync`: sync every registry form resolved
-/// onto `root`, printing one line per form and a closing tally.
-async fn sync_all(storage: &dyn StorageService, root: &Path) -> anyhow::Result<()> {
-    let items = items_from_registry(root)?;
+/// Sync the selected registry forms, or the whole registry when none are named.
+async fn sync_all(
+    storage: &dyn StorageService,
+    root: &Path,
+    selected: &[String],
+    sources: Option<&Path>,
+) -> anyhow::Result<()> {
+    let mut items = items_from_registry(root)?;
+    for code in selected {
+        anyhow::ensure!(
+            items.iter().any(|item| &item.code == code),
+            "unknown form code `{code}`"
+        );
+    }
+    items.retain(|item| selected.is_empty() || selected.contains(&item.code));
+    if let Some(sources) = sources {
+        for item in &items {
+            let source = sources.join(format!("{}-official.pdf", item.code));
+            original_bytes(&item.local_blank, &source).map_err(|error| {
+                anyhow::anyhow!(
+                    "official revision for `{}` failed its source pin: {error}",
+                    item.code
+                )
+            })?;
+        }
+    }
     let mut vendored = 0usize;
     let mut verified = 0usize;
     for item in &items {
@@ -168,7 +190,16 @@ async fn print_fields(storage: &dyn StorageService, code: &str) -> anyhow::Resul
 /// prints the human steps that remain: visual QA of the filled blank,
 /// `hudson forms sync` to vendor + re-pin, and deleting the
 /// `.fields.toml` the transform just consumed.
-pub fn run_reauthor(code: &str, bucket: Option<&str>) -> ExitCode {
+pub fn run_reauthor(code: &str, bucket: Option<&str>, source: Option<&Path>) -> ExitCode {
+    if let Some(source) = source {
+        return match workspace_root().and_then(|root| reauthor_source(&root, code, source)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("navigator: forms re-author: {error:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let code = code.to_string();
     with_assets_storage("forms re-author", bucket, |storage| async move {
         reauthor(storage.as_ref(), &workspace_root()?, &code).await
@@ -204,24 +235,70 @@ async fn reauthor(storage: &dyn StorageService, root: &Path, code: &str) -> anyh
     let states = questionnaire_states(root, form.object_path)?;
     let reauthored = reauthor_bytes(&map, &blank.bytes, &states)?;
 
+    write_reauthored(code, &local_blank, &reauthored)
+}
+
+fn reauthor_source(root: &Path, code: &str, source: &Path) -> anyhow::Result<()> {
+    let form = forms::get(code)?
+        .ok_or_else(|| anyhow::anyhow!("`{code}` is not in the vendored forms registry"))?;
+    let local_blank = root
+        .join("templates")
+        .join("notations")
+        .join(form.object_path);
+    let blank = original_bytes(&local_blank, source)?;
+    let states = questionnaire_states(root, form.object_path)?;
+    let layout_path = local_blank.with_extension("layout.toml");
+    let reauthored = if layout_path.is_file() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Layout {
+            form_code: String,
+            field: Vec<pdf::acroform::PositionedField>,
+        }
+        let layout: Layout = toml::from_str(&std::fs::read_to_string(layout_path)?)?;
+        anyhow::ensure!(
+            layout.form_code == code,
+            "the layout declares a different form code"
+        );
+        for field in &layout.field {
+            let state = field.name.split('.').next().unwrap_or(&field.name);
+            anyhow::ensure!(
+                states.iter().any(|declared| declared == state),
+                "form field `{}` needs a declared questionnaire state",
+                field.name
+            );
+        }
+        pdf::acroform::with_positioned_fields(&blank, &layout.field)?
+    } else {
+        let map = load_reauthor_map(root, form.object_path)?;
+        reauthor_bytes(&map, &blank, &states)?
+    };
+    write_reauthored(code, &local_blank, &reauthored)
+}
+
+fn original_bytes(local_blank: &Path, source: &Path) -> anyhow::Result<Vec<u8>> {
+    let source_pin = std::fs::read_to_string(local_blank.with_extension("source.sha256"))?;
+    let blank = std::fs::read(source)?;
+    forms::verify_sha256(source_pin.trim(), &blank)?;
+    Ok(blank)
+}
+
+fn write_reauthored(code: &str, local_blank: &Path, reauthored: &[u8]) -> anyhow::Result<()> {
     if let Some(parent) = local_blank.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&local_blank, &reauthored)?;
-    let mut manifest = pdf::field_names(&reauthored)?;
+    std::fs::write(local_blank, reauthored)?;
+    let mut manifest = pdf::field_names(reauthored)?;
     manifest.sort();
     let manifest_path = local_blank.with_extension("fields");
     std::fs::write(&manifest_path, manifest.join("\n") + "\n")?;
-
     println!(
         "navigator: forms re-author: `{code}` re-authored ({} fields)",
         manifest.len()
     );
     println!("  working copy: {}", local_blank.display());
     println!("  manifest:     {}", manifest_path.display());
-    println!("  next: fill the working copy with sample answers and visually QA it,");
-    println!("        then `hudson forms sync` to vendor + re-pin, and delete the");
-    println!("        `.fields.toml` this transform consumed.");
+    println!("  SHA-256:      {}", forms::sha256_hex(reauthored));
     Ok(())
 }
 
@@ -1061,7 +1138,7 @@ mod tests {
             .unwrap();
         }
 
-        sync_all(&storage, root.path())
+        sync_all(&storage, root.path(), &[], None)
             .await
             .expect("first run vendors");
         for it in &items {
@@ -1076,7 +1153,7 @@ mod tests {
             );
         }
         // Idempotent with the working copies still present.
-        sync_all(&storage, root.path())
+        sync_all(&storage, root.path(), &[], None)
             .await
             .expect("second run is a no-op");
 
@@ -1085,7 +1162,7 @@ mod tests {
         for it in &items {
             std::fs::remove_file(&it.local_blank).unwrap();
         }
-        sync_all(&storage, root.path())
+        sync_all(&storage, root.path(), &[], None)
             .await
             .expect("bucket objects verify against their rewritten pins");
     }
@@ -1094,7 +1171,9 @@ mod tests {
     async fn sync_all_stops_at_the_first_form_whose_blank_is_missing() {
         let storage = fs_storage("sync-all-missing").await;
         let root = tempfile::tempdir().unwrap();
-        let err = sync_all(&storage, root.path()).await.unwrap_err();
+        let err = sync_all(&storage, root.path(), &[], None)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("no working copy"), "{err:#}");
     }
 

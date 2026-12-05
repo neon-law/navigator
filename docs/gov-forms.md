@@ -67,7 +67,7 @@ Use a scalar for a single answer, a map for record properties such as `entity__c
 corresponding field. For example, `--answer 'people__managing_members.0.title=Manager'` overrides the first row's title.
 The `.fields` manifest lists the answer paths the PDF accepts.
 
-Hudson verifies the pinned blank before filling it. It uses the checkout's working copy, the local cache, or a download
+Navigator verifies the pinned blank before filling it. It uses the checkout's working copy, the local cache, or a download
 from the configured assets storage. Set `NAVIGATOR_ASSETS_BUCKET` to use the deployment's assets bucket, or place a
 pin-matching blank beside the catalog card for a local render. Use `--ci` to prevent a download.
 
@@ -143,6 +143,26 @@ remain the human steps.
 All three subcommands target `NAVIGATOR_ASSETS_BUCKET` (or `--bucket`) and honor the `NAVIGATOR_STORAGE_ENDPOINT`
 emulator override, so the commands vendor into KIND's SeaweedFS `navigator-assets` bucket. Before its first filing, a
 fresh environment downloads each blank from its `origin_url` to the working-copy path and runs the sync.
+
+## Author Washington family-law blanks
+
+The Washington Administrative Office of the Courts publishes flat PDF pattern forms. Each reviewed `layout.toml` places
+named fields on the exact printed page. Use the published file the registry's `origin_url` names and keep the original
+bytes while authoring:
+
+```bash
+hudson forms re-author wa__fl_divorce_200 --source /tmp/wa__fl_divorce_200-official.pdf
+hudson forms sync --form wa__fl_divorce_200 --sources /tmp
+hudson forms fields wa__fl_divorce_200
+```
+
+The source pin records the agency's PDF. The canonical pin records the resulting fillable blank. The command leaves the
+original page content in place and adds text fields or printable checkbox widgets. The `--sources` preflight checks
+every selected official PDF before the sync writes to storage. Confirm a changed original and review its layout before
+updating either pin. `navigator validate` reports N135 when a notation explicitly pins a superseded blank.
+
+Render a private review copy with `navigator notation pdf` and the appropriate Washington notation. Review the remaining
+printed items and any county or filing-provider requirements before signing or submitting the forms.
 
 ## Field Maps and Manifests
 
