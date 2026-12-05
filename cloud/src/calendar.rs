@@ -196,6 +196,12 @@ impl StoredEvent {
             .eq(event.private_properties.iter().filter(guest_property))
     }
 
+    /// Count the invited copies previously written by Navigator.
+    #[must_use]
+    pub fn managed_guest_count(&self) -> usize {
+        invited_guests(&self.private_properties).len()
+    }
+
     /// A source update or cancellation can be applied at this exact version.
     #[must_use]
     pub fn can_write(&self) -> bool {

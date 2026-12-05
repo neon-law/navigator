@@ -115,6 +115,8 @@ pub(crate) struct ProjectOutcome {
     dry_run: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_changes: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    event_review: Vec<store::deadline_calendar::MirrorEventReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,6 +133,7 @@ impl ProjectOutcome {
             calendar_id: None,
             dry_run: None,
             pending_changes: None,
+            event_review: Vec::new(),
             provider_reason: None,
             provider_action: None,
         }
@@ -1356,6 +1359,7 @@ fn mirror_outcome(
             MirrorOutcome::Mirrored => Some(!report.creates_calendar),
             MirrorOutcome::RecordedResourceMissing | MirrorOutcome::SkippedClosed => None,
         },
+        event_review: report.event_review.clone(),
         pending_changes: (report.dry_run && outcome == "mirrored")
             .then_some(report.upserted.len() + report.deleted.len()),
         ..ProjectOutcome::with_detail(project_code, outcome, line)
