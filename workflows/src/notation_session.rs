@@ -516,7 +516,7 @@ pub async fn enforce_engagement_first(
     project_id: Uuid,
     template_code: &str,
 ) -> Result<(), NotationSessionError> {
-    if store::notations::exists_for_project(application_store, project_id).await? {
+    if store::notations::has_unretired_run(application_store, project_id).await? {
         return Ok(());
     }
     let Some(template) =
@@ -548,7 +548,7 @@ async fn enforce_engagement_first_resolved(
     project_id: Uuid,
     template: &store::templates::Template,
 ) -> Result<(), NotationSessionError> {
-    if store::notations::exists_for_project(application_store, project_id).await? {
+    if store::notations::has_unretired_run(application_store, project_id).await? {
         return Ok(());
     }
     let kind = template.kind.as_deref().and_then(rules::kind::Kind::parse);
@@ -584,39 +584,56 @@ async fn enforce_engagement_first_resolved(
     })
 }
 
-/// The one `notation create` front door: auto-save the template from the
-/// Project's git repo, then open the notation pinned to that exact version.
-///
-/// It runs the shared `read-repo → validate → persist` engine
-/// ([`store::template_source::persist_from_repo`]) — reading
-/// the chosen Project blueprint directory from repo HEAD, refusing loudly on any invalid
-/// template, and appending an immutable project-scoped version pinned to
-/// `(commit SHA + content hash)` — and then hands off to [`start_notation`],
-/// which resolves that just-written project-scoped version (preferred over
-/// the shared catalog, IsCurrent) and freezes its questionnaire. `web` and
-/// `cli` both reach the engine through here, so the two surfaces open a
-/// notation the same way; there is no separate `import` step.
-#[allow(clippy::too_many_arguments)]
-pub async fn create_notation_from_repo(
+/// The exact Template version selected for a Project Notation.
+pub struct PreparedProjectNotation {
+    project_id: Uuid,
+    template: store::templates::Template,
+}
+
+impl PreparedProjectNotation {
+    #[must_use]
+    pub fn template(&self) -> &store::templates::Template {
+        &self.template
+    }
+
+    /// Apply engagement ordering and open the Notation on the prepared Template.
+    pub async fn start(
+        &self,
+        application_store: &store::application_store::ApplicationStore,
+        runtime: &dyn StateMachineRuntime,
+        storage: &Arc<dyn StorageService>,
+        person_id: Uuid,
+        entity_id: Option<Uuid>,
+        delivery: store::notations::SigningDelivery,
+    ) -> Result<StartOutcome, NotationSessionError> {
+        enforce_engagement_first_resolved(application_store, self.project_id, &self.template)
+            .await?;
+        start_resolved_notation(
+            application_store,
+            runtime,
+            Some(storage),
+            StartPinnedNotation {
+                template: &self.template,
+                person_id,
+                project_id: self.project_id,
+                entity_id,
+            },
+            delivery,
+        )
+        .await
+    }
+}
+
+/// Prepare the Project repository Draft, then the Firm Library or catalog on a miss.
+pub async fn prepare_notation_from_repo(
     application_store: &store::application_store::ApplicationStore,
-    runtime: &dyn StateMachineRuntime,
     storage: &Arc<dyn StorageService>,
     repo: &repos::RepoStore,
     template_code: &str,
-    person_id: Uuid,
     project_id: Uuid,
-    entity_id: Option<Uuid>,
-    delivery: store::notations::SigningDelivery,
-) -> Result<StartOutcome, NotationSessionError> {
-    // Prefer a template authored in the Project's own repo — auto-save that
-    // exact version and open pinned to it. When the code is not in the repo
-    // (or the repo has no commits yet), fall back to the bundled firm
-    // catalog: `start_notation` resolves the shared template line, so a
-    // standard blueprint (a retainer, an LLC formation) opens on a fresh
-    // matter with no per-project authoring. A template that IS in the repo
-    // but fails validation still hard-errors — bad paper never opens.
+) -> Result<PreparedProjectNotation, NotationSessionError> {
     use store::template_source::TemplateSourceError;
-    if let Err(e) = store::template_source::persist_from_repo(
+    let template = match store::template_source::persist_from_repo(
         application_store,
         storage,
         repo,
@@ -625,34 +642,20 @@ pub async fn create_notation_from_repo(
     )
     .await
     {
-        match e {
-            // Not authored in the repo (or the repo has no commits yet) —
-            // try the owning Firm's Library, then the bundled catalog below.
-            TemplateSourceError::TemplateNotFound { .. } | TemplateSourceError::RepoEmpty(_) => {
-                persist_from_firm_library(
-                    application_store,
-                    storage,
-                    repo,
-                    project_id,
-                    template_code,
-                )
+        Ok(saved) => saved.template,
+        Err(TemplateSourceError::TemplateNotFound { .. } | TemplateSourceError::RepoEmpty(_)) => {
+            persist_from_firm_library(application_store, storage, repo, project_id, template_code)
                 .await?;
-            }
-            // A template that IS in the repo but is invalid hard-errors.
-            other => return Err(other.into()),
+            store::templates::resolve(application_store, Some(project_id), template_code)
+                .await?
+                .ok_or_else(|| NotationSessionError::TemplateNotFound(template_code.into()))?
         }
-    }
-    open_persisted(
-        application_store,
-        runtime,
-        storage,
-        template_code,
-        person_id,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(PreparedProjectNotation {
         project_id,
-        entity_id,
-        delivery,
-    )
-    .await
+        template,
+    })
 }
 
 /// A Draft the caller read from its Project checkout at a published commit.
@@ -662,26 +665,15 @@ pub struct CheckoutDraft {
     pub commit_sha: String,
 }
 
-/// [`create_notation_from_repo`] for a Draft the caller read from its own
-/// checkout. The hosted repository store may hold no copy of a Project whose
-/// repository lives on the forge, and a miss there opens the shared
-/// catalog's template of the same code instead.
-///
-/// # Errors
-/// As [`create_notation_from_repo`]; an invalid Draft refuses.
-#[allow(clippy::too_many_arguments)]
-pub async fn create_notation_from_checkout(
+/// Validate and prepare the exact Draft from a published Project checkout.
+pub async fn prepare_notation_from_checkout(
     application_store: &store::application_store::ApplicationStore,
-    runtime: &dyn StateMachineRuntime,
     storage: &Arc<dyn StorageService>,
     draft: CheckoutDraft,
     template_code: &str,
-    person_id: Uuid,
     project_id: Uuid,
-    entity_id: Option<Uuid>,
-    delivery: store::notations::SigningDelivery,
-) -> Result<StartOutcome, NotationSessionError> {
-    store::template_source::persist_contents(
+) -> Result<PreparedProjectNotation, NotationSessionError> {
+    let saved = store::template_source::persist_contents(
         application_store,
         storage,
         project_id,
@@ -690,46 +682,10 @@ pub async fn create_notation_from_checkout(
         draft.commit_sha,
     )
     .await?;
-    open_persisted(
-        application_store,
-        runtime,
-        storage,
-        template_code,
-        person_id,
+    Ok(PreparedProjectNotation {
         project_id,
-        entity_id,
-        delivery,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn open_persisted(
-    application_store: &store::application_store::ApplicationStore,
-    runtime: &dyn StateMachineRuntime,
-    storage: &Arc<dyn StorageService>,
-    template_code: &str,
-    person_id: Uuid,
-    project_id: Uuid,
-    entity_id: Option<Uuid>,
-    delivery: store::notations::SigningDelivery,
-) -> Result<StartOutcome, NotationSessionError> {
-    // The first notation opened on a matter must normally be the engagement
-    // that makes it official. The preview-push door enforces the same rule
-    // (see [`enforce_engagement_first`]); the decision lives here, once.
-    enforce_engagement_first(application_store, project_id, template_code).await?;
-
-    start_notation_with_delivery(
-        application_store,
-        runtime,
-        Some(storage),
-        template_code,
-        person_id,
-        project_id,
-        entity_id,
-        delivery,
-    )
-    .await
+        template: saved.template,
+    })
 }
 
 /// Encode the questionnaire graph for a Template row so callers that
@@ -1698,6 +1654,7 @@ async fn load_notation_and_spec(
 ) -> Result<(store::notations::Notation, QuestionnaireDefinition), NotationSessionError> {
     let notation_row = store::notations::find_by_id(application_store, notation_id)
         .await?
+        .filter(|row| row.state != store::notations::RETIRED)
         .ok_or(NotationSessionError::NotationNotFound(notation_id))?;
 
     // Resolve against the frozen snapshot, immune to later template/binary

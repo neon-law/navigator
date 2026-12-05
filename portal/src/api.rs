@@ -6,6 +6,9 @@ mod billing_report_api;
 mod firm_assumptions_api;
 #[path = "firm_envelope_api.rs"]
 mod firm_envelope_api;
+#[path = "onboarding_reconciliation_api.rs"]
+mod onboarding_reconciliation_api;
+
 #[path = "firm_journal_api.rs"]
 mod firm_journal_api;
 #[path = "legal_plan_claim_forms_api.rs"]
@@ -1375,6 +1378,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/notations/{id}/retirement",
+            post(retire_notation),
+        ),
+        (
+            "POST",
             "/app/api/notations/{id}/approval",
             post(approve_notation),
         ),
@@ -1500,6 +1508,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/projects/{id}/documents/{asset_id}/verify-dropbox-sign",
             post(verify_dropbox_sign_door),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/documents/{asset_id}/reconcile-retainer",
+            post(onboarding_reconciliation_api::reconcile),
         ),
         (
             "POST",
@@ -6294,6 +6307,7 @@ struct CreateNotationRequest {
 #[derive(Serialize)]
 struct CreateNotationResponse {
     notation_id: Uuid,
+    created: bool,
 }
 
 /// `POST /app/api/projects/{id}/notations` — open a notation on a matter. Lawyer-tier
@@ -6322,10 +6336,20 @@ async fn create_notation(
         None,
     )
     .await?;
+    let (notation_id, created) = match outcome {
+        crate::project_notation::ProjectNotationStart::Created(id) => (id, true),
+        crate::project_notation::ProjectNotationStart::Existing(id) => (id, false),
+    };
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
     Ok((
-        StatusCode::CREATED,
+        status,
         Json(CreateNotationResponse {
-            notation_id: outcome.notation_id,
+            notation_id,
+            created,
         }),
     )
         .into_response())
@@ -6433,6 +6457,21 @@ async fn read_project_envelope(
         .await
         .map_err(|_| ApiError::NotFound)?;
     if notation.is_none() {
+        let pg = store::postgres::PostgresDb::application()
+            .await
+            .map_err(internal)?;
+        let account = provider.account_id().parse().map_err(internal)?;
+        if let Some(binding) =
+            store::project_envelopes::packet_binding(&pg, firm, account, envelope_id)
+                .await
+                .map_err(internal)?
+        {
+            return if binding.project_id == id {
+                Ok((envelope, None))
+            } else {
+                Err(ApiError::NotFound)
+            };
+        }
         let (fields, names) = provider
             .envelope_project_hints(envelope_id)
             .await
@@ -7174,6 +7213,32 @@ async fn send_notation_intake(
         }),
     )
         .into_response())
+}
+
+/// Retire an early draft, preserving the Notation and its existing history.
+async fn retire_notation(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let notation = store::notations::find_by_id(&state.application_store, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !participates_as_firm(&state, &lawyer, notation.project_id).await {
+        return Err(ApiError::NotFound);
+    }
+    match store::notations::retire_draft(&state.application_store, id).await {
+        Ok(()) => Ok(Json(NotationLifecycleResponse {
+            notation_id: id,
+            state: store::notations::RETIRED.into(),
+        }).into_response()),
+        Err(store::notations::NotationError::RetirementRefused) => Ok(conflict(
+            "notation_not_retirable",
+            "Only an unrendered intake draft with no pending operation or signature can be retired.",
+        )),
+        Err(store::notations::NotationError::NotFound(_)) => Err(ApiError::NotFound),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Success body for a notation lifecycle transition — the notation and its
@@ -7993,7 +8058,9 @@ async fn verified_upload_metadata(
     let envelope = provider
         .read_external_envelope(id)
         .await
-        .map_err(internal)?;
+        .map_err(|_| ApiError::EnvelopeAdoption(
+            "The owning Firm could not verify the DocuSign envelope. Check the ID and Firm connection.",
+        ))?;
     if envelope.envelope_id != id || envelope.status != "completed" {
         return Err(ApiError::EnvelopeAdoption(
             "The DocuSign envelope must be completed.",
@@ -8028,10 +8095,11 @@ async fn verified_upload_metadata(
             .map_err(internal)?
             .ok_or(ApiError::NotFound)?;
         let firm = project.firm_id.ok_or(ApiError::NotFound)?;
-        let (fields, names) = provider
-            .envelope_project_hints(id)
-            .await
-            .map_err(internal)?;
+        let (fields, names) = provider.envelope_project_hints(id).await.map_err(|_| {
+            ApiError::EnvelopeAdoption(
+                "DocuSign could not supply the envelope's matter references.",
+            )
+        })?;
         // The upload names this Project, which settles a client who signs
         // for several open Projects (ENG-1447).
         let matched = crate::docusign_completion::identify_chosen_project(

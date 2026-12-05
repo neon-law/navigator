@@ -447,6 +447,7 @@ literally and the columns disappear.
 | `Y024` | Error | A Project repository tracks only Markdown, YAML, and canonical files at release bytes. | Locally |
 | `Y026` | Error | Each `pages[].draft` resolves to a tracked regular file under `drafts/` or `templates/`. | No |
 | `Y028` | Error | A root `LICENSE*`, `COPYING*`, or `UNLICENSE*` file is deleted. | No |
+| `Y029` | Error | A DocuSign retainer declaration needs an envelope ID and a signed PDF slug. | No |
 
 `Y024` runs inside the Project-repository check over every file `git ls-files` tracks or would stage. A file is admitted
 when its name ends in `.md`, `.yml`, or `.yaml`, and is not a package-manager file that happens to be YAML

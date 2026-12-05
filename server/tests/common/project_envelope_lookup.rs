@@ -371,7 +371,32 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
 /// A Signature Packet's draft lands in the Firm account unsent, with each
 /// field at the absolute page and position the packet reported; a field off
 /// the packet's pages is refused before DocuSign is called.
+async fn mount_unsent_packet(http: &MockServer, envelopes: &str, envelope: Uuid) {
+    Mock::given(method("POST"))
+        .and(path(envelopes))
+        .and(wiremock::matchers::body_partial_json(json!({
+            "status": "created",
+            "recipients": {"signers": [{"email":"pat@example.com","routingOrder":"1","tabs":{"signHereTabs":[
+                {"documentId":"1","pageNumber":"1","xPosition":"72","yPosition":"300","tabLabel":"nlsig-manager-signature-1"}
+            ]}}]},
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"envelopeId":envelope,"status":"created"})))
+        .expect(2)
+        .mount(http)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{envelopes}/{envelope}/views/sender")))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(json!({"url":"https://docusign.example/sender"})),
+        )
+        .expect(2)
+        .mount(http)
+        .await;
+}
+
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One mounted draft sequence checks scope, Project binding, and provider placement.
 async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() {
     use base64::Engine as _;
     let http = MockServer::start().await;
@@ -398,6 +423,11 @@ async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() 
         })
     };
     let route = || "/app/api/envelopes".to_owned();
+    let mut unbound_filing = packet(1);
+    unbound_filing["filing"] = json!(true);
+    let refused = post_json(&fx, route(), unbound_filing).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json(refused).await["error"], "filing_project_required");
     let response = post_json(&fx, route(), packet(1)).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 
@@ -423,34 +453,56 @@ async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() 
     assert_eq!(json(response).await["error"], "invalid_packet");
     assert!(http.received_requests().await.unwrap().is_empty());
 
+    fx.participate().await;
+    fx.assign_project_firm(firm).await;
+    sqlx::query(
+        "INSERT INTO person(name,email,role) VALUES('Pat Sample','pat@example.com','client')",
+    )
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+
     let envelopes = format!("/v2.1/accounts/{account}/envelopes");
-    Mock::given(method("POST"))
-        .and(path(envelopes.clone()))
-        .and(wiremock::matchers::body_partial_json(json!({
-            "status": "created",
-            "recipients": {"signers": [{"email":"pat@example.com","routingOrder":"1","tabs":{"signHereTabs":[
-                {"documentId":"1","pageNumber":"1","xPosition":"72","yPosition":"300","tabLabel":"nlsig-manager-signature-1"}
-            ]}}]},
-        })))
-        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"envelopeId":envelope,"status":"created"})))
-        .expect(1)
-        .mount(&http)
-        .await;
-    Mock::given(method("POST"))
-        .and(path(format!("{envelopes}/{envelope}/views/sender")))
-        .respond_with(
-            ResponseTemplate::new(201)
-                .set_body_json(json!({"url":"https://docusign.example/sender"})),
-        )
-        .expect(1)
-        .mount(&http)
-        .await;
+    mount_unsent_packet(&http, &envelopes, envelope).await;
     let response = post_json(&fx, route(), packet(1)).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let body = json(response).await;
     assert_eq!(body["envelopeId"], envelope.to_string());
     assert_eq!(body["status"], "created");
     assert_eq!(body["senderViewUrl"], "https://docusign.example/sender");
+    let mut bound = packet(1);
+    bound["project_id"] = json!(fx.project);
+    bound["filing"] = json!(true);
+    bound["signers"][0]["name"] = json!("Unverified input");
+    let bound = post_json(&fx, route(), bound).await;
+    assert_eq!(bound.status(), StatusCode::CREATED, "{}", json(bound).await);
+    assert_eq!(
+        store::project_envelopes::packet_binding(&fx.pg, firm, account, envelope)
+            .await
+            .unwrap(),
+        Some(store::project_envelopes::PacketBinding {
+            project_id: fx.project,
+            filing: true
+        }),
+    );
+    assert_eq!(
+        store::project_envelopes::for_project(&fx.pg, fx.project)
+            .await
+            .unwrap()[0]
+            .status,
+        "created"
+    );
+    let captured = http
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() == envelopes)
+        .last()
+        .unwrap();
+    let posted: serde_json::Value = serde_json::from_slice(&captured.body).unwrap();
+    assert_eq!(posted["recipients"]["signers"][0]["name"], "Pat Sample");
+    assert!(posted.get("filing").is_none());
     let sends = http
         .received_requests()
         .await
@@ -459,6 +511,116 @@ async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() 
         .filter(|r| r.method.as_str() == "PUT")
         .count();
     assert_eq!(sends, 0, "a draft is never dispatched");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Each response belongs to one retainer and provider fixture.
+async fn a_filed_retainer_can_be_audited_and_adopted_without_sending_or_new_revisions() {
+    use base64::Engine as _;
+    let http = MockServer::start().await;
+    let account = Uuid::now_v7();
+    let envelope = Uuid::now_v7();
+    let provider = DocuSignSignatureProvider::new(
+        http.uri(),
+        account.to_string(),
+        "local-test",
+        "firm@example.test",
+        "Test Firm",
+    );
+    let Some(fx) = Fixture::new(Some(Arc::new(FixtureConnection(provider)))).await else {
+        return;
+    };
+    fx.participate().await;
+    let firm = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO firm(id,name,slug,status) VALUES($1,'Test Firm','test-firm','active')",
+    )
+    .bind(firm)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+    fx.assign_project_firm(firm).await;
+    sqlx::query("INSERT INTO person_project_role(person_id,project_id,participation,is_client_dri) VALUES($1,$2,'client',true)")
+        .bind(fx.client).bind(fx.project).execute(fx.pg.pool()).await.unwrap();
+    let signed = pdf::render("Synthetic executed engagement").unwrap();
+    let cert = pdf::render("Synthetic completion certificate").unwrap();
+    let filename = "2026.11.02_engagement-letter_signed.pdf";
+    let upload = fx.upload(json!({
+        "filename":filename, "kind":"onboarding", "content_type":"application/pdf",
+        "visibility":"internal", "slug":filename, "content_base64":base64::engine::general_purpose::STANDARD.encode(&signed),
+    })).await;
+    let status = upload.status();
+    let upload = json(upload).await;
+    assert_eq!(status, StatusCode::CREATED, "{upload}");
+    let asset = upload["current_version"]["asset_id"].as_str().unwrap();
+    let endpoint = format!(
+        "/app/api/projects/{}/documents/{asset}/reconcile-retainer",
+        fx.project
+    );
+    let prefix = format!("/v2.1/accounts/{account}/envelopes/{envelope}");
+    let documents = json!([{"name":"Engagement Agreement.pdf"}]);
+    for (suffix, response) in [
+        (
+            "",
+            json!({"envelopeId":envelope,"status":"completed",
+            "completedDateTime":"2026-11-02T18:00:00-07:00","envelopeDocuments":documents}),
+        ),
+        (
+            "/recipients",
+            json!({"signers":[{"name":"Synthetic Client", "email":"fixture-client@example.test",
+            "status":"completed", "signedDateTime":"2026-11-02T18:00:00-07:00"}]}),
+        ),
+        (
+            "/custom_fields",
+            json!({"textCustomFields":[{"name":"project_code","value":"synthetic-onboarding"}]}),
+        ),
+        ("/documents", json!({"envelopeDocuments":documents})),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("{prefix}{suffix}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .mount(&http)
+            .await;
+    }
+    let digest = store::assets::sha256_hex(&signed);
+    for (suffix, bytes) in [("combined", signed), ("certificate", cert)] {
+        Mock::given(method("GET"))
+            .and(path(format!("{prefix}/documents/{suffix}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+            .mount(&http)
+            .await;
+    }
+    for apply in [false, true, true] {
+        let response = fx
+            .post(
+                &endpoint,
+                fx.lawyer,
+                json!({
+                    "slug":filename,"sha256":digest,"envelope_id":envelope,"apply":apply,
+                }),
+            )
+            .await;
+        let status = response.status();
+        let response = json(response).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["execution_verified"], apply);
+        assert_eq!(response["status"], if apply { "active" } else { "pitch" });
+        assert_eq!(response["asset_id"], asset);
+    }
+    assert_eq!(fx.status().await["status"], "active");
+    assert_eq!(
+        store::onboarding::revisions(&fx.pg, fx.project, filename)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(http
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
 }
 
 async fn post_json(
