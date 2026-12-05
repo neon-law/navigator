@@ -19,6 +19,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub mod attachments;
+mod drafts;
 mod email_attachment;
 mod login;
 mod packet;
@@ -93,9 +94,9 @@ Attachments:
   extension is application/octet-stream). The encoded draft must fit Gmail's
   25 MB message limit, checked before any network call.
 
-  With --draft-id, the update replaces the whole draft: the --attach list
-  replaces the draft's previous attachments, and an update without --attach
-  leaves the draft with none. The draft stays unsent.
+  With --draft-id, edit just the recipient, subject, or body. An explicit
+  --attach or --attach-notation list replaces existing attachments; otherwise
+  attachment bytes are retained. You may compose without a recipient.
 
 Local .eml:
   --eml <PATH> writes the draft to a new RFC 5322 file instead of Gmail, for a
@@ -168,7 +169,7 @@ pub enum MailAction {
         /// Plain-text message body. The CLI adds the configured attorney signature.
         #[arg(
             long,
-            required_unless_present = "html_body_file",
+            required_unless_present_any = ["html_body_file", "draft_id"],
             conflicts_with = "html_body_file"
         )]
         body_file: Option<PathBuf>,
@@ -185,6 +186,12 @@ pub enum MailAction {
         /// Attach a file read from disk. Repeat for more files.
         #[arg(long = "attach", value_name = "PATH")]
         attach: Vec<PathBuf>,
+        /// Render a local notation to PDF and attach it. Repeat for more notations.
+        #[arg(long, value_name = "PATH", conflicts_with = "eml")]
+        attach_notation: Vec<PathBuf>,
+        /// Record an unsent draft against this Project for later filing.
+        #[arg(long, value_name = "CODE", conflicts_with = "eml")]
+        project: Option<String>,
         /// Write the draft to this new local `.eml` file instead of Gmail.
         #[arg(long, value_name = "PATH")]
         eml: Option<PathBuf>,
@@ -404,6 +411,7 @@ enum Operation {
     /// default signature, the draft's last signature source (LAW-316).
     ReadSendAs,
     SearchDrafts,
+    ReadDraft,
     CreateDraft,
     UpdateDraft,
     /// `POST users/me/messages/{id}/modify` — the label write behind
@@ -430,6 +438,7 @@ fn endpoint(
             id.map(str::to_owned),
         ),
         Operation::SearchDrafts => ("GET", vec!["users", "me", "drafts"], None),
+        Operation::ReadDraft => ("GET", vec!["users", "me", "drafts"], id.map(str::to_owned)),
         Operation::CreateDraft => ("POST", vec!["users", "me", "drafts"], None),
         Operation::UpdateDraft => ("PUT", vec!["users", "me", "drafts"], id.map(str::to_owned)),
         Operation::ModifyMessage => (
@@ -451,6 +460,7 @@ fn endpoint_suffix(operation: Operation) -> Option<&'static str> {
         | Operation::ReadProfile
         | Operation::ReadSendAs
         | Operation::SearchDrafts
+        | Operation::ReadDraft
         | Operation::CreateDraft
         | Operation::UpdateDraft => None,
     }
@@ -664,14 +674,29 @@ impl GmailClient {
     }
 
     async fn save_draft(&self, draft: &DraftMessage) -> Result<DraftResponse> {
-        let (operation, id) = match draft.id.as_deref() {
-            Some(id) => (Operation::UpdateDraft, Some(id)),
-            None => (Operation::CreateDraft, None),
+        self.save_draft_bytes(
+            draft.id.as_deref(),
+            draft.thread_id.as_deref(),
+            draft.raw.as_bytes(),
+        )
+        .await
+    }
+
+    async fn save_draft_bytes(
+        &self,
+        id: Option<&str>,
+        thread: Option<&str>,
+        raw: &[u8],
+    ) -> Result<DraftResponse> {
+        let operation = if id.is_some() {
+            Operation::UpdateDraft
+        } else {
+            Operation::CreateDraft
         };
         let body = json!({
             "message": {
-                "raw": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(draft.raw.as_bytes()),
-                "threadId": draft.thread_id,
+                "raw": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw),
+                "threadId": thread,
             }
         });
         self.call(operation, id, &[], Some(body)).await
@@ -1152,15 +1177,16 @@ fn draft_raw(
     let cc = address_list(cc, "cc recipient")?;
     let bcc = address_list(bcc, "bcc recipient")?;
     let subject = safe_header(subject, "subject")?;
-    if to.is_empty() || subject.is_empty() {
-        return Err(anyhow!("recipient and subject are required"));
-    }
+    anyhow::ensure!(!subject.is_empty(), "subject is required");
     let subject = if subject.is_ascii() {
         subject.to_owned()
     } else {
         encoded_word(subject)
     };
-    let mut raw = format!("To: {to}\r\n");
+    let mut raw = String::new();
+    if !to.is_empty() {
+        let _ = write!(raw, "To: {to}\r\n");
+    }
     if !cc.is_empty() {
         let _ = write!(raw, "Cc: {cc}\r\n");
     }
@@ -1179,31 +1205,44 @@ fn draft_raw(
         }
     }
     let entity = body_entity(body, html)?;
-    if attachments.is_empty() {
-        raw.push_str(&entity);
-        return Ok(raw);
+    let entity = attachment_entity(&entity, attachments, &[])?;
+    raw.push_str(std::str::from_utf8(&entity)?);
+    if raw.len() as u64 > MAX_MESSAGE_BYTES {
+        return Err(size_limit_error("the draft", raw.len() as u64));
+    }
+    Ok(raw)
+}
+
+fn attachment_entity(
+    entity: &str,
+    attachments: &[Attachment],
+    retained: &[&[u8]],
+) -> Result<Vec<u8>> {
+    if attachments.is_empty() && retained.is_empty() {
+        return Ok(entity.as_bytes().to_vec());
     }
     let boundary = format!("navigator-mixed-{}", Uuid::now_v7().simple());
     if entity.contains(&boundary) {
         return Err(anyhow!("draft body collides with the MIME boundary"));
     }
-    let _ = write!(
-        raw,
+    let mut raw = format!(
         "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n{entity}\r\n"
-    );
+    )
+    .into_bytes();
+    for part in retained {
+        raw.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        raw.extend_from_slice(part);
+        raw.extend_from_slice(b"\r\n");
+    }
     for attachment in attachments {
         let (name, filename) = filename_parameters(&attachment.filename);
-        let _ = write!(
-            raw,
+        raw.extend_from_slice(format!(
             "--{boundary}\r\nContent-Type: {}; {name}\r\nContent-Disposition: attachment; {filename}\r\nContent-Transfer-Encoding: base64\r\n\r\n",
             attachment.mime_type
-        );
-        raw.push_str(&base64_lines(&attachment.bytes));
+        ).as_bytes());
+        raw.extend_from_slice(base64_lines(&attachment.bytes).as_bytes());
     }
-    let _ = write!(raw, "--{boundary}--\r\n");
-    if raw.len() as u64 > MAX_MESSAGE_BYTES {
-        return Err(size_limit_error("the draft", raw.len() as u64));
-    }
+    raw.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     Ok(raw)
 }
 
@@ -1351,12 +1390,6 @@ async fn read_project_thread(
     let thread = gmail.thread(thread_id).await?;
     warn_if_project_thread_unverified(&thread, project, contact);
     Ok(thread)
-}
-
-fn warn_if_project_draft_thread_unverified(project: Option<&str>, draft_id: Option<&str>) {
-    if let Some(warning) = project_draft_thread_warning(project, draft_id) {
-        eprintln!("warning: {warning}");
-    }
 }
 
 fn project_draft_thread_warning(
@@ -2215,21 +2248,39 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             thread,
             draft_id,
             attach,
+            attach_notation,
+            project,
             eml,
             in_reply_to,
             signature,
         } => {
-            let (body_file, html) = match (body_file, html_body_file) {
-                (Some(path), _) => (path, false),
-                (None, Some(path)) => (path, true),
-                (None, None) => return Err(anyhow!("pass --body-file or --html-body-file")),
-            };
+            let html = html_body_file.is_some();
+            let body_file = body_file.or(html_body_file);
+            anyhow::ensure!(
+                body_file.is_some() || draft_id.is_some(),
+                "pass --body-file or --html-body-file"
+            );
+            if let Some(code) = &project {
+                anyhow::ensure!(
+                    model::workspace::is_valid_slug(code),
+                    "invalid Project code"
+                );
+                let (checkout_project, _) = current_project_context();
+                anyhow::ensure!(
+                    checkout_project.is_none_or(|checkout| checkout == *code),
+                    "--project does not match this Project checkout"
+                );
+            }
+            let (attach, notations, _staging) = drafts::prepare_paths(attach, &attach_notation)?;
             if let Some(path) = eml {
                 anyhow::ensure!(
                     !signature.gmail_signature,
                     "--gmail-signature requires a Gmail draft"
                 );
-                let (text, html) = draft_body(&body_file, html)?;
+                let body_file = body_file
+                    .as_deref()
+                    .context("pass --body-file or --html-body-file")?;
+                let (text, html) = draft_body(body_file, html)?;
                 let attachments = load_attachments(&attach, html.as_deref().unwrap_or(&text))?;
                 let subject = subject.ok_or_else(|| anyhow!("pass --subject"))?;
                 let raw = draft_raw(
@@ -2257,6 +2308,12 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 );
                 return Ok(());
             }
+            let replacing_attachments = !attach.is_empty();
+            let signature = if body_file.is_some() {
+                announced_signature(&signature).await?
+            } else {
+                ResolvedSignature::Omit
+            };
             let request = DraftRequest {
                 to,
                 cc,
@@ -2267,9 +2324,30 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 thread,
                 draft_id,
                 attach,
-                signature: announced_signature(&signature).await?,
+                signature,
             };
             let saved = save_draft_command(request, connect).await?;
+            if project.is_some() || replacing_attachments {
+                let mut receipt = drafts::receipt(&saved.account, &saved.id)?;
+                if project.is_some() {
+                    receipt.project = project;
+                }
+                if replacing_attachments {
+                    receipt.notations = notations;
+                }
+                drafts::write_receipt(&saved.account, &saved.id, &receipt).with_context(|| {
+                    format!(
+                        "Gmail draft {} was saved; its local provenance could not be recorded",
+                        saved.id
+                    )
+                })?;
+                for item in &receipt.notations {
+                    println!(
+                        "Notation {} at {} SHA-256 {}",
+                        item.source, item.commit, item.sha256
+                    );
+                }
+            }
             println!(
                 "Draft saved unsent with {} attachment(s). Gmail Drafts mailbox: https://mail.google.com/mail/#drafts (choose account {}). Gmail API draft ID: {}.",
                 saved.attachments, saved.account, saved.id
@@ -2314,7 +2392,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                     cc: Vec::new(),
                     bcc: Vec::new(),
                     subject: Some(job.subject()),
-                    body_file: body.path().to_path_buf(),
+                    body_file: Some(body.path().to_path_buf()),
                     html: false,
                     thread: None,
                     draft_id: None,
@@ -2434,7 +2512,7 @@ struct DraftRequest {
     cc: Vec<String>,
     bcc: Vec<String>,
     subject: Option<String>,
-    body_file: PathBuf,
+    body_file: Option<PathBuf>,
     /// The body file is HTML; the plain-text part is derived from it.
     html: bool,
     thread: Option<String>,
@@ -2666,48 +2744,92 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<GmailClient>>,
 {
+    let supplied = request
+        .body_file
+        .as_deref()
+        .map(|file| draft_body(file, request.html))
+        .transpose()?;
+    anyhow::ensure!(
+        supplied.is_some() || request.draft_id.is_some(),
+        "pass --body-file or --html-body-file"
+    );
+    let signed = supplied
+        .as_ref()
+        .map(|(text, _)| request.signature.signed_body(text))
+        .transpose()?;
+    let body = supplied
+        .as_ref()
+        .map_or("", |(text, html)| html.as_deref().unwrap_or(text));
+    let attachments = load_attachments(&request.attach, body)?;
+    let gmail = connect().await?;
+    let profile = gmail.profile().await?;
+    let has_signature = !matches!(request.signature, ResolvedSignature::Omit);
+    let (prepared, html) = if let Some((text, html)) = supplied {
+        let signed = account_signed(
+            &gmail,
+            &profile.email_address,
+            &text,
+            signed.flatten(),
+            has_signature,
+        )
+        .await?;
+        let html = html.or_else(|| signed.html_footer.as_ref().map(|_| html_text(&text)));
+        (Some(signed), html)
+    } else {
+        (None, None)
+    };
+    if request.draft_id.is_some() {
+        let (project, _) = current_project_context();
+        if let Some(warning) =
+            project_draft_thread_warning(project.as_deref(), request.draft_id.as_deref())
+        {
+            eprintln!("warning: {warning}");
+        }
+        return drafts::update(
+            &gmail,
+            &profile.email_address,
+            &request,
+            prepared,
+            html.as_deref(),
+            &attachments,
+        )
+        .await;
+    }
+    let signed = prepared.context("draft needs a body")?;
+    create_draft(
+        &gmail,
+        profile.email_address,
+        request,
+        &signed,
+        html.as_deref(),
+        &attachments,
+    )
+    .await
+}
+
+async fn create_draft(
+    gmail: &GmailClient,
+    account: String,
+    request: DraftRequest,
+    signed: &SignedDraftBody,
+    html: Option<&str>,
+    attachments: &[Attachment],
+) -> Result<SavedDraft> {
     let DraftRequest {
         to,
         cc,
         bcc,
         subject,
-        body_file,
-        html,
         thread,
-        draft_id,
-        attach,
         signature,
+        ..
     } = request;
-    let (text, html) = draft_body(&body_file, html)?;
-    let signed = signature.signed_body(&text)?;
     let has_signature = !matches!(signature, ResolvedSignature::Omit);
-    let attachments = load_attachments(&attach, html.as_deref().unwrap_or(&text))?;
-    let gmail = connect().await?;
-    let profile = gmail.profile().await?;
-    let signed =
-        account_signed(&gmail, &profile.email_address, &text, signed, has_signature).await?;
     let (project, contact) = current_project_context();
     let (to, subject, in_reply_to, quoted) = if let Some(thread_id) = thread.as_deref() {
         let thread_data =
-            read_project_thread(&gmail, thread_id, project.as_deref(), contact.as_deref()).await?;
-        // The thread's newest entry can be the lawyer's own abandoned draft;
-        // quote and thread from the newest non-draft message instead.
-        let latest = match thread_data
-            .messages
-            .iter()
-            .rev()
-            .find(|message| !message.label_ids.iter().any(|label| label == "DRAFT"))
-        {
-            Some(message) => message,
-            // An empty thread and an all-draft thread both fail the filter;
-            // each error names its own condition.
-            None if thread_data.messages.is_empty() => {
-                return Err(anyhow!("thread has no messages"));
-            }
-            None => {
-                return Err(anyhow!("the Gmail thread has no non-draft Messages"));
-            }
-        };
+            read_project_thread(gmail, thread_id, project.as_deref(), contact.as_deref()).await?;
+        let latest = latest_reply_message(&thread_data)?;
         let to = if to.is_empty() {
             vec![header(latest, "Reply-To")
                 .or_else(|| header(latest, "From"))
@@ -2722,10 +2844,6 @@ where
         let message_id = header(latest, "Message-ID").map(str::to_owned);
         (to, subject, message_id, quoted_history(latest))
     } else {
-        warn_if_project_draft_thread_unverified(project.as_deref(), draft_id.as_deref());
-        if to.is_empty() {
-            return Err(anyhow!("pass --to or --thread"));
-        }
         (
             to,
             subject.ok_or_else(|| anyhow!("pass --subject or --thread"))?,
@@ -2733,8 +2851,7 @@ where
             None,
         )
     };
-    let html = html.or_else(|| signed.html_footer.as_ref().map(|_| html_text(&text)));
-    let (body, html) = with_history(&signed, html.as_deref(), quoted.as_ref(), has_signature);
+    let (body, html) = with_history(signed, html, quoted.as_ref(), has_signature);
     let raw = draft_raw(
         &to,
         &cc,
@@ -2743,20 +2860,35 @@ where
         &body,
         html.as_deref(),
         in_reply_to.as_deref(),
-        &attachments,
+        attachments,
     )?;
     let draft = DraftMessage {
-        id: draft_id,
+        id: None,
         thread_id: thread,
         raw,
     };
     let result = gmail.save_draft(&draft).await?;
     Ok(SavedDraft {
         id: result.id,
-        account: profile.email_address,
+        account,
         attachments: attachments.len(),
         signature_source: signature.provenance().to_owned(),
     })
+}
+
+fn latest_reply_message(thread: &GmailThread) -> Result<&GmailMessage> {
+    thread
+        .messages
+        .iter()
+        .rev()
+        .find(|message| !message.label_ids.iter().any(|label| label == "DRAFT"))
+        .ok_or_else(|| {
+            if thread.messages.is_empty() {
+                anyhow!("thread has no messages")
+            } else {
+                anyhow!("the Gmail thread has no non-draft Messages")
+            }
+        })
 }
 
 struct SignedDraftBody {
@@ -3997,6 +4129,8 @@ mod tests {
             thread: None,
             draft_id: None,
             attach: vec![exhibit],
+            attach_notation: vec![],
+            project: None,
             eml: Some(eml.clone()),
             in_reply_to: Some("<original@example.com>".into()),
             signature: DraftSignatureOptions::default(),
@@ -4030,6 +4164,8 @@ mod tests {
             thread: None,
             draft_id: None,
             attach: vec![],
+            attach_notation: vec![],
+            project: None,
             eml: Some(eml.clone()),
             in_reply_to: None,
             signature: DraftSignatureOptions::default(),
@@ -5172,7 +5308,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
                     cc: Vec::new(),
                     bcc: Vec::new(),
                     subject: Some("Large".into()),
-                    body_file: body_file.clone(),
+                    body_file: Some(body_file.clone()),
                     html: false,
                     thread: None,
                     draft_id: None,
@@ -5197,12 +5333,41 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)] // one create, update, clear sequence against one mock
-    async fn draft_command_creates_and_replaces_attachments_on_a_threaded_update() {
+    async fn a_recipientless_attachment_survives_recipient_and_body_updates() {
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
         let server = MockServer::start().await;
+        let state = std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
+        for (verb, route) in [
+            ("POST", "/users/me/drafts"),
+            ("PUT", "/users/me/drafts/draft-1"),
+        ] {
+            let state = state.clone();
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(move |request: &Request| {
+                    let mut message =
+                        request.body_json::<serde_json::Value>().unwrap()["message"].clone();
+                    message["labelIds"] = json!(["DRAFT"]);
+                    if message["threadId"].is_null() {
+                        message["threadId"] = json!("thread-1");
+                    }
+                    *state.lock().unwrap() = message;
+                    ResponseTemplate::new(200).set_body_json(json!({"id":"draft-1"}))
+                })
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/users/me/drafts/draft-1"))
+            .respond_with(move |_: &Request| {
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"draft-1", "message":state.lock().unwrap().clone()}))
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
         Mock::given(method("GET"))
             .and(path("/users/me/profile"))
             .respond_with(
@@ -5211,187 +5376,61 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
             )
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/users/me/threads/thread-1"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id":"thread-1",
-                "messages":[{"id":"message-1","payload":{"headers":[
-                    {"name":"From","value":"Client <client@example.test>"},
-                    {"name":"Subject","value":"A question"},
-                    {"name":"Message-ID","value":"<message-1@example.test>"}
-                ]}}]
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/users/me/drafts"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"draft-1"})))
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path("/users/me/drafts/draft-1"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"draft-1"})))
-            .mount(&server)
-            .await;
 
         let dir = tempfile::tempdir().unwrap();
-        let body_file = write_file(dir.path(), "body.txt", b"Synthetic body");
-        let letter = write_file(dir.path(), "letter.pdf", b"%PDF-1.7 synthetic");
-        let exhibit = write_file(dir.path(), "exhibit.png", b"\x89PNG synthetic");
-        let revised = write_file(dir.path(), "revised.pdf", b"%PDF-1.7 revised");
-        let connect = || async {
-            Ok(GmailClient::with_base_url(
-                "test-token".into(),
-                Url::parse(&server.uri()).unwrap(),
-            ))
+        let body = write_file(dir.path(), "body.txt", b"Synthetic body");
+        let bytes = b"%PDF-1.7 synthetic";
+        let letter = write_file(dir.path(), "letter.pdf", bytes);
+        let created = draft_with(
+            &server,
+            DraftRequest {
+                attach: vec![letter],
+                ..draft_request(body.clone(), &[], Some("Letter"), None)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.attachments, 1);
+
+        let update = |to: &[&str], body_file| DraftRequest {
+            draft_id: Some(created.id.clone()),
+            body_file,
+            ..draft_request(body.clone(), to, None, None)
         };
-
-        let created = save_draft_command(
-            DraftRequest {
-                signature: configured_signature(),
-                to: vec!["client@example.test".into()],
-                cc: vec!["copy@example.test".into()],
-                bcc: vec!["blind@example.test".into()],
-                subject: Some("Letter".into()),
-                body_file: body_file.clone(),
-                html: false,
-                thread: None,
-                draft_id: None,
-                attach: vec![letter, exhibit],
-            },
-            connect,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            (
-                created.id.as_str(),
-                created.account.as_str(),
-                created.attachments
-            ),
-            ("draft-1", "lawyer@example.test", 2)
-        );
-
-        std::fs::write(
-            &body_file,
-            format!("Revised body\n\n-- \n{CONFIGURED_SIGNATURE}\n\n-- \n{CONFIGURED_SIGNATURE}"),
-        )
-        .unwrap();
-        let updated = save_draft_command(
-            DraftRequest {
-                signature: configured_signature(),
-                to: Vec::new(),
-                cc: vec!["copy@example.test".into()],
-                bcc: vec!["blind@example.test".into()],
-                subject: None,
-                body_file: body_file.clone(),
-                html: false,
-                thread: Some("thread-1".into()),
-                draft_id: Some("draft-1".into()),
-                attach: vec![revised],
-            },
-            connect,
-        )
-        .await
-        .unwrap();
-        assert_eq!(updated.attachments, 1);
-
-        let cleared = save_draft_command(
-            DraftRequest {
-                signature: configured_signature(),
-                to: Vec::new(),
-                cc: Vec::new(),
-                bcc: Vec::new(),
-                subject: None,
-                body_file,
-                html: false,
-                thread: Some("thread-1".into()),
-                draft_id: Some("draft-1".into()),
-                attach: Vec::new(),
-            },
-            connect,
-        )
-        .await
-        .unwrap();
-        assert_eq!(cleared.attachments, 0);
+        draft_with(&server, update(&["client@example.test"], None))
+            .await
+            .unwrap();
+        std::fs::write(&body, "Revised body").unwrap();
+        draft_with(&server, update(&[], Some(body.clone())))
+            .await
+            .unwrap();
 
         let requests = server.received_requests().await.unwrap();
-        assert!(requests.iter().all(|request| {
-            !request.url.path().contains("send")
-                && matches!(request.method.as_str(), "GET" | "POST" | "PUT")
-        }));
-        let saves: Vec<_> = requests
+        let drafts: Vec<_> = requests
             .iter()
-            .filter(|request| request.method.as_str() != "GET")
+            .filter(|request| matches!(request.method.as_str(), "POST" | "PUT"))
+            .map(decoded_draft)
             .collect();
-        assert_eq!(
-            saves
-                .iter()
-                .map(|request| (request.method.as_str(), request.url.path()))
-                .collect::<Vec<_>>(),
-            vec![
-                ("POST", "/users/me/drafts"),
-                ("PUT", "/users/me/drafts/draft-1"),
-                ("PUT", "/users/me/drafts/draft-1"),
-            ]
-        );
-
-        let (body, raw) = decoded_draft(saves[0]);
-        assert!(raw.contains("Cc: copy@example.test\r\n"));
-        assert!(raw.contains("Bcc: blind@example.test\r\n"));
-        let text = parsed(&raw).body_text(0).unwrap().replace("\r\n", "\n");
-        assert_eq!(text.matches(CONFIGURED_SIGNATURE).count(), 1);
-        assert!(body["message"]["threadId"].is_null());
-        assert_eq!(
-            attachment_summary(&parsed(&raw)),
-            vec![
-                (
-                    "letter.pdf".into(),
-                    "application/pdf".into(),
-                    b"%PDF-1.7 synthetic".to_vec()
-                ),
-                (
-                    "exhibit.png".into(),
-                    "image/png".into(),
-                    b"\x89PNG synthetic".to_vec()
-                ),
-            ]
-        );
-
-        let (body, raw) = decoded_draft(saves[1]);
-        assert!(raw.contains("Cc: copy@example.test\r\n"));
-        assert!(raw.contains("Bcc: blind@example.test\r\n"));
-        assert_eq!(body["message"]["threadId"], "thread-1");
-        let message = parsed(&raw);
-        let text = message.body_text(0).unwrap().replace("\r\n", "\n");
-        assert!(text.starts_with("Revised body"));
-        assert_eq!(text.matches(CONFIGURED_SIGNATURE).count(), 1);
-        assert_eq!(message.subject(), Some("Re: A question"));
-        assert_eq!(
-            message.in_reply_to().and_then(|ids| ids.last()),
-            Some("message-1@example.test")
-        );
-        assert_eq!(
-            message.references().and_then(|ids| ids.last()),
-            Some("message-1@example.test")
-        );
-        assert_eq!(
-            attachment_summary(&message),
-            vec![(
-                "revised.pdf".into(),
-                "application/pdf".into(),
-                b"%PDF-1.7 revised".to_vec()
-            )]
-        );
-
-        let (body, raw) = decoded_draft(saves[2]);
-        assert_eq!(body["message"]["threadId"], "thread-1");
-        let message = parsed(&raw);
-        assert_eq!(message.attachments().count(), 0);
-        assert_eq!(
-            message.in_reply_to().and_then(|ids| ids.last()),
-            Some("message-1@example.test")
-        );
+        assert_eq!(drafts.len(), 3);
+        for (index, (body, raw)) in drafts.into_iter().enumerate() {
+            let message = parsed(&raw);
+            assert_eq!(message.subject(), Some("Letter"));
+            assert_eq!(raw.contains("To: client@example.test"), index > 0);
+            assert!(!raw.contains("lawyer@example.test"));
+            assert_eq!(
+                message.body_text(0).unwrap().starts_with("Revised body"),
+                index == 2
+            );
+            if index > 0 {
+                assert_eq!(body["message"]["threadId"], "thread-1");
+            }
+            let attached = attachment_summary(&message);
+            assert_eq!(attached.len(), 1);
+            assert_eq!(
+                model::documents::sha256_hex(&attached[0].2),
+                model::documents::sha256_hex(bytes)
+            );
+        }
     }
 
     #[test]
@@ -5417,8 +5456,8 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
             "--attach is repeatable.",
             ".pdf is application/pdf",
             "25 MB message limit, checked before any network call",
-            "the --attach list replaces the draft's previous attachments",
-            "an update without --attach leaves the draft with none",
+            "list replaces existing attachments",
+            "attachment bytes are retained",
         ] {
             assert!(help.contains(expected), "missing `{expected}`: {help}");
         }
@@ -6311,7 +6350,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
                 cc: vec![],
                 bcc: vec![],
                 subject: Some("s".into()),
-                body_file: directory.path().join("absent.txt"),
+                body_file: Some(directory.path().join("absent.txt")),
                 html: false,
                 thread: None,
                 draft_id: None,
@@ -6334,7 +6373,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
                 cc: vec![],
                 bcc: vec![],
                 subject: Some("s".into()),
-                body_file,
+                body_file: Some(body_file),
                 html: false,
                 thread: None,
                 draft_id: None,
@@ -6897,7 +6936,7 @@ Can I sign electronically?\r\n\
             cc: vec![],
             bcc: vec![],
             subject: subject.map(str::to_string),
-            body_file,
+            body_file: Some(body_file),
             html: false,
             thread: thread.map(str::to_string),
             draft_id: None,
@@ -6917,17 +6956,12 @@ Can I sign electronically?\r\n\
     }
 
     #[tokio::test]
-    async fn a_new_draft_needs_recipients_and_a_subject_and_saves_unsent() {
+    async fn a_new_draft_needs_a_subject_and_saves_unsent() {
         let directory = tempfile::tempdir().unwrap();
         let body = directory.path().join("body.txt");
         std::fs::write(&body, "Synthetic body").unwrap();
         let server = draft_server(json!({"id": "thread-1", "messages": []})).await;
 
-        let error = draft_with(&server, draft_request(body.clone(), &[], Some("Hi"), None))
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.to_string(), "pass --to or --thread");
         let error = draft_with(
             &server,
             draft_request(body.clone(), &["c@example.test"], None, None),
@@ -7098,6 +7132,17 @@ Can I sign electronically?\r\n\
         let body = directory.path().join("body.txt");
         std::fs::write(&body, "Synthetic reply").unwrap();
         let server = draft_server(thread_whose_newest_message_is_a_draft()).await;
+        let original = b"To: client@example.test\r\nSubject: Re: Retainer\r\nIn-Reply-To: <m-1@example.test>\r\n\r\nAn earlier draft.\r\n";
+        Mock::given(method("GET"))
+            .and(path("/users/me/drafts/draft-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "draft-1", "message": {
+                    "threadId": "thread-1", "labelIds": ["DRAFT"],
+                    "raw": GMAIL_BASE64URL.encode(original)
+                }
+            })))
+            .mount(&server)
+            .await;
         Mock::given(method("PUT"))
             .and(path("/users/me/drafts/draft-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "draft-1"})))
@@ -7872,6 +7917,8 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 thread: None,
                 draft_id: None,
                 attach: Vec::new(),
+                attach_notation: vec![],
+                project: None,
                 eml: None,
                 in_reply_to: None,
                 signature: DraftSignatureOptions::default(),

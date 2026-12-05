@@ -197,8 +197,8 @@ signature during that review.
 ## Recipients
 
 `--to`, `--cc`, and `--bcc` each repeat or take a comma-separated list. For two parties, pass `--to a@example.test --to
-b@example.test --cc c@example.test`. An update with `--draft-id` replaces the whole draft, so pass every recipient
-again. When Gmail is not set up, the error lists every missing setting at once.
+b@example.test --cc c@example.test`. Omit recipient flags to compose before you know the destination. With
+`--draft-id <id> --to <address>`, add a recipient to that draft. Other recipient headers are retained.
 
 ## Attachments
 
@@ -217,8 +217,13 @@ navigator mail draft --to client@example.test --subject "Engagement letter" --bo
 - **Size.** Gmail's limit is 25 MB (25,000,000 bytes) for the encoded message. The CLI checks each file and the whole
   draft against it from file sizes, before any network call, and names the oversized file when one alone is too large.
 - **Replies.** With `--thread`, the draft keeps the thread ID and the `In-Reply-To` and `References` headers.
-- **Updates replace.** An update with `--draft-id` replaces the whole draft. The `--attach` list given to that update
-  becomes the draft's attachments. An update without `--attach` leaves the draft with none.
+- **Updates.** An explicit attachment list replaces existing attachments. An update without an attachment flag
+  keeps the existing attachment bytes. A recipient-only update retains the existing body.
+
+Attach files from the checkout or session temporary directory.
+`--attach-notation <path>` renders a PDF and prints the source path, checkout commit, and attachment SHA-256.
+`--project <code>` stores the association with the Gmail draft ID in the local CLI state. After the lawyer sends the
+message, apply the Project's Gmail label and use `navigator mail sync` to file the sent Communication.
 
 The draft stays unsent; there is still no send operation.
 
