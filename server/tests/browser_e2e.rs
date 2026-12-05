@@ -1249,8 +1249,15 @@ async fn project_show_opens_and_exits_the_client_preview() {
         .goto(&format!("{}/app/projects/sample-litigation", base_url()))
         .await
         .unwrap();
+    browser
+        .wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(".matter-head nav.tabs"))
+        .await
+        .expect("the matter page renders its tab strip");
     for section in ["deadlines", "tasks"] {
-        let css = format!("#lawyer-project a[href='/app/projects/sample-litigation/{section}']");
+        let css =
+            format!(".matter-head nav.tabs a[href='/app/projects/sample-litigation/{section}']");
         let links = browser.find_all(Locator::Css(&css)).await.unwrap();
         assert_eq!(links.len(), 1, "{section} has one destination");
     }
@@ -5043,16 +5050,8 @@ async fn admin_uploads_an_avatar_and_sees_the_profile_menu() {
     c.goto(&format!("{}/app/projects", base_url()))
         .await
         .unwrap();
-    let avatar = c
-        .wait()
-        .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css("#shell button.me img.avatar"))
-        .await
-        .expect("the shared app chrome renders the viewer avatar");
-    assert_eq!(
-        avatar.attr("src").await.unwrap().as_deref(),
-        Some("/app/me/avatar")
-    );
+    // Chrome shows initials until the viewer has a photo. This walk uploads
+    // another person's avatar, so the trigger is the person button, not img.
     let open_menu = open_profile_menu(&c).await;
     assert_eq!(
         c.find(Locator::Css("#shell .sidebar nav a[href='/app/projects']"))
