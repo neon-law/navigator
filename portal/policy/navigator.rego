@@ -2663,6 +2663,25 @@ ci_matter_content_denied if {
     input.path == ["app", "api", "mail-signature"]
 }
 
+# A Firm lawyer reads the mail provider on its Brand host.
+route_allow if {
+    input.path == ["app", "api", "mail-provider"]
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    input.path == ["app", "api", "mail-provider"]
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    count(input.path) == 5
+    array.slice(input.path, 0, 3) == ["app", "api", "firms"]
+    input.path[4] == "mail-provider"
+}
+
 # Only registry-named form blanks are available through the application API.
 route_allow if {
     count(input.path) == 5

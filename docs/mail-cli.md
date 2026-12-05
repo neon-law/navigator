@@ -4,13 +4,14 @@ Application work belongs in `navigator`; `hudson` operates deployments and local
 is `navigator site mail file`. Mail drafting reads the signed-in attorney's signature through the authenticated site
 API. Signed-packet checks share PDF helpers and need no database credentials.
 
-`navigator mail setup|login|search|read|draft|file|parse|save|attachments` is a local Gmail workflow. Search and read
-use Gmail's read endpoints; draft creates or updates an unsent Gmail draft. The CLI has no message-send, reply-send, or
-forward operation. Filing records each message as a Project-scoped Communication. `file` archives each non-draft message
-and files its attachments as internal documents; `read` prints their names and marks them as not downloaded. `parse`
-files one message the same way — a Gmail web-URL message, a local .eml, or a local file through the document-upload lane
-— and `save` writes a message's .eml copy under the checkout's git-ignored `mail/` folder. `attachments` writes a
-message's attachments into a directory. Filing and exporting use Gmail reads; draft commands save unsent drafts.
+`navigator mail setup|login|search|read|draft|file|parse|save|attachments` uses the Firm's Mail Provider. Existing Firms
+use Gmail by default. Search and read use Gmail's read endpoints; draft creates or updates an unsent Gmail draft. The
+CLI has no message-send, reply-send, or forward operation. Filing records each message as a Project-scoped
+Communication. Gmail `file` files non-draft messages and their attachments as internal documents; `read` prints their
+names and marks them as not downloaded. `parse` files one message the same way — a Gmail web-URL message, a local .eml,
+or a local file through the document-upload lane — and `save` writes a message's .eml copy under the checkout's
+git-ignored `mail/` folder. `attachments` writes a message's attachments into a directory. Filing and exporting use
+Gmail reads; draft commands save unsent drafts.
 
 Parsing a saved `.eml` in its Project checkout writes a pointer for the message and one for each attachment in the same
 directory under `blobs/mail/`. Each attachment uses the message's date and the original filename in the
@@ -23,6 +24,43 @@ The CLI reads the refresh token from the macOS Keychain item whose service is
 at Google's token endpoint using the configured OAuth client id, plus the client secret when one is stored. The macOS
 Security framework reads and writes both items. `navigator mail login` mints the token. Deployment requires a
 signed-app/Keychain ACL threat model and a managed-host test.
+
+## Outlook mail
+
+A Firm Owner or Admin selects Outlook with the Firm's Microsoft tenant and public desktop application IDs.
+
+```bash
+navigator site firm mail-provider <firm> outlook --tenant-id <tenant> --client-id <application>
+navigator mail login --host <host>
+navigator mail setup --host <host>
+```
+
+Register `http://localhost` as the desktop application's loopback redirect. Outlook login asks for `Mail.ReadWrite`,
+`User.Read`, and `offline_access`. Navigator verifies the Graph mailbox against the signed-in Person's enrolled address
+before storing a refresh credential or opening mail. Credentials are separate by Firm, tenant, application, and mailbox.
+The selected mail provider is independent of the Firm's calendar provider.
+
+The Project manifest or sole Navigator login selects the deployment. Set `NAVIGATOR_MAIL_HOST` to select a different
+logged-in deployment for mailbox commands.
+
+```bash
+navigator mail inbox-preview --limit 20
+navigator mail search 'subject:example'
+navigator mail headers 'from:example.test'
+navigator mail read <outlook-message-id-or-link>
+navigator mail draft --thread <outlook-message-id-or-link> --body-file mail/reply.txt
+navigator mail drafts
+navigator mail read <outlook-draft-id>
+```
+
+Outlook search uses Microsoft Graph mailbox query syntax. `headers` reports exact From, To, and Cc addresses from the
+matched messages together with the verified mailbox and source message IDs. An unsent reply uses the selected message's
+Reply-To or From header. Navigator reads the result back for recipients, text, conversation, and draft state. Review and
+send the draft in Outlook.
+
+`save` and `attachments` read the original MIME without replacing existing files. `file` checks the entire Outlook
+conversation for attachments before writing. Use `parse <message-id-or-link>` to file a message and its attachments on a
+Project belonging to the same Firm. `navigator site mail file` files inbound attachments.
 
 ## Automatic matter filing
 

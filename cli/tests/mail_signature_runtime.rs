@@ -16,6 +16,17 @@ async fn draft_signature_prefers_the_authenticated_api_and_announces_fallbacks()
         let server = MockServer::start().await;
         let person = uuid::Uuid::now_v7();
         Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .and(header("authorization", "Bearer sample-session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "firm_id": uuid::Uuid::now_v7(),
+                "mail": {"provider": "gmail"},
+                "mailbox": null,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
             .and(path("/app/api/mail-signature"))
             .and(header("authorization", "Bearer sample-session"))
             .and(query_param("account", "attorney@example.com"))
@@ -41,6 +52,7 @@ async fn draft_signature_prefers_the_authenticated_api_and_announces_fallbacks()
             .arg(body)
             .args(["--to", "client@example.com", "--subject", "Review"])
             .env("NAVIGATOR_CREDENTIALS_FILE", credentials)
+            .env_remove("NAVIGATOR_MAIL_HOST")
             .env("NAVIGATOR_GMAIL_ACCOUNT", "attorney@example.com")
             .env("NAVIGATOR_GMAIL_CLIENT_ID", "sample-client")
             .env_remove("NAVIGATOR_SURREAL_URL")
@@ -90,6 +102,7 @@ async fn multiple_hosts_require_an_explicit_draft_signature_host_even_with_an_en
         .arg(body)
         .args(["--to", "client@example.test", "--subject", "Review"])
         .env("NAVIGATOR_CREDENTIALS_FILE", credentials)
+        .env_remove("NAVIGATOR_MAIL_HOST")
         .env("NAVIGATOR_GMAIL_ACCOUNT", "attorney@example.test")
         .env("NAVIGATOR_GMAIL_CLIENT_ID", "sample-client")
         .env("NAVIGATOR_GMAIL_SIGNATURE", "Fallback Attorney");
