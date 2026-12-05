@@ -17,6 +17,8 @@
 
 mod calendar;
 mod drive;
+mod mail;
+pub use mail::{mail_provider, set_mail_provider};
 pub mod slack_notifications;
 pub(crate) use calendar::calendar_owners_query;
 pub use calendar::{calendar_owner, with_google_calendar};
@@ -202,6 +204,8 @@ pub enum FirmError {
     InvalidEsignProvider,
     #[error("Choose Google Workspace or Microsoft 365.")]
     InvalidWorkspaceProvider,
+    #[error("The Firm Mail Provider configuration is invalid.")]
+    InvalidMailProvider,
     #[error("Enter the name of a private Forgejo repository for Firm rules, distinct from the Firm Library and Project repositories.")]
     InvalidRulesRepository,
     #[error(
@@ -347,6 +351,7 @@ impl FirmError {
             | Self::GmailCalendarOwner
             | Self::InvalidEsignProvider
             | Self::InvalidWorkspaceProvider
+            | Self::InvalidMailProvider
             | Self::InvalidRulesRepository
             | Self::MissingForgejoOrganization
             | Self::MissingRulesRepositoryIdentity

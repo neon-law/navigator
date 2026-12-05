@@ -41,18 +41,18 @@ const CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// A PKCE code verifier: 32 random bytes, base64url without padding, which
 /// is 43 characters from the RFC 7636 unreserved set.
-fn pkce_verifier() -> String {
+pub(super) fn pkce_verifier() -> String {
     let bytes: [u8; 32] = rand::random();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 /// The S256 code challenge for a verifier (RFC 7636 §4.2).
-fn pkce_challenge(verifier: &str) -> String {
+pub(super) fn pkce_challenge(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 /// A 128-bit hex nonce the callback must echo back unchanged.
-fn random_state() -> String {
+pub(super) fn random_state() -> String {
     let bytes: [u8; 16] = rand::random();
     bytes
         .iter()
@@ -138,6 +138,14 @@ enum Callback {
 /// mismatch or an `error` parameter ends the login: the code is never
 /// redeemed.
 async fn handle_callback(socket: &mut TcpStream, expected_state: &str) -> Result<Callback> {
+    provider_callback(socket, expected_state, "Gmail").await
+}
+
+async fn provider_callback(
+    socket: &mut TcpStream,
+    expected_state: &str,
+    provider: &str,
+) -> Result<Callback> {
     let mut buffer = [0u8; 8192];
     let read = socket
         .read(&mut buffer)
@@ -190,6 +198,11 @@ async fn handle_callback(socket: &mut TcpStream, expected_state: &str) -> Result
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
             .take(64)
             .collect();
+        if provider == "Outlook" {
+            return Err(anyhow!(
+                "Microsoft refused the Outlook authorization: {error}"
+            ));
+        }
         return Err(anyhow!(
             "Google refused the authorization: {error}. The OAuth client must be a Desktop app \
 behind the Firm's Internal consent screen, with the Gmail API enabled; see {}",
@@ -210,7 +223,9 @@ behind the Firm's Internal consent screen, with the Gmail API enabled; see {}",
         socket,
         200,
         "OK",
-        "Gmail authorization received. You can close this tab and return to the terminal.",
+        &format!(
+            "{provider} authorization received. You can close this tab and return to the terminal."
+        ),
     )
     .await;
     Ok(Callback::Code(code))
@@ -229,13 +244,26 @@ async fn respond(socket: &mut TcpStream, status: u16, reason: &str, body: &str) 
 /// Accepts connections until the OAuth redirect arrives or the timeout
 /// passes.
 async fn wait_for_code(listener: &TcpListener, expected_state: &str) -> Result<String> {
+    wait_for_provider_code(listener, expected_state, "Gmail").await
+}
+
+pub(super) async fn wait_for_provider_code(
+    listener: &TcpListener,
+    expected_state: &str,
+    provider: &str,
+) -> Result<String> {
     tokio::time::timeout(CALLBACK_TIMEOUT, async {
         loop {
             let (mut socket, _) = listener
                 .accept()
                 .await
                 .context("accept the callback connection")?;
-            if let Callback::Code(code) = handle_callback(&mut socket, expected_state).await? {
+            let callback = if provider == "Gmail" {
+                handle_callback(&mut socket, expected_state).await?
+            } else {
+                provider_callback(&mut socket, expected_state, provider).await?
+            };
+            if let Callback::Code(code) = callback {
                 return Ok(code);
             }
         }

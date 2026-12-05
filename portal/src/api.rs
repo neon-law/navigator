@@ -198,6 +198,8 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         ("POST", "/app/api/people", post(create_person)),
         ("GET", "/app/api/mail-signature", get(mail_signature)),
+        ("GET", "/app/api/mail-provider", get(crate::firm_admin_api::mail_provider)),
+        ("PUT", "/app/api/firms/{id}/mail-provider", put(crate::firm_admin_api::set_mail_provider)),
         ("GET", "/app/api/forms/{code}/blank", get(form_blank)),
         ("POST", "/app/api/firms/{id}/people", post(create_firm_person)),
         ("POST", "/app/api/people/merge", post(merge_people)),
