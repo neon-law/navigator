@@ -446,7 +446,7 @@ async fn search_returns_project_events_and_unmirrored_deadlines_when_personal_re
 
 #[tokio::test]
 async fn deadline_reports_require_confirmed_participation_scope() {
-    for confirmed in [true, false] {
+    for (confirmed, hearing_policy) in [(false, false), (true, false), (true, true)] {
         let server = MockServer::start().await;
         let root = TempDir::new().unwrap();
         let host = server.uri();
@@ -461,10 +461,7 @@ async fn deadline_reports_require_confirmed_participation_scope() {
         if confirmed {
             let mut participating = dashboard.clone();
             participating["scope"] = json!("participating");
-            participating["project_scheduling_policies"] = json!({
-                (first.to_string()): [15, "17:00:00"],
-                (second.to_string()): [45, "18:00:00"]
-            });
+            set_calendar_policies(&mut participating, first, second, hearing_policy);
             participating["projects"].as_array_mut().unwrap().push(json!({
                 "id": second, "name": "Synthetic Second", "code": "second-firm-project", "status": "open"
             }));
@@ -536,11 +533,35 @@ async fn deadline_reports_require_confirmed_participation_scope() {
             "2099-03-08",
         ]);
         let agenda = run(&["calendar", "--host", &host, "--date", "2099-03-08"]);
-        assert_deadline_coverage(&brief["hosts"][0]["report"], &agenda, confirmed);
+        assert_deadline_coverage(
+            &brief["hosts"][0]["report"],
+            &agenda,
+            confirmed,
+            hearing_policy,
+        );
     }
 }
 
-fn assert_deadline_coverage(brief: &Value, agenda: &Value, confirmed: bool) {
+fn set_calendar_policies(
+    batch: &mut Value,
+    first: uuid::Uuid,
+    second: uuid::Uuid,
+    hearing_policy: bool,
+) {
+    batch["project_scheduling_policies"] = json!({
+        (first.to_string()): [15, "17:00:00"],
+        (second.to_string()): [45, "18:00:00"]
+    });
+    if hearing_policy {
+        batch["project_hearing_policies"] = json!({
+            (second.to_string()): {
+                "remote_buffer_minutes": 25, "in_person_buffer_minutes": 75, "daily_cap": 2
+            }
+        });
+    }
+}
+
+fn assert_deadline_coverage(brief: &Value, agenda: &Value, confirmed: bool, hearing_policy: bool) {
     for coverage in [
         &brief["coverage"],
         &agenda["coverage"]["deadlines"]["projects"],
@@ -551,6 +572,14 @@ fn assert_deadline_coverage(brief: &Value, agenda: &Value, confirmed: bool) {
             coverage["inventory_projects"],
             if confirmed { 2 } else { 1 }
         );
+    }
+    if confirmed {
+        for report in [brief, agenda] {
+            let day = &report["hearing_days"][0];
+            assert_eq!(day["date"], "2099-03-08");
+            assert_eq!(day["count"], 1);
+            assert_eq!(day["cap"], json!(hearing_policy.then_some(2)));
+        }
     }
     for rows in [&brief["deadlines"], &agenda["entries"]] {
         let rows = rows.as_array().unwrap();
@@ -566,7 +595,12 @@ fn assert_deadline_coverage(brief: &Value, agenda: &Value, confirmed: bool) {
                 .find(|row| row["project_code"] == "second-firm-project")
                 .unwrap();
             assert_eq!(hearing["title"], "Synthetic hearing");
-            assert_eq!(hearing["busy_window"][0], "2099-03-08T15:15:00+00:00");
+            let expected = if hearing_policy {
+                ["2099-03-08T15:35:00+00:00", "2099-03-08T17:25:00+00:00"]
+            } else {
+                ["2099-03-08T15:15:00+00:00", "2099-03-08T17:45:00+00:00"]
+            };
+            assert_eq!(hearing["busy_window"], json!(expected));
         }
     }
 }

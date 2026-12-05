@@ -727,9 +727,20 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "deadlines"
-    input.path[6] in {"complete", "cancel", "reopen", "triage"}
+    input.path[6] in {"complete", "cancel", "reopen", "triage", "task-disposition"}
     count(input.path) == 7
     input.method == "POST"
+    is_lawyer(input.session)
+}
+
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "deadlines"
+    input.path[5] == "task-dispositions"
+    count(input.path) == 6
+    input.method == "GET"
     is_lawyer(input.session)
 }
 
@@ -1904,7 +1915,7 @@ route_allow if {
 	input.path[0] == "app"
 	input.path[1] == "api"
 	input.path[2] == "calendars"
-	input.path[3] in {"freebusy", "events", "check", "access", "register"}
+	input.path[3] in {"freebusy", "events", "check", "access", "register", "invitation-check"}
 	count(input.path) == 4
 	input.method == "POST"
 	is_lawyer(input.session)

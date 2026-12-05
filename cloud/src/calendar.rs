@@ -196,6 +196,12 @@ impl StoredEvent {
             .eq(event.private_properties.iter().filter(guest_property))
     }
 
+    /// Count the invited copies previously written by Navigator.
+    #[must_use]
+    pub fn managed_guest_count(&self) -> usize {
+        invited_guests(&self.private_properties).len()
+    }
+
     /// A source update or cancellation can be applied at this exact version.
     #[must_use]
     pub fn can_write(&self) -> bool {
@@ -215,6 +221,8 @@ pub struct ProjectCalendarEvent {
     pub id: String,
     #[serde(rename = "iCalUID", skip_serializing)]
     pub ical_uid: Option<String>,
+    #[serde(flatten, skip_serializing)]
+    invitation: InvitationEventFields,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transparency: Option<String>,
     pub summary: Option<String>,
@@ -247,7 +255,45 @@ struct CalendarEventOrganizer {
     own_calendar: bool,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InvitationEventFields {
+    original_start_time: Option<ProjectCalendarEventTime>,
+    sequence: Option<u32>,
+    reminders: Option<InvitationReminders>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InvitationReminders {
+    use_default: bool,
+    #[serde(default)]
+    default_resolved: bool,
+    #[serde(default)]
+    overrides: Vec<InvitationReminder>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct InvitationReminder {
+    minutes: u32,
+}
+
 impl ProjectCalendarEvent {
+    /// Private comparison data for a matching invitation on the caller's own Calendar.
+    #[must_use]
+    pub fn invitation_evidence(&self) -> serde_json::Value {
+        serde_json::json!({
+            "event_id": self.id,
+            "uid": self.ical_uid,
+            "original_start": self.invitation.original_start_time,
+            "start": self.start,
+            "end": self.end,
+            "sequence": self.invitation.sequence,
+            "status": self.status,
+            "reminders": self.invitation.reminders,
+        })
+    }
+
     /// Whether this calendar's organizer has a confirmed event with the exact attendee.
     #[must_use]
     pub fn is_own_confirmed_event_for(
@@ -1699,6 +1745,7 @@ struct AclScope {
 struct EventPage<T> {
     items: Vec<T>,
     next_page_token: Option<String>,
+    default_reminders: Option<Vec<InvitationReminder>>,
 }
 
 #[derive(Deserialize)]
@@ -2490,6 +2537,7 @@ impl CalendarService for FakeCalendar {
                     ProjectCalendarEvent {
                         id: id.clone(),
                         ical_uid: None,
+                        invitation: InvitationEventFields::default(),
                         transparency: Some(body.transparency.into()),
                         summary: Some(event.summary.clone()),
                         start: body.start.into(),
@@ -2960,7 +3008,7 @@ impl AttorneyCalendars for GoogleAttorneyCalendars {
                 ("timeMax", end_text.as_str()),
                 ("singleEvents", "true"),
                 ("orderBy", "startTime"),
-                ("fields", "nextPageToken,items(id,summary,start,end)"),
+                ("fields", "nextPageToken,defaultReminders,items(id,iCalUID,summary,start,end,originalStartTime,sequence,status,reminders)"),
             ];
             if let Some(page) = page_token.as_deref() {
                 query.push(("pageToken", page));
@@ -2982,10 +3030,23 @@ impl AttorneyCalendars for GoogleAttorneyCalendars {
             if !(200..300).contains(&status) {
                 return Err(CalendarError::Api { action, status });
             }
-            let page = response
+            let mut page = response
                 .json::<EventPage<ProjectCalendarEvent>>()
                 .await
                 .map_err(|source| CalendarError::Response { action, source })?;
+            if let Some(defaults) = page.default_reminders {
+                for event in &mut page.items {
+                    if let Some(reminders) = event
+                        .invitation
+                        .reminders
+                        .as_mut()
+                        .filter(|value| value.use_default)
+                    {
+                        reminders.overrides.clone_from(&defaults);
+                        reminders.default_resolved = true;
+                    }
+                }
+            }
             items.extend(page.items);
             page_token = page.next_page_token;
             if page_token.is_none() {
@@ -3238,6 +3299,7 @@ impl AttorneyCalendars for FakeAttorneyCalendars {
             .map(|(index, row)| ProjectCalendarEvent {
                 id: format!("synthetic-{index}"),
                 ical_uid: None,
+                invitation: InvitationEventFields::default(),
                 transparency: None,
                 summary: row.summary.clone(),
                 visibility: None,

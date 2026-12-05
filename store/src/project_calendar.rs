@@ -59,9 +59,10 @@ impl CalendarOutcome {
 
 /// A calendar pass's outcome and how many people it changed. Counts only:
 /// addresses stay inside the pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalendarReport {
     pub outcome: CalendarOutcome,
+    pub calendar_id: Option<String>,
     /// People newly shared as readers or whose writer grant became a reader grant.
     pub changed: usize,
 }
@@ -133,42 +134,67 @@ pub async fn ensure(
     let timezone = projects::calendar_timezone(application_store, &project)
         .await
         .map_err(|error| ProjectCalendarError::Db(error.to_string()))?;
-    let (id, outcome) = if let Some(recorded) = configured(&project) {
-        (recorded, CalendarOutcome::Present)
-    } else {
-        match calendar.find_calendar(&project.code).await? {
-            Some(found) => (found.id, CalendarOutcome::Adopted),
-            None => (
-                calendar
-                    .create_calendar(&project.code, timezone.name())
-                    .await?
-                    .id,
-                CalendarOutcome::Created,
-            ),
-        }
-    };
-    if outcome != CalendarOutcome::Created
-        && !calendar
-            .recorded_calendar_matches(&project.code, &id)
-            .await?
-    {
-        return Ok(CalendarReport {
-            outcome: CalendarOutcome::RecordedResourceMissing,
-            changed: 0,
-        });
+    let mut report = calendar_plan(&project, calendar).await?;
+    if report.outcome == CalendarOutcome::RecordedResourceMissing {
+        return Ok(report);
     }
-    if outcome != CalendarOutcome::Present {
+    let id = if let Some(id) = &report.calendar_id {
+        id.clone()
+    } else {
+        let id = calendar
+            .create_calendar(&project.code, timezone.name())
+            .await?
+            .id;
+        report.calendar_id = Some(id.clone());
+        id
+    };
+    if report.outcome != CalendarOutcome::Present {
         projects::set_calendar_id(application_store, project_id, &id)
             .await?
             .ok_or(ProjectCalendarError::NotFound)?;
     }
-    if outcome != CalendarOutcome::Created {
+    if report.outcome != CalendarOutcome::Created {
         calendar
             .reconcile_calendar_timezone(&project.code, &id, timezone.name())
             .await?;
     }
+    Ok(report)
+}
+
+/// Plan calendar provisioning with provider reads only.
+pub async fn preview_ensure(
+    db: &ApplicationStore,
+    project_id: Uuid,
+    calendar: &dyn CalendarService,
+) -> Result<CalendarReport, ProjectCalendarError> {
+    calendar_plan(&find(db, project_id).await?, calendar).await
+}
+
+async fn calendar_plan(
+    project: &Project,
+    calendar: &dyn CalendarService,
+) -> Result<CalendarReport, ProjectCalendarError> {
+    let (calendar_id, mut outcome) = if project.status != "open" {
+        (configured(project), CalendarOutcome::ReadOnly)
+    } else if let Some(id) = configured(project) {
+        (Some(id), CalendarOutcome::Present)
+    } else {
+        match calendar.find_calendar(&project.code).await? {
+            Some(found) => (Some(found.id), CalendarOutcome::Adopted),
+            None => (None, CalendarOutcome::Created),
+        }
+    };
+    if let Some(id) = &calendar_id {
+        if !calendar
+            .recorded_calendar_matches(&project.code, id)
+            .await?
+        {
+            outcome = CalendarOutcome::RecordedResourceMissing;
+        }
+    }
     Ok(CalendarReport {
         outcome,
+        calendar_id,
         changed: 0,
     })
 }
@@ -722,6 +748,7 @@ pub async fn close(
     let Some(calendar_id) = configured(&project) else {
         return Ok(CalendarReport {
             outcome: CalendarOutcome::ReadOnly,
+            calendar_id: None,
             changed: 0,
         });
     };
@@ -731,6 +758,7 @@ pub async fn close(
     {
         return Ok(CalendarReport {
             outcome: CalendarOutcome::RecordedResourceMissing,
+            calendar_id: Some(calendar_id),
             changed: 0,
         });
     }
@@ -745,6 +773,7 @@ pub async fn close(
     }
     Ok(CalendarReport {
         outcome: CalendarOutcome::ReadOnly,
+        calendar_id: Some(calendar_id),
         changed,
     })
 }
@@ -1224,14 +1253,38 @@ mod tests {
             )
             .await
             .unwrap();
+            let preview = super::preview_ensure(&db, project, &calendar)
+                .await
+                .unwrap();
+            assert_eq!(preview.outcome, CalendarOutcome::Created);
+            assert_eq!(preview.calendar_id, None);
+            assert_eq!(calendar.created(), 0);
+
             let existing = calendar
                 .create_calendar("calendar-test", "UTC")
                 .await
                 .unwrap();
 
+            let preview = super::preview_ensure(&db, project, &calendar)
+                .await
+                .unwrap();
+            assert_eq!(preview.outcome, CalendarOutcome::Adopted);
+            assert_eq!(preview.calendar_id.as_deref(), Some(existing.id.as_str()));
+            assert_eq!(calendar.timezone(&existing.id).as_deref(), Some("UTC"));
+            assert!(projects::find_by_id(&db, project)
+                .await
+                .unwrap()
+                .unwrap()
+                .calendar_id
+                .is_none());
+
             let report = ensure(&db, project, &calendar).await.unwrap();
 
             assert_eq!(report.outcome, CalendarOutcome::Adopted);
+            assert_eq!(report.calendar_id.as_deref(), Some(existing.id.as_str()));
+            let present = ensure(&db, project, &calendar).await.unwrap();
+            assert_eq!(present.outcome, CalendarOutcome::Present);
+            assert_eq!(present.calendar_id, report.calendar_id);
             assert_eq!(calendar.created(), 1);
             assert_eq!(
                 calendar.timezone(&existing.id).as_deref(),

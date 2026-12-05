@@ -11,7 +11,10 @@ use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use comfy_table::{presets::UTF8_FULL, Cell, ContentArrangement, Table};
-use model::project_deadlines::{Appearance, Hearing, SchedulingPolicy};
+use model::project_deadlines::{
+    is_court_hearing, Appearance, Hearing, HearingAttendance, HearingMode, HearingPolicy,
+    SchedulingPolicy,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -63,6 +66,8 @@ pub(super) struct Deadline {
     pub(super) effort_minutes: i32,
     #[serde(default)]
     pub(super) scheduling_policy: SchedulingPolicy,
+    #[serde(default)]
+    pub(super) hearing_policy: Option<HearingPolicy>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +86,10 @@ pub(super) struct DeadlineBatch {
     scheduling_policy: SchedulingPolicy,
     #[serde(default)]
     project_scheduling_policies: HashMap<Uuid, SchedulingPolicy>,
+    #[serde(default)]
+    hearing_policy: Option<HearingPolicy>,
+    #[serde(default)]
+    project_hearing_policies: HashMap<Uuid, HearingPolicy>,
     #[serde(default)]
     work_schedule: Value,
 }
@@ -115,6 +124,11 @@ pub(super) fn partition_batch(batch: DeadlineBatch) -> Result<Vec<(Project, Vec<
                 .context("a participating Project Deadline is missing its scheduling policy")?
         } else {
             batch.scheduling_policy
+        };
+        row.hearing_policy = if participating {
+            batch.project_hearing_policies.get(&project_id).copied()
+        } else {
+            batch.hearing_policy
         };
         by_project
             .get_mut(&project_id)
@@ -243,11 +257,20 @@ fn scheduling_times(row: &Deadline) -> (Option<String>, Option<(String, String)>
         .as_deref()
         .and_then(|category| category.parse().ok());
     if model::project_deadlines::is_appearance(&row.calendar_role, category) {
-        (
-            None,
+        let hearing_policy = row
+            .hearing_policy
+            .filter(|_| is_court_hearing(&row.calendar_role, category));
+        let window = if let Some(policy) = hearing_policy {
+            row.scheduling_policy
+                .with_hearing_policy(policy)
+                .hearing(due, row.hearing.as_ref())
+        } else {
             row.scheduling_policy
                 .appearance(due, row.hearing.as_ref().map_or(60, Hearing::minutes))
-                .map(|(start, end)| (start.to_rfc3339(), end.to_rfc3339())),
+        };
+        (
+            None,
+            window.map(|(start, end)| (start.to_rfc3339(), end.to_rfc3339())),
         )
     } else {
         (
@@ -269,7 +292,16 @@ fn deadline_value(base: &str, project: &Project, row: &Deadline, zone: Tz) -> Va
         Some(Appearance::TrialDay { day, .. }) => *day,
         _ => None,
     };
+    let category = row.category.as_deref().and_then(|value| value.parse().ok());
+    let mode = is_court_hearing(&row.calendar_role, category).then(|| {
+        row.hearing
+            .as_ref()
+            .and_then(|hearing| hearing.attendance.as_ref())
+            .map_or(HearingMode::Unknown, HearingAttendance::mode)
+    });
     json!({
+        "hearing_mode": mode,
+        "hearing_daily_cap": mode.and(row.hearing_policy).map(|policy| policy.daily_cap),
         "id": row.id,
         "project_code": project.code,
         "project_name": project.name,
@@ -501,6 +533,7 @@ fn make_report(
         },
         "views": views,
         "next_recorded_deadline_per_project": next_values,
+        "hearing_days": hearing_days(&row_values, zone),
         "deadlines": row_values
     })
 }
@@ -945,16 +978,44 @@ pub(super) async fn agenda_rows(
     let upcoming = collect_rows(&host.projects, &[], &upcoming, now, zone);
     let mut report = make_report(base, &rows, &[], &filters, now, zone, host.projects.len());
     apply_scope_coverage(&mut report, host.scope_confirmed);
-    report["appearances"] = upcoming_appearances(
-        &upcoming
-            .rows
-            .iter()
-            .map(|(project, row)| deadline_value(base, project, row, zone))
-            .collect::<Vec<_>>(),
-        now,
-    );
+    let upcoming = upcoming
+        .rows
+        .iter()
+        .map(|(project, row)| deadline_value(base, project, row, zone))
+        .collect::<Vec<_>>();
+    report["appearances"] = upcoming_appearances(&upcoming, now);
+    if let Some(hearings) = report["hearing_days"].as_array_mut() {
+        let requested_day = day.to_string();
+        hearings.retain(|summary| summary["date"] == requested_day);
+    }
     add_schedule(&mut report, host.schedule, zone);
     Ok(report)
+}
+
+fn hearing_days(rows: &[Value], zone: Tz) -> Value {
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for row in rows {
+        if row["status"] != "open" || row["hearing_mode"].is_null() {
+            continue;
+        }
+        let Some(due) = row["due_at"]
+            .as_str()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        else {
+            continue;
+        };
+        let day = due.with_timezone(&zone).date_naive();
+        let owner = row["owner_person_id"].as_str();
+        groups.entry((day, owner)).or_default().push(row);
+    }
+    json!(groups.into_iter().map(|((day, owner), rows)| {
+        let cap = rows.iter().filter_map(|row| row["hearing_daily_cap"].as_u64()).min();
+        let hearings = rows.iter().map(|row| json!({
+            "title": row["title"], "mode": row["hearing_mode"],
+            "due_local": row["due_local"], "deadline_href": row["deadline_href"]
+        })).collect::<Vec<_>>();
+        json!({"date": day,"owner_person_id":owner,"count":rows.len(),"cap":cap,"hearings":hearings})
+    }).collect::<Vec<_>>())
 }
 
 fn upcoming_appearances(rows: &[Value], now: DateTime<Utc>) -> Value {
@@ -1088,6 +1149,27 @@ pub(super) fn scheduling_console(report: &Value) -> String {
     } else if report["work_schedule"]["availability"] == "unverified" {
         lines.push("Calendar availability could not be verified.".into());
     }
+    for day in report["hearing_days"].as_array().into_iter().flatten() {
+        let count = day["count"].as_u64().unwrap_or_default();
+        let count = day["cap"]
+            .as_u64()
+            .map_or_else(|| count.to_string(), |cap| format!("{count} / {cap}"));
+        lines.push(format!(
+            "{} · {count} hearings",
+            day["date"].as_str().unwrap_or_default()
+        ));
+        for hearing in day["hearings"].as_array().into_iter().flatten() {
+            lines.push(format!(
+                "  {} · {} · {}",
+                hearing["due_local"].as_str().unwrap_or_default(),
+                hearing["title"].as_str().unwrap_or("Hearing"),
+                hearing["mode"]
+                    .as_str()
+                    .unwrap_or("unknown")
+                    .replace('_', " "),
+            ));
+        }
+    }
     for group in report["appearances"].as_array().into_iter().flatten() {
         for row in group["days"].as_array().into_iter().flatten() {
             lines.push(format!(
@@ -1208,6 +1290,7 @@ mod tests {
             replay_key: None,
             effort_minutes: 360,
             scheduling_policy: SchedulingPolicy::default(),
+            hearing_policy: None,
         }
     }
 

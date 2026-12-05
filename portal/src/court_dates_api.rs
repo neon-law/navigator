@@ -194,7 +194,16 @@ pub(crate) async fn stage(
         &verified,
     )
     .await
-    .map_err(map_error)?;
+    .map_err(|error| {
+        if !session.role.is_lawyer_tier() && matches!(
+            error, proposals::Error::Deadline(store::project_deadlines::DeadlineError::Invalid(_)),
+        ) {
+            return ApiError::DeadlineInvalid(
+                "The proposed hearing conflicts with the current schedule. Refer it to the supervising lawyer.".into()
+            );
+        }
+        map_error(error)
+    })?;
     Ok((
         StatusCode::CREATED,
         Json(reviewed_proposal(&proposal, session.role.is_lawyer_tier())),
@@ -285,14 +294,23 @@ async fn check_appearance_proposal(
         starts.extend(additional_starts);
     }
     let policy = crate::deadlines_api::policy(state, proposal.project_id).await?;
-    crate::deadline_scheduling::check_appearance(
+    let role = draft
+        .calendar_role
+        .unwrap_or(CalendarRole::Firm)
+        .to_string();
+    crate::deadline_scheduling::check_appearance_by(
         state,
         session,
         proposal.project_id,
         &starts,
-        draft.hearing.as_ref().map_or(60, Hearing::minutes),
-        policy,
         proposal.deadline_id.is_some(),
+        |start| {
+            if model::project_deadlines::is_court_hearing(&role, draft.category) {
+                policy.hearing(start, draft.hearing.as_ref())
+            } else {
+                policy.appearance(start, draft.hearing.as_ref().map_or(60, Hearing::minutes))
+            }
+        },
     )
     .await
 }
@@ -328,6 +346,9 @@ pub(crate) fn map_error(e: proposals::Error) -> ApiError {
         proposals::Error::NotFound => ApiError::NotFound,
         proposals::Error::Conflict => ApiError::CourtDateConflict,
         proposals::Error::Invalid(reason) => ApiError::DeadlineInvalid(reason.to_string()),
+        proposals::Error::Deadline(store::project_deadlines::DeadlineError::Invalid(reason)) => {
+            ApiError::DeadlineInvalid(reason)
+        }
         other => ApiError::Db(other.to_string()),
     }
 }

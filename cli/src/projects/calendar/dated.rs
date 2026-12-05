@@ -90,11 +90,13 @@ fn assemble(
     let mut overdue = Vec::new();
     let mut schedule = Value::Null;
     let mut appearances = Value::Null;
+    let mut hearing_days = Value::Null;
     let mut deadline_rows = Value::Null;
     let deadline_coverage = match deadlines {
         Ok(mut report) => {
             schedule = std::mem::take(&mut report["work_schedule"]);
             appearances = std::mem::take(&mut report["appearances"]);
+            hearing_days = std::mem::take(&mut report["hearing_days"]);
             deadline_rows = report["deadlines"].clone();
             if let Some(capacity) = schedule["capacity"].as_object_mut() {
                 capacity.retain(|date, _| date == &day.to_string());
@@ -167,6 +169,7 @@ fn assemble(
         "overdue": overdue,
         "work_schedule": schedule,
         "appearances": appearances,
+        "hearing_days": hearing_days,
         "deadlines": deadline_rows,
     })
 }

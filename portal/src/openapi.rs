@@ -1502,6 +1502,28 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/firms/{id}/hearing-policy": {
+          "put": {
+            "summary": "Set a Firm's hearing buffers and daily cap",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "additionalProperties": false,
+              "required": ["remote_buffer_minutes", "in_person_buffer_minutes", "daily_cap"],
+              "properties": {
+                "remote_buffer_minutes": { "type": "integer", "minimum": 0, "maximum": 720 },
+                "in_person_buffer_minutes": { "type": "integer", "minimum": 0, "maximum": 720 },
+                "daily_cap": { "type": "integer", "minimum": 1, "maximum": 30 }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "Saved Firm hearing policy" },
+              "400": { "description": "Invalid hearing policy" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Firm Owner session required" },
+              "404": { "description": "Firm unavailable to the caller" }
+            }
+          }
+        },
         "/app/api/firms/{id}/calendar-owner": {
           "get": {
             "operationId": "getFirmCalendarOwner",
@@ -2384,6 +2406,29 @@ fn canonical_document(base: &str) -> Value {
                 "responses": { "200": { "description": "Busy blocks and any unreadable calendars" }, "401": { "description": "No authenticated session" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "The Project or Firm is outside the caller's scope" } }
             }
         },
+        "/app/api/calendars/invitation-check": {
+          "post": {
+            "summary": "Compare an invitation with the participating lawyer's signed-in agenda",
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "additionalProperties": false,
+              "required": ["project_code", "uid", "start", "end", "participants"],
+              "properties": {
+                "project_code": { "type": "string" },
+                "uid": { "type": "string" },
+                "start": { "type": "string", "format": "date-time" },
+                "end": { "type": "string", "format": "date-time" },
+                "participants": { "type": "array", "items": { "type": "string" } }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "Calendar read coverage and exact UID matches" },
+              "400": { "description": "Invalid invitation scope or time window" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Unrestricted lawyer-tier session required" },
+              "404": { "description": "No accessible Project" }
+            }
+          }
+        },
         "/app/api/calendars/events": {
             "post": {
                 "summary": "Read personal or Project Calendar events",
@@ -2438,9 +2483,13 @@ fn canonical_document(base: &str) -> Value {
           "post": {
             "summary": "Create or adopt each Project's shared Google Calendar (admin)",
             "description":
-              "Creates or adopts the Project's Google Calendar under the Firm's delegated Workspace calendar owner. The name is the Project code, with a staging- prefix on staging. It records the calendar id before granting direct read access to eligible firm-side participants, including supervised Clerks. Navigator writes the mirrored Deadline events. A recorded calendar is checked by id and never replaced. A closed or archived Project's calendar is made read-only instead and its booking link cleared. Outcomes: `created`, `adopted`, `present`, `read_only`, `recorded_resource_missing`, `duplicate`, `runtime_not_configured`, `credential_unusable`, `provider_unavailable`, `address_not_recorded`; `runtime_not_configured` carries a `detail` naming the missing deployment variable and the operator step that supplies it. The response carries outcomes only. Authorization: admin-tier, plus `use_integrations` on the Project's owning Firm.",
+              "Creates or adopts the Project's Google Calendar under the Firm's delegated Workspace calendar owner. The name is the Project code, with a staging- prefix on staging. It records the calendar id for the existing Project resources link. Firm membership and Deadline mirroring reconcile separately. A recorded calendar is checked by id and never replaced. A closed or archived Project's calendar is made read-only instead and its booking link cleared. Outcomes: `created`, `adopted`, `present`, `read_only`, `recorded_resource_missing`, `duplicate`, `runtime_not_configured`, `credential_unusable`, `provider_unavailable`, `address_not_recorded`; `runtime_not_configured` carries a `detail` naming the missing deployment variable and the operator step that supplies it. Calendar outcomes include the identifier when known and the dry-run flag. Authorization: admin-tier, plus `use_integrations` on the Project's owning Firm.",
             "requestBody": { "required": true, "content": { "application/json": {
-              "schema": { "$ref": "#/components/schemas/ProjectSelector" }
+              "schema": { "type": "object", "additionalProperties": false, "properties": {
+                "project_code": { "type": "string" },
+                "all": { "type": "boolean", "default": false },
+                "dry_run": { "type": "boolean", "default": false, "description": "Plan with provider reads and no writes" }
+              } }
             } } },
             "responses": {
               "200": { "description": "One outcome per selected Project", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IntegrationReport" } } } },
@@ -4267,6 +4316,46 @@ fn canonical_document(base: &str) -> Value {
               "400": { "description": "The check-off is too old to undo", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such deadline, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
+        "/app/api/projects/{id}/deadlines/task-dispositions": {
+          "get": {
+            "summary": "Preview legacy internal Deadlines and matching Tasks",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "only_one_minute", "in": "query", "schema": { "type": "boolean" } }
+            ],
+            "responses": {
+              "200": { "description": "Candidates with original evidence, civil due dates and Task matches" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "No accessible Project" }
+            }
+          }
+        },
+        "/app/api/projects/{id}/deadlines/{deadline_id}/task-disposition": {
+          "post": {
+            "summary": "Apply a reviewed internal Deadline disposition",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "deadline_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["action", "reviewed_updated_at"], "additionalProperties": false,
+              "properties": {
+                "action": { "type": "string", "enum": ["convert", "retire_completed", "retire_superseded"] },
+                "reviewed_updated_at": { "type": "string", "format": "date-time" },
+                "existing_task_id": { "type": "string", "format": "uuid", "nullable": true }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "Saved disposition receipt" },
+              "400": { "description": "The Deadline or selected Task is ineligible" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "No accessible Deadline" },
+              "409": { "description": "The review revision or disposition conflicts with the saved record" }
             }
           }
         },

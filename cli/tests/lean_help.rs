@@ -199,3 +199,13 @@ fn notation_frame_shows_the_washington_calibration_and_warns_about_overrides() {
     );
     assert!(String::from_utf8_lossy(&declared.stderr).contains("lacks the Washington GR 14"));
 }
+
+#[test]
+fn calendar_workflow_help_lists_review_and_provisioning_controls() {
+    let disposition = help(&["project", "deadline", "task-disposition", "apply", "--help"]);
+    assert!(disposition.contains("--reviewed-updated-at"));
+    assert!(disposition.contains("--existing-task"));
+    assert!(help(&["project", "calendar", "ensure", "--help"]).contains("--dry-run"));
+    assert!(help(&["project", "calendar", "reconcile-invitation", "--help"]).contains(".ics"));
+    assert!(help(&["site", "firm", "hearing-policy", "--help"]).contains("--daily-cap"));
+}

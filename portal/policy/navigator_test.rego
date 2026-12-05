@@ -1604,6 +1604,15 @@ test_only_lawyer_tier_can_verify_an_imported_retainer if {
 
 # ---------- Deadline writes under /app/api/projects/{id}/deadlines (lawyer tier, LAW-126) ----------
 
+test_internal_deadline_disposition_requires_a_lawyer if {
+    preview := ["app", "api", "projects", "p1", "deadlines", "task-dispositions"]
+    apply := ["app", "api", "projects", "p1", "deadlines", "d1", "task-disposition"]
+    authz.allow with input as {"path": preview, "method": "GET", "session": lawyer_session}
+    authz.allow with input as {"path": apply, "method": "POST", "session": lawyer_session}
+    not authz.allow with input as {"path": preview, "method": "GET", "session": clerk_session}
+    not authz.allow with input as {"path": apply, "method": "POST", "session": client_session}
+}
+
 test_lawyer_can_create_a_deadline if {
 	authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines"], "method": "POST", "session": lawyer_session}
 }

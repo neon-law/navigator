@@ -4,7 +4,7 @@
 //! row. Complete, cancel, and reopen change `status`; they keep the row.
 //! Court days are never computed here.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
@@ -103,6 +103,75 @@ fn map_deadline(error: store::project_deadlines::DeadlineError) -> ApiError {
     }
 }
 
+async fn disposition_actor(
+    state: &ApiState,
+    session: &crate::SessionData,
+    project_id: Uuid,
+) -> Result<Uuid, ApiError> {
+    let actor = session.person_id.ok_or(ApiError::NotFound)?;
+    if session.viewing_as_dri.is_some() {
+        return Err(ApiError::NotFound);
+    }
+    let viewer = store::access::matter_viewer(
+        &state.application_store,
+        Some(actor),
+        session.role,
+        project_id,
+    )
+    .await
+    .map_err(ApiError::Db)?;
+    if !viewer.is_some_and(store::access::MatterViewer::is_firm_side) {
+        return Err(ApiError::NotFound);
+    }
+    Ok(actor)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DispositionQuery {
+    #[serde(default)]
+    only_one_minute: bool,
+}
+
+pub(crate) async fn preview_task_dispositions(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path(project_id): Path<Uuid>,
+    Query(query): Query<DispositionQuery>,
+) -> Result<Response, ApiError> {
+    disposition_actor(&state, &session, project_id).await?;
+    let report = store::deadline_task_disposition::preview(
+        &state.application_store,
+        project_id,
+        query.only_one_minute,
+    )
+    .await
+    .map_err(map_deadline)?;
+    Ok(Json(report).into_response())
+}
+
+pub(crate) async fn apply_task_disposition(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, deadline_id)): Path<(Uuid, Uuid)>,
+    Json(decision): Json<store::deadline_task_disposition::ReviewedDisposition>,
+) -> Result<Response, ApiError> {
+    let actor = disposition_actor(&state, &session, project_id).await?;
+    let receipt = store::deadline_task_disposition::apply(
+        &state.application_store,
+        project_id,
+        deadline_id,
+        actor,
+        decision,
+    )
+    .await
+    .map_err(|error| match error {
+        store::project_deadlines::DeadlineError::Conflict => ApiError::DeadlineDispositionConflict,
+        other => map_deadline(other),
+    })?;
+    mirror_after_write(&state, project_id).await;
+    Ok(Json(receipt).into_response())
+}
+
 /// The stored Deadline remains authoritative when Google needs a retry.
 async fn mirror_after_write(state: &ApiState, project_id: Uuid) {
     match store::projects::find_by_id(&state.application_store, project_id).await {
@@ -140,6 +209,7 @@ fn scheduled_row(
 ) -> serde_json::Value {
     let mut value = serde_json::json!(row);
     value["scheduling_policy"] = serde_json::json!(policy);
+    value["hearing_policy"] = serde_json::json!(policy.hearing_policy());
     value
 }
 

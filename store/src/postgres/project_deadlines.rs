@@ -121,73 +121,188 @@ pub(crate) fn review_pending(
     Ok(old.calendar_review_pending)
 }
 
+pub(crate) struct AppearanceSlot<'a> {
+    pub start: DateTime<chrono::FixedOffset>,
+    pub court_hearing: bool,
+    pub details: Option<&'a model::project_deadlines::Hearing>,
+}
+
+struct Appointment {
+    project_id: Uuid,
+    title: String,
+    due_at: DateTime<chrono::Utc>,
+    owner_person_id: Option<Uuid>,
+    court_hearing: bool,
+    hearing: Option<sqlx::types::Json<model::project_deadlines::Hearing>>,
+    regular_buffer: i32,
+    hearing_policy: Option<sqlx::types::Json<model::project_deadlines::HearingPolicy>>,
+}
+
+impl<'row> sqlx::FromRow<'row, sqlx::postgres::PgRow> for Appointment {
+    fn from_row(row: &'row sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row as _;
+        Ok(Self {
+            project_id: row.try_get("project_id")?,
+            title: row.try_get("title")?,
+            due_at: row.try_get("due_at")?,
+            owner_person_id: row.try_get("owner_person_id")?,
+            court_hearing: row.try_get("court_hearing")?,
+            hearing: row.try_get("hearing")?,
+            regular_buffer: row.try_get("regular_buffer")?,
+            hearing_policy: row.try_get("hearing_policy")?,
+        })
+    }
+}
+
+type AppearanceWindow = (DateTime<chrono::FixedOffset>, DateTime<chrono::FixedOffset>);
+
+impl Appointment {
+    fn buffered_range(
+        &self,
+        end_of_business: chrono::NaiveTime,
+    ) -> Result<Option<AppearanceWindow>, DeadlineError> {
+        use model::project_deadlines::{Hearing, HearingPolicy, SchedulingPolicy};
+        use sqlx::types::Json;
+
+        let details = self.hearing.as_ref().map(|Json(value)| value);
+        let row_policy = SchedulingPolicy::new(i64::from(self.regular_buffer), end_of_business)
+            .map_err(|error| DeadlineError::Invalid(error.into()))?
+            .with_hearing_policy(
+                self.hearing_policy
+                    .map_or_else(HearingPolicy::default, |Json(value)| value),
+            );
+        let start = self.due_at.fixed_offset();
+        Ok(if self.court_hearing {
+            row_policy.hearing(start, details)
+        } else {
+            row_policy.appearance(start, details.map_or(60, Hearing::minutes))
+        })
+    }
+}
+
 async fn check_appearance_conflicts(
     conn: &mut sqlx::PgConnection,
     project: Uuid,
     id: Uuid,
     stored: &StoredDeadline<'_>,
 ) -> Result<(), DeadlineError> {
-    use crate::postgres::matter::MatterAuthorityError as PgError;
-    use model::project_deadlines::{is_appearance, Hearing, SchedulingPolicy};
     let n = stored.normalized;
-    if !is_appearance(
-        &n.calendar_role,
-        n.category.as_deref().and_then(|value| value.parse().ok()),
-    ) {
+    let category = n.category.as_deref().and_then(|value| value.parse().ok());
+    if !model::project_deadlines::is_appearance(&n.calendar_role, category) {
         return Ok(());
     }
-    if let Some(owner) = stored.owner_person_id {
+    let start = n
+        .due_at
+        .parse()
+        .map_err(|_| DeadlineError::Invalid("invalid appearance start".into()))?;
+    check_appearance_slot(
+        conn,
+        project,
+        id,
+        stored.owner_person_id,
+        AppearanceSlot {
+            start,
+            court_hearing: model::project_deadlines::is_court_hearing(&n.calendar_role, category),
+            details: n.hearing.as_ref(),
+        },
+    )
+    .await
+}
+
+pub(crate) async fn check_appearance_slot(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+    id: Uuid,
+    owner: Option<Uuid>,
+    slot: AppearanceSlot<'_>,
+) -> Result<(), DeadlineError> {
+    use crate::postgres::matter::MatterAuthorityError as PgError;
+    use model::project_deadlines::{Hearing, HearingPolicy, SchedulingPolicy};
+    use sqlx::types::Json;
+
+    if let Some(owner) = owner {
         sqlx::query("SELECT pg_advisory_xact_lock(1312902740, hashtext($1::text))")
             .bind(owner)
             .execute(&mut *conn)
             .await
             .map_err(PgError::from)?;
     }
-    let buffer = sqlx::query_scalar::<_, i32>(
-        "SELECT COALESCE(f.deadline_buffer_minutes, 15) FROM project p
-         LEFT JOIN firm_calendar_settings f ON f.firm_id = p.firm_id WHERE p.id = $1",
-    )
-    .bind(project)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(PgError::from)?;
+    let (buffer, settings, zone): (i32, Option<Json<HearingPolicy>>, Option<String>) = sqlx::query_as(
+        "SELECT COALESCE(f.deadline_buffer_minutes, 15), f.hearing_policy, p.calendar_timezone
+         FROM project p LEFT JOIN firm_calendar_settings f ON f.firm_id = p.firm_id WHERE p.id = $1",
+    ).bind(project).fetch_one(&mut *conn).await.map_err(PgError::from)?;
+    let settings = settings.map_or_else(HearingPolicy::default, |Json(policy)| policy);
     let policy = SchedulingPolicy::new(
         i64::from(buffer),
         SchedulingPolicy::default().end_of_business(),
     )
-    .map_err(|error| DeadlineError::Invalid(error.into()))?;
-    let start = n
-        .due_at
-        .parse()
-        .map_err(|_| DeadlineError::Invalid("invalid appearance start".into()))?;
-    let (start, end) = policy
-        .appearance(start, n.hearing.as_ref().map_or(60, Hearing::minutes))
-        .ok_or_else(|| {
-            DeadlineError::Invalid("appearance is outside the supported calendar range".into())
-        })?;
-    let conflicts = sqlx::query_scalar::<_, String>(
-        "SELECT CASE WHEN d.project_id = $1 THEN COALESCE(d.title, d.id::text)
-                     ELSE 'another Project appointment' END
+    .map_err(|error| DeadlineError::Invalid(error.into()))?
+    .with_hearing_policy(settings);
+    let interval = if slot.court_hearing {
+        policy.hearing(slot.start, slot.details)
+    } else {
+        policy.appearance(slot.start, slot.details.map_or(60, Hearing::minutes))
+    }
+    .ok_or_else(|| {
+        DeadlineError::Invalid("appearance is outside the supported calendar range".into())
+    })?;
+    let zone = zone
+        .map_or(Ok(chrono_tz::America::New_York), |zone| zone.parse())
+        .map_err(|_| DeadlineError::Invalid("invalid Project calendar time zone".into()))?;
+    let day = slot.start.with_timezone(&zone).date_naive();
+    let candidates = sqlx::query_as::<_, Appointment>(
+        "SELECT d.project_id, COALESCE(d.title,d.id::text) AS title, d.due_at,
+            d.owner_person_id, (COALESCE(d.category IN ('hearing','trial_day'), false)
+                OR (d.calendar_role = 'hearing' AND d.category IS NULL)) AS court_hearing,
+            d.hearing, COALESCE(f.deadline_buffer_minutes,15) AS regular_buffer, f.hearing_policy
          FROM project_deadlines d JOIN project p ON p.id=d.project_id
          LEFT JOIN firm_calendar_settings f ON f.firm_id=p.firm_id
-         WHERE (d.project_id = $1 OR d.owner_person_id = $3) AND d.id <> $2
-           AND d.status = 'open' AND NOT d.calendar_review_pending
-           AND (d.calendar_role = 'hearing' OR d.category IN
-              ('hearing','trial_day','deposition','conference','consult','call'))
-           AND d.due_at - make_interval(mins => COALESCE(f.deadline_buffer_minutes,15)) < $5
-           AND d.due_at + make_interval(mins => COALESCE((d.hearing->>'duration_minutes')::integer,60)
-              + COALESCE(f.deadline_buffer_minutes,15)) > $4
+         WHERE (d.project_id=$1 OR d.owner_person_id=$3) AND d.id<>$2
+           AND d.status='open' AND NOT d.calendar_review_pending
+           AND (d.calendar_role='hearing' OR d.category IN
+                ('hearing','trial_day','deposition','conference','consult','call'))
+           AND d.due_at < $5 + interval '2 days'
+           AND d.due_at + make_interval(mins => COALESCE((d.hearing->>'duration_minutes')::integer,60))
+                > $4 - interval '2 days'
          ORDER BY d.due_at, d.id",
-    ).bind(project).bind(id).bind(stored.owner_person_id)
-     .bind(start).bind(end).fetch_all(conn).await.map_err(PgError::from)?;
-    if conflicts.is_empty() {
-        Ok(())
-    } else {
-        Err(DeadlineError::Invalid(format!(
+    ).bind(project).bind(id).bind(owner).bind(interval.0).bind(interval.1)
+     .fetch_all(conn).await.map_err(PgError::from)?;
+    let mut conflicts = Vec::new();
+    let mut hearings = Vec::new();
+    for appointment in candidates {
+        let text = || {
+            if appointment.project_id == project {
+                appointment.title.clone()
+            } else {
+                "another Project appointment".into()
+            }
+        };
+        if slot.court_hearing
+            && appointment.court_hearing
+            && appointment.owner_person_id == owner
+            && appointment.due_at.with_timezone(&zone).date_naive() == day
+        {
+            hearings.push(text());
+        }
+        let observed = appointment.buffered_range(policy.end_of_business())?;
+        if observed.is_some_and(|(from, until)| from < interval.1 && until > interval.0) {
+            conflicts.push(text());
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(DeadlineError::Invalid(format!(
             "appearance overlaps {}",
             conflicts.join(", ")
-        )))
+        )));
     }
+    if hearings.len() >= usize::from(settings.daily_cap) {
+        return Err(DeadlineError::Invalid(format!(
+            "daily hearing cap of {} already reached on {day}: {}",
+            settings.daily_cap,
+            hearings.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 impl StoredDeadline<'_> {
@@ -286,6 +401,28 @@ pub(crate) async fn persist_preparation(
 }
 
 #[allow(clippy::too_many_lines)]
+pub(crate) fn next_sequence(row: &Deadline) -> Result<i64, DeadlineError> {
+    row.calendar_sequence
+        .unwrap_or_else(|| {
+            DateTime::parse_from_rfc3339(&row.updated_at).map_or(0, |time| time.timestamp().max(0))
+        })
+        .checked_add(1)
+        .filter(|sequence| *sequence <= i64::from(i32::MAX))
+        .ok_or_else(|| DeadlineError::Invalid("calendar revision is exhausted".into()))
+}
+
+pub(crate) async fn lock_project(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+) -> Result<(), DeadlineError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(1312902739, hashtext($1::text))")
+        .bind(project)
+        .execute(conn)
+        .await
+        .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
+    Ok(())
+}
+
 pub(crate) async fn persist_on(
     conn: &mut sqlx::PgConnection,
     requested_id: Uuid,
@@ -295,15 +432,20 @@ pub(crate) async fn persist_on(
 ) -> Result<Deadline, DeadlineError> {
     use crate::postgres::matter::{self, MatterAuthorityError as PgError};
     let n = stored.normalized;
-    sqlx::query("SELECT pg_advisory_xact_lock(1312902739, hashtext($1::text))")
-        .bind(project)
-        .execute(&mut *conn)
-        .await
-        .map_err(PgError::from)?;
+    lock_project(conn, project).await?;
     let old: Option<(serde_json::Value, bool)> = sqlx::query_as("SELECT to_jsonb(d), d.due_at IS NOT DISTINCT FROM $4::timestamptz FROM project_deadlines d WHERE project_id=$1 AND (id=$2 OR ($3::text IS NOT NULL AND replay_key=$3)) ORDER BY id LIMIT 1 FOR UPDATE")
         .bind(project).bind(requested_id).bind(&n.replay_key).bind(&n.due_at)
         .fetch_optional(&mut *conn).await.map_err(PgError::from)?;
     let (old, same_due) = old.map_or((None, false), |(row, same_due)| (Some(row), same_due));
+    if stored.status != STATUS_CANCELLED
+        && old
+            .as_ref()
+            .is_some_and(|row| !row["task_disposition"].is_null())
+    {
+        return Err(DeadlineError::Invalid(
+            "a reviewed Task disposition has closed this Deadline".into(),
+        ));
+    }
     let old: Option<Deadline> = old
         .map(serde_json::from_value)
         .transpose()
@@ -359,20 +501,7 @@ pub(crate) async fn persist_on(
         let id = old.as_ref().map_or(requested_id, |row| row.id);
         check_appearance_conflicts(conn, project, id, stored).await?;
     }
-    let sequence = old
-        .as_ref()
-        .map(|row| {
-            row.calendar_sequence
-                .unwrap_or_else(|| {
-                    DateTime::parse_from_rfc3339(&row.updated_at)
-                        .map_or(0, |time| time.timestamp().max(0))
-                })
-                .checked_add(1)
-                .filter(|sequence| *sequence <= i64::from(i32::MAX))
-                .ok_or_else(|| DeadlineError::Invalid("calendar revision is exhausted".into()))
-        })
-        .transpose()?
-        .unwrap_or(0);
+    let sequence = old.as_ref().map(next_sequence).transpose()?.unwrap_or(0);
     let id = old.as_ref().map_or(requested_id, |row| row.id);
     let inserted = old
         .as_ref()
@@ -492,6 +621,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn court_hearings_follow_the_firm_daily_cap_and_buffer() {
+        crate::test_support::with_required_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (project_id, firm) = project(&pg).await;
+            let owner = Uuid::now_v7();
+            sqlx::query("INSERT INTO person (id,name,email,role) VALUES ($1,'Synthetic Attorney',$2,'lawyer')")
+                .bind(owner).bind(format!("{owner}@example.test")).execute(pg.pool()).await.unwrap();
+            let policy = model::project_deadlines::HearingPolicy {
+                daily_cap: 2,
+                ..Default::default()
+            };
+            sqlx::query("UPDATE firm_calendar_settings SET hearing_policy=$2 WHERE firm_id=$1")
+                .bind(firm)
+                .bind(sqlx::types::Json(policy))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let hearing = |time, title: &str| {
+                let mut row = normalized(
+                    time,
+                    Some("hearing"),
+                    None,
+                    Some(Hearing {
+                        duration_minutes: std::num::NonZeroU32::new(15),
+                        attendance: Some(model::project_deadlines::HearingAttendance {
+                            remote_allowed: Some(true),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                );
+                row.title = Some(title.into());
+                row
+            };
+            let publish = async |value: &Normalized| {
+                let mut tx = pg.pool().begin().await.unwrap();
+                let row = super::persist_on(
+                    &mut tx, Uuid::now_v7(), project_id, &stored(value, Some(owner)), true,
+                ).await?;
+                tx.commit().await.unwrap();
+                Ok::<_, DeadlineError>(row)
+            };
+            let first = hearing("2026-12-03T10:00:00-05:00", "Synthetic first hearing");
+            publish(&first).await.unwrap();
+            let overlap = hearing("2026-12-03T10:20:00-05:00", "Synthetic overlapping hearing");
+            let error = publish(&overlap).await.unwrap_err();
+            assert!(error.to_string().contains("overlaps Synthetic first hearing"));
+            let second = hearing("2026-12-03T11:15:00-05:00", "Synthetic second hearing");
+            publish(&second).await.unwrap();
+            let third = hearing("2026-12-03T14:00:00-05:00", "Synthetic third hearing");
+            let error = publish(&third).await.unwrap_err().to_string();
+            assert!(error.contains("daily hearing cap of 2"));
+            assert!(error.contains("Synthetic first hearing") && error.contains("Synthetic second hearing"));
+        }).await;
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn preparation_effort_defaults_and_revision_edges_follow_the_stored_row() {
         let Some((options, database)) = fresh_schema().await else {
@@ -503,6 +689,7 @@ mod tests {
         let hearing = Hearing {
             duration_minutes: Some(std::num::NonZeroU32::new(60).unwrap()),
             location: Some("Remote".into()),
+            attendance: None,
             appearance: Some(Appearance::Deposition {
                 deponent_role: DeponentRole::Party,
                 taken_by: TakenBy::Firm,

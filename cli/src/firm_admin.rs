@@ -29,6 +29,10 @@ struct Firm {
 
 /// One administrative action against a deployment.
 pub enum Action<'a> {
+    HearingPolicy {
+        slug: &'a str,
+        policy: model::project_deadlines::HearingPolicy,
+    },
     CalendarOwner {
         slug: &'a str,
         owner: Option<&'a str>,
@@ -70,6 +74,21 @@ struct Site {
 }
 
 impl Site {
+    async fn hearing_policy(
+        &self,
+        slug: &str,
+        policy: model::project_deadlines::HearingPolicy,
+    ) -> Result<String> {
+        let firm = self.firm(slug).await?;
+        self.send(
+            reqwest::Method::PUT,
+            &format!("/app/api/firms/{}/hearing-policy", firm.id),
+            &serde_json::to_value(policy)?,
+            "set Firm hearing policy",
+        )
+        .await
+    }
+
     async fn calendar_owner(&self, slug: &str, owner: Option<&str>) -> Result<String> {
         let firm = self.firm(slug).await?;
         let path = format!("/app/api/firms/{}/calendar-owner", firm.id);
@@ -176,6 +195,7 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
     let empty = serde_json::json!({});
     match action {
         Action::CalendarOwner { slug, owner } => site.calendar_owner(slug, owner).await,
+        Action::HearingPolicy { slug, policy } => site.hearing_policy(slug, policy).await,
         Action::List => Ok(listing(&site.firms().await?)),
         Action::Library => {
             let libraries = crate::projects::workspace_skills::list_firm_libraries::<
@@ -538,6 +558,18 @@ pub enum CollaborationProvider {
 
 #[derive(Subcommand)]
 pub enum SiteFirmCmd {
+    /// Set hearing buffers and the daily cap (Owner).
+    HearingPolicy {
+        slug: String,
+        #[arg(long)]
+        remote_buffer_minutes: u16,
+        #[arg(long)]
+        in_person_buffer_minutes: u16,
+        #[arg(long)]
+        daily_cap: u8,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Read or set the Firm's shared Google Calendar owner (Owner only).
     CalendarOwner {
         slug: String,
@@ -655,6 +687,26 @@ pub enum SiteBrandCmd {
 
 pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
     match action {
+        SiteFirmCmd::HearingPolicy {
+            slug,
+            remote_buffer_minutes,
+            in_person_buffer_minutes,
+            daily_cap,
+            host,
+        } => {
+            run(
+                host.host.as_deref(),
+                Action::HearingPolicy {
+                    slug: &slug,
+                    policy: model::project_deadlines::HearingPolicy {
+                        remote_buffer_minutes,
+                        in_person_buffer_minutes,
+                        daily_cap,
+                    },
+                },
+            )
+            .await
+        }
         SiteFirmCmd::CalendarOwner {
             slug,
             owner,

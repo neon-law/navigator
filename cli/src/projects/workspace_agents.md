@@ -78,7 +78,9 @@ and private Notion addresses within their authorized Project audience and out of
 
 Record each action item in the Project's Tasks tab in Navigator or with `navigator project task create`. Give it a clear
 title, a due date, and an assignee when known. Drafting a motion and preparing for a consultation are Tasks. The filing
-date and the consultation itself go on the docket.
+date and the consultation itself go on the docket. Record internal follow-up and verification work as Tasks too. Review
+old internal Deadline rows with `navigator project deadline task-disposition preview`. Examine the source and Task
+matches before applying a disposition to the reviewed revision. Preserve scheduled appearances and external dates.
 
 ### Attorney daily review
 

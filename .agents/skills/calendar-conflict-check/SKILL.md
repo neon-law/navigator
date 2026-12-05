@@ -46,7 +46,9 @@ window. If a required read fails, report availability as unknown and pause sched
 
 Read the Project code from `navigator.yaml`. For every connector and CLI command, title the event `<code>: <title>`.
 Keep an existing prefix once. Before creating, list the events for that day and compare the Project and both ends of the
-slot. Reuse a match and rename an unprefixed match in place.
+slot. Reuse a match and rename an unprefixed match in place. Record internal preparation, verification, and follow-up
+work as Project Tasks. For legacy internal Deadline markers, use `navigator project deadline task-disposition preview`
+and review the source before changing the Navigator record.
 
 When asked to collapse duplicates, keep the prefixed event. Inspect the other event's full guest list. Delete it only
 after confirming it is the same Project and slot and has no guests. Preserve events with guests or an unknown guest

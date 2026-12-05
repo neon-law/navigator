@@ -335,6 +335,7 @@ pub async fn stage_verified(
             return Err(Error::Conflict);
         }
     }
+    preflight_hearing(&mut tx, project, target, draft, None).await?;
     let result = insert(&mut tx, project, id, 1, target, draft, verified).await?;
     tx.commit().await?;
     Ok(result)
@@ -429,6 +430,14 @@ pub async fn decide(
         Decision::Confirm if current.status == Status::Pending => {
             current.draft.reviewed_due().map_err(Error::Invalid)?;
             reviewed_sources(&mut tx, &current).await?;
+            preflight_hearing(
+                &mut tx,
+                project,
+                current.deadline_id,
+                &current.draft,
+                Some(actor),
+            )
+            .await?;
             ("approved", None)
         }
         Decision::Return { reason } if reason.trim().is_empty() || reason.len() > 2000 => {
@@ -584,6 +593,7 @@ pub async fn publish(pg: &PostgresDb, job: Job) -> Result<(), Error> {
             .await
             {
                 Ok(deadline) => {
+                    follow_up_unknown_hearing(&mut publication, &deadline, reviewer).await?;
                     publication.commit().await?;
                     Ok(deadline)
                 }
@@ -641,6 +651,137 @@ pub async fn publish(pg: &PostgresDb, job: Job) -> Result<(), Error> {
     Ok(())
 }
 
+async fn preflight_hearing(
+    conn: &mut PgConnection,
+    project: Uuid,
+    target: Option<Uuid>,
+    draft: &Draft,
+    reviewer: Option<Uuid>,
+) -> Result<(), Error> {
+    use crate::postgres::project_deadlines::{check_appearance_slot, lock_project, AppearanceSlot};
+    use model::project_deadlines::{is_court_hearing, Appearance, CalendarRole};
+
+    let Some(start) = draft.due_at else {
+        return Ok(());
+    };
+    let role = draft
+        .calendar_role
+        .unwrap_or(CalendarRole::Firm)
+        .to_string();
+    if !is_court_hearing(&role, draft.category) {
+        return Ok(());
+    }
+    let mut starts = vec![start];
+    if let Some(details) = &draft.hearing {
+        details
+            .validate_appearance(draft.category, start)
+            .map_err(Error::Invalid)?;
+        if let Some(Appearance::TrialDay {
+            additional_starts,
+            cancel,
+            ..
+        }) = &details.appearance
+        {
+            if *cancel {
+                return Ok(());
+            }
+            starts.extend(additional_starts);
+        }
+    }
+    lock_project(conn, project).await?;
+    let owner = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT owner_person_id FROM project_deadlines WHERE project_id=$1 AND id=$2), $3,
+           (SELECT person_id FROM person_project_role WHERE project_id=$1 AND is_lawyer_dri LIMIT 1))",
+    ).bind(project).bind(target).bind(reviewer).fetch_one(&mut *conn).await?;
+    for start in starts {
+        check_appearance_slot(
+            conn,
+            project,
+            target.unwrap_or_default(),
+            owner,
+            AppearanceSlot {
+                start,
+                court_hearing: true,
+                details: draft.hearing.as_ref(),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn follow_up_unknown_hearing(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    deadline: &crate::project_deadlines::Deadline,
+    reviewer: Option<Uuid>,
+) -> Result<(), Error> {
+    use model::project_deadlines::{HearingAttendance, HearingMode};
+
+    let Some(reviewer) = reviewer else {
+        return Ok(());
+    };
+    let attendance = deadline
+        .hearing
+        .as_ref()
+        .and_then(|hearing| hearing.attendance.as_ref());
+    if !deadline.is_court_hearing()
+        || deadline.status != crate::project_deadlines::STATUS_OPEN
+        || attendance.map_or(HearingMode::Unknown, HearingAttendance::mode) != HearingMode::Unknown
+    {
+        return Ok(());
+    }
+    let title = "Confirm whether remote appearance is authorized";
+    let already_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+          SELECT FROM project_task_events e JOIN project_task t ON t.id=e.project_task_id
+          WHERE t.project_id=$1 AND e.event_kind='created'
+            AND e.after_state->>'title'=$2 AND e.after_state->'handoff'->>'deadline_id'=$3
+        )",
+    )
+    .bind(deadline.project_id)
+    .bind(title)
+    .bind(deadline.id.to_string())
+    .fetch_one(&mut **tx)
+    .await?;
+    if already_exists {
+        return Ok(());
+    }
+    let local_date = attendance
+        .and_then(|details| details.request_cutoff)
+        .or_else(|| deadline.due_at.parse().ok())
+        .and_then(|at| at.date_naive().pred_opt());
+    let assignee = sqlx::query_scalar(
+        "SELECT person_id FROM person_project_role WHERE project_id=$1
+         AND (person_id=$2 OR is_lawyer_dri) AND NOT (participation = ANY($3))
+         ORDER BY (person_id=$2) DESC, person_id LIMIT 1",
+    )
+    .bind(deadline.project_id)
+    .bind(reviewer)
+    .bind(crate::projects::PARTICIPATION_CLIENT_SIDE)
+    .fetch_optional(&mut **tx)
+    .await?;
+    crate::tasks::create_task_on(
+        tx, deadline.project_id, reviewer,
+        &crate::tasks::NewProjectTask {
+            title: title.into(),
+            body: Some("Verify the court’s current instructions and record the confirmed appearance mode for lawyer review.".into()),
+            assignee_id: assignee,
+            due_on: local_date,
+        },
+        Some(&crate::task_handoffs::Handoff {
+            responsible_role: "lawyer".into(),
+            retry_on_release: None,
+            communication_id: None,
+            deadline_id: Some(deadline.id),
+            issue: None,
+        }),
+    ).await.map_err(|error| match error {
+        crate::tasks::ProjectTaskError::Database(error) => Error::from(error),
+        _ => Error::Invalid("the reviewed hearing follow-up Task could not be assigned"),
+    })?;
+    Ok(())
+}
+
 async fn reviewed_sources(conn: &mut PgConnection, row: &Proposal) -> Result<Vec<String>, Error> {
     let originals = sources(conn, row.project_id, &row.draft).await?;
     receipts::check(
@@ -653,4 +794,57 @@ async fn reviewed_sources(conn: &mut PgConnection, row: &Proposal) -> Result<Vec
     )
     .await?;
     Ok(originals.citations)
+}
+
+#[cfg(test)]
+mod hearing_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reviewed_unknown_attendance_records_one_task_before_the_request_cutoff() {
+        crate::test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let project = crate::test_support::seed_project_on_firm(&db, None, "Synthetic hearing follow-up").await;
+            let pg = PostgresDb::application().await.unwrap();
+            let reviewer = Uuid::now_v7();
+            sqlx::query("INSERT INTO person (id,name,email,role) VALUES ($1,'Synthetic Reviewer',$2,'lawyer')")
+                .bind(reviewer).bind(format!("{reviewer}@example.test")).execute(pg.pool()).await.unwrap();
+            sqlx::query("INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')")
+                .bind(reviewer).bind(project.id).execute(pg.pool()).await.unwrap();
+            let hearing = crate::project_deadlines::create(&db, &crate::project_deadlines::NewDeadline {
+                project_id: project.id,
+                title: Some("Synthetic hearing".into()),
+                description: None,
+                due_at: "2026-12-15T20:00:00Z".into(),
+                due_on: None,
+                hearing: Some(model::project_deadlines::Hearing {
+                    attendance: Some(model::project_deadlines::HearingAttendance {
+                        request_cutoff: Some("2026-12-13T16:00:00-08:00".parse().unwrap()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                effort_minutes: None,
+                authority_kind: "court_order".into(),
+                authority: "Synthetic signed source".into(),
+                source: "lawyer".into(),
+                source_document_id: None,
+                owner_person_id: Some(reviewer),
+                calendar_role: "hearing".into(),
+                category: Some("hearing".into()),
+                internal_lead_days: None,
+                client_lead_days: None,
+                replay_key: None,
+            }).await.unwrap();
+            let mut tx = pg.pool().begin().await.unwrap();
+            for _ in 0..2 {
+                follow_up_unknown_hearing(&mut tx, &hearing, Some(reviewer)).await.unwrap();
+            }
+            tx.commit().await.unwrap();
+            let tasks = crate::tasks::list_for_project(&pg, project.id).await.unwrap();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].due_on.unwrap().to_string(), "2026-12-12");
+            assert_eq!(tasks[0].assignee_id, Some(reviewer));
+        }).await;
+    }
 }

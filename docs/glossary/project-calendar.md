@@ -14,11 +14,13 @@ include its scheduled events. Navigator checks the recorded calendar ID against 
 events appear as Busy. If the provider is unavailable, the portal identifies the failure and still shows recorded matter
 dates.
 
-`navigator project setup` creates or adopts the named calendar and records its id. A new calendar starts with only its
-owner. Setup, the Deadline mirror, and closing check the recorded id against the expected name and delegated owner. A
-missing or mismatched calendar returns `recorded_resource_missing`. Run `navigator project deadline sync --dry-run` to
-check the delegated owner, Project name, and deployment. Preserve the recorded ID while investigating visibility. Use
-`navigator project set --calendar <id>` after verifying the intended replacement. A rerun reuses the verified calendar.
+`navigator project calendar ensure --dry-run` previews calendar-only provisioning. Run the command without `--dry-run`
+to create or adopt that calendar and record its ID. The Project page links the saved Calendar in Resources. `navigator
+project setup` also provisions the named calendar. A new calendar starts with only its owner. Setup, the Deadline
+mirror, and closing check the recorded id against the expected name and delegated owner. A missing or mismatched
+calendar returns `recorded_resource_missing`. Run `navigator project deadline sync --dry-run` to check the delegated
+owner, Project name, and deployment. Preserve the recorded ID while investigating visibility. Use `navigator project set
+--calendar <id>` after verifying the intended replacement. A rerun reuses the verified calendar.
 
 When a deadline sync loses its response, Navigator checks the calendar and event state with a dry run. A completed check
 reports whether the calendar is recorded and whether event changes remain. If provider state is still unknown, use
@@ -46,15 +48,21 @@ Closing the Project makes writers readers and clears the [Booking Link](booking-
 links to the shared calendar under Resources until [Project Calendar Retirement](project-calendar-retirement.md)
 completes. The event backups remain available after the live calendar is deleted.
 
-Every open, confirmed [Deadline](deadline.md) syncs to an event on the shared calendar. Navigator invites the eligible
-clerks, lawyers, admins, and owners assigned to the Project, including for all-day deadlines. The mirror reconciles the
-guest list on the same calendar event when assignments or dates change. Timed appearances reserve Busy time with the
-Firm's buffer. All-day filing deadlines show as Free. If the shared calendar is unavailable, the Deadline stays recorded
-in Navigator and can be exported as an ICS file.
+Every open, confirmed [Deadline](deadline.md) syncs to an event on the shared calendar. Verified civil obligations are
+guest-free, all-day events and show as Free. Timed appearances reserve Busy time with the Firm's buffer and keep the
+managed Project roster. Run `navigator project deadline sync --dry-run` to inspect the linked organizer event status and
+managed guest count. Refer edited and ambiguous entries for review. The booking projection removes verified stale holds
+after a complete read of assigned calendars. If Calendar access fails, export the recorded Deadline as ICS.
 
 Run `navigator project calendar` in the Project checkout or give it `--project <code>`. It lists event IDs, summaries,
 and times for the next 24 hours by default. Use `--start` and `--end` for an RFC 3339 window of up to 31 days. The
 recorded Calendar ID must match the calendar the deployment owns for the Project.
+
+Use `navigator project calendar reconcile-invitation <files> --project <code>` after identifying the Project from the
+invitation's source. Supply a local `.ics` file or a local `.eml` export obtained through the Gmail MCP connector.
+Navigator checks the signed-in lawyer's participation and compares the invitation UID, recurrence instance, revision,
+time and reminders with the lawyer's primary Calendar. Review missing, ambiguous, or unverified entries before the
+start.
 
 `navigator project calendar check --start <RFC3339> --end <RFC3339>` checks the Project Calendar, its open
 [Deadlines](deadline.md), and the [Attorney Calendars](attorney-calendar.md) of its firm-side participants. The caller

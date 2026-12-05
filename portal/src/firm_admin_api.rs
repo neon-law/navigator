@@ -111,6 +111,28 @@ pub(crate) async fn set_calendar_owner(
     }
 }
 
+pub(crate) async fn set_hearing_policy(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(id): Path<Uuid>,
+    Json(policy): Json<model::project_deadlines::HearingPolicy>,
+) -> Response {
+    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+        return ApiError::Forbidden.into_response();
+    }
+    match store::firms::set_hearing_policy(
+        &state.application_store, session.role, session.person_id, id, policy,
+    ).await {
+        Ok(policy) => Json(policy).into_response(),
+        Err(FirmError::InvalidDeadlineSchedulingPolicy) => {
+            ApiError::DeadlineInvalid(
+                "hearing buffers must be at most 720 minutes and the daily cap must be between 1 and 30".into()
+            ).into_response()
+        },
+        Err(error) => firm_refusal(&error),
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct EditFirm {
     #[serde(default)]

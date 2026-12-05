@@ -601,6 +601,9 @@ pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> E
                 }
             };
             println!("{code}: {outcome}{line}{recorded}");
+            if dry_run {
+                print_calendar_review(result);
+            }
             let reason = result["provider_reason"].as_str();
             if let (Some(reason), Some(action)) = (reason, result["provider_action"].as_str()) {
                 eprintln!("{code}: {reason} while {action}");
@@ -622,6 +625,16 @@ pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> E
             eprintln!("navigator project deadline: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn print_calendar_review(result: &Value) {
+    for event in result["event_review"].as_array().into_iter().flatten() {
+        let id = event["event_id"].as_str().unwrap_or("unknown");
+        let verification = event["verification"].as_str().unwrap_or("unknown");
+        let deadline = event["deadline_id"].as_str().unwrap_or("unlinked");
+        let guests = event["managed_guest_copies"].as_u64().unwrap_or_default();
+        println!("  {id}: {verification}, Deadline {deadline}, {guests} managed guest copies");
     }
 }
 
@@ -1773,6 +1786,7 @@ mod tests {
             replay_key: None,
             effort_minutes: 0,
             scheduling_policy: model::project_deadlines::SchedulingPolicy::default(),
+            hearing_policy: None,
         }
     }
 

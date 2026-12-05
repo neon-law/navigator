@@ -147,7 +147,7 @@ fn validate_details(title: &str, body: Option<&str>) -> Result<(), ProjectTaskEr
     Ok(())
 }
 
-async fn set_audit_context(
+pub(crate) async fn set_audit_context(
     tx: &mut Transaction<'_, sqlx::Postgres>,
     actor_id: Uuid,
     kind: &str,
@@ -198,21 +198,33 @@ pub(crate) async fn create_task(
     input: &NewProjectTask,
     handoff: Option<&crate::task_handoffs::Handoff>,
 ) -> Result<ProjectTask, ProjectTaskError> {
+    let mut tx = pg.0.begin().await?;
+    let task = create_task_on(&mut tx, project_id, actor_id, input, handoff).await?;
+    tx.commit().await?;
+    Ok(task)
+}
+
+pub(crate) async fn create_task_on(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    actor_id: Uuid,
+    input: &NewProjectTask,
+    handoff: Option<&crate::task_handoffs::Handoff>,
+) -> Result<ProjectTask, ProjectTaskError> {
     validate(input)?;
     let id = Uuid::new_v4();
     let now = Utc::now();
-    let mut tx = pg.0.begin().await?;
     sqlx::query("SELECT id FROM project WHERE id=$1")
         .bind(project_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(ProjectTaskError::Invalid(
             "Project is not mirrored to PostgreSQL",
         ))?;
     if let Some(assignee_id) = input.assignee_id {
-        require_participant(&mut tx, project_id, assignee_id).await?;
+        require_participant(tx, project_id, assignee_id).await?;
     }
-    set_audit_context(&mut tx, actor_id, "created").await?;
+    set_audit_context(tx, actor_id, "created").await?;
     sqlx::query(
         "INSERT INTO project_task(id,project_id,title,body,assignee_id,due_on,state,inserted_at,updated_at,handoff) \
          VALUES($1,$2,$3,$4,$5,$6,'todo',$7,$7,$8)",
@@ -225,10 +237,9 @@ pub(crate) async fn create_task(
     .bind(input.due_on)
     .bind(now)
     .bind(handoff.map(sqlx::types::Json))
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
-    fetch(pg, id).await
+    fetch_for_update(tx, id).await
 }
 
 /// Assign or reassign a Task. The assignee must be a participant on the
@@ -500,7 +511,7 @@ pub async fn list_events(
         .map_err(Into::into)
 }
 
-async fn fetch_for_update(
+pub(crate) async fn fetch_for_update(
     tx: &mut Transaction<'_, sqlx::Postgres>,
     id: Uuid,
 ) -> Result<ProjectTask, ProjectTaskError> {

@@ -59,6 +59,24 @@ impl MirrorOutcome {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorVerification {
+    Verified,
+    Unverified,
+    Edited,
+    Ambiguous,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorEventReview {
+    pub event_id: String,
+    pub deadline_id: Option<Uuid>,
+    pub deadline_status: Option<String>,
+    pub verification: MirrorVerification,
+    pub managed_guest_copies: usize,
+}
+
 /// What one reconcile pass did for a Project's mirror, as a closed report a
 /// workflow journals and a door returns. It names deadline ids and event
 /// ids, never client matter content.
@@ -82,6 +100,9 @@ pub struct MirrorReport {
     /// One line per row that could not be mirrored, naming the deadline id
     /// and cause; the pass continues past a bad row.
     pub failures: Vec<String>,
+    /// Organizer records and the managed invitation counts observed on this pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub event_review: Vec<MirrorEventReview>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -209,30 +230,29 @@ async fn reconcile_rows(
     let policy = project_deadlines::scheduling_policy(project.firm_id)
         .await
         .map_err(|error| MirrorError::Db(error.to_string()))?;
-    let by_deadline: BTreeMap<&String, &StoredEvent> = stored
-        .iter()
-        .filter_map(|event| {
-            event
-                .private_properties
-                .get(DEADLINE_ID_KEY)
-                .map(|id| (id, event))
-        })
-        .collect();
+    let mut by_deadline: BTreeMap<Uuid, Vec<&StoredEvent>> = BTreeMap::new();
+    for event in &stored {
+        if let Some(id) = source_id(event) {
+            by_deadline.entry(id).or_default().push(event);
+        }
+    }
+    report.event_review = describe_copies(&stored, &rows, &by_deadline);
     // An open Deadline takes precedence over a completed one at the same slot.
     // Prefer the row already linked to the provider to keep its event identity.
     rows.sort_by_key(|row| {
         (
             row.status != project_deadlines::STATUS_OPEN,
-            !by_deadline.contains_key(&row.id.to_string()),
+            !by_deadline.contains_key(&row.id),
         )
     });
     let mut slots = BTreeSet::new();
     let mut live: BTreeSet<String> = BTreeSet::new();
     let empty_roster = BTreeMap::new();
-    let roster = if rows
-        .iter()
-        .any(|row| row.status == project_deadlines::STATUS_OPEN && !row.calendar_review_pending)
-    {
+    let roster = if rows.iter().any(|row| {
+        row.status == project_deadlines::STATUS_OPEN
+            && !row.calendar_review_pending
+            && !verified_civil_deadline(row)
+    }) {
         project_calendar::deadline_guests(project, calendar_id, calendar).await
     } else {
         Ok(BTreeMap::new())
@@ -246,8 +266,20 @@ async fn reconcile_rows(
             live.insert(id);
             continue;
         }
-        let existing = by_deadline.get(&id).copied();
-        let guests = if deadline.status == project_deadlines::STATUS_OPEN {
+        let existing = match by_deadline.get(&deadline.id).map(Vec::as_slice) {
+            Some([event]) => Some(*event),
+            Some(_) => {
+                live.insert(id);
+                report.failures.push(format!(
+                    "deadline {} has ambiguous calendar copies",
+                    deadline.id
+                ));
+                continue;
+            }
+            None => None,
+        };
+        let civil = verified_civil_deadline(deadline);
+        let guests = if deadline.status == project_deadlines::STATUS_OPEN && !civil {
             match &roster {
                 Ok(guests) => guests,
                 Err(error) => {
@@ -264,7 +296,7 @@ async fn reconcile_rows(
         // Keep the payload redacted when removing the last guest, since Google
         // may include event details in its cancellation notices.
         let invitation =
-            !guests.is_empty() || existing.is_some_and(StoredEvent::has_project_guests);
+            !civil && (!guests.is_empty() || existing.is_some_and(StoredEvent::has_project_guests));
         let mut event =
             match event_with_policy(deadline, &project.code, base_url, policy, invitation) {
                 Ok(event) => event,
@@ -278,7 +310,7 @@ async fn reconcile_rows(
             continue;
         }
         live.insert(id);
-        if invitation {
+        if invitation || (civil && existing.is_some_and(StoredEvent::has_project_guests)) {
             event.set_project_guests(
                 guests
                     .iter()
@@ -309,10 +341,97 @@ async fn reconcile_rows(
         )
         .await;
     }
-    if report.failures.is_empty() {
-        remove_stale_events(calendar, calendar_id, stored, &live, &mut report).await;
+    let retired_internal: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| {
+            row.status == project_deadlines::STATUS_CANCELLED
+                && row.authority_kind == "internal"
+                && row.hearing.is_none()
+                && matches!(row.category.as_deref(), None | Some("internal" | "tickler"))
+                && row.calendar_role == "firm"
+                && row.source_document_id.is_none()
+                && row.client_lead_days.is_none()
+                && !row.calendar_review_pending
+        })
+        .map(|row| row.id)
+        .collect();
+    remove_stale_events(
+        calendar,
+        calendar_id,
+        stored,
+        &live,
+        &retired_internal,
+        &mut report,
+    )
+    .await;
+    if !dry_run && !report.deleted.is_empty() {
+        let remaining = calendar
+            .mirrored_events(calendar_id, MARKER_KEY, MARKER_VALUE)
+            .await?;
+        report.deleted.retain(|id| {
+            if remaining.iter().any(|event| event.id == *id) {
+                report
+                    .failures
+                    .push(format!("event {id}: still present after cancellation"));
+                false
+            } else {
+                true
+            }
+        });
     }
     Ok(report)
+}
+
+fn verified_civil_deadline(deadline: &Deadline) -> bool {
+    deadline.due_on.is_some()
+        && deadline.authority_kind != "internal"
+        && !is_appearance(
+            &deadline.calendar_role,
+            deadline.category.as_deref().and_then(|v| v.parse().ok()),
+        )
+}
+
+fn source_id(event: &StoredEvent) -> Option<Uuid> {
+    event.private_properties.get(DEADLINE_ID_KEY)?.parse().ok()
+}
+
+fn describe_copies(
+    stored: &[StoredEvent],
+    rows: &[Deadline],
+    by_deadline: &BTreeMap<Uuid, Vec<&StoredEvent>>,
+) -> Vec<MirrorEventReview> {
+    let statuses: BTreeMap<_, _> = rows
+        .iter()
+        .map(|row| (row.id, row.status.as_str()))
+        .collect();
+    stored
+        .iter()
+        .map(|event| {
+            let deadline_id = source_id(event);
+            let status = deadline_id.and_then(|id| statuses.get(&id)).copied();
+            let multiple = deadline_id
+                .and_then(|id| by_deadline.get(&id))
+                .is_some_and(|copies| copies.len() > 1);
+            let verification = if multiple {
+                MirrorVerification::Ambiguous
+            } else if status.is_none() {
+                MirrorVerification::Unverified
+            } else if event.can_write() {
+                MirrorVerification::Verified
+            } else if event.has_baseline() {
+                MirrorVerification::Edited
+            } else {
+                MirrorVerification::Unverified
+            };
+            MirrorEventReview {
+                event_id: event.id.clone(),
+                deadline_id,
+                deadline_status: status.map(str::to_owned),
+                verification,
+                managed_guest_copies: event.managed_guest_count(),
+            }
+        })
+        .collect()
 }
 
 async fn remove_stale_events(
@@ -320,13 +439,18 @@ async fn remove_stale_events(
     calendar_id: &str,
     stored: Vec<StoredEvent>,
     live: &BTreeSet<String>,
+    retired_internal: &BTreeSet<Uuid>,
     report: &mut MirrorReport,
 ) {
+    let complete = report.failures.is_empty();
     for event in stored {
         let Some(deadline_id) = event.private_properties.get(DEADLINE_ID_KEY) else {
             continue;
         };
-        if live.contains(deadline_id) {
+        if live.contains(deadline_id)
+            || (!complete && !source_id(&event).is_some_and(|id| retired_internal.contains(&id)))
+            || source_id(&event).is_none()
+        {
             continue;
         }
         if !event.can_write() {
@@ -484,6 +608,7 @@ impl MirrorReport {
             deleted: Vec::new(),
             in_sync: 0,
             failures: Vec::new(),
+            event_review: Vec::new(),
         }
     }
 }
@@ -559,15 +684,7 @@ fn event_with_policy(
         .and_then(|value| value.parse().ok());
     let appearance = is_appearance(&deadline.calendar_role, category);
     let window = (appearance && deadline.status == project_deadlines::STATUS_OPEN)
-        .then(|| {
-            policy.appearance(
-                start,
-                deadline
-                    .hearing
-                    .as_ref()
-                    .map_or(60, model::project_deadlines::Hearing::minutes),
-            )
-        })
+        .then(|| deadline.appearance_window(start, policy))
         .flatten();
     let submit_by = (!appearance && deadline.status == project_deadlines::STATUS_OPEN)
         .then(|| policy.submit_by(start, deadline.due_on.as_ref()))
@@ -1394,6 +1511,10 @@ mod tests {
                     assert!(report.upserted.is_empty() && report.deleted.is_empty());
                     assert_eq!(report.failures.len(), 1);
                     assert!(report.failures[0].contains(&stored.id));
+                    assert_eq!(
+                        report.event_review[0].verification,
+                        super::MirrorVerification::Edited
+                    );
                 }
                 assert_eq!(calendar.events(calendar_id).len(), 2);
                 assert!(calendar
@@ -1445,7 +1566,14 @@ mod tests {
     async fn cancelled_deadlines_converge_before_and_after_publication() {
         with_project(async |db, project_id| {
             let calendar = FakeCalendar::default();
-            let open = previously_published(db, &sample(project_id)).await;
+            let open = previously_published(db, &internal_task(project_id)).await;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query("UPDATE project_deadlines SET due_on = NULL WHERE id = $1")
+                .bind(open.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let booking = calendar.create_calendar("Booking", "UTC").await.unwrap().id;
             let early = previously_published(db, &sample(project_id)).await;
             project_deadlines::cancel(db, project_id, early.id)
                 .await
@@ -1456,6 +1584,21 @@ mod tests {
                     .unwrap();
                 assert_eq!(pass.upserted, [open.id]);
             }
+            let project = crate::projects::find_by_id(db, project_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let id = project.calendar_id.unwrap();
+            let start = "2026-01-01T00:00:00Z".parse().unwrap();
+            let end = "2027-01-01T00:00:00Z".parse().unwrap();
+            let sources = calendar.events_in_window(&id, start, end).await.unwrap();
+            assert_eq!(
+                crate::attorney_calendars::booking::reconcile(&calendar, &booking, sources, true)
+                    .await
+                    .unwrap(),
+                1
+            );
+            assert_eq!(calendar.events(&booking).len(), 1);
             project_deadlines::cancel(db, project_id, open.id)
                 .await
                 .unwrap();
@@ -1465,16 +1608,25 @@ mod tests {
                     .unwrap();
                 assert!(pass.upserted.is_empty());
                 assert_eq!(pass.deleted.len(), 1);
+                assert_eq!(pass.event_review[0].deadline_id, Some(open.id));
+                assert_eq!(
+                    pass.event_review[0].verification,
+                    super::MirrorVerification::Verified
+                );
             }
             let pass = reconcile(db, &calendar, project_id, None, true)
                 .await
                 .unwrap();
             assert!(pass.upserted.is_empty() && pass.deleted.is_empty());
-            let project = crate::projects::find_by_id(db, project_id)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(calendar.events(&project.calendar_id.unwrap()).is_empty());
+            let sources = calendar.events_in_window(&id, start, end).await.unwrap();
+            assert!(sources.is_empty());
+            assert_eq!(
+                crate::attorney_calendars::booking::reconcile(&calendar, &booking, sources, true)
+                    .await
+                    .unwrap(),
+                0
+            );
+            assert!(calendar.events(&booking).is_empty());
         })
         .await;
     }

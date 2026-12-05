@@ -643,7 +643,9 @@ async fn deadline_civil_date_round_trips_and_reschedules_the_same_record() {
         };
         let saved = deadlines::update(&db, project, timed.id, &hearing).await.unwrap();
         let event = crate::deadline_calendar::deadline_event(&saved,"sample",None).unwrap();
-        assert_eq!(event.timing, cloud::calendar::EventTiming::Hearing(120));
+        assert!(saved.calendar_review_pending);
+        assert!(saved.buffered_window(deadlines::SchedulingPolicy::default()).is_none());
+        assert_eq!(event.timing, cloud::calendar::EventTiming::Hearing(150));
         assert_eq!(event.location.as_deref(), Some("Courtroom A"));
         let moved = deadlines::update(&db, project, timed.id, &deadlines::DeadlinePatch {
             hearing:Some(deadlines::Hearing {location:Some("Courtroom B".into()),..Default::default()}),..Default::default()

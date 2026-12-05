@@ -228,6 +228,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(firm_journal_api::solana),
         ),
         ("GET", "/app/api/entities", get(list_entities)),
+        ("PUT", "/app/api/firms/{id}/hearing-policy", put(crate::firm_admin_api::set_hearing_policy)),
         ("GET", "/app/api/firms/{id}/calendar-owner", get(crate::firm_admin_api::calendar_owner)),
         ("PUT", "/app/api/firms/{id}/calendar-owner", put(crate::firm_admin_api::set_calendar_owner)),
         ("GET", "/app/api/firms/{id}/secrets", get(crate::firm_secret_api::list)),
@@ -496,6 +497,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/calendars/freebusy",
             post(crate::attorney_calendars_api::freebusy_door),
+        ),
+        (
+            "POST",
+            "/app/api/calendars/invitation-check",
+            post(crate::attorney_calendars_api::invitation_check),
         ),
         (
             "POST",
@@ -1034,6 +1040,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/projects/{id}/deadlines/{deadline_id}/undo",
             post(crate::deadlines_api::undo_complete_deadline),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/deadlines/task-dispositions",
+            get(crate::deadlines_api::preview_task_dispositions),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/deadlines/{deadline_id}/task-disposition",
+            post(crate::deadlines_api::apply_task_disposition),
         ),
         (
             "POST",
@@ -3417,14 +3433,18 @@ async fn lawyer_deadline_projects(
         let mut response = serde_json::json!({"projects": rows, "deadlines": deadlines});
         if query.participating {
             response["scope"] = serde_json::json!("participating");
-            response["project_scheduling_policies"] = serde_json::json!(
-                deadline_project_policies(&state.application_store, &projects).await?
-            );
+            let policies = deadline_project_policies(&state.application_store, &projects).await?;
+            response["project_hearing_policies"] = serde_json::json!(policies
+                .iter()
+                .map(|(id, policy)| (*id, policy.hearing_policy()))
+                .collect::<std::collections::BTreeMap<_, _>>());
+            response["project_scheduling_policies"] = serde_json::json!(policies);
         } else {
             let policy = store::project_deadlines::scheduling_policy(Some(firm_id))
                 .await
                 .map_err(|error| ApiError::Db(error.to_string()))?;
             response["scheduling_policy"] = serde_json::json!(policy);
+            response["hearing_policy"] = serde_json::json!(policy.hearing_policy());
         }
         if let (Some(zone), Some(person)) = (query.deadline_schedule_timezone, lawyer.0.person_id) {
             response["work_schedule"] = match crate::deadline_scheduling::plan(
@@ -11957,6 +11977,7 @@ pub enum ApiError {
     /// A Deadline write the caller can correct: a missing citation, a due
     /// instant with no offset, or a lead time that is out of order.
     DeadlineInvalid(String),
+    DeadlineDispositionConflict,
     /// The proposal or its evidence changed after the lawyer opened it.
     CourtDateConflict,
     CourtDateSourceUnavailable,
@@ -13126,6 +13147,10 @@ impl IntoResponse for ApiError {
             Self::CourtDateConflict => (
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({"error":"stale_proposal","message":"Reload the court date and its sources before reviewing again."})),
+            ).into_response(),
+            Self::DeadlineDispositionConflict => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({"error":"stale_deadline_disposition","message":"Review the current Deadline and matching Tasks before applying a disposition."})),
             ).into_response(),
             Self::DeadlineInvalid(message)
             | Self::EfilingInvalid(message)

@@ -2,10 +2,10 @@
 title: "Task"
 description: "Work to do on a Project, tracked with a due date and a workflow state."
 ---
-Assignable work on a [Project](project.md), such as drafting a motion or preparing for a client consultation. Give each
-Task a due date based on the work plan. The filing due date or scheduled consultation is a [Deadline](deadline.md) on
-the docket. Review open Tasks daily and when the plan changes. Record new work and progress in Navigator so the portal
-shows the current work plan.
+Assignable work on a [Project](project.md), such as drafting a motion, preparing for a consultation, verifying a filing,
+or following up on a release handoff. Give each Task a due date based on the work plan. The filing due date or scheduled
+consultation is a [Deadline](deadline.md) on the docket. Review open Tasks daily and when the plan changes. Record new
+work and progress in Navigator so the portal shows the current work plan.
 
 **Due date.** Navigator stores an optional calendar date in `due_on`. The Project's Tasks tab and workspace Tasks list
 show that date, and the Project Overview shows the earliest due date among open Tasks. Tasks appear in the agenda and

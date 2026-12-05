@@ -332,14 +332,27 @@ pub(crate) async fn check_appearance(
     policy: model::project_deadlines::SchedulingPolicy,
     replacing: bool,
 ) -> Result<(), crate::api::ApiError> {
+    check_appearance_by(state, session, project, starts, replacing, |start| {
+        policy.appearance(start, duration)
+    })
+    .await
+}
+
+pub(crate) async fn check_appearance_by(
+    state: &crate::api::ApiState,
+    session: &crate::session::SessionData,
+    project: Uuid,
+    starts: &[DateTime<chrono::FixedOffset>],
+    replacing: bool,
+    window: impl Fn(
+        DateTime<chrono::FixedOffset>,
+    ) -> Option<(DateTime<chrono::FixedOffset>, DateTime<chrono::FixedOffset>)>,
+) -> Result<(), crate::api::ApiError> {
     use crate::api::ApiError;
     let Some(first) = starts.first() else {
         return Ok(());
     };
-    let windows: Vec<_> = starts
-        .iter()
-        .filter_map(|start| policy.appearance(*start, duration))
-        .collect();
+    let windows: Vec<_> = starts.iter().copied().filter_map(window).collect();
     let start = windows
         .iter()
         .map(|(from, _)| *from)
