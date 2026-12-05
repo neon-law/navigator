@@ -3,6 +3,12 @@ title: "Document"
 description: "A Document is a Project-scoped Asset with searchable metadata and a content-addressed byte pointer."
 ---
 
+For a distribution copy, run `navigator site document sanitize --project <code> --file <source.pdf> --out <new.pdf>
+--letterhead <approved.pdf>` from the Project checkout. Poppler and Tesseract run locally. The command checks the
+first-page header against the approved reference and the Project Brand, checks for draft text, and writes a new PDF from
+rendered pages. The report lists source structures omitted from the new PDF. Resolve redaction annotations and optional
+layers in a PDF editor before running it. Add `--record` to file the checked copy as a separate internal Document.
+
 A matter document — a project-scoped [Asset](asset.md) carrying the metadata callers see (`filename`, `kind`, `source`,
 `received_at`) alongside the byte pointer. `kind` is a closed asset-lane classification from
 [`rules::kind::Kind`](../../rules/src/kind.rs) (`valid_for(Lane::Asset)`). `POST /app/api/projects/{id}/documents` and

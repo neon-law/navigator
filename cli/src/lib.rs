@@ -21,6 +21,7 @@ pub mod document_layout;
 pub mod document_ocr;
 pub mod document_read;
 pub mod document_reconcile;
+mod document_sanitize;
 pub mod document_sync;
 pub mod feedback_scan;
 pub mod forgejo_release;

@@ -201,6 +201,24 @@ pub enum DocumentAction {
         #[command(flatten)]
         execution: ExecutionArgs,
     },
+    /// Rewrite a PDF locally as rendered pages for review before service.
+    Sanitize {
+        /// Project code matching the current checkout.
+        #[arg(long)]
+        project: String,
+        /// Source PDF to leave intact.
+        #[arg(long)]
+        file: PathBuf,
+        /// New PDF path for the distribution copy.
+        #[arg(long)]
+        out: PathBuf,
+        /// Approved current letterhead PDF for the Project Brand.
+        #[arg(long)]
+        letterhead: PathBuf,
+        /// Record a separate internal Document after local checks pass.
+        #[arg(long)]
+        record: bool,
+    },
     /// OCR a PDF revision locally or file a reviewed transcript.
     #[command(after_long_help = DOCUMENT_TRANSCRIBE_HELP)]
     Transcribe {
@@ -897,6 +915,13 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
             )
             .await
         }
+        DocumentAction::Sanitize {
+            project,
+            file,
+            out,
+            letterhead,
+            record,
+        } => crate::document_sanitize::run(project, file, out, letterhead, record).await,
         DocumentAction::Transcribe { pointer, text_file } => {
             remote::document_transcribe(&pointer, text_file.as_deref()).await
         }
