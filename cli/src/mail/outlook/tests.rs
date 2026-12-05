@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 use uuid::Uuid;
 use wiremock::{
-    matchers::{header, method, path, query_param},
+    matchers::{header, headers, method, path, query_param},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -45,18 +45,31 @@ fn outlook_links_resolve_only_on_microsoft_mail_hosts() {
         "AAMk-_1==",
         "https://outlook.office.com/mail/inbox/id/AAMk-_1%3D%3D",
         "https://outlook.office365.com/mail/deeplink/read/AAMk-_1%3D%3D?view=web",
+        "https://outlook.office365.com/owa/?ItemID=AAMk-_1%3D%3D&viewmodel=ReadMessageItem",
     ] {
         assert_eq!(message_id(link).unwrap(), "AAMk-_1==");
     }
+    let mut userinfo = Url::parse("https://outlook.office.com/mail/inbox/id/AAMk").unwrap();
+    userinfo.set_username("synthetic").unwrap();
+    assert!(message_id(userinfo.as_str()).is_err());
     for link in [
         "https://outlook.office.com.evil.example/mail/inbox/id/AAMk",
-        "https://user@outlook.office.com/mail/inbox/id/AAMk",
         "https://outlook.office.com:12345/mail/inbox/id/AAMk",
         "https://outlook.office.com/mail/inbox/id/%2E%2E",
         "https://outlook.office.com/mail/inbox",
+        "https://outlook.office.com/owa/?ItemID=AAMk&ItemID=other",
     ] {
         assert!(message_id(link).is_err(), "{link}");
     }
+}
+
+#[test]
+fn graph_body_text_handles_html_messages() {
+    let body: Body = serde_json::from_value(json!({
+        "contentType":"html", "content":"<p>Example <strong>reply</strong>.</p>"
+    }))
+    .unwrap();
+    assert_eq!(body.text().trim(), "Example reply.");
 }
 
 #[tokio::test]
@@ -76,9 +89,9 @@ async fn graph_returns_exact_conversation_and_mime_with_immutable_ids() {
             "conversationId eq 'synthetic-conversation'",
         ))
         .and(header("Authorization", "Bearer synthetic-access"))
-        .and(header(
+        .and(headers(
             "Prefer",
-            "IdType=\"ImmutableId\", outlook.body-content-type=\"text\"",
+            vec![IMMUTABLE, "outlook.body-content-type=\"text\""],
         ))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"value":[record("message-one")]})),
@@ -144,14 +157,16 @@ async fn file_and_parse_reuse_the_project_scoped_outlook_communication() {
     let filing_door = format!("/app/api/projects/{project_id}/mail/eml");
     let version = json!({
         "asset_id":asset, "version":1, "created_at":"2026-12-05T00:00:00Z",
-        "sha256":model::documents::sha256_hex(MIME),"size_bytes":MIME.len(),
-        "filename":"2025.10.09_Example.eml","operative":true
+        "sha256":model::documents::sha256_hex(MIME),"size_bytes":MIME.len()
     });
+    let mut revision = version.clone();
+    revision["filename"] = json!("2025.10.09_Example.eml");
+    revision["operative"] = json!(true);
     Mock::given(method("GET"))
         .and(path(format!("{documents}/revisions")))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_json(json!({"kind":"letter","revisions":[version]})),
+                .set_body_json(json!({"kind":"letter","revisions":[revision]})),
         )
         .mount(&server)
         .await;
@@ -224,4 +239,109 @@ async fn file_and_parse_reuse_the_project_scoped_outlook_communication() {
         .await
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn outlook_reply_creates_one_unsent_draft_and_checks_the_readback() {
+    let graph = MockServer::start().await;
+    let client = client(&graph);
+    let mut source = record("source-message");
+    source["replyTo"] = json!([{"emailAddress":{"address":"reply-to@example.test"}}]);
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/source-message"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(source))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/source-message/createReply"))
+        .and(header("Authorization", "Bearer synthetic-access"))
+        .and(header("Prefer", IMMUTABLE))
+        .and(wiremock::matchers::body_json(json!({
+            "message":{"body":{"contentType":"Text","content":"Synthetic reply"}}
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"reply-draft"})))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let mut draft = record("reply-draft");
+    draft["isDraft"] = json!(true);
+    draft["toRecipients"] = json!([{"emailAddress":{"address":"reply-to@example.test"}}]);
+    draft["body"] = json!({"contentType":"text","content":"Synthetic reply\r\n\r\nQuoted message"});
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/reply-draft"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(draft))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let result = client
+        .reply("source-message", "Synthetic reply")
+        .await
+        .unwrap();
+    let headers = result.headers(&client.binding.mailbox);
+    assert!(headers.is_draft);
+    assert_eq!(headers.to, vec!["reply-to@example.test"]);
+    assert_eq!(headers.message_id, "reply-draft");
+    let requests = graph.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn outlook_reply_refuses_a_readback_that_is_already_sent() {
+    let graph = MockServer::start().await;
+    let client = client(&graph);
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/source-message"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(record("source-message")))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/source-message/createReply"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"reply-draft"})))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/reply-draft"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(record("reply-draft")))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let error = client
+        .reply("source-message", "Synthetic reply")
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        format!("{error:#}").contains("the returned message did not match the new unsent reply")
+    );
+}
+
+#[tokio::test]
+async fn header_search_returns_only_addresses_from_matched_message_headers() {
+    let graph = MockServer::start().await;
+    let client = client(&graph);
+    let mut message = record("source-message");
+    message["ccRecipients"] = json!([{"emailAddress":{"address":"colleague@example.test"}}]);
+    message["body"] = json!({"content":"mailto:unverified@example.test"});
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages"))
+        .and(query_param("$search", "\"colleague\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value":[message]})))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let found = client.search_messages("colleague", false).await.unwrap();
+    let headers = serde_json::to_value(found[0].headers(&client.binding.mailbox)).unwrap();
+    assert_eq!(headers["mailbox"], "owner@example.test");
+    assert_eq!(headers["message_id"], "source-message");
+    assert_eq!(headers["cc"], json!(["colleague@example.test"]));
+    assert!(!headers.to_string().contains("unverified@example.test"));
 }

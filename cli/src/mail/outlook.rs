@@ -1,12 +1,13 @@
 //! Outlook mailbox reads over Microsoft Graph's delegated /me endpoints.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -33,7 +34,7 @@ struct Client {
 struct Message {
     id: String,
     conversation_id: String,
-    received_date_time: DateTime<Utc>,
+    received_date_time: Option<DateTime<Utc>>,
     #[serde(default)]
     is_draft: bool,
     #[serde(default)]
@@ -43,14 +44,34 @@ struct Message {
     body: Option<Body>,
     from: Option<Recipient>,
     #[serde(default)]
+    reply_to: Vec<Recipient>,
+    #[serde(default)]
     to_recipients: Vec<Recipient>,
     #[serde(default)]
     cc_recipients: Vec<Recipient>,
+    #[serde(default)]
+    bcc_recipients: Vec<Recipient>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Body {
+    content_type: Option<String>,
     content: String,
+}
+
+impl Body {
+    fn text(&self) -> Cow<'_, str> {
+        if self
+            .content_type
+            .as_deref()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("html"))
+        {
+            Cow::Owned(mail_parser::decoders::html::html_to_text(&self.content))
+        } else {
+            Cow::Borrowed(&self.content)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -103,13 +124,16 @@ impl Message {
                 .then(|| "DRAFT".to_string())
                 .into_iter()
                 .collect(),
-            internal_date: Some(self.received_date_time.timestamp_millis().to_string()),
+            internal_date: self
+                .received_date_time
+                .map(|time| time.timestamp_millis().to_string()),
             payload: Some(MessagePart {
                 mime_type: Some("text/plain".into()),
                 headers: Some(headers),
                 body: self.body.map(|body| MessageBody {
                     data: Some(
-                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body.content),
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .encode(body.text().as_bytes()),
                     ),
                 }),
                 parts: self.has_attachments.then(|| {
@@ -216,7 +240,11 @@ impl Client {
         );
         let mut url = self.url(&["messages"])?;
         url.query_pairs_mut()
-            .append_pair("$search", &format!("\"{query}\""));
+            .append_pair("$search", &format!("\"{query}\""))
+            .append_pair(
+                "$select",
+                "id,conversationId,subject,bodyPreview,from,toRecipients,ccRecipients,isDraft",
+            );
         self.messages(url, all).await
     }
 
@@ -224,7 +252,11 @@ impl Client {
         let mut url = self.url(&["mailFolders", folder, "messages"])?;
         url.query_pairs_mut()
             .append_pair("$orderby", "receivedDateTime asc")
-            .append_pair("$top", "100");
+            .append_pair("$top", "100")
+            .append_pair(
+                "$select",
+                "id,conversationId,receivedDateTime,subject,from,toRecipients,ccRecipients,isDraft",
+            );
         self.messages(url, all).await
     }
 
@@ -233,8 +265,101 @@ impl Client {
         Self::json(self.get(self.url(&["messages", &id])?)).await
     }
 
+    async fn reply(&self, reference: &str, body: &str) -> Result<Message> {
+        ensure!(!body.trim().is_empty(), "the reply body is empty");
+        let source = self.metadata(reference).await?;
+        ensure!(
+            !source.is_draft,
+            "choose a received Outlook message as the reply source"
+        );
+        ensure!(
+            valid_id(&source.id) && !source.conversation_id.is_empty(),
+            "Outlook returned an invalid reply source"
+        );
+        let expected = if source.reply_to.is_empty() {
+            source
+                .from
+                .iter()
+                .map(|recipient| recipient.email_address.address.as_str())
+                .collect::<Vec<_>>()
+        } else {
+            addresses(&source.reply_to)
+        };
+        ensure!(
+            !expected.is_empty()
+                && expected.iter().all(|address| {
+                    address.contains('@')
+                        && !address.chars().any(char::is_whitespace)
+                        && !address.eq_ignore_ascii_case(&self.binding.mailbox)
+                }),
+            "Outlook did not provide valid reply recipients for this source message"
+        );
+        let created: DraftResponse = Self::json(
+            self.http
+                .post(self.url(&["messages", &source.id, "createReply"])?)
+                .bearer_auth(&self.access)
+                .header("Prefer", IMMUTABLE)
+                .json(&serde_json::json!({
+                    "message": {"body": {"contentType":"Text", "content":body}}
+                })),
+        )
+        .await
+        .context("Outlook could not confirm draft creation; check Drafts before retrying")?;
+        ensure!(
+            valid_id(&created.id),
+            "Outlook returned an invalid draft ID; check Drafts before retrying"
+        );
+        let check = self.metadata(&created.id).await.and_then(|draft| {
+            ensure!(
+                draft.id == created.id
+                    && draft.is_draft
+                    && draft.conversation_id == source.conversation_id,
+                "the returned message did not match the new unsent reply"
+            );
+            let actual = addresses(&draft.to_recipients);
+            ensure!(
+                actual.len() == expected.len()
+                    && expected.iter().all(|expected| {
+                        actual
+                            .iter()
+                            .any(|actual| actual.eq_ignore_ascii_case(expected))
+                    })
+                    && draft.cc_recipients.is_empty()
+                    && draft.bcc_recipients.is_empty(),
+                "the draft recipients differ from the source reply address"
+            );
+            let actual_body = draft
+                .body
+                .as_ref()
+                .context("Outlook returned no draft body")?
+                .text()
+                .replace("\r\n", "\n");
+            let supplied = body.replace("\r\n", "\n");
+            ensure!(
+                actual_body
+                    .trim_start()
+                    .strip_prefix(supplied.trim())
+                    .is_some_and(|suffix| {
+                        suffix.is_empty() || suffix.starts_with(char::is_whitespace)
+                    }),
+                "the draft body differs from the requested reply"
+            );
+            Ok(draft)
+        });
+        check.with_context(|| {
+            format!(
+                "Outlook draft {} could not be verified; review it in Drafts before retrying",
+                created.id
+            )
+        })
+    }
+
     async fn conversation(&self, reference: &str) -> Result<Vec<Message>> {
-        let seed = self.metadata(reference).await?;
+        self.conversation_from(self.metadata(reference).await?)
+            .await
+    }
+
+    async fn conversation_from(&self, seed: Message) -> Result<Vec<Message>> {
         ensure!(
             !seed.conversation_id.is_empty(),
             "Microsoft Graph returned no Outlook conversation reference"
@@ -294,12 +419,26 @@ fn message_id(reference: &str) -> Result<String> {
             && url.fragment().is_none(),
         "use a Microsoft 365 Outlook message link"
     );
+    if matches!(url.path(), "/owa" | "/owa/") {
+        let mut items = url
+            .query_pairs()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("ItemID"));
+        let id = items
+            .next()
+            .map(|(_, value)| value)
+            .context("the Outlook link does not name a message")?;
+        ensure!(
+            valid_id(&id) && items.next().is_none(),
+            "invalid Outlook message ID"
+        );
+        return Ok(id.into_owned());
+    }
     let segments: Vec<_> = url.path_segments().into_iter().flatten().collect();
-    let encoded = match segments.as_slice() {
-        ["mail", "inbox", "id", id]
-        | ["mail", "deeplink", "read", id]
-        | ["mail", "0", "inbox", "id", id] => id,
-        _ => return Err(anyhow!("the Outlook link does not name a message")),
+    let (["mail", "inbox", "id", encoded]
+    | ["mail", "deeplink", "read", encoded]
+    | ["mail", "0", "inbox", "id", encoded]) = segments.as_slice()
+    else {
+        return Err(anyhow!("the Outlook link does not name a message"));
     };
     // Outlook encodes padding and other Base64 characters into one path segment.
     ensure!(!encoded.contains('&'), "invalid Outlook message ID");
@@ -310,6 +449,54 @@ fn message_id(reference: &str) -> Result<String> {
         .1;
     ensure!(valid_id(&decoded), "invalid Outlook message ID");
     Ok(decoded.into_owned())
+}
+
+fn addresses(recipients: &[Recipient]) -> Vec<&str> {
+    recipients
+        .iter()
+        .map(|recipient| recipient.email_address.address.as_str())
+        .collect()
+}
+
+#[derive(Serialize)]
+struct Headers<'a> {
+    mailbox: &'a str,
+    message_id: &'a str,
+    conversation_id: &'a str,
+    from: Option<&'a str>,
+    to: Vec<&'a str>,
+    cc: Vec<&'a str>,
+    subject: Option<&'a str>,
+    is_draft: bool,
+}
+
+impl Message {
+    fn headers<'a>(&'a self, mailbox: &'a str) -> Headers<'a> {
+        Headers {
+            mailbox,
+            message_id: &self.id,
+            conversation_id: &self.conversation_id,
+            from: self
+                .from
+                .as_ref()
+                .map(|recipient| recipient.email_address.address.as_str()),
+            to: addresses(&self.to_recipients),
+            cc: addresses(&self.cc_recipients),
+            subject: self.subject.as_deref(),
+            is_draft: self.is_draft,
+        }
+    }
+}
+
+fn print_message(client: &Client, message: &Message) -> Result<()> {
+    println!(
+        "{}",
+        serde_json::to_string(&message.headers(&client.binding.mailbox))?
+    );
+    if let Some(body) = &message.body {
+        println!("{}\n", body.text());
+    }
+    Ok(())
 }
 
 #[async_trait::async_trait]
@@ -341,7 +528,9 @@ impl Provider for Client {
                 .or_default()
                 .push(InboxPreviewMessage {
                     id: message.id,
-                    received_at: message.received_date_time,
+                    received_at: message
+                        .received_date_time
+                        .context("Outlook Inbox message has no timestamp")?,
                 });
         }
         let mut threads: Vec<_> = items
@@ -428,6 +617,7 @@ impl Provider for Client {
     }
 }
 
+#[allow(clippy::too_many_lines)] // Each arm handles one mailbox command.
 pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>) -> Result<()> {
     match action {
         MailAction::File {
@@ -524,7 +714,77 @@ pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>
         }
         MailAction::Read { thread } => {
             let client = Client::connect(binding).await?;
-            super::print_thread(&client.thread(&thread).await?);
+            let source = client.metadata(&thread).await?;
+            if source.is_draft {
+                print_message(&client, &source)?;
+            } else {
+                for message in client.conversation_from(source).await? {
+                    print_message(&client, &message)?;
+                }
+            }
+        }
+        MailAction::Headers { query, all, .. } => {
+            let client = Client::connect(binding).await?;
+            for message in client.search_messages(&query, all).await? {
+                println!(
+                    "{}",
+                    serde_json::to_string(&message.headers(&client.binding.mailbox))?
+                );
+            }
+        }
+        MailAction::Drafts { project } => {
+            ensure!(
+                project.is_none(),
+                "Outlook draft listing applies to the signed-in mailbox"
+            );
+            let client = Client::connect(binding).await?;
+            for message in client
+                .folder("drafts", true)
+                .await?
+                .into_iter()
+                .filter(|message| message.is_draft)
+            {
+                println!(
+                    "{}",
+                    serde_json::to_string(&message.headers(&client.binding.mailbox))?
+                );
+            }
+        }
+        MailAction::Draft {
+            thread,
+            body_file,
+            html_body_file,
+            to,
+            cc,
+            bcc,
+            subject,
+            draft_id,
+            delete,
+            dry_run,
+            attach,
+            attach_notation,
+            project,
+            eml,
+            in_reply_to,
+            signature,
+        } => {
+            ensure!(
+                html_body_file.is_none() && to.is_empty() && cc.is_empty() && bcc.is_empty()
+                    && subject.is_none() && draft_id.is_none() && delete.is_none() && !dry_run
+                    && attach.is_empty() && attach_notation.is_empty() && project.is_none()
+                    && eml.is_none() && in_reply_to.is_none() && !signature.gmail_signature,
+                "Outlook reply drafts take a message reference with --thread and plain text with --body-file"
+            );
+            let reference = thread.context(
+                "Outlook reply drafts require --thread with the source message reference",
+            )?;
+            let body_path = body_file.context("Outlook reply drafts require --body-file")?;
+            let body =
+                std::fs::read_to_string(&body_path).context("read the Outlook reply body")?;
+            let client = Client::connect(binding).await?;
+            let draft = client.reply(&reference, &body).await?;
+            println!("Outlook saved an unsent reply. Review it in Drafts.");
+            print_message(&client, &draft)?;
         }
         MailAction::Save {
             reference,
@@ -580,17 +840,16 @@ async fn save(
     let message = mail_parser::MessageParser::default()
         .parse(&raw)
         .context("Graph returned invalid MIME")?;
-    let filename = match name {
-        Some(name) => name.to_owned(),
-        None => {
-            let date = message
-                .date()
-                .context("the message has no Date header; pass --name")?;
-            super::conventional_mail_name(
-                &format!("{:04}.{:02}.{:02}", date.year, date.month, date.day),
-                message.subject().unwrap_or(""),
-            )
-        }
+    let filename = if let Some(name) = name {
+        name.to_owned()
+    } else {
+        let date = message
+            .date()
+            .context("the message has no Date header; pass --name")?;
+        super::conventional_mail_name(
+            &format!("{:04}.{:02}.{:02}", date.year, date.month, date.day),
+            message.subject().unwrap_or(""),
+        )
     };
     let mut path = dir
         .unwrap_or_else(|| Path::new(super::MAIL_DIRECTORY))

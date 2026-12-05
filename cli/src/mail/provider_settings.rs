@@ -100,7 +100,7 @@ mod tests {
             }
         );
         assert!(check_outlook_setup_inputs(
-            Some("staff@example.test"),
+            Some("lawyer@example.test"),
             Some("google-client"),
             None,
             None

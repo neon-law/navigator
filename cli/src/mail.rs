@@ -146,6 +146,17 @@ pub enum MailAction {
         #[arg(long)]
         all: bool,
     },
+    /// Find exact Outlook header addresses and their source message IDs.
+    Headers {
+        /// Outlook's native mailbox search query.
+        query: String,
+        /// Follow every result page reported by Outlook.
+        #[arg(long)]
+        all: bool,
+        /// Navigator deployment whose Firm mailbox applies.
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// List the selected mailbox's Inbox threads and pending messages, oldest first.
     InboxPreview {
         /// Print at most this many threads after ordering the whole Inbox.
@@ -157,7 +168,7 @@ pub enum MailAction {
         /// Gmail thread ID, Outlook message ID, or provider web link.
         thread: String,
     },
-    /// List unsent Gmail drafts with their recipients and attachments.
+    /// List unsent drafts with recipient information.
     Drafts {
         /// Filter drafts by the matched Project.
         #[arg(long, value_name = "CODE")]
@@ -179,7 +190,7 @@ pub enum MailAction {
         /// Subject. Defaults to the latest thread subject when replying.
         #[arg(long)]
         subject: Option<String>,
-        /// Plain-text message body. The CLI adds the configured attorney signature.
+        /// Plain-text message body. Gmail adds the configured attorney signature.
         #[arg(
             long,
             required_unless_present_any = ["html_body_file", "draft_id", "delete"],
@@ -190,7 +201,7 @@ pub enum MailAction {
         /// part is derived from it. The CLI adds the configured attorney signature.
         #[arg(long)]
         html_body_file: Option<PathBuf>,
-        /// Gmail thread ID to reply within.
+        /// Gmail thread ID or Outlook source message ID or link to reply to.
         #[arg(long, conflicts_with = "eml")]
         thread: Option<String>,
         /// Existing Gmail draft ID to update.
@@ -2171,7 +2182,8 @@ async fn run_selected(action: MailAction) -> Result<()> {
         | MailAction::Packet { dry_run: true, .. } => {
             return run_inner(action, &|| client().boxed()).await
         }
-        MailAction::Parse { host, .. }
+        MailAction::Headers { host, .. }
+        | MailAction::Parse { host, .. }
         | MailAction::File { host, .. }
         | MailAction::ImportInbox { host, .. }
         | MailAction::Sync { host, .. } => host.as_deref(),
@@ -2338,6 +2350,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             }
             Ok(())
         }
+        MailAction::Headers { .. } => Err(anyhow!("mail headers requires a Firm Outlook mailbox")),
         MailAction::InboxPreview { limit } => {
             let limit = limit.map_or(usize::MAX, NonZeroUsize::get);
             for thread in Provider::inbox_preview(&connect().await?, limit).await? {
@@ -2572,19 +2585,16 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             project,
             secret,
         } => {
+            if client_secret_from_gcp || project.is_some() || secret.is_some() {
+                return Err(anyhow!("Cloud provisioning belongs in hudson ops gmail-client; navigator mail login uses the existing Keychain or --client-secret-file."));
+            }
             let settings = provider_settings::selected(host.as_deref()).await?;
             if let Some(outlook) = outlook_auth::Binding::from_site(settings.as_ref())? {
                 anyhow::ensure!(
-                    !client_secret_from_gcp
-                        && client_secret_file.is_none()
-                        && project.is_none()
-                        && secret.is_none(),
+                    client_secret_file.is_none(),
                     "Outlook login uses the Firm's public client configuration"
                 );
                 return outlook.login().await;
-            }
-            if client_secret_from_gcp || project.is_some() || secret.is_some() {
-                return Err(anyhow!("Cloud provisioning belongs in hudson ops gmail-client; navigator mail login uses the existing Keychain or --client-secret-file."));
             }
             login::login_command(client_secret_file.as_deref()).await
         }
@@ -8857,15 +8867,30 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             }
         }
 
-        /// Without a Keychain (anywhere but macOS, where these verbs would
-        /// reach the real one) setup, login, and every Gmail verb stop at the
-        /// missing token, after the settings are saved.
+        /// Admit the signed-in Firm on every platform. Where there is no
+        /// Keychain, exercise setup and login through the actual unsupported boundary.
         #[tokio::test]
         async fn setup_and_login_stop_at_the_keychain_where_there_is_none() {
+            let desk = Desk::open().await;
+            Mock::given(method("GET"))
+                .and(path("/app/api/mail-provider"))
+                .and(wiremock::matchers::header(
+                    "authorization",
+                    "Bearer site-token",
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "firm_id": Uuid::now_v7(),
+                    "mail": {"provider": "gmail"},
+                    "mailbox": null,
+                })))
+                .expect(if cfg!(target_os = "macos") { 1 } else { 4 })
+                .mount(&desk.server)
+                .await;
+            let provider = provider_settings::selected(None).await.unwrap().unwrap();
+            assert_eq!(provider.mail, model::mail_provider::MailProvider::Gmail);
             if cfg!(target_os = "macos") {
                 return;
             }
-            let desk = Desk::open().await;
             let setup = ["setup", "--account", LAWYER, "--client-id", "client-id"];
             let error = desk
                 .run(&[&setup[..], &["--project", "example-mail"]].concat())

@@ -41,7 +41,7 @@ impl Binding {
             .as_deref()
             .map(str::trim)
             .filter(|mailbox| mailbox.contains('@') && !mailbox.chars().any(char::is_whitespace))
-            .context("Outlook requires a verified email address on the Navigator login")?;
+            .context("Outlook requires an enrolled mailbox on the signed-in Navigator Person")?;
         ensure!(
             !tenant_id.is_nil() && !client_id.is_nil(),
             "invalid Outlook tenant or public client"
@@ -69,7 +69,7 @@ impl Binding {
     }
 
     pub fn setup(&self) -> Result<()> {
-        let stored = keychain_read(TOKEN_SERVICE, &self.storage_key())?.is_some();
+        let stored = saved_credential(&self.storage_key())?.is_some();
         println!(
             "Outlook draft-only setup for navigator mail\n  Tenant: {}\n  Public client: {}\n  Refresh credential: {}",
             self.tenant_id,
@@ -81,7 +81,7 @@ impl Binding {
 
     pub async fn access(&self, client: &reqwest::Client) -> Result<String> {
         let account = self.storage_key();
-        let refresh = keychain_read(TOKEN_SERVICE, &account)?
+        let refresh = saved_credential(&account)?
             .context("Outlook authorization is missing; run navigator mail login")?;
         let id = self.client_id.to_string();
         let grant = token(
@@ -157,6 +157,15 @@ impl Binding {
     }
 }
 
+fn saved_credential(key: &str) -> Result<Option<String>> {
+    #[cfg(target_os = "macos")]
+    let _interaction_disabled = (!std::io::stdin().is_terminal())
+        .then(security_framework::os::macos::keychain::SecKeychain::disable_user_interaction)
+        .transpose()
+        .context("Outlook Keychain access unavailable; run navigator mail login interactively")?;
+    keychain_read(TOKEN_SERVICE, key)
+}
+
 pub(super) fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -165,7 +174,7 @@ pub(super) fn http_client() -> Result<reqwest::Client> {
 }
 
 #[derive(Deserialize)]
-struct Token {
+struct OAuthGrant {
     access_token: String,
     refresh_token: Option<String>,
     scope: String,
@@ -176,7 +185,7 @@ async fn token(
     client: &reqwest::Client,
     endpoint: &str,
     parameters: &[(&str, &str)],
-) -> Result<Token> {
+) -> Result<OAuthGrant> {
     let response = client
         .post(endpoint)
         .form(parameters)
@@ -188,7 +197,7 @@ async fn token(
         "Microsoft refused the Outlook token request ({})",
         response.status()
     );
-    let grant: Token = response
+    let grant: OAuthGrant = response
         .json()
         .await
         .map_err(|_| anyhow!("invalid Microsoft token response"))?;
