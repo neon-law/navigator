@@ -1524,6 +1524,30 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/mail-provider": {
+          "get": {
+            "summary": "Read the serving Brand's Firm Mail Provider",
+            "responses": {
+              "200": { "description": "Firm id and mail configuration" },
+              "401": { "description": "Sign-in required" },
+              "403": { "description": "Firm lawyer session required" },
+              "404": { "description": "The Firm is unavailable to this caller." }
+            }
+          }
+        },
+        "/app/api/firms/{id}/mail-provider": {
+          "put": {
+            "summary": "Set the Firm Mail Provider",
+            "parameters": [{ "name":"id", "in":"path", "required":true, "schema":{"type":"string","format":"uuid"} }],
+            "responses": {
+              "204": { "description": "Configuration saved" },
+              "400": { "description": "Invalid provider configuration" },
+              "401": { "description": "Sign-in required" },
+              "403": { "description": "Firm administration required" },
+              "404": { "description": "The Firm is unavailable to this caller." }
+            }
+          }
+        },
         "/app/api/firms/{id}/calendar-owner": {
           "get": {
             "operationId": "getFirmCalendarOwner",

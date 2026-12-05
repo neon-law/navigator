@@ -23,6 +23,7 @@ mod drafts;
 mod email_attachment;
 mod login;
 mod packet;
+mod provider_settings;
 mod receipt_body;
 mod signature;
 mod source;
@@ -270,8 +271,11 @@ pub enum MailAction {
         #[arg(long)]
         secret: Option<String>,
     },
-    /// Save Gmail account/client settings or check draft-only setup.
+    /// Check the Firm Mail Provider or save Gmail account/client settings.
     Setup {
+        /// Navigator deployment whose Firm settings apply.
+        #[arg(long)]
+        host: Option<String>,
         /// Gmail address whose refresh token is stored in the macOS Keychain.
         #[arg(long, requires = "client_id")]
         account: Option<String>,
@@ -2509,11 +2513,33 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             Ok(())
         }
         MailAction::Setup {
+            host,
             account,
             client_id,
             project,
             secret,
-        } => setup_command(account, client_id, project.as_deref(), secret.as_deref()),
+        } => {
+            let settings = provider_settings::selected(host.as_deref()).await?;
+            if let Some(provider_settings::SiteMail {
+                mail:
+                    model::mail_provider::MailProvider::Outlook {
+                        tenant_id,
+                        client_id: outlook_client,
+                    },
+                ..
+            }) = settings
+            {
+                provider_settings::check_outlook_setup_inputs(
+                    account.as_deref(),
+                    client_id.as_deref(),
+                    project.as_deref(),
+                    secret.as_deref(),
+                )?;
+                println!("Outlook draft-only setup for navigator mail\n  Tenant: {tenant_id}\n  Public client: {outlook_client}");
+                return Ok(());
+            }
+            setup_command(account, client_id, project.as_deref(), secret.as_deref())
+        }
         MailAction::Login {
             client_secret_file,
             client_secret_from_gcp,

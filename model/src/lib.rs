@@ -23,6 +23,7 @@ pub mod forgejo_governance;
 pub mod forgejo_projection;
 pub mod glossary;
 pub mod mail_attachments;
+pub mod mail_provider;
 pub mod matter_record_links;
 pub mod nef;
 pub mod person_phones;

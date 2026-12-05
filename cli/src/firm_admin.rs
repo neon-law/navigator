@@ -29,6 +29,10 @@ struct Firm {
 
 /// One administrative action against a deployment.
 pub enum Action<'a> {
+    MailProvider {
+        slug: &'a str,
+        settings: model::mail_provider::MailProvider,
+    },
     HearingPolicy {
         slug: &'a str,
         policy: model::project_deadlines::HearingPolicy,
@@ -221,6 +225,17 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
                 Some("no_references") => Ok(format!("{project}: no recorded references")),
                 _ => bail!("quarantine did not return a recognized outcome"),
             }
+        }
+        Action::MailProvider { slug, settings } => {
+            let firm = site.firm(slug).await?;
+            site.send(
+                Method::PUT,
+                &format!("/app/api/firms/{}/mail-provider", firm.id),
+                &serde_json::to_value(settings)?,
+                "set Firm Mail Provider",
+            )
+            .await?;
+            Ok("Firm Mail Provider saved.".into())
         }
         Action::Rename { slug, name } => {
             let firm = site.firm(slug).await?;
@@ -558,6 +573,18 @@ pub enum CollaborationProvider {
 
 #[derive(Subcommand)]
 pub enum SiteFirmCmd {
+    /// Select Gmail or configure the Firm's Outlook public client.
+    MailProvider {
+        slug: String,
+        #[arg(value_parser = ["gmail", "outlook"])]
+        provider: String,
+        #[arg(long, requires = "client_id")]
+        tenant_id: Option<uuid::Uuid>,
+        #[arg(long, requires = "tenant_id")]
+        client_id: Option<uuid::Uuid>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Set hearing buffers and the daily cap (Owner).
     HearingPolicy {
         slug: String,
@@ -687,6 +714,34 @@ pub enum SiteBrandCmd {
 
 pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
     match action {
+        SiteFirmCmd::MailProvider {
+            slug,
+            provider,
+            tenant_id,
+            client_id,
+            host,
+        } => {
+            use model::mail_provider::MailProvider;
+            let settings = match (provider.as_str(), tenant_id, client_id) {
+                ("gmail", None, None) => MailProvider::Gmail,
+                ("outlook", Some(tenant_id), Some(client_id)) => MailProvider::Outlook {
+                    tenant_id,
+                    client_id,
+                },
+                _ => {
+                    eprintln!("Outlook requires --tenant-id and --client-id; Gmail takes neither.");
+                    return ExitCode::FAILURE;
+                }
+            };
+            run(
+                host.host.as_deref(),
+                Action::MailProvider {
+                    slug: &slug,
+                    settings,
+                },
+            )
+            .await
+        }
         SiteFirmCmd::HearingPolicy {
             slug,
             remote_buffer_minutes,
