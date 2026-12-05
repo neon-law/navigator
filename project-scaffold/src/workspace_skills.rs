@@ -10,6 +10,10 @@
 /// `(name, SKILL.md)` for every workspace-level skill, embedded from its canonical file.
 pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
     (
+        "arag-cases",
+        include_str!("../../.agents/skills/arag-cases/SKILL.md"),
+    ),
+    (
         "benton-county-wa-efiling",
         include_str!("../../.agents/skills/benton-county-wa-efiling/SKILL.md"),
     ),
