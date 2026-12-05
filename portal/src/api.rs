@@ -6,6 +6,9 @@ mod billing_report_api;
 mod firm_assumptions_api;
 #[path = "firm_envelope_api.rs"]
 mod firm_envelope_api;
+#[path = "onboarding_reconciliation_api.rs"]
+mod onboarding_reconciliation_api;
+
 #[path = "firm_journal_api.rs"]
 mod firm_journal_api;
 #[path = "legal_plan_claim_forms_api.rs"]
@@ -1505,6 +1508,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/projects/{id}/documents/{asset_id}/verify-dropbox-sign",
             post(verify_dropbox_sign_door),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/documents/{asset_id}/reconcile-retainer",
+            post(onboarding_reconciliation_api::reconcile),
         ),
         (
             "POST",
@@ -8050,7 +8058,9 @@ async fn verified_upload_metadata(
     let envelope = provider
         .read_external_envelope(id)
         .await
-        .map_err(internal)?;
+        .map_err(|_| ApiError::EnvelopeAdoption(
+            "The owning Firm could not verify the DocuSign envelope. Check the ID and Firm connection.",
+        ))?;
     if envelope.envelope_id != id || envelope.status != "completed" {
         return Err(ApiError::EnvelopeAdoption(
             "The DocuSign envelope must be completed.",
@@ -8085,10 +8095,11 @@ async fn verified_upload_metadata(
             .map_err(internal)?
             .ok_or(ApiError::NotFound)?;
         let firm = project.firm_id.ok_or(ApiError::NotFound)?;
-        let (fields, names) = provider
-            .envelope_project_hints(id)
-            .await
-            .map_err(internal)?;
+        let (fields, names) = provider.envelope_project_hints(id).await.map_err(|_| {
+            ApiError::EnvelopeAdoption(
+                "DocuSign could not supply the envelope's matter references.",
+            )
+        })?;
         // The upload names this Project, which settles a client who signs
         // for several open Projects (ENG-1447).
         let matched = crate::docusign_completion::identify_chosen_project(

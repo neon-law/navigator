@@ -393,7 +393,7 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "documents"
-    input.path[6] in {"reclassify", "verify-dropbox-sign"}
+    input.path[6] in {"reclassify", "reconcile-retainer", "verify-dropbox-sign"}
     count(input.path) == 7
     input.method == "POST"
     is_lawyer(input.session)

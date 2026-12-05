@@ -1254,6 +1254,20 @@ pub enum ProjectsCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Audit a manifest's filed `DocuSign` retainer against the Firm's completed envelope.
+    ReconcileRetainer {
+        /// Existing Project checkouts. Defaults to the current directory.
+        #[arg(value_name = "PROJECT_DIR")]
+        dirs: Vec<PathBuf>,
+        /// Record verified evidence on the existing revision.
+        #[arg(long, conflicts_with = "dry_run")]
+        apply: bool,
+        /// Verify the provider and exact revision without recording evidence. This is the default.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Start or read the finance aggregate run.
     Finance {
         #[command(subcommand)]
@@ -4048,6 +4062,12 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         } => {
             projects::lifecycle_read::run(host.host.as_deref(), project_code.as_deref(), json).await
         }
+        ProjectsCmd::ReconcileRetainer {
+            dirs,
+            apply,
+            dry_run: _,
+            host,
+        } => projects::onboarding_reconciliation::run(host.host.as_deref(), &dirs, apply).await,
         ProjectsCmd::Finance { action } => match action {
             FinanceCmd::Run { project_code, host } => {
                 projects::finance::run(host.host.as_deref(), project_code.as_deref()).await

@@ -257,6 +257,101 @@ pub async fn record_verified_document(
     Ok(verified)
 }
 
+/// A provider-confirmed retainer on the existing current Project revision.
+pub struct VerifiedDocusignRetainer<'a> {
+    pub asset_id: Uuid,
+    pub project_id: Uuid,
+    pub firm_id: Uuid,
+    pub client_id: Uuid,
+    pub client_email: &'a str,
+    pub slug: &'a str,
+    pub sha256: &'a str,
+    pub envelope_id: Uuid,
+    pub completed_at: chrono::DateTime<chrono::FixedOffset>,
+}
+
+/// A verified retainer may add evidence to its current revision without a new Asset.
+pub async fn reconcile_docusign_retainer(
+    pg: &PostgresDb,
+    evidence: &VerifiedDocusignRetainer<'_>,
+    apply: bool,
+) -> Result<bool, sqlx::Error> {
+    if evidence.envelope_id.is_nil() {
+        return Ok(false);
+    }
+    crate::postgres::history::require_scope(pg, crate::postgres::history::Family::Notation)
+        .await
+        .map_err(|error| sqlx::Error::Configuration(Box::new(error)))?;
+    let mut tx = pg.pool().begin().await?;
+    // The same parent lock serializes this update with document revision filing.
+    let open = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM project WHERE id=$1 AND firm_id=$2
+         AND status IN ('pitch','open') AND closed_at IS NULL FOR UPDATE",
+    )
+    .bind(evidence.project_id)
+    .bind(evidence.firm_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if open.is_none() {
+        return Ok(false);
+    }
+    let existing = sqlx::query_scalar::<_, Uuid>(
+        "SELECT a.id FROM asset a JOIN project p ON p.id=a.project_id
+         JOIN person client ON client.id=$5
+         JOIN person_project_role r ON r.project_id=p.id AND r.person_id=client.id
+         WHERE a.id=$1 AND p.id=$2 AND a.slug=$3 AND a.sha256_hex=$4
+           AND a.kind='onboarding' AND a.deleted_at IS NULL
+           AND lower(client.email)=lower($6) AND r.participation='client' AND r.is_client_dri
+           AND (p.client_dri_person_id=client.id OR (p.client_dri_person_id IS NULL AND NOT EXISTS (
+               SELECT 1 FROM person_project_role other WHERE other.project_id=p.id
+               AND other.participation='client' AND other.is_client_dri AND other.person_id<>client.id)))
+           AND (a.signing IS NULL OR a.signing->>'method'='docusign')
+           AND (a.metadata IS NULL OR jsonb_typeof(a.metadata)='object')
+           AND coalesce(a.metadata->>'docusign_envelope_id',$7)=$7
+           AND coalesce(a.metadata->>'verified_onboarding_envelope_id',$7)=$7
+           AND NOT EXISTS (SELECT 1 FROM asset newer WHERE newer.project_id=p.id
+                           AND newer.slug=a.slug AND newer.id>a.id)
+           AND NOT EXISTS (SELECT 1 FROM asset other WHERE other.id<>a.id
+                           AND other.metadata->>'verified_onboarding_envelope_id'=$7
+                           AND other.deleted_at IS NULL)
+         FOR UPDATE OF a FOR SHARE OF client,r",
+    )
+    .bind(evidence.asset_id)
+    .bind(evidence.project_id)
+    .bind(evidence.slug)
+    .bind(evidence.sha256)
+    .bind(evidence.client_id)
+    .bind(evidence.client_email)
+    .bind(evidence.envelope_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if existing.is_none() {
+        return Ok(false);
+    }
+    if apply {
+        let signing = serde_json::json!(Signing {
+            method: SigningMethod::Docusign,
+            signed_on: evidence.completed_at.date_naive(),
+        });
+        let metadata = serde_json::json!({
+            "docusign_envelope_id": evidence.envelope_id,
+            "verified_onboarding_envelope_id": evidence.envelope_id,
+            "docusign_completed_at": evidence.completed_at,
+        });
+        sqlx::query(
+            "UPDATE asset SET signing=$2,metadata=coalesce(metadata,'{}'::jsonb)||$3
+             WHERE id=$1 AND (signing IS DISTINCT FROM $2 OR NOT (coalesce(metadata,'{}'::jsonb) @> $3))",
+        )
+        .bind(evidence.asset_id)
+        .bind(signing)
+        .bind(metadata)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// Methods recorded on current, signed onboarding filings. These are document
 /// declarations and do not change the Project's verified lifecycle.
 pub async fn filed_signing_methods(

@@ -520,11 +520,33 @@ queues zero existing receipts and does not affect the scheduled scan's checkpoin
 
 ## Prepare a reviewed Project PDF
 
-Run `navigator project envelope prepare-pdf <project> <pdf> --sign <person-email>=<page>,<x>,<y>`.
-Repeat `--sign` for each position. Pages start at 1. Coordinates are points from the page's top left.
-For a PDF with embedded Navigator signature anchors, pass `--anchor <role>=<person-email>` once for each role.
-Use each Person's primary email. Add `--open` to open the held draft in DocuSign.
+Run the command with the signer's primary Person email and a page and position for the signature field.
 
-Review the document, signers, and fields before sending from DocuSign. The Project retains the envelope ID.
-Read it with `navigator project envelope status <project> --envelope-id <id>`. A verified completion files the
-signed PDF and Certificate of Completion with that envelope ID on the same Project.
+```bash
+navigator project envelope prepare-pdf <project> <pdf> --sign <person-email>=<page>,<x>,<y>
+```
+
+Repeat `--sign` for each position. Pages start at 1. Coordinates are points from the page's top left. For a PDF with
+embedded Navigator signature anchors, pass `--anchor <role>=<person-email>` once for each role. Add `--open` to open the
+held draft in DocuSign.
+
+Review the document, signers, and fields before sending from DocuSign. Read the envelope recorded on the Project with
+`navigator project envelope status <project> --envelope-id <id>`. A verified completion files the signed PDF and
+Certificate of Completion with that envelope ID on the same Project.
+
+## Reconcile a filed retainer
+
+Declare the existing signed document slug on the Project. The corresponding pointer lives under `blobs/`.
+
+```yaml
+project:
+  esignature_retainer:
+    provider: docusign
+    envelope_id: 04546078-2964-4ceb-bc04-58cb6dfba2a3
+    signed_document: onboarding/engagement-letter_signed.pdf
+```
+
+Run `navigator project reconcile-retainer` from the checkout to audit the declaration. You can also pass one or more
+Project checkout directories. The audit reads the owning Firm's envelope, verifies the client and all signers, and
+compares the completed PDF to the filed revision. Add `--apply` to record the verified completion date on that revision.
+The command reports each Project's result.

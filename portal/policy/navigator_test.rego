@@ -3952,3 +3952,10 @@ test_manual_time_submission_requires_a_lawyer if {
     authz.allow with input as {"path":["app","portal"],"method":"POST","session":lawyer_session}
     not authz.allow with input as {"path":["app","portal"],"method":"POST","session":client_session}
 }
+
+
+test_only_lawyer_tier_can_reconcile_a_retainer if {
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "documents", "a1", "reconcile-retainer"], "method": "POST", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "documents", "a1", "reconcile-retainer"], "method": "POST", "session": clerk_session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "documents", "a1", "reconcile-retainer"], "method": "POST", "session": client_session}
+}
