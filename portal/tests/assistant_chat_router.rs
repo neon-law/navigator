@@ -21,7 +21,6 @@ use uuid::Uuid;
 async fn assistant_chat_routes_require_an_interactive_session() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
-        let person = person(&pg).await;
         let (router, sessions) = router(Arc::new(NullRouter)).await;
         let anonymous = router
             .clone()
@@ -38,10 +37,19 @@ async fn assistant_chat_routes_require_an_interactive_session() {
             Role::Admin,
             Role::Owner,
         ] {
-            let mut session = session(person, role);
+            let mut session = session(person(&pg, role).await, role);
             let response = send(&router, &sessions, &session, "/app/chat", None).await;
             assert_eq!(response.status(), StatusCode::OK, "{role:?}");
+            assert!(html(response)
+                .await
+                .contains("Every chat is permanently deleted 30 days after it starts."));
             session.source = SessionSource::Ci;
+            session.scope = Some(portal::session::SessionScope::Document(
+                portal::session::DocumentScope {
+                    project_id: Uuid::now_v7(),
+                    project_code: "synthetic-project".into(),
+                },
+            ));
             let response = send(&router, &sessions, &session, "/app/chat", None).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{role:?}");
         }
@@ -60,8 +68,8 @@ async fn assistant_chat_routes_require_an_interactive_session() {
 async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
-        let owner = session(person(&pg).await, Role::Client);
-        let outsider = session(person(&pg).await, Role::Owner);
+        let owner = session(person(&pg, Role::Client).await, Role::Client);
+        let outsider = session(person(&pg, Role::Owner).await, Role::Owner);
         let (router, sessions) = router(Arc::new(Scripted)).await;
         let href = new_chat(&router, &sessions, &owner).await;
         let action = format!("{href}/turns");
@@ -84,6 +92,7 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
         assert!(html.contains("What is a Matter?"));
         assert!(html.contains("A Matter is a legal engagement."));
         assert!(html.contains("Your Assistant Chats"));
+        assert_retention(&pg, &owner, &href, &html).await;
 
         let response = send(&router, &sessions, &outsider, &href, None).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -96,6 +105,17 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
         )
         .await;
         assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+        let mut preview = owner.clone();
+        preview.viewing_as_dri = Some(portal::session::DriView {
+            actor_sub: outsider.sub.clone(),
+            actor_email: None,
+            actor_person_id: outsider.person_id,
+            target_name: "Synthetic Person".into(),
+            target_email: "preview@example.com".into(),
+            project_code: None,
+        });
+        let delegated = send(&router, &sessions, &preview, &href, None).await;
+        assert_eq!(delegated.status(), StatusCode::FORBIDDEN);
         assert_transcript(&pg, &owner, &href).await;
     })
     .await;
@@ -105,7 +125,7 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
 async fn invalid_forms_store_nothing_and_unconfigured_chat_answers_explicitly() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
-        let owner = session(person(&pg).await, Role::Client);
+        let owner = session(person(&pg, Role::Client).await, Role::Client);
         let (router, sessions) = router(Arc::new(NullRouter)).await;
         let href = new_chat(&router, &sessions, &owner).await;
         let action = format!("{href}/turns");
@@ -223,14 +243,17 @@ async fn router(provider: Arc<dyn AgentRouter>) -> (Router, SessionStore) {
     (portal::router(state), sessions)
 }
 
-async fn person(pg: &PostgresDb) -> Uuid {
+async fn person(pg: &PostgresDb, role: Role) -> Uuid {
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO person (id, name, email) VALUES ($1, 'Synthetic Person', $2)")
-        .bind(id)
-        .bind(format!("{id}@example.com"))
-        .execute(pg.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO person (id, name, email, role) VALUES ($1, 'Synthetic Person', $2, $3)",
+    )
+    .bind(id)
+    .bind(format!("{id}@example.com"))
+    .bind(role.as_str())
+    .execute(pg.pool())
+    .await
+    .unwrap();
     id
 }
 
@@ -296,4 +319,22 @@ async fn html(response: Response) -> String {
             .to_vec(),
     )
     .unwrap()
+}
+
+async fn assert_retention(pg: &PostgresDb, owner: &SessionData, href: &str, html: &str) {
+    let chat = store::assistant_chat::get_for(pg, owner.person_id.unwrap(), chat_id(href))
+        .await
+        .unwrap()
+        .unwrap();
+    let label = format!("Deletes on {}", chat.expires_at.format("%B %-d, %Y"));
+    assert_eq!(
+        html.matches(&label).count(),
+        2,
+        "list and header show the retained date"
+    );
+    assert_eq!(
+        html.matches("Every chat is permanently deleted 30 days after it starts.")
+            .count(),
+        1
+    );
 }

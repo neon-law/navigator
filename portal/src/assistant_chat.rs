@@ -9,7 +9,7 @@ use axum::Router;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use store::assistant_chat::{self, AssistantChat};
-use store::assistant_turns::{NewTurn, TurnKind};
+use store::assistant_turns::{AssistantTurnError, NewTurn, TurnKind};
 use store::postgres::PostgresDb;
 use uuid::Uuid;
 use webapp::assistant_chat::{self as page, ChatLabel, ChatTurn, ChatView, PATH};
@@ -67,8 +67,6 @@ enum ChatError {
     NotFound,
     #[error(transparent)]
     Database(#[from] store::postgres::PostgresError),
-    #[error(transparent)]
-    Sql(#[from] sqlx::Error),
     #[error(transparent)]
     Turn(#[from] store::assistant_turns::AssistantTurnError),
 }
@@ -129,7 +127,9 @@ async fn show(
 
 async fn create(Extension(session): Extension<SessionData>) -> Result<Redirect, ChatError> {
     let person = owner(&session)?;
-    let chat = assistant_chat::create(&PostgresDb::application().await?, person).await?;
+    let chat = assistant_chat::create(&PostgresDb::application().await?, person)
+        .await
+        .map_err(AssistantTurnError::from)?;
     Ok(Redirect::to(&chat_url(chat.id)))
 }
 
@@ -278,10 +278,13 @@ async fn render(
     selected: Option<Uuid>,
     invalid_prompt: bool,
 ) -> Result<Response, ChatError> {
-    let chats = assistant_chat::list_for(pg, person).await?;
+    let chats = assistant_chat::list_for(pg, person)
+        .await
+        .map_err(AssistantTurnError::from)?;
     let active = if let Some(id) = selected {
         let chat = assistant_chat::get_for(pg, person, id)
-            .await?
+            .await
+            .map_err(AssistantTurnError::from)?
             .ok_or(ChatError::NotFound)?;
         Some(label(&chat))
     } else {
@@ -310,6 +313,7 @@ async fn render(
         csrf: session.csrf_token.clone(),
         invalid_prompt,
         disclaimer: copy("assistant_chat.disclaimer"),
+        retention: copy("assistant_chat.retention"),
     };
     let status = if invalid_prompt {
         StatusCode::UNPROCESSABLE_ENTITY
@@ -342,6 +346,9 @@ fn copy(key: &str) -> String {
 fn label(chat: &AssistantChat) -> ChatLabel {
     ChatLabel {
         href: chat_url(chat.id),
+        expires_at: chat.expires_at.to_rfc3339(),
+        deletion_label: copy("assistant_chat.deletes_on")
+            .replace("{date}", &chat.expires_at.format("%B %-d, %Y").to_string()),
         title: chat.title.clone().unwrap_or_else(|| "New chat".to_owned()),
     }
 }
