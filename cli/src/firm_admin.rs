@@ -798,6 +798,14 @@ async fn set_mail_provider(
     run(host, Action::MailProvider { slug, settings }).await
 }
 
+async fn set_hearing_policy(
+    host: Option<&str>,
+    slug: &str,
+    policy: model::project_deadlines::HearingPolicy,
+) -> ExitCode {
+    run(host, Action::HearingPolicy { slug, policy }).await
+}
+
 pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
     match action {
         SiteFirmCmd::MailProvider {
@@ -814,18 +822,12 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
             daily_cap,
             host,
         } => {
-            run(
-                host.host.as_deref(),
-                Action::HearingPolicy {
-                    slug: &slug,
-                    policy: model::project_deadlines::HearingPolicy {
-                        remote_buffer_minutes,
-                        in_person_buffer_minutes,
-                        daily_cap,
-                    },
-                },
-            )
-            .await
+            let policy = model::project_deadlines::HearingPolicy {
+                remote_buffer_minutes,
+                in_person_buffer_minutes,
+                daily_cap,
+            };
+            set_hearing_policy(host.host.as_deref(), &slug, policy).await
         }
         SiteFirmCmd::CalendarOwner {
             slug,
