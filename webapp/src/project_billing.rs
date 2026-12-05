@@ -744,7 +744,8 @@ pub fn BillingTab(
     entries: Vec<TimeEntryRow>,
     #[props(default)] claims: Vec<PlanClaimRow>,
     /// The linked Legal Plan as "<plan> · case <number>"; `None` when the matter has no Legal Plan.
-    #[props(default)] legal_plan: Option<String>,
+    #[props(default)]
+    legal_plan: Option<String>,
     #[props(default)] annotations: Vec<AnnotationRow>,
     fees: FeeStructureView,
     invoices: Vec<InvoiceRow>,
@@ -2299,13 +2300,20 @@ mod tests {
         assert!(!html.contains(&format!("value=\"{stale}\"")));
         assert!(html.contains("18 of 240 used"));
         assert!(!html.contains("No hourly rate is on file"));
-        assert!(html.contains("Billed through a Legal Plan: <strong>Synthetic Plan · case SP-1</strong>"));
+        assert!(html
+            .contains("Billed through a Legal Plan: <strong>Synthetic Plan · case SP-1</strong>"));
         assert!(!html.contains("No Legal Plan"));
     }
 
     #[test]
     fn a_matter_without_a_legal_plan_says_so() {
-        let html = ssr_billing_fees(Vec::new(), Vec::new(), Some("$300.00"), GenerateInvoiceView::default(), false);
+        let html = ssr_billing_fees(
+            Vec::new(),
+            Vec::new(),
+            Some("$300.00"),
+            GenerateInvoiceView::default(),
+            false,
+        );
         assert!(html.contains("No Legal Plan"));
         assert!(!html.contains("Billed through a Legal Plan"));
     }
