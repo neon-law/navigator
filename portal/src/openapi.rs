@@ -1559,6 +1559,16 @@ fn canonical_document(base: &str) -> Value {
                            "404": { "description": "Firm unavailable to caller" } }
           }
         },
+        "/app/api/firms/{id}/stripe/customers/reconcile": {
+            "get": { "operationId": "reconcileFirmStripeCustomers", "summary": "Read Customer identity drift for Firm Stripe accounts",
+                "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+                "responses": {
+                    "200":{"description":"Per-account missing Persons, drift, and duplicate email groups"},
+                    "401":{"description":"Sign-in required"},"403":{"description":"Firm administrator required"},
+                    "404":{"description":"Firm not found"},"500":{"description":"Stripe account unavailable"}
+                }
+            }
+        },
         "/app/api/firms/{id}/secrets/stripe/{account}/{kind}/{mode}": {
           "put": {
             "operationId": "setFirmStripeKey",

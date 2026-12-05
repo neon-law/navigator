@@ -234,6 +234,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("GET", "/app/api/firms/{id}/calendar-owner", get(crate::firm_admin_api::calendar_owner)),
         ("PUT", "/app/api/firms/{id}/calendar-owner", put(crate::firm_admin_api::set_calendar_owner)),
         ("GET", "/app/api/firms/{id}/secrets", get(crate::firm_secret_api::list)),
+        ("GET", "/app/api/firms/{id}/stripe/customers/reconcile", get(crate::stripe_customers_api::reconcile)),
         ("PUT", "/app/api/firms/{id}/secrets/stripe/{account}/{kind}/{mode}", put(crate::firm_secret_api::set).layer(DefaultBodyLimit::max(4096))),
         ("DELETE", "/app/api/firms/{id}/secrets/stripe/{account}/{kind}/{mode}", delete(crate::firm_secret_api::delete)),
         ("GET", "/app/api/firms", get(list_firms)),

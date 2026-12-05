@@ -13,10 +13,24 @@
 //! instead (ENG-317).
 
 pub use store::people_commands::{
-    create_person, delete_person, parse_role, update_person, CreatePersonCommand,
-    PeopleCommandError, UpdateContext, UpdatePersonCommand,
+    create_person, delete_person, parse_role, CreatePersonCommand, PeopleCommandError,
+    UpdateContext, UpdatePersonCommand,
 };
 pub use workflows::email::welcome::send_welcome;
+
+/// Update the canonical Person, then reconcile identity on its existing Stripe Customers.
+pub async fn update_person(
+    db: &store::application_store::ApplicationStore,
+    id: uuid::Uuid,
+    input: &UpdatePersonCommand,
+    ctx: &UpdateContext<'_>,
+) -> Result<store::persons::Person, PeopleCommandError> {
+    let person = store::people_commands::update_person(db, id, input, ctx).await?;
+    if input.name.is_some() || input.email.is_some() {
+        crate::stripe_customers_api::sync_linked(db, person.id).await;
+    }
+    Ok(person)
+}
 
 #[cfg(test)]
 mod tests {}

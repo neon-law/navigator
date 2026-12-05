@@ -561,15 +561,9 @@ async fn raise_stripe_draft(
                 .await?
                 .ok_or(InvoiceGenerationError::ReconciliationRequired)?
         } else {
-            let customer = stripe_customer(
-                pg,
-                stripe,
-                firm,
-                &account,
-                (person, &batch.contact_name, &batch.contact_email),
-                batch.id,
-            )
-            .await?;
+            let customer =
+                crate::stripe_customers_api::ensure_customer(pg, stripe, firm, &account, person)
+                    .await?;
             stripe.create_draft(batch.id, &request, &customer).await?
         };
         billing_batches::attach_stripe_draft(pg, batch.id, &id.0).await?;
@@ -604,30 +598,6 @@ async fn raise_stripe_draft(
         consumed_costs: batch.cost_ids.len(),
         flat_fee: batch.flat_fee_cents.is_some(),
     })
-}
-
-/// The billed Person's Stripe Customer on `account`: the saved one while it
-/// still exists, else one created under `key` and saved for the next invoice.
-pub(crate) async fn stripe_customer(
-    pg: &store::postgres::PostgresDb,
-    stripe: &billing::stripe::StripeInvoiceClient<'_>,
-    firm: Uuid,
-    account: &str,
-    (person, name, email): (Uuid, &str, &str),
-    key: Uuid,
-) -> Result<String, InvoiceGenerationError> {
-    let saved = store::stripe_customers::find(pg, firm, account, person)
-        .await
-        .map_err(|_| InvoiceGenerationError::CustomerStore)?;
-    let customer = stripe
-        .ensure_customer(saved.as_deref(), key, name, email)
-        .await?;
-    if saved.as_deref() != Some(customer.as_str()) {
-        store::stripe_customers::save(pg, firm, account, person, &customer)
-            .await
-            .map_err(|_| InvoiceGenerationError::CustomerStore)?;
-    }
-    Ok(customer)
 }
 
 /// The billing pool, for a caller that answers with its own refusal.

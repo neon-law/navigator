@@ -24,12 +24,24 @@ struct StripeObject {
     livemode: bool,
 }
 
-#[derive(Deserialize)]
-struct Customer {
-    id: String,
+#[derive(Debug, Deserialize)]
+pub struct Customer {
+    pub id: String,
+    #[serde(default)]
     livemode: bool,
     #[serde(default)]
     deleted: bool,
+    pub name: Option<String>,
+    pub email: Option<String>,
+    #[serde(default)]
+    metadata: std::collections::BTreeMap<String, String>,
+}
+
+impl Customer {
+    #[must_use]
+    pub fn person_id(&self) -> Option<Uuid> {
+        self.metadata.get("navigator_person_id")?.parse().ok()
+    }
 }
 
 #[derive(Deserialize)]
@@ -125,36 +137,149 @@ impl<'a> StripeInvoiceClient<'a> {
         Ok(account.id)
     }
 
-    /// The billed party's Stripe Customer on this account: the saved one when
-    /// it still exists, else a new one created under `key`'s idempotency.
+    /// Create or refresh this Person's Customer on the authenticated account.
+    /// Reuse the same create key for every concurrent or retried draft.
     pub async fn ensure_customer(
         &self,
         saved: Option<&str>,
-        key: Uuid,
-        name: &str,
-        email: &str,
+        key: &str,
+        (person, name, email): (Uuid, &str, &str),
     ) -> Result<String, BillingError> {
-        let live = self.live_mode();
-        if let Some(saved) = saved.filter(|id| stripe_identifier(id, "cus_")) {
-            let customer: Customer = self
-                .call(Method::GET, &format!("customers/{saved}"), None, &[])
-                .await?;
-            if customer.id == saved && customer.livemode == live && !customer.deleted {
+        if let Some(saved) = saved {
+            let customer = self.customer(saved).await?;
+            if !customer.deleted {
+                self.refresh_customer(&customer, (person, name, email))
+                    .await?;
                 return Ok(customer.id);
             }
         }
+        let person_id = person.to_string();
         let customer: StripeObject = self
             .call(
                 Method::POST,
                 "customers",
-                Some(&format!("{key}/customer")),
-                &[("name", name), ("email", email)],
+                Some(key),
+                &[
+                    ("name", name),
+                    ("email", email),
+                    ("metadata[navigator_person_id]", &person_id),
+                ],
             )
             .await?;
-        if customer.livemode != live || !customer.id.starts_with("cus_") {
+        if customer.livemode != self.live_mode() || !stripe_identifier(&customer.id, "cus_") {
             return Err(provider_error("Stripe returned an invalid customer"));
         }
         Ok(customer.id)
+    }
+
+    async fn customer(&self, id: &str) -> Result<Customer, BillingError> {
+        if !stripe_identifier(id, "cus_") {
+            return Err(provider_error("Stripe customer identity invalid"));
+        }
+        let customer: Customer = self
+            .call(Method::GET, &format!("customers/{id}"), None, &[])
+            .await?;
+        if customer.id != id || (!customer.deleted && customer.livemode != self.live_mode()) {
+            return Err(provider_error("Stripe customer identity mismatch"));
+        }
+        Ok(customer)
+    }
+
+    /// Refresh a known, existing Customer. Person updates never create a Customer.
+    pub async fn sync_customer(
+        &self,
+        id: &str,
+        person: (Uuid, &str, &str),
+    ) -> Result<(), BillingError> {
+        let customer = self.customer(id).await?;
+        if customer.deleted {
+            return Err(provider_error("Stripe customer was deleted"));
+        }
+        self.refresh_customer(&customer, person).await
+    }
+
+    async fn refresh_customer(
+        &self,
+        customer: &Customer,
+        (person, name, email): (Uuid, &str, &str),
+    ) -> Result<(), BillingError> {
+        if customer.metadata.contains_key("navigator_person_id")
+            && customer.person_id() != Some(person)
+        {
+            return Err(provider_error("Stripe customer belongs to another Person"));
+        }
+        if customer.name.as_deref() == Some(name)
+            && customer.email.as_deref() == Some(email)
+            && customer.person_id() == Some(person)
+        {
+            return Ok(());
+        }
+        let person_id = person.to_string();
+        let updated: Customer = self
+            .call(
+                Method::POST,
+                &format!("customers/{}", customer.id),
+                Some(&format!("{person}/identity/{}", Uuid::new_v4())),
+                &[
+                    ("name", name),
+                    ("email", email),
+                    ("metadata[navigator_person_id]", &person_id),
+                ],
+            )
+            .await?;
+        if updated.deleted
+            || updated.livemode != self.live_mode()
+            || updated.id != customer.id
+            || updated.name.as_deref() != Some(name)
+            || updated.email.as_deref() != Some(email)
+            || updated.person_id() != Some(person)
+        {
+            return Err(provider_error(
+                "Stripe did not confirm the updated customer",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Read the account's Customers. Stripe anchors each page on the previous Customer.
+    pub async fn list_customers(&self) -> Result<Vec<Customer>, BillingError> {
+        #[derive(Deserialize)]
+        struct Page {
+            has_more: bool,
+            data: Vec<Customer>,
+        }
+        let mut rows = Vec::new();
+        let mut after: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..1_000 {
+            let mut fields = vec![("limit", "100")];
+            if let Some(id) = &after {
+                fields.push(("starting_after", id));
+            }
+            let page: Page = self.call(Method::GET, "customers", None, &fields).await?;
+            for customer in &page.data {
+                if customer.deleted
+                    || customer.livemode != self.live_mode()
+                    || !stripe_identifier(&customer.id, "cus_")
+                    || !seen.insert(customer.id.clone())
+                {
+                    return Err(provider_error(
+                        "Stripe Customer list returned invalid or repeated rows",
+                    ));
+                }
+            }
+            after = page.data.last().map(|customer| customer.id.clone());
+            rows.extend(page.data);
+            if !page.has_more {
+                return Ok(rows);
+            }
+            if after.is_none() {
+                return Err(provider_error("Stripe Customer pagination did not advance"));
+            }
+        }
+        Err(provider_error(
+            "Stripe Customer list exceeded its page limit",
+        ))
     }
 
     /// Create and confirm an unsent draft for a known customer. All writes
@@ -618,6 +743,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_person_has_one_managed_customer_in_each_of_two_state_accounts() {
+        let server = MockServer::start().await;
+        let person = Uuid::new_v4();
+        for (account, customer) in [
+            ("acct_StateOne", "cus_StateOne"),
+            ("acct_StateTwo", "cus_StateTwo"),
+        ] {
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path("/v1/customers"))
+                .and(matchers::header("Stripe-Account", account))
+                .and(matchers::header(
+                    "Idempotency-Key",
+                    format!("{account}/{person}/customer"),
+                ))
+                .and(matchers::body_string_contains(format!(
+                    "metadata%5Bnavigator_person_id%5D={person}"
+                )))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"id":customer,"livemode":false})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path(format!("/v1/customers/{customer}")))
+                .and(matchers::header("Stripe-Account", account))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id":customer,"livemode":false,"name":"Fixture Person","email":"old@example.test",
+                    "metadata":{"navigator_person_id":person}
+                })))
+                .expect(2).mount(&server).await;
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path(format!("/v1/customers/{customer}")))
+                .and(matchers::header("Stripe-Account", account))
+                .and(matchers::body_string_contains("email=new%40example.test"))
+                .and(matchers::body_string_contains(format!("metadata%5Bnavigator_person_id%5D={person}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id":customer,"livemode":false,"name":"Fixture Person","email":"new@example.test",
+                    "metadata":{"navigator_person_id":person}
+                })))
+                .expect(1).mount(&server).await;
+
+            let mut client = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
+            client.base = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
+            client.connected_trust = Some(account.to_owned());
+            let identity = (person, "Fixture Person", "old@example.test");
+            let key = format!("{account}/{person}/customer");
+            assert_eq!(
+                client.ensure_customer(None, &key, identity).await.unwrap(),
+                customer
+            );
+            assert_eq!(
+                client
+                    .ensure_customer(Some(customer), &key, identity)
+                    .await
+                    .unwrap(),
+                customer
+            );
+            client
+                .sync_customer(customer, (person, "Fixture Person", "new@example.test"))
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn a_trust_draft_keeps_all_items_in_the_reviewed_connected_account() {
         let server = MockServer::start().await;
         let account_read = Mock::given(matchers::method("GET")).and(matchers::path("/v1/account"));
@@ -679,7 +871,11 @@ mod tests {
             .mount(&server)
             .await;
         let customer = client
-            .ensure_customer(None, batch, "Synthetic Client", "synthetic@example.test")
+            .ensure_customer(
+                None,
+                &format!("{batch}/customer"),
+                (batch, "Synthetic Client", "synthetic@example.test"),
+            )
             .await
             .unwrap();
         let draft = client

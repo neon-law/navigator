@@ -133,6 +133,7 @@ pub(crate) mod recovery_archives_api;
 pub(crate) mod service_api;
 pub mod site_brand;
 pub(crate) mod source_imports_api;
+mod stripe_customers_api;
 pub(crate) mod time_proposals_api;
 pub(crate) mod time_tracking_api;
 mod workspace_search;

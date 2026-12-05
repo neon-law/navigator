@@ -444,15 +444,8 @@ async fn in_stripe(
         due_date: ledger.due_on,
     };
     let pg = billing_api::postgres_db().await?;
-    let customer = billing_api::stripe_customer(
-        &pg,
-        stripe,
-        firm,
-        account,
-        (party.id, &party.name, &party.email),
-        ledger.id,
-    )
-    .await?;
+    let customer =
+        crate::stripe_customers_api::ensure_customer(&pg, stripe, firm, account, party.id).await?;
     let draft = billing::stripe::ComposedDraft {
         request: &request,
         customer: &customer,

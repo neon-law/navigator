@@ -2797,3 +2797,18 @@ ci_matter_content_denied if {
     firm_docusign_path
     input.session.source == "ci"
 }
+
+
+# Read-only Stripe Customer reconciliation for an administering Firm.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "firms"
+    input.path[4] == "stripe"
+    input.path[5] == "customers"
+    input.path[6] == "reconcile"
+    count(input.path) == 7
+    input.method == "GET"
+    is_admin(input.session)
+    object.get(input.session, "source", "") != "ci"
+}

@@ -47,6 +47,17 @@ navigator project invoice record --method check --external-id 1001 --amount 250 
 Recurring Offerings use a separate hosted Checkout path with renewal consent and online cancellation. Its activation,
 fee-handling prerequisites, and verification are in [privacy and recurring purchases](privacy-and-purchases.md).
 
+## Customer identity and drift
+
+Navigator keeps one Stripe Customer for each billed Person in each of the Firm's Stripe accounts. It copies the Person's
+name and email to their linked Customers and sets only the Navigator Person ID in Customer metadata. A Person edit
+refreshes existing Customers across accounts. If Stripe is unavailable, the Person record remains authoritative and a
+new edit or the next invoice for that account retries the synchronization.
+
+A Firm administrator can run `navigator firm stripe-customers reconcile --firm "$FIRM_ID"` to review missing Persons,
+identity drift, and duplicate email groups separately for each Stripe account. The report makes no provider writes. It
+lists Customer and Person IDs so the administrator can review the records in their original account.
+
 ## Money collected outside Stripe
 
 A check, a wire, or cash is recorded on the same ledger with `navigator project invoice record`, naming its method and

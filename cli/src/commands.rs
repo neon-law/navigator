@@ -713,6 +713,12 @@ fn run() -> ExitCode {
         Command::Firm {
             action: FirmCmd::Rate { host, action },
         } => runtime().block_on(crate::attorney_rates::firm(host.host.as_deref(), action)),
+        Command::Firm {
+            action: FirmCmd::StripeCustomers { host, action },
+        } => runtime().block_on(crate::billing::stripe_customers(
+            host.host.as_deref(),
+            action,
+        )),
         Command::Assumptions { firm, host, action } => {
             runtime().block_on(crate::assumptions::run(firm, host, action))
         }
@@ -1808,6 +1814,13 @@ pub enum ProjectsCmd {
 
 #[derive(Subcommand)]
 pub enum FirmCmd {
+    /// Verify Customer identity on the Firm's Stripe accounts.
+    StripeCustomers {
+        #[command(flatten)]
+        host: HostOpt,
+        #[command(subcommand)]
+        action: crate::billing::StripeCustomers,
+    },
     /// Set or review a Firm-wide Attorney Rate.
     Rate {
         #[command(flatten)]
