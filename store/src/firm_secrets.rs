@@ -712,22 +712,42 @@ fn trust_route(
     }))
 }
 
-pub async fn stripe_trust_route(
+/// The Project's own state Stripe account, with the Firm's verified account mapping.
+pub async fn stripe_state_route(
     application_store: &ApplicationStore,
     project: &crate::projects::Project,
 ) -> Result<Option<TrustRoute>, SecretStoreError> {
+    let state = governing_state(application_store, project).await?;
+    match (project.firm_id, state) {
+        (Some(firm), Some(state)) => Ok(firm_trust_routes(firm)?
+            .into_iter()
+            .find(|route| route.state == state)),
+        _ => Ok(None),
+    }
+}
+
+async fn governing_state(
+    application_store: &ApplicationStore,
+    project: &crate::projects::Project,
+) -> Result<Option<String>, SecretStoreError> {
     let jurisdiction = match project.jurisdiction_id {
         Some(id) => crate::jurisdictions::find_by_id(application_store, id)
             .await
             .map_err(|_| SecretStoreError::InvalidKind)?,
         None => None,
     };
-    let state = jurisdiction
-        .as_ref()
-        .filter(|j| j.jurisdiction_type == crate::jurisdictions::JURISDICTION_TYPE_STATE)
-        .map(|j| j.code.as_str());
+    Ok(jurisdiction
+        .filter(|row| row.jurisdiction_type == crate::jurisdictions::JURISDICTION_TYPE_STATE)
+        .map(|row| row.code))
+}
+
+pub async fn stripe_trust_route(
+    application_store: &ApplicationStore,
+    project: &crate::projects::Project,
+) -> Result<Option<TrustRoute>, SecretStoreError> {
+    let state = governing_state(application_store, project).await?;
     let config = std::env::var("NAVIGATOR_STRIPE_TRUST_ROUTES").ok();
-    trust_route(project.firm_id, state, config.as_deref())
+    trust_route(project.firm_id, state.as_deref(), config.as_deref())
 }
 
 #[cfg(test)]

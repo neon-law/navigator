@@ -44,6 +44,11 @@ navigator project invoice send <id>
 navigator project invoice record --method check --external-id 1001 --amount 250 --issued-on 2026-11-27 --paid
 ```
 
+Use **Advance deposit** on the matter's Billing tab to draft a reviewed amount for unearned funds. Set the USD amount
+and description and confirm the matter's state trust destination. The resulting Matter Billing Batch has one advance
+deposit line and consumes no time or expenses. The draft stays unsent, and any eventual deposit remains trust money
+until properly earned and withdrawn.
+
 Recurring Offerings use a separate hosted Checkout path with renewal consent and online cancellation. Its activation,
 fee-handling prerequisites, and verification are in [privacy and recurring purchases](privacy-and-purchases.md).
 

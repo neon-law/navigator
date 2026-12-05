@@ -1652,6 +1652,14 @@ pub(crate) struct GenerateInvoiceForm {
     /// Firm's Operating account. Blank means trust.
     #[serde(default)]
     pub(crate) operating_reason: Option<String>,
+    #[serde(default)]
+    pub(crate) advance_request: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) advance_account: Option<String>,
+    #[serde(default)]
+    pub(crate) advance_amount: Option<String>,
+    #[serde(default)]
+    pub(crate) advance_description: Option<String>,
 }
 
 fn optional_billing_date<'de, D: serde::Deserializer<'de>>(
@@ -1831,6 +1839,33 @@ async fn link_billed_item(
     }
 }
 
+/// Decode the lawyer's reviewed advance from the native form.
+fn reviewed_advance(
+    input: &GenerateInvoiceForm,
+) -> Result<Option<crate::project_billing_api::AdvanceDeposit>, &'static str> {
+    match (
+        input.advance_request,
+        input.advance_account.as_deref(),
+        input.advance_amount.as_deref(),
+        input.advance_description.as_deref(),
+    ) {
+        (None, None, None, None) => Ok(None),
+        (Some(request_id), Some(account), Some(amount), Some(description))
+            if input.confirm.as_deref() == Some("on") =>
+        {
+            let amount_cents = store::project_costs::cents_from_exact_decimal(amount.trim())
+                .map_err(|_| "Enter a USD amount with up to two decimal places.")?;
+            Ok(Some(crate::project_billing_api::AdvanceDeposit {
+                request_id,
+                amount_cents,
+                description: description.to_owned(),
+                stripe_account_id: account.to_owned(),
+            }))
+        }
+        _ => Err("Review the advance amount, description, and state trust account."),
+    }
+}
+
 /// `POST /app/projects/{code}/invoices` — the generate-invoice action's two
 /// halves. Without `confirm`, the POST only opens the compose preview (the
 /// confirm step renders at `?confirm=1`); with it, the composed invoice
@@ -1871,6 +1906,10 @@ pub(crate) async fn generate_invoice(
     let Some(viewer) = viewer else {
         return not_found_response();
     };
+    let advance = match reviewed_advance(&input) {
+        Ok(advance) => advance,
+        Err(message) => return back_to_billing(&code, None, Some(message)),
+    };
     // The first POST is the action's start: nothing provider-bound has run,
     // and the compose preview is a read rendered at `?confirm=1`.
     if input.confirm.is_none() {
@@ -1900,6 +1939,7 @@ pub(crate) async fn generate_invoice(
         &crate::project_billing_api::GenerateInput {
             preview_digest: input.digest.clone(),
             through: input.through,
+            advance,
             operating_reason: input
                 .operating_reason
                 .clone()
@@ -1922,7 +1962,9 @@ fn raise_confirmation(receipt: &crate::project_billing_api::InvoiceReceipt) -> S
     } else {
         "collected into the Firm's Operating account, as you approved"
     };
-    let work = if receipt.flat_fee {
+    let work = if receipt.advance {
+        "an unearned advance deposit".to_owned()
+    } else if receipt.flat_fee {
         format!(
             "the matter's flat fee and {} expenses",
             receipt.consumed_costs
@@ -1953,6 +1995,7 @@ fn flash_for_invoice(
             "Stripe billing is unavailable for this Firm and jurisdiction.".to_string()
         }
         InvoiceGenerationError::Destination(error) => error.to_string(),
+        InvoiceGenerationError::InvalidAdvance => "Enter a description and a positive USD amount for the advance deposit.".to_owned(),
         InvoiceGenerationError::NothingToInvoice => {
             "There is nothing unbilled to invoice on this matter yet.".to_string()
         }
@@ -2235,6 +2278,7 @@ mod tests {
             consumed_time_entries: 4,
             consumed_costs: 2,
             flat_fee: false,
+            advance: false,
         }
     }
 
@@ -2719,6 +2763,10 @@ mod tests {
                 confirm: None,
                 digest: None,
                 operating_reason: None,
+                advance_request: None,
+                advance_account: None,
+                advance_amount: None,
+                advance_description: None,
             }),
         )
         .await;
@@ -2736,6 +2784,10 @@ mod tests {
                 confirm: None,
                 digest: None,
                 operating_reason: None,
+                advance_request: None,
+                advance_account: None,
+                advance_amount: None,
+                advance_description: None,
             }),
         )
         .await;
@@ -2753,6 +2805,10 @@ mod tests {
                 confirm: None,
                 digest: None,
                 operating_reason: None,
+                advance_request: None,
+                advance_account: None,
+                advance_amount: None,
+                advance_description: None,
             }),
         )
         .await;
@@ -2775,6 +2831,10 @@ mod tests {
                 confirm: None,
                 digest: None,
                 operating_reason: None,
+                advance_request: None,
+                advance_account: None,
+                advance_amount: None,
+                advance_description: None,
             }),
         )
         .await;

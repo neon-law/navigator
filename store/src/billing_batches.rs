@@ -332,6 +332,20 @@ pub async fn flat_fee_billed_cents(
         .await?)
 }
 
+/// Read an exact billing intent within its owning Project.
+pub async fn by_id_for_project(
+    pg: &PostgresDb,
+    project: Uuid,
+    id: Uuid,
+) -> Result<Option<MatterBillingBatch>, BillingBatchError> {
+    let row = sqlx::query("SELECT * FROM matter_billing_batch WHERE project_id=$1 AND id=$2")
+        .bind(project)
+        .bind(id)
+        .fetch_optional(&pg.0)
+        .await?;
+    Ok(row.as_ref().map(from_row).transpose()?)
+}
+
 /// The matter's open invoice intent, if any — the batch a retry resumes.
 pub async fn pending_for_project(
     pg: &PostgresDb,

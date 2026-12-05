@@ -85,6 +85,9 @@ pub struct TrustBankTransaction {
     pub line_items: Vec<TrustTransactionLine>,
 }
 
+/// Invoice line code for an unearned deposit into the Client's trust account.
+pub const ADVANCE_DEPOSIT_ACCOUNT_CODE: &str = "advance_deposit";
+
 /// One line on an invoice. Money is carried in **minor units (cents)** —
 /// never a float — and rendered to a decimal string only at the wire
 /// boundary. Quantity is whole units (a flat-fee matter bills quantity 1).
@@ -93,7 +96,7 @@ pub struct InvoiceLine {
     pub description: String,
     pub quantity: u32,
     pub unit_amount_cents: i64,
-    /// ledger account code the revenue posts to (e.g. `"200"`).
+    /// Accounting classification for the line.
     pub account_code: String,
 }
 

@@ -341,14 +341,21 @@ pub async fn mark_invoiced(
         return Err(TimeEntryError::Invalid("entries"));
     }
     let mut tx = pg.0.begin().await?;
-    let invoice: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT project_id,status FROM matter_invoice WHERE id=$1 FOR SHARE")
-            .bind(invoice_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some((invoice_project, invoice_status)) = invoice else {
+    let invoice: Option<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT project_id,status,COALESCE(composition->'advance' = 'true'::jsonb,false)
+         FROM matter_invoice WHERE id=$1 FOR SHARE",
+    )
+    .bind(invoice_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((invoice_project, invoice_status, advance)) = invoice else {
         return Err(TimeEntryError::Invalid("no such Matter Invoice"));
     };
+    if advance {
+        return Err(TimeEntryError::Invalid(
+            "an advance deposit cannot invoice time",
+        ));
+    }
     if invoice_status == "void" {
         return Err(TimeEntryError::Invalid("the invoice is void"));
     }

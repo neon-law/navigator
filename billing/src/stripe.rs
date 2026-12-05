@@ -453,10 +453,17 @@ impl<'a> StripeInvoiceClient<'a> {
         customer: &str,
         due: &str,
     ) -> Result<InvoiceId, BillingError> {
-        let extra = [
+        let mut extra = vec![
             ("description", request.reference.clone()),
             ("metadata[navigator_batch_id]", batch.to_string()),
         ];
+        if request
+            .line_items
+            .iter()
+            .any(|line| line.account_code == crate::ADVANCE_DEPOSIT_ACCOUNT_CODE)
+        {
+            extra.push(("metadata[navigator_advance]", "true".into()));
+        }
         self.draft_with(batch, request, customer, due, &extra).await
     }
 
@@ -584,6 +591,14 @@ impl<'a> StripeInvoiceClient<'a> {
             || recovered.customer != customer
             || recovered.due_date != due
             || recovered.metadata.get("navigator_batch_id") != Some(&batch.to_string())
+            || (recovered
+                .metadata
+                .get("navigator_advance")
+                .is_some_and(|value| value == "true")
+                != request
+                    .line_items
+                    .iter()
+                    .any(|line| line.account_code == crate::ADVANCE_DEPOSIT_ACCOUNT_CODE))
             || draft.livemode != self.live_mode()
             || draft.status != "draft"
             || draft.auto_advance

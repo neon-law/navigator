@@ -199,6 +199,7 @@ pub(crate) struct InvoiceReceipt {
     pub consumed_costs: usize,
     /// Whether the invoice billed the matter's agreed flat fee.
     pub flat_fee: bool,
+    pub advance: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -207,6 +208,10 @@ pub(crate) enum InvoiceGenerationError {
     StripeUnavailable,
     #[error(transparent)]
     Destination(#[from] invoice_destinations::DestinationError),
+    #[error(
+        "an advance needs a reviewed positive USD amount, description, and state trust account"
+    )]
+    InvalidAdvance,
     #[error("nothing is unbilled on this matter")]
     NothingToInvoice,
     #[error("an unbilled cost is in {0}; a matter invoice bills in USD")]
@@ -251,6 +256,35 @@ impl From<matter_invoices::MatterInvoiceError> for InvoiceGenerationError {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdvanceDeposit {
+    pub request_id: Uuid,
+    pub amount_cents: i64,
+    pub description: String,
+    pub stripe_account_id: String,
+}
+
+impl AdvanceDeposit {
+    pub(crate) fn line(&self) -> Result<InvoiceLine, InvoiceGenerationError> {
+        let description = self.description.trim();
+        if self.request_id.is_nil()
+            || !(1..=100_000_000).contains(&self.amount_cents)
+            || description.is_empty()
+            || description.len() > 500
+            || description.chars().any(char::is_control)
+        {
+            return Err(InvoiceGenerationError::InvalidAdvance);
+        }
+        Ok(InvoiceLine {
+            quantity: 1,
+            unit_amount_cents: self.amount_cents,
+            description: description.to_string(),
+            account_code: billing::ADVANCE_DEPOSIT_ACCOUNT_CODE.to_string(),
+        })
+    }
+}
+
 /// What the confirming lawyer asked for beyond the compose itself.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -266,6 +300,8 @@ pub(crate) struct GenerateInput {
     /// earned work.
     #[serde(default)]
     pub operating_reason: Option<String>,
+    #[serde(default)]
+    pub advance: Option<AdvanceDeposit>,
 }
 
 /// The reviewed destination: the digest the lawyer saw, bound to the trust
@@ -331,6 +367,24 @@ pub(crate) async fn generate_invoice(
     let firm = project
         .firm_id
         .ok_or(InvoiceGenerationError::StripeUnavailable)?;
+    if let Some(advance) = &input.advance {
+        if input.operating_reason.is_some()
+            || input.through.is_some()
+            || input.preview_digest.is_some()
+        {
+            return Err(InvoiceGenerationError::InvalidAdvance);
+        }
+        return generate_advance(
+            application_store,
+            pg,
+            kms,
+            &project,
+            (actor_id, firm),
+            now,
+            advance,
+        )
+        .await;
+    }
     let route = store::firm_secrets::stripe_trust_route(application_store, &project)
         .await
         .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
@@ -481,6 +535,77 @@ pub(crate) async fn generate_invoice(
     raise_stripe_draft(pg, &stripe, firm, &batch, actor_id).await
 }
 
+/// A reviewed advance reserves its own batch, with one trust line and no work rows.
+async fn generate_advance(
+    store: &store::application_store::ApplicationStore,
+    pg: &store::postgres::PostgresDb,
+    kms: &dyn cloud::RuntimeKms,
+    project: &projects::Project,
+    (actor, firm): (Uuid, Uuid),
+    now: DateTime<Utc>,
+    advance: &AdvanceDeposit,
+) -> Result<InvoiceReceipt, InvoiceGenerationError> {
+    let line = advance.line()?;
+    let line_items = serde_json::to_value([line])?;
+    let route = store::firm_secrets::stripe_state_route(store, project)
+        .await
+        .map_err(|_| InvoiceGenerationError::StripeUnavailable)?
+        .ok_or(invoice_destinations::DestinationError::TrustRouteMissing)?;
+    if route.account != advance.stripe_account_id {
+        return Err(InvoiceGenerationError::PreviewChanged);
+    }
+    let key = stripe_credential(store, kms, firm, route.credential_kind())
+        .await?
+        .ok_or(InvoiceGenerationError::StripeUnavailable)?;
+    let stripe = stripe_client(&key, Some(&route)).await?;
+    if let Some(existing) =
+        billing_batches::by_id_for_project(pg, project.id, advance.request_id).await?
+    {
+        if existing.line_items != line_items
+            || !store::firm_secrets::stripe_batch_matches_route(&existing, Some(&route))
+        {
+            return Err(InvoiceGenerationError::PreviewChanged);
+        }
+        return raise_stripe_draft(pg, &stripe, firm, &existing, actor).await;
+    }
+    let party = billed_party(store, project.id)
+        .await?
+        .ok_or(InvoiceGenerationError::NoBilledParty)?;
+    let batch = billing_batches::insert_with_reservations(
+        pg,
+        &billing_batches::MatterBillingBatch {
+            id: advance.request_id,
+            project_id: project.id,
+            status: "pending".into(),
+            reference: matter_reference(&project.code),
+            contact_name: party.name,
+            contact_email: party.email,
+            billed_person_id: Some(party.id),
+            stripe_account_id: Some(route.account),
+            trust_state: Some(route.state),
+            stripe_iolta: true,
+            stripe_invoice_id: None,
+            due_date: matter_due_date(now.date_naive())?,
+            first_attempted_at: None,
+            line_items,
+            total_cents: advance.amount_cents,
+            currency: INVOICE_CURRENCY.into(),
+            entry_ids: Vec::new(),
+            cost_ids: Vec::new(),
+            matter_invoice_id: None,
+            destination_approval_id: None,
+            flat_fee_cents: None,
+            actor_id: actor,
+            inserted_at: now,
+            updated_at: now,
+        },
+        None,
+        None,
+    )
+    .await?;
+    raise_stripe_draft(pg, &stripe, firm, &batch, actor).await
+}
+
 pub(crate) async fn stripe_credential(
     application_store: &store::application_store::ApplicationStore,
     kms: &dyn cloud::RuntimeKms,
@@ -521,6 +646,9 @@ async fn raise_stripe_draft(
         .billed_person_id
         .ok_or(InvoiceGenerationError::ReconciliationRequired)?;
     let line_items: Vec<InvoiceLine> = serde_json::from_value(batch.line_items.clone())?;
+    let advance = line_items
+        .iter()
+        .any(|line| line.account_code == billing::ADVANCE_DEPOSIT_ACCOUNT_CODE);
     let ledger = matter_invoices::insert_pending(&matter_invoices::DraftPlan {
         project_id: batch.project_id,
         request_id: batch.id,
@@ -530,7 +658,11 @@ async fn raise_stripe_draft(
         issued_on: batch.inserted_at.date_naive(),
         due_on: batch.due_date,
         memo: None,
-        composition: serde_json::json!({ "line_items": batch.line_items }),
+        composition: if advance {
+            serde_json::json!({ "line_items": batch.line_items, "advance": true })
+        } else {
+            serde_json::json!({ "line_items": batch.line_items })
+        },
         destination: if batch.stripe_iolta {
             "trust"
         } else {
@@ -597,6 +729,7 @@ async fn raise_stripe_draft(
         consumed_time_entries: batch.entry_ids.len(),
         consumed_costs: batch.cost_ids.len(),
         flat_fee: batch.flat_fee_cents.is_some(),
+        advance,
     })
 }
 
@@ -642,6 +775,9 @@ pub(crate) fn error(error: &InvoiceGenerationError, project_id: Uuid) -> Respons
             StatusCode::UNPROCESSABLE_ENTITY,
             "operating_reason_required",
         ),
+        InvoiceGenerationError::InvalidAdvance => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_advance_deposit")
+        }
         InvoiceGenerationError::NothingToInvoice => (StatusCode::CONFLICT, "nothing_to_invoice"),
         InvoiceGenerationError::PreviewChanged => {
             (StatusCode::CONFLICT, "compose_changed_under_review")
@@ -765,6 +901,22 @@ pub(crate) async fn generate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reviewed_advance_is_one_positive_unearned_line() {
+        let mut advance = super::AdvanceDeposit {
+            request_id: uuid::Uuid::new_v4(),
+            amount_cents: 125_425,
+            description: "  Synthetic advance deposit  ".into(),
+            stripe_account_id: "acct_State".into(),
+        };
+        let line = advance.line().unwrap();
+        assert_eq!(line.account_code, billing::ADVANCE_DEPOSIT_ACCOUNT_CODE);
+        assert_eq!((line.quantity, line.unit_amount_cents), (1, 125_425));
+        assert_eq!(line.description, "Synthetic advance deposit");
+        advance.amount_cents = 0;
+        assert!(advance.line().is_err());
+    }
+
     use chrono::Utc;
     #[tokio::test]
     async fn competing_batch_reservations_are_conflicts() {
