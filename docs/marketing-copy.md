@@ -19,6 +19,14 @@ The shared footer carries firm identification. Marketing paragraphs should not r
 "Attorney responsible for this page" sentence unless a specific required disclosure belongs there. Preserve relevant
 service details, such as identifying a person who may accept an individual trustee appointment.
 
+## Published prices
+
+Daybridge, Vesta, and Aegis publish their prices as a path of stages: a `kind: steps` band whose items carry `price` and
+`cadence`. Any priced step renders the band as one connected path with a price tag on each stage. Each price band states
+the year it covers. Prices for a year are published by September 30 of the year before. The page publishes list prices
+only; a client's agreed fee is recorded on their matter as a [Matter Flat Fee](glossary/matter-flat-fee.md), and an
+invoice discount carries its reason. A discount is never published.
+
 ## Catalog files
 
 Neon Law (`neon/`):
@@ -65,8 +73,9 @@ Daybridge Divorce Law (`daybridge/`):
 Daybridge's homepage and services page invite visitors to contact the firm about agreed or contested divorce. The
 contact page offers booking, phone, and email. The homepage features published Daybridge testimonials when available and
 links to Vesta Estate Planning for a review after divorce under a separate engagement. The services page explains the
-limits on joint representation and identifies expenses that are separate from the written retainer. It describes the
-contested flat fee as running through the final judgment and parenting plan, with post-judgment work excluded. It also
+limits on joint representation and identifies expenses that are separate from the written retainer. It opens with the
+2027 price path: $500 if the spouses agree, $5,000 if they do not (through the final judgment, the parenting plan, and
+up to 10 remote hearings), then a published price for each later stage. Post-judgment work is a new engagement. It also
 describes the client's matter workspace: AI models on Vertex AI, grounded in the client's file, with model charges
 passed through as an itemized cost without markup.
 
@@ -97,15 +106,15 @@ explains that Nevada Asset Protection Trust planning may fit after reviewing the
 law. Services and fees are agreed in writing. The basic plan for one person includes a will, financial power of
 attorney, health-care directive, health-care power of attorney, a planning meeting, attorney preparation and review, one
 round of revisions before signing, and signing guidance. Living trusts, advanced planning, property transfers, probate,
-administration, and later updates require a separate quote. The home page puts an optional astrology reading during the
-get-to-know-you session, followed by written engagement, the planning meeting, document preparation, and a return
-meeting for signing with required witnesses and notarization. Probate has its own section and separate scope and fees.
-Readings are optional personal reflection; the person's wishes guide the legal plan. The homepage features published
-Vesta testimonials when available. The homepage and services page direct visitors to the Vesta contact page, which
-offers booking, phone, and email. The services page describes estate planning, Nevada trust planning, custom trust
-administration, and possible individual trustee appointments under written terms. Navigator access is not an
-appointment, and the copy preserves the Nevada-qualified-trustee, tax, conflict, and execution-formality limits.
-Blockchain recording is fulfilled on request while the automated backend in
+administration, and later updates require a separate quote. The services page prices a basic plan from $1,111. The home
+page puts an optional astrology reading during the get-to-know-you session, followed by written engagement, the planning
+meeting, document preparation, and a return meeting for signing with required witnesses and notarization. Probate has
+its own section and separate scope and fees. Readings are optional personal reflection; the person's wishes guide the
+legal plan. The homepage features published Vesta testimonials when available. The homepage and services page direct
+visitors to the Vesta contact page, which offers booking, phone, and email. The services page describes estate planning,
+Nevada trust planning, custom trust administration, and possible individual trustee appointments under written terms.
+Navigator access is not an appointment, and the copy preserves the Nevada-qualified-trustee, tax, conflict, and
+execution-formality limits. Blockchain recording is fulfilled on request while the automated backend in
 [`solana-attestation`](solana-attestation.md) remains unshipped; a record does not replace required signing or
 notarization.
 
@@ -170,8 +179,9 @@ catalog promises that review and separate written terms; it grants no appointmen
 existing qualified-Nevada-trustee and life-insurance limitations remain in the services catalog.
 
 Vesta's `/probate` page introduces probate and estate administration after a death, with a link in Vesta's footer. It
-offers practical first steps and separate written scope and fees, with a source link to the Nevada courts. The
-estate-plan fee note starts with "Fees"; the price itself appears once in the offer heading.
+offers practical first steps and a 2027 price for each probate path, from a $500 small-estate affidavit to a $6,000 full
+administration, with a source link to the Nevada courts. The estate-plan fee note starts with "Fees"; the price itself
+appears once in the offer heading.
 
 Vesta is registered by the canonical brand seed on each deployment boot, including staging's persistent runtime profile.
 Its page and SVG ship with the application. The disposable estate fixture belongs to Vesta when the sample portfolio is
@@ -183,8 +193,9 @@ The illustration is a tracked static asset.
 
 Both header and footer Contact links and the home, services, and explainer booking buttons use the firm's existing
 Notion calendar. The local contact page and lead form remain available. Copy invites a matter review and confirms
-jurisdiction, conflicts, scope, and fees before representation. The catalog promises no outcome and publishes no
-unverified fee.
+jurisdiction, conflicts, scope, and fees before representation. The catalog promises no outcome. The services page
+publishes a $1,500 flat fee for a misdemeanor through resolution before trial; trials and other matters are quoted in
+writing.
 
 The three explainer routes are `/explainers/first-steps`, `/explainers/process`, and `/explainers/documents`. Aegis
 covers investigation preparation, federal criminal procedure, and record review. Its catalog and crawler index publish

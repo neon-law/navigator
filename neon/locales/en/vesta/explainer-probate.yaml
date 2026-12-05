@@ -49,6 +49,42 @@ bands:
             Probate and estate administration have a separate engagement from creating an estate plan.
             We confirm who we represent, applicable law, conflicts, services, and fees in writing before
             work begins. Court disputes and an individual fiduciary appointment require their own agreed scope.
+  - kind: steps
+    anchor: prices
+    overline: 2027 prices
+    heading: Each probate path, priced
+    description: >-
+      Nevada law sets which path an estate may take, mostly by its size and what it holds. We
+      tell you which one fits before you engage us. These are our 2027 prices. We publish each
+      year's prices by September 30 of the year before. Court filing fees, publication, and
+      appraisals are separate.
+    items:
+      - title: Small-estate affidavit
+        price: "$500"
+        cadence: flat fee
+        body:
+          - - text: >-
+                Collect property without a court case when the estate qualifies.
+      - title: Set aside without administration
+        price: "$2,500"
+        cadence: flat fee
+        body:
+          - - text: >-
+                One petition asking the court to transfer a small estate without a full case.
+      - title: Summary administration
+        price: "$4,000"
+        cadence: flat fee
+        body:
+          - - text: >-
+                A shortened court case: appointment, notice to creditors, and closing the
+                estate.
+      - title: Full administration
+        price: "$6,000"
+        cadence: flat fee
+        body:
+          - - text: >-
+                A full court case from appointment through final distribution. Contested
+                proceedings and property sales are quoted separately.
   - kind: cards
     overline: Related support
     heading: Carry out their wishes

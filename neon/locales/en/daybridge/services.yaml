@@ -1,7 +1,7 @@
 head_title: "{site_name} | Divorce services"
 meta_description: >-
-  Learn about agreed and contested divorce representation, court filing, and
-  the conditions for joint representation. Attorney advertisement.
+  $500 flat if you agree. $5,000 flat if you do not, with up to 10 remote
+  hearings. Every later stage has a published price. Attorney advertisement.
 title: Divorce services
 tagline: A brighter way through divorce.
 hero_lead: >-
@@ -13,6 +13,72 @@ hero_cta:
   label: Contact us to learn more
 skin: practice
 bands:
+  - kind: steps
+    anchor: prices
+    overline: 2027 prices
+    heading: Each stage of a divorce, priced
+    description: >-
+      You pay for the stages your case reaches. These are our 2027 prices. We publish each
+      year's prices by September 30 of the year before. Court fees and discovery expenses,
+      including expert fees, are separate.
+    items:
+      - title: If you agree
+        price: "$500"
+        cadence: flat fee
+        body:
+          - - text: >-
+                We prepare your agreement and court papers and explain the filing steps. Joint
+                representation depends on conflict review and informed written consent.
+      - title: If you do not agree
+        price: "$5,000"
+        cadence: flat fee
+        body:
+          - - text: >-
+                One of you retains us for the case through the final judgment. The fee covers
+                motions, the parenting plan, and up to 10 remote hearings. You pay in
+                installments set out in your retainer.
+      - title: More remote hearings
+        price: "$500"
+        cadence: each
+        body:
+          - - text: >-
+                Each remote hearing after the tenth.
+      - title: Written discovery
+        price: "$750"
+        cadence: per set
+        body:
+          - - text: >-
+                One set of written questions or document requests, sent or answered.
+      - title: A deposition
+        price: "$1,500"
+        cadence: each
+        body:
+          - - text: >-
+                Taking or defending one deposition. The court reporter's charge is separate.
+      - title: Mediation
+        price: "$1,000"
+        cadence: per session
+        body:
+          - - text: >-
+                Preparing for and attending one mediation session. The mediator's charge is
+                separate.
+      - title: In-person hearings and trial
+        price: "$2,500"
+        cadence: per day
+        body:
+          - - text: >-
+                Each day in the courtroom, including preparation.
+      - title: After the judgment
+        price: "$1,500"
+        cadence: per motion
+        body:
+          - - text: >-
+                A later request to change or enforce the judgment is a new engagement.
+      - title: Your matter workspace
+        body:
+          - - text: >-
+                Questions you ask an AI model are charged at what Google charges us, with no
+                markup. Using the workspace is optional.
   - kind: cards
     anchor: work
     overline: The work
@@ -65,11 +131,11 @@ bands:
     heading: What your engagement covers
     body:
       - - text: >-
-            Your written retainer defines the work and fees. A contested divorce
-            is a flat fee, paid in installments, that covers the case through the
-            final judgment, including motions and the parenting plan. Later
-            requests to change or enforce the judgment are a separate engagement.
-            Court fees and discovery expenses, including expert fees, are separate.
+            Your written retainer defines the work and fees. The contested flat
+            fee covers the case through the final judgment, including motions,
+            the parenting plan, and up to 10 remote hearings. Work beyond that
+            is charged at the published price for each stage. The fee pays for
+            legal work, not a particular result.
   - kind: cards
     anchor: workspace
     overline: Your matter workspace

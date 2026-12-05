@@ -76,6 +76,31 @@ bands:
       - title: Your changes
         body:
           - - text: Return as your life changes to discuss updates to your plan.
+  - kind: steps
+    anchor: prices
+    overline: 2027 prices
+    heading: Estate plans, priced
+    description: >-
+      These are our 2027 prices. We publish each year's prices by September 30 of the year
+      before. We confirm the services and fee in writing before you engage us.
+    items:
+      - title: A basic estate plan for one person
+        price: "From $1,111"
+        cadence: flat fee
+        body:
+          - - text: >-
+                A will, financial power of attorney, health-care directive, and health-care
+                power of attorney, with a planning meeting, attorney preparation and review,
+                one round of revisions, and signing guidance.
+      - title: Living trusts and Nevada asset protection trusts
+        body:
+          - - text: >-
+                We quote a flat fee in writing after we review your property, goals, and the
+                laws that apply.
+      - title: Probate
+        body:
+          - - text: >-
+                Each probate path has its own published price on the probate page.
   - kind: cards
     anchor: trust-administration
     overline: Trust administration

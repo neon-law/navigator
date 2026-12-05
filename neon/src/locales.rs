@@ -481,6 +481,8 @@ fn step(copy: StepCopy) -> Step {
         title: copy.title,
         body: paragraphs_to_marketing(copy.body),
         image: copy.image.map(marketing_image),
+        price: copy.price,
+        cadence: copy.cadence,
     }
 }
 

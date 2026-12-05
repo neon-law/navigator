@@ -802,6 +802,67 @@
   font-weight: 600;
 }
 
+/* A path of priced stages: the markers sit on one line that runs from the
+   first stage to the last, and each stage carries its price tag. */
+.fm-steps--path {
+  gap: 0;
+}
+
+.fm-steps--path .fm-step {
+  position: relative;
+  grid-template-columns: auto 1fr auto;
+  padding: 1.25rem 0 1.25rem 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.fm-steps--path .fm-step::before {
+  z-index: 1;
+}
+
+.fm-steps--path .fm-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-block: 3.5rem -1.25rem;
+  inset-inline-start: calc(1.125rem - 1px);
+  border-inline-start: 2px dashed var(--nav-color-primary);
+}
+
+.fm-steps--path .fm-step__body {
+  grid-column: 2 / -1;
+}
+
+.fm-step__price {
+  margin: 0;
+  align-self: center;
+  padding: 0.25rem 0.875rem;
+  border: 1px solid var(--nav-color-primary);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.fm-step__amount {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.fm-step__cadence {
+  color: var(--nav-color-text-muted);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 34rem) {
+  .fm-steps--path .fm-step {
+    grid-template-columns: auto 1fr;
+  }
+
+  .fm-step__price {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
 .fm-step__figure {
   grid-column: 1 / -1;
   margin: 0.5rem 0 0;

@@ -408,6 +408,13 @@ pub struct StepCopy {
     /// A screenshot under the step: an asset key and its alt text.
     #[serde(default)]
     pub image: Option<StepImageCopy>,
+    /// What this stage costs. Any priced step turns the band into a path of
+    /// stages with price tags.
+    #[serde(default)]
+    pub price: Option<String>,
+    /// What the price buys or how it is charged: "flat fee", "each".
+    #[serde(default)]
+    pub cadence: Option<String>,
 }
 
 /// A step's screenshot, published to the asset origin under `asset_key`.

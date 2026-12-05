@@ -117,6 +117,13 @@ pub struct Step {
     /// A screenshot under the body, as a resolved `src` and its alt text.
     #[serde(default)]
     pub image: Option<StepImage>,
+    /// What this stage costs, e.g. "$5,000". A band with any priced step
+    /// renders as a path of stages, each carrying its price tag.
+    #[serde(default)]
+    pub price: Option<String>,
+    /// What the price buys or how it is charged: "flat fee", "each".
+    #[serde(default)]
+    pub cadence: Option<String>,
 }
 
 /// A step's screenshot.
@@ -1005,10 +1012,24 @@ pub(crate) fn Bands(
                                 heading: heading.clone(),
                                 description: description.clone(),
                             }
-                            ol { class: "fm-steps",
+                            ol {
+                                class: if items.iter().any(|step| step.price.is_some()) {
+                                    "fm-steps fm-steps--path"
+                                } else {
+                                    "fm-steps"
+                                },
                                 for step in items.iter() {
                                     li { class: "fm-step",
                                         h3 { class: "fm-step__title", "{step.title}" }
+                                        if let Some(price) = step.price.as_ref() {
+                                            p { class: "fm-step__price",
+                                                span { class: "fm-step__amount", "{price}" }
+                                                if let Some(cadence) = step.cadence.as_ref() {
+                                                    " "
+                                                    span { class: "fm-step__cadence", "{cadence}" }
+                                                }
+                                            }
+                                        }
                                         div { class: "fm-step__body",
                                             for paragraph in step.body.iter() {
                                                 Prose { runs: paragraph.clone() }
@@ -1779,6 +1800,8 @@ mod tests {
                         title: "You tell us about the matter".to_string(),
                         body: vec![vec![Run::plain("In your own words.")]],
                         image: None,
+                        price: None,
+                        cadence: None,
                     }],
                 },
                 project_network_band(),
@@ -2260,6 +2283,38 @@ mod tests {
         let out = render(app);
         assert!(out.contains("contact@example.com"), "address: {out}");
         assert!(!out.contains("mailto:"), "no email draft link: {out}");
+    }
+
+    #[test]
+    fn a_priced_step_turns_the_band_into_a_path_with_price_tags() {
+        fn app() -> Element {
+            let mut content = sample_page();
+            content.bands = vec![Band::Steps {
+                anchor: "prices".to_string(),
+                overline: "2027 prices".to_string(),
+                heading: "Each stage, priced".to_string(),
+                description: None,
+                items: vec![Step {
+                    title: "If you agree".to_string(),
+                    body: Vec::new(),
+                    image: None,
+                    price: Some("$500".to_string()),
+                    cadence: Some("flat fee".to_string()),
+                }],
+            }];
+            rsx! {
+                MarketingPage {
+                    chrome: chrome(),
+                    content,
+                    lead_capture: LeadCaptureContext::default(),
+                    query: String::new(),
+                }
+            }
+        }
+        let out = render(app);
+        assert!(out.contains(r#"<ol class="fm-steps fm-steps--path""#), "{out}");
+        assert!(out.contains(r#"<span class="fm-step__amount">$500</span>"#), "{out}");
+        assert!(out.contains("flat fee"), "{out}");
     }
 
     #[test]

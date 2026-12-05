@@ -27,6 +27,8 @@
 //! into the page head.
 
 use dioxus::prelude::*;
+
+use crate::marketing_page::{Band, Bands, Run, Step};
 use serde::{Deserialize, Serialize};
 
 use crate::charts::{BarChart, DeltaTone, DonutChart, LineChart, Series, SeriesPoint, StatCard};
@@ -1267,6 +1269,24 @@ fn BandShowcase() -> Element {
                     },
                 ],
             }
+            h3 { "Priced path" }
+            p {
+                "A steps band whose items carry a price renders as one path of stages, "
+                "each with its price tag. Daybridge, Vesta, and Aegis publish their prices this way."
+            }
+            Bands {
+                items: vec![Band::Steps {
+                    anchor: "priced-path".to_string(),
+                    overline: "2027 prices".to_string(),
+                    heading: "Each stage, priced".to_string(),
+                    description: None,
+                    items: vec![
+                        priced_step("If you agree", Some("$500"), "Papers and filing steps."),
+                        priced_step("If you do not agree", Some("$5,000"), "Through the final judgment, with up to 10 remote hearings."),
+                        priced_step("Larger matters", None, "Quoted in writing first."),
+                    ],
+                }],
+            }
             h3 { "Testimonials" }
             TestimonialSection {
                 heading: "What clients say".to_string(),
@@ -1289,6 +1309,17 @@ fn BandShowcase() -> Element {
                 ],
             }
         }
+    }
+}
+
+/// One sample stage for the priced-path specimen.
+fn priced_step(title: &str, price: Option<&str>, body: &str) -> Step {
+    Step {
+        title: title.to_string(),
+        body: vec![vec![Run::plain(body)]],
+        image: None,
+        price: price.map(str::to_string),
+        cadence: price.map(|_| "flat fee".to_string()),
     }
 }
 
