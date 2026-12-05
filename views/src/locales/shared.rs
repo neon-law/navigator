@@ -277,7 +277,7 @@ mod tests {
         let mut yaml = String::from("catalog_version: 1\nentries:\n");
         for key in REQUIRED_KEYS {
             let value = if *key == "assistant_chat.deletes_on" {
-                "Deletes on {date}".to_owned()
+                "Expires on {date}".to_owned()
             } else {
                 format!("Words for {key}.")
             };
@@ -287,18 +287,11 @@ mod tests {
     }
 
     #[test]
-    fn assistant_chat_retention_copy_is_definite_and_requires_one_date() {
-        let catalog =
-            SharedCatalog::parse(include_str!("../../../neon/locales/en/shared.yaml")).unwrap();
-        let retention = catalog
-            .lookup("neon", "assistant_chat.retention")
-            .unwrap()
-            .to_lowercase();
-        for hedge in ["may", "approximately", "up to"] {
-            assert!(!retention.contains(hedge));
+    fn assistant_chat_expiry_label_requires_exactly_one_date() {
+        for invalid in ["Expires soon", "Expires on {date} or {date}"] {
+            let yaml = fixture().replace("Expires on {date}", invalid);
+            assert!(SharedCatalog::parse(&yaml).is_err());
         }
-        let invalid = fixture().replace("Deletes on {date}", "Deletes soon");
-        assert!(SharedCatalog::parse(&invalid).is_err());
     }
 
     #[test]

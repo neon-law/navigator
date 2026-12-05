@@ -56,8 +56,7 @@ mod tests {
     use store::test_support::{postgres_test_port, PostgresFixture};
     use uuid::Uuid;
 
-    #[tokio::test]
-    async fn scheduled_purge_is_registered_and_manual_replay_joins_the_same_run() {
+    async fn chat_fixture() -> (PostgresFixture, String) {
         let port = postgres_test_port();
         let fixture = PostgresFixture::create_unactivated(
             PgConnectOptions::new()
@@ -70,7 +69,14 @@ mod tests {
         )
         .await
         .unwrap();
-        let pg = fixture.postgres();
+        let url = format!(
+            "postgres://postgres:synthetic@127.0.0.1:{port}/{}",
+            fixture.database()
+        );
+        (fixture, url)
+    }
+
+    async fn seed_chats(pg: &PostgresDb) -> (Uuid, Uuid, Uuid) {
         let person = Uuid::now_v7();
         sqlx::query("INSERT INTO person (id, name, email) VALUES ($1, 'Synthetic Person', $2)")
             .bind(person)
@@ -85,10 +91,64 @@ mod tests {
                                        expires_at = expires_at - interval '744 hours' WHERE id = $1",
         ).bind(expired.id).execute(pg.pool()).await.unwrap();
 
-        let url = format!(
-            "postgres://postgres:synthetic@127.0.0.1:{port}/{}",
-            fixture.database()
-        );
+        (person, expired.id, younger.id)
+    }
+
+    #[tokio::test]
+    async fn startup_purges_restored_rows_before_returning_and_refuses_a_failed_purge() {
+        let (fixture, url) = chat_fixture().await;
+        let pg = fixture.postgres();
+        let (_, expired, younger) = seed_chats(pg).await;
+        let settings = super::super::config(&url, "synthetic-startup-purge");
+        let runtime = DBOS::new(settings.clone());
+        let workflow = register(&runtime, pg.clone()).unwrap();
+        for chat in [expired, younger] {
+            sqlx::query(
+                "INSERT INTO assistant_turn (id, person_id, assistant_chat_id, position, kind, content)
+                 SELECT $1, person_id, id, 1, 'prompt', 'Synthetic prompt'
+                 FROM assistant_chat WHERE id = $2",
+            )
+            .bind(Uuid::now_v7())
+            .bind(chat)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        }
+
+        super::super::launch_with_native_schedules(&runtime, false, Some(&workflow))
+            .await
+            .unwrap();
+        let chats: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM assistant_chat")
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+        let linked_turns: Vec<Uuid> =
+            sqlx::query_scalar("SELECT assistant_chat_id FROM assistant_turn")
+                .fetch_all(pg.pool())
+                .await
+                .unwrap();
+        assert_eq!(chats, [younger]);
+        assert_eq!(linked_turns, [younger]);
+        runtime.shutdown().await;
+
+        sqlx::query("ALTER TABLE assistant_chat RENAME TO unavailable_chat")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let restarted = DBOS::new(settings);
+        let workflow = register(&restarted, pg.clone()).unwrap();
+        let error = super::super::launch_with_native_schedules(&restarted, false, Some(&workflow))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Assistant Chat startup purge"));
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scheduled_purge_is_registered_and_manual_replay_joins_the_same_run() {
+        let (fixture, url) = chat_fixture().await;
+        let pg = fixture.postgres();
+        let (person, _, younger) = seed_chats(pg).await;
         let runtime = DBOS::new(super::super::config(&url, "synthetic-chat-purge"));
         let workflow = register(&runtime, pg.clone()).unwrap();
         let spec = schedule(&workflow).unwrap();
@@ -103,7 +163,7 @@ mod tests {
         assert!(manual.start(WORKFLOW, slot).await.unwrap());
         let first = runtime.retrieve_workflow::<u64, PurgeError>(slot).unwrap();
         assert_eq!(first.result().await.unwrap(), 1);
-        assert!(store::assistant_chat::get_for(pg, person, younger.id)
+        assert!(store::assistant_chat::get_for(pg, person, younger)
             .await
             .unwrap()
             .is_some());

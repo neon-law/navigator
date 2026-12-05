@@ -28,8 +28,8 @@ setup](../scripts/project-maintenance/README.md) for the CLI and Vertex repair q
 
 ## Assistant Chat retention
 
-DBOS runs `daily-assistant-chat-purge` at 04:05 UTC. It permanently deletes expired [Assistant
-Chats](glossary/assistant-chat.md) and their turns. The Cron schedules page can start the same workflow immediately.
+DBOS runs `daily-assistant-chat-purge` at 04:05 UTC to delete expired [Assistant Chats](glossary/assistant-chat.md) and
+their turns from the live database. The Cron schedules page can start the same workflow immediately.
 
 ## Publishing
 

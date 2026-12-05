@@ -1016,7 +1016,7 @@ async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
     };
     login_as_lawyer(&c).await;
     c.goto(&format!("{}/app/chat", base_url())).await.unwrap();
-    let retention = "Every chat is permanently deleted 30 days after it starts.";
+    let retention = "Chats expire 30 days after they start. Restricted disaster recovery backups may retain copies temporarily.";
     let empty = c
         .find(Locator::Css("#assistant-chat .assistant-chat__retention"))
         .await
@@ -1050,7 +1050,7 @@ async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
             .text()
             .await
             .unwrap()
-            .starts_with("Deletes on "));
+            .starts_with("Expires on "));
     }
     fill_text_field(&c, "#assistant-chat-prompt", "What is a Matter?").await;
     let document = c

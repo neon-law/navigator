@@ -42,7 +42,7 @@ async fn assistant_chat_routes_require_an_interactive_session() {
             assert_eq!(response.status(), StatusCode::OK, "{role:?}");
             assert!(html(response)
                 .await
-                .contains("Every chat is permanently deleted 30 days after it starts."));
+                .contains("Chats expire 30 days after they start. Restricted disaster recovery backups may retain copies temporarily."));
             session.source = SessionSource::Ci;
             session.scope = Some(portal::session::SessionScope::Document(
                 portal::session::DocumentScope {
@@ -326,14 +326,14 @@ async fn assert_retention(pg: &PostgresDb, owner: &SessionData, href: &str, html
         .await
         .unwrap()
         .unwrap();
-    let label = format!("Deletes on {}", chat.expires_at.format("%B %-d, %Y"));
+    let label = format!("Expires on {}", chat.expires_at.format("%B %-d, %Y"));
     assert_eq!(
         html.matches(&label).count(),
         2,
         "list and header show the retained date"
     );
     assert_eq!(
-        html.matches("Every chat is permanently deleted 30 days after it starts.")
+        html.matches("Chats expire 30 days after they start. Restricted disaster recovery backups may retain copies temporarily.")
             .count(),
         1
     );

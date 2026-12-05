@@ -257,8 +257,8 @@ fn register_optional<C, W>(
     context.map(|context| register(dbos, context)).transpose()
 }
 
-/// Register the optional parity workflow before launch and install its schedule
-/// only after the host can accept work.
+/// Launch DBOS, complete the Chat purge, then install the native schedules.
+/// The host publishes readiness only after this startup work succeeds.
 async fn launch_with_native_schedules(
     dbos: &dbos::DBOS,
     forge_parity_enabled: bool,
@@ -275,13 +275,26 @@ async fn launch_with_native_schedules(
         )
         .collect();
     dbos.launch().await?;
-    if !specs.is_empty() {
-        if let Err(error) = dbos.apply_schedules(&specs).await {
-            dbos.shutdown().await;
-            return Err(error);
+    let startup = async {
+        if let Some(workflow) = assistant_chat_purge {
+            // A restored journal may already have a successful purge with an older cutoff.
+            workflow
+                .run(assistant_chat_purge::manual_input())
+                .await
+                .map_err(|error| {
+                    dbos::Error::Config(format!("Assistant Chat startup purge failed: {error}"))
+                })?;
         }
+        if !specs.is_empty() {
+            dbos.apply_schedules(&specs).await?;
+        }
+        Ok(())
     }
-    Ok(())
+    .await;
+    if startup.is_err() {
+        dbos.shutdown().await;
+    }
+    startup
 }
 
 /// A schedule loop registered by a crate outside `workflows`.

@@ -97,7 +97,7 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
             if view.invalid_prompt {
                 p { role: "alert", id: "assistant-chat-prompt-error", "Enter a message of 1–8,000 characters." }
             }
-            textarea { id: "assistant-chat-prompt", name: "prompt",
+            textarea { class: "nav-input", id: "assistant-chat-prompt", name: "prompt",
                 required: true, rows: 4,
                 aria_describedby: view.invalid_prompt.then_some("assistant-chat-prompt-error"),
             }

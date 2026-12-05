@@ -229,6 +229,11 @@ psql --no-psqlrc --set=ON_ERROR_STOP=1 \
 Record the result. Delete the Job afterwards; its scratch claim goes with it. Successful integrity verification is not
 evidence that retained DBOS work or external effects may be replayed; verify that recovery boundary separately.
 
+For a database restored to serve Navigator, keep application traffic fenced off through the restore and start a fresh
+Navigator host against it. Startup runs the existing `AssistantChatPurge` DBOS workflow with a fresh run ID and the
+current cutoff before application readiness. This clears chats and turns that expired after the backup was taken. A
+purge failure prevents the host from serving. Open ingress only after the fresh host reports readiness.
+
 The drill recovers to the end of the archive, which is the right default. A fixed `RECOVERY_TARGET_TIME` needs a commit
 after it in the archived WAL: on an idle database, a target later than the last commit fails with `recovery ended before
 configured recovery target was reached`. To recover to an earlier point, or from a specific base backup instead of the

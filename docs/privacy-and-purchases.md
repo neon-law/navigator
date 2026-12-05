@@ -27,6 +27,11 @@ that assessment. Provider delivery alone does not supply these controls. See the
 guide](https://www.ftc.gov/business-guidance/resources/can-spam-act-compliance-guide-business). Correspondence remains
 draft-only for lawyer review under `AGENTS.md`.
 
+## Assistant Chat
+
+Chats expire 30 days after they start. Restricted disaster recovery backups can temporarily retain copies. The
+[Assistant Chat retention policy](glossary/assistant-chat.md) describes deletion and recovery.
+
 ## Recurring purchases
 
 Recurring [Offerings](glossary/offering.md) use Stripe's hosted Checkout. Stripe invoices one-time consultations.

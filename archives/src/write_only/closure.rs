@@ -109,7 +109,7 @@ impl<'a> Closed<'a> {
         let data_key = entry
             .file_path()
             .strip_prefix(&format!("{}/", self.root))
-            .context("foreign Parquet URI")?;
+            .context("data file is outside the archive root")?;
         let data = self.bytes(entry.file_path())?;
         let reader = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::copy_from_slice(data))?;
         let rows = u64::try_from(reader.metadata().file_metadata().num_rows())?;
