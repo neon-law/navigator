@@ -336,6 +336,137 @@ pub(super) async fn update(
     })
 }
 
+#[derive(Serialize)]
+pub(super) struct DraftSummary {
+    draft_id: String,
+    thread_id: Option<String>,
+    to: Vec<String>,
+    cc: Vec<String>,
+    subject: Option<String>,
+    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    attachments: Vec<DraftAttachment>,
+    project: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DraftAttachment {
+    name: Option<String>,
+    bytes: usize,
+}
+
+fn summary(draft: RawDraft, provenance: DraftProvenance) -> Result<DraftSummary> {
+    let raw = raw(&draft)?;
+    let message = MessageParser::default()
+        .parse(&raw)
+        .context("parse Gmail draft MIME")?;
+    let recipients = |part: Option<mail_parser::AddressList<'_>>| {
+        part.into_iter()
+            .flat_map(|list| list.mailboxes())
+            .filter_map(|address| address.address().map(str::to_owned))
+            .collect()
+    };
+    let to: Vec<String> = recipients(message.to());
+    let cc: Vec<String> = recipients(message.cc());
+    let attachments = message
+        .attachments()
+        .map(|part| DraftAttachment {
+            name: part.attachment_name().map(str::to_owned),
+            bytes: part.decoded_len(),
+        })
+        .collect();
+    let project = provenance.project.or_else(|| {
+        let (project, contact) = current_project_context();
+        let contact = contact?;
+        to.iter()
+            .chain(&cc)
+            .any(|address| address.eq_ignore_ascii_case(&contact))
+            .then_some(project)
+            .flatten()
+    });
+    let updated_at = draft
+        .message
+        .internal_date
+        .as_deref()
+        .map(|value| {
+            let millis = value.parse().context("parse Gmail draft timestamp")?;
+            chrono::DateTime::from_timestamp_millis(millis)
+                .context("Gmail draft timestamp is out of range")
+        })
+        .transpose()?;
+    Ok(DraftSummary {
+        draft_id: draft.id,
+        thread_id: draft.message.thread_id,
+        to,
+        cc,
+        subject: message.subject().map(str::to_owned),
+        updated_at,
+        attachments,
+        project,
+    })
+}
+
+pub(super) async fn list(gmail: &GmailClient, project: Option<&str>) -> Result<Vec<DraftSummary>> {
+    let account = gmail.profile().await?.email_address;
+    let mut page_token: Option<String> = None;
+    let mut seen_pages = HashSet::new();
+    let mut seen_drafts = HashSet::new();
+    let mut results = Vec::new();
+    loop {
+        let mut parameters = vec![("maxResults", "100")];
+        if let Some(token) = &page_token {
+            parameters.push(("pageToken", token.as_str()));
+        }
+        let page: DraftSearch = gmail
+            .call(Operation::SearchDrafts, None, &parameters, None)
+            .await?;
+        for item in page.drafts {
+            if !seen_drafts.insert(item.id.clone()) {
+                continue;
+            }
+            let provenance = receipt(&account, &item.id)?;
+            let draft = match read(gmail, &item.id).await {
+                Ok(draft) => draft,
+                Err(error) if GmailResponseStatus::not_found(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            let row = summary(draft, provenance)?;
+            if project.is_none_or(|code| row.project.as_deref() == Some(code)) {
+                results.push(row);
+            }
+        }
+        let Some(token) = page.next_page_token else {
+            break;
+        };
+        anyhow::ensure!(
+            seen_pages.insert(token.clone()),
+            "Gmail repeated a draft listing page"
+        );
+        page_token = Some(token);
+    }
+    results.sort_unstable_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then(a.draft_id.cmp(&b.draft_id))
+    });
+    Ok(results)
+}
+
+pub(super) async fn delete(gmail: &GmailClient, id: &str, dry_run: bool) -> Result<()> {
+    let draft = read(gmail, id).await?;
+    if dry_run {
+        println!("Would delete unsent Gmail draft {}", draft.id);
+        return Ok(());
+    }
+    let response = gmail
+        .send_request(Operation::DeleteDraft, Some(&draft.id), &[], None)
+        .await?;
+    if !response.status().is_success() {
+        return Err(GmailResponseStatus(response.status()).into());
+    }
+    println!("Deleted unsent Gmail draft {}", draft.id);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

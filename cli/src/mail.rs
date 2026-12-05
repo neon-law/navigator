@@ -150,7 +150,13 @@ pub enum MailAction {
     },
     /// Read a Gmail thread as plain text.
     Read { thread: String },
-    /// Create or update an unsent draft. Use --thread to draft a reply.
+    /// List unsent Gmail drafts with their recipients and attachments.
+    Drafts {
+        /// Filter drafts by the matched Project.
+        #[arg(long, value_name = "CODE")]
+        project: Option<String>,
+    },
+    /// Create, update, or explicitly delete an unsent draft.
     #[command(after_long_help = DRAFT_HELP)]
     Draft {
         /// Recipient. Repeat or comma-separate for several. Defaults to the latest sender when
@@ -169,7 +175,7 @@ pub enum MailAction {
         /// Plain-text message body. The CLI adds the configured attorney signature.
         #[arg(
             long,
-            required_unless_present_any = ["html_body_file", "draft_id"],
+            required_unless_present_any = ["html_body_file", "draft_id", "delete"],
             conflicts_with = "html_body_file"
         )]
         body_file: Option<PathBuf>,
@@ -183,6 +189,15 @@ pub enum MailAction {
         /// Existing Gmail draft ID to update.
         #[arg(long, conflicts_with = "eml")]
         draft_id: Option<String>,
+        /// Permanently delete this unsent Gmail draft.
+        #[arg(long, value_name = "DRAFT-ID", conflicts_with_all = [
+            "to", "cc", "bcc", "subject", "body_file", "html_body_file", "thread", "draft_id",
+            "attach", "attach_notation", "project", "eml", "in_reply_to", "host", "gmail_signature", "no_signature"
+        ])]
+        delete: Option<String>,
+        /// Verify which draft would be deleted and leave it in Gmail.
+        #[arg(long, requires = "delete")]
+        dry_run: bool,
         /// Attach a file read from disk. Repeat for more files.
         #[arg(long = "attach", value_name = "PATH")]
         attach: Vec<PathBuf>,
@@ -412,6 +427,7 @@ enum Operation {
     ReadSendAs,
     SearchDrafts,
     ReadDraft,
+    DeleteDraft,
     CreateDraft,
     UpdateDraft,
     /// `POST users/me/messages/{id}/modify` — the label write behind
@@ -439,6 +455,11 @@ fn endpoint(
         ),
         Operation::SearchDrafts => ("GET", vec!["users", "me", "drafts"], None),
         Operation::ReadDraft => ("GET", vec!["users", "me", "drafts"], id.map(str::to_owned)),
+        Operation::DeleteDraft => (
+            "DELETE",
+            vec!["users", "me", "drafts"],
+            id.map(str::to_owned),
+        ),
         Operation::CreateDraft => ("POST", vec!["users", "me", "drafts"], None),
         Operation::UpdateDraft => ("PUT", vec!["users", "me", "drafts"], id.map(str::to_owned)),
         Operation::ModifyMessage => (
@@ -461,6 +482,7 @@ fn endpoint_suffix(operation: Operation) -> Option<&'static str> {
         | Operation::ReadSendAs
         | Operation::SearchDrafts
         | Operation::ReadDraft
+        | Operation::DeleteDraft
         | Operation::CreateDraft
         | Operation::UpdateDraft => None,
     }
@@ -516,6 +538,17 @@ impl GmailClient {
         query: &[(&str, &str)],
         body: Option<serde_json::Value>,
     ) -> Result<T> {
+        let response = self.send_request(operation, id, query, body).await?;
+        parse_gmail_response(response).await
+    }
+
+    async fn send_request(
+        &self,
+        operation: Operation,
+        id: Option<&str>,
+        query: &[(&str, &str)],
+        body: Option<serde_json::Value>,
+    ) -> Result<Response> {
         let (method, _, _) = endpoint(operation, id);
         let mut request = self
             .http
@@ -529,8 +562,7 @@ impl GmailClient {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.context("call Gmail API")?;
-        parse_gmail_response(response).await
+        request.send().await.context("call Gmail API")
     }
 
     async fn search(&self, query: &str, all: bool) -> Result<Vec<ThreadSummary>> {
@@ -818,6 +850,8 @@ struct RawGmailMessage {
     thread_id: Option<String>,
     #[serde(default, rename = "labelIds")]
     label_ids: Vec<String>,
+    #[serde(rename = "internalDate")]
+    internal_date: Option<String>,
     /// URL-safe base64 of the complete RFC 822 message.
     raw: Option<String>,
 }
@@ -2238,6 +2272,18 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             print_thread(&thread);
             Ok(())
         }
+        MailAction::Drafts { project } => {
+            if let Some(code) = &project {
+                anyhow::ensure!(
+                    model::workspace::is_valid_slug(code),
+                    "invalid Project code"
+                );
+            }
+            for draft in drafts::list(&connect().await?, project.as_deref()).await? {
+                println!("{}", serde_json::to_string(&draft)?);
+            }
+            Ok(())
+        }
         MailAction::Draft {
             to,
             cc,
@@ -2247,6 +2293,8 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             html_body_file,
             thread,
             draft_id,
+            delete,
+            dry_run,
             attach,
             attach_notation,
             project,
@@ -2254,6 +2302,9 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             in_reply_to,
             signature,
         } => {
+            if let Some(id) = delete {
+                return drafts::delete(&connect().await?, &id, dry_run).await;
+            }
             let html = html_body_file.is_some();
             let body_file = body_file.or(html_body_file);
             anyhow::ensure!(
@@ -4129,6 +4180,8 @@ mod tests {
             thread: None,
             draft_id: None,
             attach: vec![exhibit],
+            delete: None,
+            dry_run: false,
             attach_notation: vec![],
             project: None,
             eml: Some(eml.clone()),
@@ -4164,6 +4217,8 @@ mod tests {
             thread: None,
             draft_id: None,
             attach: vec![],
+            delete: None,
+            dry_run: false,
             attach_notation: vec![],
             project: None,
             eml: Some(eml.clone()),
@@ -5296,10 +5351,14 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
         let second = sparse("second.pdf", 10_000_000);
         assert!(base64_encoded_len(10_000_000) < MAX_MESSAGE_BYTES);
 
-        for (attach, expected) in [
+        for (attach, expected, draft_id) in [
             (vec![single], "attachment single.pdf is"),
             (vec![first, second], "the draft with 2 attachments is"),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|(paths, reason)| {
+            [None, Some("draft-oversized".to_owned())].map(move |id| (paths.clone(), reason, id))
+        }) {
             let connected = std::cell::Cell::new(false);
             let error = save_draft_command(
                 DraftRequest {
@@ -5311,7 +5370,7 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
                     body_file: Some(body_file.clone()),
                     html: false,
                     thread: None,
-                    draft_id: None,
+                    draft_id,
                     attach,
                 },
                 || async {
@@ -7851,6 +7910,143 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         }
 
         #[tokio::test]
+        async fn lists_project_draft_metadata_from_the_actual_unsent_message() {
+            let desk = Desk::open().await;
+            let fixture = b"To: Client <client@example.test>\r\nCc: colleague@example.test\r\nSubject: Update\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nPlease review.\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=example.pdf\r\n\r\nPDF\r\n--b--\r\n";
+            desk.answer(
+                "GET",
+                "/users/me/drafts",
+                json!({
+                    "drafts": [{"id": "example-draft", "message": {"threadId": "thread-01"}}]
+                }),
+            )
+            .await;
+            desk.answer(
+                "GET",
+                "/users/me/drafts/example-draft",
+                json!({
+                    "id": "example-draft", "message": {
+                        "labelIds": ["DRAFT"], "raw": encoded(fixture),
+                        "threadId": "thread-01", "internalDate": "1760000000000"
+                    }
+                }),
+            )
+            .await;
+            drafts::write_receipt(
+                LAWYER,
+                "example-draft",
+                &drafts::DraftProvenance {
+                    project: Some("sample-project".into()),
+                    notations: vec![],
+                },
+            )
+            .unwrap();
+
+            desk.run(&["drafts", "--project", "sample-project"])
+                .await
+                .unwrap();
+            assert!(drafts::list(
+                &GmailClient::with_base_url(
+                    "test-token".into(),
+                    Url::parse(&desk.server.uri()).unwrap()
+                ),
+                Some("separate-project")
+            )
+            .await
+            .unwrap()
+            .is_empty());
+            let rows = drafts::list(
+                &GmailClient::with_base_url(
+                    "test-token".into(),
+                    Url::parse(&desk.server.uri()).unwrap(),
+                ),
+                Some("sample-project"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(&rows).unwrap(),
+                json!([{
+                    "draft_id": "example-draft", "thread_id": "thread-01",
+                    "to": ["client@example.test"], "cc": ["colleague@example.test"],
+                    "subject": "Update", "updated_at": "2025-10-09T08:53:20Z",
+                    "attachments": [{"name": "example.pdf", "bytes": 3}],
+                    "project": "sample-project"
+                }])
+            );
+        }
+
+        #[tokio::test]
+        async fn deletes_only_a_verified_unsent_draft_after_the_explicit_action() {
+            use wiremock::matchers::{method, path};
+            use wiremock::{Mock, ResponseTemplate};
+
+            let desk = Desk::open().await;
+            for (id, labels) in [
+                ("example-draft", vec!["DRAFT"]),
+                ("sent-message", vec!["SENT"]),
+                ("uncertain-draft", vec!["DRAFT", "SENT"]),
+            ] {
+                desk.answer(
+                    "GET",
+                    &format!("/users/me/drafts/{id}"),
+                    json!({
+                        "id": id, "message": {"labelIds": labels}
+                    }),
+                )
+                .await;
+            }
+            desk.answer(
+                "GET",
+                "/users/me/drafts/wrong-id",
+                json!({
+                    "id": "example-draft", "message": {"labelIds": ["DRAFT"]}
+                }),
+            )
+            .await;
+            Mock::given(method("DELETE"))
+                .and(path("/users/me/drafts/example-draft"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&desk.server)
+                .await;
+
+            desk.run(&["draft", "--delete", "example-draft", "--dry-run"])
+                .await
+                .unwrap();
+            assert!(desk
+                .sent("DELETE", "/users/me/drafts/example-draft")
+                .await
+                .is_empty());
+            for id in ["sent-message", "uncertain-draft", "wrong-id"] {
+                let error = desk.run(&["draft", "--delete", id]).await.unwrap_err();
+                assert!(error.to_string().contains("requested unsent draft"));
+                assert!(desk
+                    .sent("DELETE", &format!("/users/me/drafts/{id}"))
+                    .await
+                    .is_empty());
+            }
+            let error = desk
+                .run(&[
+                    "draft",
+                    "--draft-id",
+                    "sent-message",
+                    "--to",
+                    "different@example.test",
+                ])
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("requested unsent draft"));
+            assert!(desk
+                .sent("PUT", "/users/me/drafts/sent-message")
+                .await
+                .is_empty());
+            desk.run(&["draft", "--delete", "example-draft"])
+                .await
+                .unwrap();
+        }
+
+        #[tokio::test]
         async fn choosing_one_of_two_hosts_uses_its_stored_signature_exactly_once() {
             let desk = Desk::open().await;
             store_setup(&setup_path(), LAWYER, "client-id").unwrap();
@@ -7917,6 +8113,8 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 thread: None,
                 draft_id: None,
                 attach: Vec::new(),
+                delete: None,
+                dry_run: false,
                 attach_notation: vec![],
                 project: None,
                 eml: None,

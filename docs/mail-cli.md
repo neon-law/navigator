@@ -227,6 +227,16 @@ message, apply the Project's Gmail label and use `navigator mail sync` to file t
 
 The draft stays unsent; there is still no send operation.
 
+### Review and remove unsent Gmail drafts
+
+`navigator mail drafts` lists unsent drafts with their draft and thread IDs, To and Cc addresses, subject, timestamp,
+attachment names and sizes, and known Project. Pass `--project <code>` to see drafts associated with that Project.
+The CLI can also match recipients to the client contact in the current Project checkout.
+
+`navigator mail draft --delete <draft-id> --dry-run` verifies the draft ID and previews the removal.
+Omit `--dry-run` to permanently delete that unsent draft. The command verifies Gmail's draft label and uses the
+[dedicated draft endpoint](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/delete).
+
 ### A local `.eml` draft
 
 For a Firm without Gmail, `navigator mail draft --eml <path>` writes the draft to a new RFC 5322 file and never contacts

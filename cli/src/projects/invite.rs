@@ -79,6 +79,8 @@ pub async fn run(host: Option<&str>, code: &str, draft_id: Option<String>) -> Ex
         html_body_file: None,
         thread: None,
         draft_id,
+        delete: None,
+        dry_run: false,
         attach: Vec::new(),
         attach_notation: Vec::new(),
         project: None,

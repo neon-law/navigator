@@ -103,6 +103,7 @@ fn mail_help_exposes_only_draft_only_actions() {
         vec![
             "attachments",
             "draft",
+            "drafts",
             "file",
             "import-inbox",
             "inbox-preview",
