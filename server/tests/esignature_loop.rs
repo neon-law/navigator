@@ -77,11 +77,11 @@ struct SentLoop {
 }
 
 async fn sent_loop() -> SentLoop {
-    signature_loop(None).await
+    signature_loop(None, false).await
 }
 
 #[allow(clippy::too_many_lines)]
-async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>) -> SentLoop {
+async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: bool) -> SentLoop {
     // Exercise the real provider's draft, status read and dispatch calls.
     let docusign = MockServer::start().await;
     let calls = |real| if fake.is_none() { real } else { 0 };
@@ -104,18 +104,23 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>) -> SentLoop {
     Mock::given(method("GET"))
         .and(path(envelope_path.clone()))
         .respond_with(ResponseTemplate::new(200).set_body_json(draft))
-        .expect(calls(4))
+        .expect(calls(if declaration { 2 } else { 4 }))
         .mount(&docusign)
         .await;
+    let mut signers = vec![serde_json::json!({
+        "recipientId": "1", "routingOrder": "1", "name": "Libra", "email": "libra@example.com", "status": "created"
+    })];
+    if !declaration {
+        signers.push(serde_json::json!({
+            "recipientId": "2", "routingOrder": "2", "name": "Signer", "email": "signer@example.com", "status": "created"
+        }));
+    }
     Mock::given(method("GET"))
         .and(path(format!("{envelope_path}/recipients")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "signers": [
-                {"recipientId": "1", "routingOrder": "1", "name": "Libra", "email": "libra@example.com", "status": "created"},
-                {"recipientId": "2", "routingOrder": "2", "name": "Signer", "email": "signer@example.com", "status": "created"},
-            ],
-        })))
-        .expect(calls(3))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"signers": signers})),
+        )
+        .expect(calls(if declaration { 1 } else { 3 }))
         .mount(&docusign)
         .await;
     Mock::given(method("PUT"))
@@ -171,22 +176,18 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>) -> SentLoop {
     // Hold a handle so tests can assert the archived documents after the
     // shared `storage` is moved into AppState below.
     let storage_handle = storage.clone();
-    let tmpl = store::templates::resolve(&application_store, None, TEMPLATE_CODE)
-        .await
-        .unwrap()
-        .expect("seed inserts onboarding__letter");
     let libra = store::persons::create(
         &application_store,
         &store::persons::NewPerson::new("Libra", "libra@example.com"),
     )
     .await
     .unwrap();
-    let brand = if fake.is_some() {
+    let brand = if fake.is_some() || declaration {
         views::brand::BrandKey::Vesta
     } else {
         views::brand::BrandKey::Neon
     };
-    let firm_id = if fake.is_some() {
+    let firm_id = if fake.is_some() || declaration {
         store::brands::find_by_key(&application_store, brand.as_str())
             .await
             .unwrap()
@@ -209,6 +210,43 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>) -> SentLoop {
     )
     .await
     .unwrap();
+    let tmpl = if declaration {
+        let caption = serde_json::from_value(serde_json::json!({
+            "court": ["Superior Court of Washington", "Benton County"],
+            "parties": [
+                {"name": "Libra", "role": "Petitioner"},
+                {"name": "Synthetic Respondent", "role": "Respondent"}
+            ],
+            "counsel": {
+                "name": "Synthetic Counsel", "bar_jurisdiction": "WA", "bar_number": "12345",
+                "firm": "Synthetic Firm", "address": ["1 Example Way"],
+                "telephone": "555-0100", "email": "lawyer@example.test", "appears_for": "Petitioner"
+            }
+        }))
+        .unwrap();
+        store::matter_captions::replace_for_project(&application_store, proj.id, Some(&caption))
+            .await
+            .unwrap();
+        let draft = include_str!(
+            "../../cli/tests/fixtures/synthetic_washington_matter/templates/declaration.md"
+        );
+        store::template_source::persist_contents(
+            &application_store,
+            &storage,
+            proj.id,
+            "declaration",
+            draft.into(),
+            "a".repeat(40),
+        )
+        .await
+        .unwrap()
+        .template
+    } else {
+        store::templates::resolve(&application_store, None, TEMPLATE_CODE)
+            .await
+            .unwrap()
+            .expect("seed inserts onboarding__letter")
+    };
     // The browser and CLI act as the same participating lawyer.
     let lawyer = store::persons::create(
         &application_store,
@@ -282,7 +320,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>) -> SentLoop {
     // 2. Walk the full questionnaire — the final POST drives the
     //    workflow through the real provider's send_for_signature.
     let libra_id = libra.id.to_string();
-    for (field, value) in [
+    let retainer_answers = [
         ("value", "Libra Holdings LLC"),
         ("value", "500 Innovation Way Reno NV 89501"),
         ("id", libra_id.as_str()),
@@ -291,7 +329,14 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>) -> SentLoop {
         ("value", "2026-09-01"),
         ("value", "Draft and file the matter documents."),
         ("value", "nevada"),
-    ] {
+    ];
+    let declaration_answers = [("id", libra_id.as_str())];
+    let answers = if declaration {
+        declaration_answers.as_slice()
+    } else {
+        retainer_answers.as_slice()
+    };
+    for &(field, value) in answers {
         let resp = app
             .clone()
             .oneshot(
@@ -315,14 +360,25 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>) -> SentLoop {
     // The generic retainer leaves its fee terms to the custom-clause slot,
     // and dispatch refuses an engagement agreement whose slot is empty
     // (NRPC 1.5(b), Cal. B&P § 6148). Write the clause the lawyer would.
-    store::notation_clauses::append(
-        &application_store,
-        nid,
-        "**Fees.** Billed at $400 per hour; expenses passed through at cost.",
-        None,
-    )
-    .await
-    .unwrap();
+    if !declaration {
+        store::notation_clauses::append(
+            &application_store,
+            nid,
+            "**Fees.** Billed at $400 per hour; expenses passed through at cost.",
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    if declaration {
+        let reviewed = store::notations::find_by_id(&application_store, nid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reviewed.state, "lawyer_review");
+        assert!(docusign.received_requests().await.unwrap().is_empty());
+    }
 
     // The client's final answer parks at `lawyer_review` — no render on the
     // completion request. Lawyer then approves (renders + persists the PDF at
@@ -423,6 +479,9 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>) -> SentLoop {
                 assert_eq!(request_id, ENVELOPE_ID);
                 assert_eq!(review.headers()["location"], sender_url);
                 let requests = docusign.received_requests().await.unwrap();
+                assert!(requests
+                    .iter()
+                    .all(|request| request.method.as_str() != "PUT"));
                 let sender = requests
                     .iter()
                     .find(|request| request.url.path().ends_with("/views/sender"))
@@ -512,7 +571,7 @@ async fn sender_return_tracks_a_draft_and_a_send_on_the_project_brand() {
             FakeSignatureProvider::new_in(directory.path())
                 .with_signing_base_url("http://127.0.0.1:3001/fake-signature".into()),
         );
-        signature_loop(Some(fake)).await;
+        signature_loop(Some(fake), false).await;
     })
     .await;
 }
@@ -613,6 +672,121 @@ async fn check_signature_loop_reaches_end_through_real_provider_and_webhook() {
         .expect("certificate of completion archived")
         .bytes;
     assert_eq!(cert, b"%PDF-certificate");
+}
+
+async fn assert_declaration_draft(docusign: &MockServer) {
+    use base64::Engine as _;
+    let requests = docusign.received_requests().await.unwrap();
+    let [draft] = requests
+        .iter()
+        .filter(|request| request.url.path().ends_with("/envelopes"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("one provider draft");
+    let body: serde_json::Value = serde_json::from_slice(&draft.body).unwrap();
+    let signers = body["recipients"]["signers"].as_array().unwrap();
+    assert_eq!(signers.len(), 1);
+    assert_eq!(signers[0]["email"], "libra@example.com");
+    for (tabs, anchor) in [
+        ("signHereTabs", "nlsig-client-signature-1"),
+        ("dateSignedTabs", "nlsig-client-date-1"),
+    ] {
+        let tabs = signers[0]["tabs"][tabs].as_array().unwrap();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0]["anchorString"], anchor);
+    }
+    let rendered = base64::engine::general_purpose::STANDARD
+        .decode(body["documents"][0]["documentBase64"].as_str().unwrap())
+        .unwrap();
+    assert!(rendered.starts_with(b"%PDF-"));
+    assert!(
+        ["Benton", "BENTON"]
+            .into_iter()
+            .any(|word| { pdf::tokens(&rendered, word).is_ok_and(|tokens| !tokens.is_empty()) }),
+        "The approved document carries the court caption"
+    );
+}
+
+#[tokio::test]
+async fn a_pre_filing_declaration_goes_from_review_to_signed_pdf_and_certificate() {
+    with_postgres(async {
+        let SentLoop {
+            app,
+            application_store: db,
+            nid,
+            _storage_directory,
+            docusign,
+            ..
+        } = signature_loop(None, true).await;
+        assert_declaration_draft(&docusign).await;
+        let body = completion_body();
+        let signature = sign_hmac_sha256_b64(HMAC_KEY.as_bytes(), &body);
+        let completed = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/webhook/esignature/any-token")
+                    .header("content-type", "application/json")
+                    .header("x-docusign-signature-1", signature)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            completed.status(),
+            StatusCode::OK,
+            "{}",
+            body_string(completed).await
+        );
+        let notation = store::notations::find_by_id(&db, nid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(notation.state, "END");
+        let envelope = ENVELOPE_ID.parse().unwrap();
+        let filed = store::assets::for_docusign_envelope(&db, notation.project_id, envelope)
+            .await
+            .unwrap();
+        let signed = filed
+            .iter()
+            .find(|asset| asset.filename.as_deref() == Some("declaration_signed.pdf"))
+            .unwrap();
+        let certificate = filed
+            .iter()
+            .find(|asset| asset.filename.as_deref() == Some("declaration_certificate.pdf"))
+            .unwrap();
+        assert_eq!(certificate.visibility, "internal");
+        assert_eq!(filed.len(), 2);
+        assert_eq!(
+            signed.signing.as_ref().unwrap().method,
+            store::documents::SigningMethod::Docusign
+        );
+
+        let mut caption = store::matter_captions::for_project(&db, notation.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .matter;
+        assert!(caption.case_number.is_empty());
+        caption.case_number = "SYNTHETIC-CASE-1".into();
+        store::matter_captions::replace_for_project(&db, notation.project_id, Some(&caption))
+            .await
+            .unwrap();
+        let reread = store::assets::find_by_id(&db, signed.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reread.sha256_hex, signed.sha256_hex);
+        assert_eq!(
+            store::signatures::request_id_for_notation(&db, nid)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(ENVELOPE_ID)
+        );
+    })
+    .await;
 }
 
 /// The acceptance evidence for a journaled webhook (ENG-787): a worker

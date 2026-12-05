@@ -2182,7 +2182,13 @@ async fn approval_document_payload(
     let (keys, labels) =
         build_answer_context(deps.application_store, Some(deps.storage), notation_id).await?;
     require_matter_page_bindings(&body, &keys)?;
-    let source = if template.kind.as_deref() == Some("pleading") {
+    let kind = template.kind.as_deref();
+    let declared_output = rules::frontmatter::extract(&body)
+        .and_then(|frontmatter| rules::frontmatter::field(frontmatter, "output"));
+    let court_paper = kind == Some("pleading")
+        || (matches!(kind, Some("declaration" | "affidavit"))
+            && declared_output.as_deref() == Some("pleading"));
+    let source = if court_paper {
         let markdown =
             rules::frontmatter::split(&body).map_or(body.as_str(), |(_, markdown)| markdown);
         crate::pleading::source(
