@@ -94,6 +94,19 @@ Each fillable field name must start with a declared questionnaire state and may 
 its private Answers file. The renderer checks the local pin and field names before filling. The Project-local path
 produces an editable review artifact and never publishes the blank or uploads the filled PDF.
 
+## Prepare the California MC-050 signature page
+
+From the Project checkout, run `navigator form fill mc-050 --project <code> --out <private-pdf-path>`. The signed-in
+lawyer supplies the active California bar admission and Office. The Project's `matter` declares the case number and
+caption parties. Its `court_record` declares the county, branch, street, mailing address, and city with ZIP. Its
+`representation` names the caption party, the case name, and the former representation as `self_represented` or
+`attorney`. When an attorney represented the party, enter the former attorney's name and confirm their consent before
+checking the corresponding box.
+
+The command verifies the pinned blank and prints page one with the review fields flattened. Signature and date anchors
+are present for the party and incoming attorney. Former counsel's anchors are present when the Project identifies them.
+Complete the form's page-two proof of service after mailing.
+
 ## Vendoring
 
 `hudson forms sync` closes the loop in both directions, per registry form:

@@ -67,6 +67,7 @@ pub use commands::{concise_help, parse_asset_kind, HostOpt};
 pub mod docusign;
 pub mod firm_admin;
 pub mod firm_forgejo;
+mod form_command;
 pub mod forms_render;
 pub mod notation_import;
 pub mod notation_kinds;

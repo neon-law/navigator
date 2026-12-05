@@ -85,6 +85,11 @@ enum Command {
         #[command(subcommand)]
         action: crate::counsel::CounselCmd,
     },
+    /// Fill official court forms from a Project and the signed-in Counsel.
+    Form {
+        #[command(subcommand)]
+        action: crate::form_command::FormCmd,
+    },
     /// Set a Firm-wide Attorney Rate or review its history.
     Firm {
         #[command(subcommand)]
@@ -698,6 +703,7 @@ fn run() -> ExitCode {
         Command::Conflict { action } => runtime().block_on(crate::conflict_check::run(action)),
         Command::Downloads { action } => runtime().block_on(crate::downloads::run(action)),
         Command::Counsel { action } => runtime().block_on(crate::counsel::run(action)),
+        Command::Form { action } => runtime().block_on(crate::form_command::run(action)),
         Command::LegalPlans { firm, host, action } => {
             runtime().block_on(crate::legal_plans::run(firm, host, action))
         }

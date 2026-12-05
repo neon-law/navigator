@@ -310,9 +310,9 @@ const BUNDLED: &[FormMeta] = &[
         jurisdiction: "CA",
         title: "Substitution of Attorney—Civil (Without Court Order)",
         origin_url: "https://www.courts.ca.gov/documents/mc050.pdf",
-        object_path: "forms/united_states/california/california_superior_court/ca__substitution_of_attorney.pdf",
+        object_path: "forms/united_states/california/california_superior_court/mc050_review/ca__substitution_of_attorney.pdf",
         sha256_pin: include_str!(
-            "../../templates/notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.sha256"
+            "../../templates/notations/forms/united_states/california/california_superior_court/mc050_review/ca__substitution_of_attorney.sha256"
         ),
         filing_fee: None,
         fee_waiver_code: None,

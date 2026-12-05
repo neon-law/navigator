@@ -465,3 +465,57 @@ fn tokens_without_widths_still_report_text_and_page_but_no_rect() {
     assert_eq!(found[0].page_index, 0);
     assert!(found[0].rect.is_none(), "no guessed extent");
 }
+
+#[test]
+fn document_fonts_do_not_hide_an_independently_positioned_signing_anchor() {
+    let official = simple_font_pdf("Official page", 72.0, 700.0, false);
+    let pdf = pdf::acroform::with_signing_lines(official, &[("nlsig-client-date-1", 80, 100)])
+        .expect("stamp the anchor");
+    let anchors = pdf::tokens(&pdf, "nlsig-").expect("read signing anchors");
+    assert_eq!(anchors.len(), 1);
+    let rect = anchors[0].rect.expect("known font at an explicit position");
+    assert_close(rect.x, 80.0, "x");
+    assert_close(rect.y, 690.5, "y");
+    assert_close(rect.width, 22.8, "width");
+    assert!(matches!(
+        pdf::locate(&pdf, "Official page", 1),
+        Err(PassageError::UnmeasurableFont { .. })
+    ));
+}
+
+#[test]
+fn a_known_font_cannot_measure_a_token_after_an_unknown_advance() {
+    let blank = simple_font_pdf("source", 72.0, 700.0, false);
+    let mut doc = Document::load_mem(&blank).unwrap();
+    let page = doc.get_pages()[&1];
+    let measured = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Courier",
+        "FirstChar" => 32,
+        "LastChar" => 126,
+        "Widths" => vec![600.into(); 95],
+    });
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .get_mut(b"Resources")
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .get_mut(b"Font")
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .set("F2", Object::Reference(measured));
+    let text = b"BT /F1 12 Tf 72 700 Td (unknown ) Tj /F2 12 Tf (nlsig-shifted-date-1) Tj \
+        1 0 0 1 72 500 Tm (nlsig-measured-date-1) Tj ET";
+    doc.change_page_content(page, text.to_vec()).unwrap();
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf).unwrap();
+    let anchors = pdf::tokens(&pdf, "nlsig-").expect("read signing anchors");
+    assert_eq!(anchors.len(), 2);
+    assert_eq!(anchors[0].text, "nlsig-shifted-date-1");
+    assert!(anchors[0].rect.is_none());
+    assert_eq!(anchors[1].text, "nlsig-measured-date-1");
+    assert!(anchors[1].rect.is_some());
+}

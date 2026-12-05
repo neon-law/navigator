@@ -327,22 +327,28 @@ fn cache_put(origin_url: &str, pin: &str, bytes: &[u8]) -> Result<(), String> {
 /// vendors to — and leave verification to the caller.
 fn fetch_from_assets(code: &str) -> Result<Vec<u8>, String> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-    runtime.block_on(async {
-        let (base, token) = crate::remote::resolve(None).map_err(|e| e.to_string())?;
-        let url = format!("{base}/app/api/forms/{code}/blank");
-        reqwest::Client::new()
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?
-            .bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| e.to_string())
-    })
+    let (base, token) = crate::remote::resolve(None).map_err(|error| error.to_string())?;
+    runtime
+        .block_on(fetch_from_site(code, &base, &token))
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn fetch_from_site(
+    code: &str,
+    base: &str,
+    token: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let url = format!("{base}/app/api/forms/{code}/blank");
+    let bytes = crate::remote::authenticated_client_builder(base)?
+        .build()?
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    Ok(bytes.to_vec())
 }
 
 #[cfg(test)]

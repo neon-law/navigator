@@ -114,7 +114,7 @@ pub(crate) async fn identity(base: &str, token: &str) -> Result<CounselIdentity>
     serde_json::from_str(&response).context("read the signed-in Counsel")
 }
 
-async fn fetch_block(base: &str, token: &str, state: &str) -> Result<CounselBlock> {
+pub(crate) async fn fetch_block(base: &str, token: &str, state: &str) -> Result<CounselBlock> {
     let response = request(base, token, Method::GET, &format!("counsel/{state}"), None).await?;
     serde_json::from_str(&response).context("read the counsel block")
 }

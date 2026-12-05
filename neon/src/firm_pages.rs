@@ -266,7 +266,7 @@ const CA_CIVIL_CASE_COVER_SHEET: &str = include_str!(
     "../../templates/notations/forms/united_states/california/california_superior_court/ca__civil_case_cover_sheet.md"
 );
 const CA_SUBSTITUTION_OF_ATTORNEY: &str = include_str!(
-    "../../templates/notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.md"
+    "../../templates/notations/forms/united_states/california/california_superior_court/mc050_review/ca__substitution_of_attorney.md"
 );
 const CA_GENDER_IDENTITY_NAME_CHANGE_PETITION: &str = include_str!(
     "../../templates/notations/forms/united_states/california/california_superior_court/ca__gender_identity_name_change_petition.md"
@@ -708,7 +708,7 @@ fn notation_preview_docs() -> Vec<webapp::notation_preview::PreviewDoc> {
         ),
         preview_doc(
             "california-substitution-of-attorney",
-            "notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.md",
+            "notations/forms/united_states/california/california_superior_court/mc050_review/ca__substitution_of_attorney.md",
             CA_SUBSTITUTION_OF_ATTORNEY,
         ),
         preview_doc(

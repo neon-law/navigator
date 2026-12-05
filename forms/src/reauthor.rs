@@ -91,7 +91,7 @@ const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
     (
         "ca__substitution_of_attorney",
         include_str!(
-            "../../templates/notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.fields"
+            "../../templates/notations/forms/united_states/california/california_superior_court/mc050_review/ca__substitution_of_attorney.fields"
         ),
     ),
     (
