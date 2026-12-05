@@ -608,7 +608,7 @@ async fn onboarding_notation(
     }
     let mut selected = None;
     for notation in store::notations::list_by_project(db, project.id).await? {
-        if notation.person_id != client {
+        if notation.person_id != client || notation.state == store::notations::RETIRED {
             continue;
         }
         let template = store::templates::find_by_id(db, notation.template_id).await?;

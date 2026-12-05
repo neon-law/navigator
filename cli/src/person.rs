@@ -29,6 +29,14 @@ pub enum PersonCmd {
         #[command(flatten)]
         host: crate::HostOpt,
     },
+    /// Correct the primary email on an existing Person and verify the saved address.
+    SetEmail {
+        person_id: uuid::Uuid,
+        #[arg(long)]
+        email: String,
+        #[command(flatten)]
+        host: crate::HostOpt,
+    },
     /// Add a secondary email address.
     AddEmail {
         person_id: uuid::Uuid,
@@ -85,6 +93,11 @@ pub async fn run(action: PersonCmd) -> ExitCode {
         PersonCmd::Show { email, host } => {
             person_email(host.host.as_deref(), "/app/api/people/resolve", &email).await
         }
+        PersonCmd::SetEmail {
+            person_id,
+            email,
+            host,
+        } => set_email(host.host.as_deref(), person_id, &email).await,
         PersonCmd::AddEmail {
             person_id,
             email,
@@ -99,6 +112,46 @@ pub async fn run(action: PersonCmd) -> ExitCode {
         }
         PersonCmd::Merge { keep, drop, host } => {
             crate::remote::merge_people(host.host, &keep, &drop).await
+        }
+    }
+}
+
+async fn set_email(host: Option<&str>, person_id: uuid::Uuid, email: &str) -> ExitCode {
+    let result: Result<()> = async {
+        let (base, token) = crate::remote::resolve(host)?;
+        let response = reqwest::Client::new()
+            .patch(format!("{base}/app/api/people/{person_id}"))
+            .timeout(std::time::Duration::from_secs(30))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"email": email}))
+            .send()
+            .await
+            .context("update primary email")?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("{}", crate::remote::server_error(status, &body));
+        }
+        let person: serde_json::Value = response.json().await.context("read saved Person")?;
+        anyhow::ensure!(
+            person["id"] == person_id.to_string()
+                && person["email"]
+                    .as_str()
+                    .is_some_and(|saved| saved.eq_ignore_ascii_case(email.trim())),
+            "the server did not confirm that Person's primary email"
+        );
+        println!(
+            "{person_id} {}",
+            person["email"].as_str().unwrap_or_default()
+        );
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator site person set-email: {error:#}");
+            ExitCode::FAILURE
         }
     }
 }

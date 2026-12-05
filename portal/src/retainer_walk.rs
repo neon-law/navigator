@@ -807,6 +807,7 @@ pub(crate) async fn send_intake(
 ) -> Result<String, SendIntakeError> {
     let notation_row = store::notations::find_by_id(application_store, notation_id)
         .await?
+        .filter(|row| row.state != store::notations::RETIRED)
         .ok_or(SendIntakeError::NotationNotFound(notation_id))?;
     let client = store::persons::find_by_id(application_store, notation_row.person_id)
         .await?
