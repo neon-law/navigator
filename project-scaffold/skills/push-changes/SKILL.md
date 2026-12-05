@@ -24,9 +24,9 @@ jj setup` when needed. Fetch current main and rebase the intended change if main
 final signature, and run `navigator project gate`. Review every client-visible Matter Page and document Pointer before
 delivery. Keep document bytes, private notes, and credentials outside the change.
 
-For each outgoing change by the signed-in author, check for a Billing Annotation. If it is missing, ask the author for
-the actual hours in tenths and the work date before pushing. After confirmation, add `Billing-Time: <hours> <YYYY-MM-DD>
-<uuid>` as the final trailer on the signed change. Use a fresh UUID for each entry and keep the same UUID on retry.
+When the author supplies hours and a work date, run `navigator jj stage-time --hours <hours> --date <YYYY-MM-DD>`. It
+writes the Billing Annotation, retains its UUID on retry, and stages it for lawyer review. For administrative and
+flat-fee filing changes with no supplied hours, proceed directly to push.
 
 Run `navigator jj push` from the checkout root. To select a particular change, use `--revision <change-id>`. The command
 stages the signed-in author's explicit Billing Annotations for lawyer review and opens or resumes the review request on

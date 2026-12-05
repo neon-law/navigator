@@ -27,12 +27,18 @@ pub enum JjCommand {
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
-    /// Stage annotated time for lawyer review.
+    /// Write explicit time or stage an existing Billing Annotation for lawyer review.
     StageTime {
         #[arg(long, default_value = "@")]
         revision: String,
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+        /// Actual hours in tenths, for example 0.2.
+        #[arg(long, requires = "date")]
+        hours: Option<String>,
+        /// Work date in YYYY-MM-DD form.
+        #[arg(long, requires = "hours", value_parser = crate::commands::parse_calendar_date)]
+        date: Option<chrono::NaiveDate>,
     },
     /// Stage annotated time, land the change and verify deployment.
     Push {
@@ -59,11 +65,16 @@ pub async fn run(action: JjCommand) -> ExitCode {
         JjCommand::Setup { dir } => jj::run(&dir),
         JjCommand::Log { dir } => jj_log::run(&dir),
         JjCommand::Reviews { dir } => super::reviews::list(&dir).await,
-        JjCommand::StageTime { revision, dir } => {
-            jj_billing::stage_in(&dir, &revision).await.map(|()| {
+        JjCommand::StageTime {
+            revision,
+            dir,
+            hours,
+            date,
+        } => jj_billing::stage_in(&dir, &revision, hours.as_deref().zip(date))
+            .await
+            .map(|()| {
                 println!("Time staged for review in Project Billing.");
-            })
-        }
+            }),
         JjCommand::Push { revision, dir } => push::dispatch_jj(&dir, &revision).await,
         JjCommand::Policy {
             dir,
@@ -117,6 +128,23 @@ mod tests {
     use crate::projects::test_login::{answer, checkout, site};
     use serde_json::json;
 
+    #[test]
+    fn staging_accepts_explicit_time_and_date_together() {
+        use clap::Parser as _;
+
+        #[derive(clap::Parser)]
+        struct Args {
+            #[command(subcommand)]
+            _action: JjCommand,
+        }
+
+        let input = ["jj", "stage-time", "--hours", "0.2", "--date", "2026-11-20"];
+        assert!(Args::try_parse_from(input).is_ok());
+        assert!(Args::try_parse_from(&input[..4]).is_err());
+        assert!(Args::try_parse_from(["jj", "stage-time", "--date", "2026-11-20"]).is_err());
+        assert!(Args::try_parse_from(["jj", "stage-time"]).is_ok());
+    }
+
     #[tokio::test]
     async fn every_command_fails_outside_a_project_checkout() {
         let empty = tempfile::tempdir().unwrap();
@@ -128,6 +156,8 @@ mod tests {
             JjCommand::StageTime {
                 revision: revision(),
                 dir: dir(),
+                hours: None,
+                date: None,
             },
             JjCommand::Push {
                 revision: revision(),
@@ -161,6 +191,8 @@ mod tests {
         let stage = JjCommand::StageTime {
             revision: "@".into(),
             dir: dir(),
+            hours: None,
+            date: None,
         };
         assert_eq!(run(stage).await, ExitCode::FAILURE);
     }
