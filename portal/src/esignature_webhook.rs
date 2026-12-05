@@ -1009,8 +1009,10 @@ pub(crate) async fn file_external_completion(
     project: uuid::Uuid,
     envelope: &crate::signature::ExternalEnvelope,
     docs: crate::signature::CompletedDocuments,
+    filing: bool,
 ) -> Result<(), crate::signature::SignatureError> {
     use crate::signature::SignatureError;
+    let kind = if filing { "filing" } else { "unclassified" };
     let completed = envelope
         .completed_date_time
         .ok_or_else(|| SignatureError::Provider("DocuSign completion time missing".into()))?;
@@ -1075,8 +1077,7 @@ pub(crate) async fn file_external_completion(
                     existing.id,
                     store::assets::AssignSlug {
                         slug: &slug,
-                        kind: (existing.kind.as_deref() == Some("agreement"))
-                            .then_some("unclassified"),
+                        kind: (existing.kind.as_deref() == Some("agreement")).then_some(kind),
                         dry_run: false,
                     },
                 )
@@ -1089,7 +1090,7 @@ pub(crate) async fn file_external_completion(
             db,
             storage,
             project,
-            "unclassified",
+            kind,
             &envelope_id,
             &slug,
             Some(&slug),

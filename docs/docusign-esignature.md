@@ -534,6 +534,8 @@ Review the document, signers, and fields before sending from DocuSign. Read the 
 `navigator project envelope status <project> --envelope-id <id>`. A verified completion files the signed PDF and
 Certificate of Completion with that envelope ID on the same Project.
 
+Use `--filing` when both completed PDFs belong in the Project as internal Filings.
+
 ## Reconcile a filed retainer
 
 Declare the existing signed document slug on the Project. The corresponding pointer lives under `blobs/`.

@@ -396,6 +396,7 @@ async fn mount_unsent_packet(http: &MockServer, envelopes: &str, envelope: Uuid)
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One mounted draft sequence checks scope, Project binding, and provider placement.
 async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() {
     use base64::Engine as _;
     let http = MockServer::start().await;
@@ -422,6 +423,11 @@ async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() 
         })
     };
     let route = || "/app/api/envelopes".to_owned();
+    let mut unbound_filing = packet(1);
+    unbound_filing["filing"] = json!(true);
+    let refused = post_json(&fx, route(), unbound_filing).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json(refused).await["error"], "filing_project_required");
     let response = post_json(&fx, route(), packet(1)).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 
@@ -466,14 +472,18 @@ async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() 
     assert_eq!(body["senderViewUrl"], "https://docusign.example/sender");
     let mut bound = packet(1);
     bound["project_id"] = json!(fx.project);
+    bound["filing"] = json!(true);
     bound["signers"][0]["name"] = json!("Unverified input");
     let bound = post_json(&fx, route(), bound).await;
     assert_eq!(bound.status(), StatusCode::CREATED, "{}", json(bound).await);
     assert_eq!(
-        store::project_envelopes::packet_project(&fx.pg, firm, account, envelope)
+        store::project_envelopes::packet_binding(&fx.pg, firm, account, envelope)
             .await
             .unwrap(),
-        Some(fx.project),
+        Some(store::project_envelopes::PacketBinding {
+            project_id: fx.project,
+            filing: true
+        }),
     );
     assert_eq!(
         store::project_envelopes::for_project(&fx.pg, fx.project)
@@ -492,6 +502,7 @@ async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() 
         .unwrap();
     let posted: serde_json::Value = serde_json::from_slice(&captured.body).unwrap();
     assert_eq!(posted["recipients"]["signers"][0]["name"], "Pat Sample");
+    assert!(posted.get("filing").is_none());
     let sends = http
         .received_requests()
         .await

@@ -6461,12 +6461,12 @@ async fn read_project_envelope(
             .await
             .map_err(internal)?;
         let account = provider.account_id().parse().map_err(internal)?;
-        if let Some(project) =
-            store::project_envelopes::packet_project(&pg, firm, account, envelope_id)
+        if let Some(binding) =
+            store::project_envelopes::packet_binding(&pg, firm, account, envelope_id)
                 .await
                 .map_err(internal)?
         {
-            return if project == id {
+            return if binding.project_id == id {
                 Ok((envelope, None))
             } else {
                 Err(ApiError::NotFound)

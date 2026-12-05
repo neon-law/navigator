@@ -101,11 +101,11 @@ async fn observe_progress(
             .await?
             .ok_or_else(|| anyhow::anyhow!("Missing Notation"))?;
         notation.project_id
-    } else if let Some(project) =
-        store::project_envelopes::packet_project(&PostgresDb::from_env().await?, firm, account, id)
+    } else if let Some(binding) =
+        store::project_envelopes::packet_binding(&PostgresDb::from_env().await?, firm, account, id)
             .await?
     {
-        project
+        binding.project_id
     } else {
         let (fields, names) = provider.envelope_project_hints(id).await?;
         let Ok(project) = identify_project(db, firm, &envelope, &fields, &names).await? else {
@@ -401,7 +401,7 @@ async fn reconcile(state: &AppState, receipt: &Receipt) -> anyhow::Result<Outcom
     }
 
     let pg = PostgresDb::from_env().await?;
-    if let Some(project) = store::project_envelopes::packet_project(
+    if let Some(binding) = store::project_envelopes::packet_binding(
         &pg,
         receipt.firm_id,
         receipt.account_id,
@@ -409,6 +409,7 @@ async fn reconcile(state: &AppState, receipt: &Receipt) -> anyhow::Result<Outcom
     )
     .await?
     {
+        let project = binding.project_id;
         if receipt
             .project_id
             .is_some_and(|assigned| assigned != project)
@@ -433,6 +434,7 @@ async fn reconcile(state: &AppState, receipt: &Receipt) -> anyhow::Result<Outcom
             project,
             &envelope,
             docs,
+            binding.filing,
         )
         .await?;
         return Ok(Outcome::Filed(project));
@@ -495,6 +497,7 @@ async fn reconcile(state: &AppState, receipt: &Receipt) -> anyhow::Result<Outcom
                 project.id,
                 &envelope,
                 docs,
+                false,
             )
             .await?;
         }
@@ -880,6 +883,81 @@ mod tests {
             assert_eq!(journal::cursor(&pg, firm, account).await.unwrap(), None);
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn project_pdf_filing_keeps_two_internal_documents_on_completion_replay() {
+        use super::{reconcile, DocuSignSignatureProvider, Outcome, PostgresDb, Receipt, Utc};
+        use serde_json::json;
+        use std::sync::Arc;
+        use store::project_envelopes::{observe, packet_binding, record_packet_draft};
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+
+        store::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "filing-example").await;
+            let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic filing").await;
+            let pg = PostgresDb::application().await.unwrap();
+            let account = Uuid::new_v4();
+            let id = Uuid::now_v7();
+            assert!(record_packet_draft(&pg, firm, account, project.id, id, true).await.unwrap());
+            assert!(!record_packet_draft(&pg, firm, account, project.id, id, false).await.unwrap());
+            let sent = serde_json::from_value(json!({"envelopeId":id,"status":"sent","navigatorFiling":false})).unwrap();
+            observe(&pg, firm, account, project.id, Utc::now(), &sent).await.unwrap();
+            assert!(packet_binding(&pg, firm, account, id).await.unwrap().unwrap().filing);
+            assert!(packet_binding(&pg, firm, Uuid::new_v4(), id).await.unwrap().is_none());
+
+            let server = MockServer::start().await;
+            let provider = DocuSignSignatureProvider::new(
+                server.uri(), account.to_string(), "synthetic-token",
+                "signer@example.test", "Example Signer",
+            );
+            let mut state = crate::test_support::app_state(db.clone()).await;
+            let directory = tempfile::tempdir().unwrap();
+            state.storage = Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
+            state.signature_provider = Arc::new(RecoveryConnection { firm, account, provider });
+            let endpoint = format!("/v2.1/accounts/{account}/envelopes/{id}");
+            for (suffix, response) in [
+                ("", json!({"envelopeId":id,"status":"completed","completedDateTime":"2026-11-02T18:00:00Z",
+                    "envelopeDocuments":[{"name":"Document.pdf"}], "navigatorFiling":false})),
+                ("/recipients", json!({"signers":[]})),
+            ] {
+                Mock::given(method("GET")).and(path(format!("{endpoint}{suffix}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                    .expect(2).mount(&server).await;
+            }
+            for (suffix, label) in [("combined","Synthetic signed filing"),("certificate","Synthetic certificate")] {
+                Mock::given(method("GET")).and(path(format!("{endpoint}/documents/{suffix}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(pdf::render(label).unwrap()))
+                    .expect(2).mount(&server).await;
+            }
+
+            let receipt = Receipt { firm_id:firm, account_id:account, envelope_id:id, project_id:None };
+            let mut previous_ids = Vec::new();
+            for pass in 0..2 {
+                assert!(matches!(reconcile(&state, &receipt).await.unwrap(), Outcome::Filed(filed) if filed == project.id));
+                let files = store::assets::for_docusign_envelope(&db, project.id, id).await.unwrap();
+                assert_eq!(files.len(), 2);
+                for suffix in ["_certificate.pdf", "_signed.pdf"] {
+                    let file = files.iter().find(|file| file.slug.as_deref().is_some_and(|slug| slug.ends_with(suffix))).unwrap();
+                    assert_eq!(file.kind.as_deref(), Some("filing"));
+                    assert_eq!(file.visibility, "internal");
+                    assert_eq!(file.signing.is_some(), suffix == "_signed.pdf");
+                }
+                let mut ids: Vec<_> = files.iter().map(|file| file.id).collect();
+                ids.sort_unstable();
+                if pass == 0 {
+                    previous_ids = ids;
+                } else {
+                    assert_eq!(ids, previous_ids);
+                }
+            }
+            assert!(packet_binding(&pg, firm, account, id).await.unwrap().unwrap().filing);
+            assert!(server.received_requests().await.unwrap().iter().all(|request| request.method.as_str() == "GET"));
+        }).await;
     }
 
     use super::match_project;
