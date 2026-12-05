@@ -1261,6 +1261,59 @@ mod tests {
             .exists());
     }
 
+    #[test]
+    fn today_skill_upgrade_preserves_local_workspace_and_project_instructions() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace_agents = root.path().join("AGENTS.md");
+        std::fs::write(&workspace_agents, "Local workspace instructions").unwrap();
+        project(root.path(), "alpha-matter", "firm-a");
+        let checkout = root.path().join("alpha-matter");
+        let project_agents = checkout.join("AGENTS.md");
+        std::fs::write(&project_agents, "Local Project instructions").unwrap();
+        let local_skill = root.path().join(SKILLS).join("local-review");
+        std::fs::create_dir_all(&local_skill).unwrap();
+        std::fs::write(local_skill.join("SKILL.md"), "Local review").unwrap();
+
+        let project_firms = firms(&[("alpha-matter", "firm-a")]);
+        let selected = BTreeSet::from(["alpha-matter".to_owned()]);
+        let sync = |contents, dry_run| {
+            materialize_selected(
+                root.path(),
+                &[("today", contents)],
+                &project_firms,
+                &BTreeSet::new(),
+                dry_run,
+                Some(&selected),
+            )
+            .unwrap()
+        };
+        let (name, current) = project_scaffold::WORKSPACE_SKILLS
+            .iter()
+            .find(|(name, _)| *name == "today")
+            .unwrap();
+        let installed = root.path().join(SKILLS).join(name);
+        let root_link = root.path().join(CLAUDE_SKILLS).join(name);
+        let checkout_link = checkout.join(CLAUDE_SKILLS).join(name);
+        sync("Older brief", false);
+        assert!(!sync(current, true).changes.is_empty());
+        assert_eq!(skill_text(&installed), "Older brief");
+
+        sync(current, false);
+        for path in [installed, root_link, checkout_link] {
+            assert_eq!(skill_text(&path), *current);
+        }
+        assert!(sync(current, false).changes.is_empty());
+        assert_eq!(skill_text(&local_skill), "Local review");
+        assert_eq!(
+            std::fs::read_to_string(workspace_agents).unwrap(),
+            "Local workspace instructions"
+        );
+        assert_eq!(
+            std::fs::read_to_string(project_agents).unwrap(),
+            "Local Project instructions"
+        );
+    }
+
     fn firm_skill(root: &Path, slug: &str, name: &str, body: &str) {
         let dir = root
             .join(FIRM_DIRECTORY)
