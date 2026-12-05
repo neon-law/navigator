@@ -66,7 +66,16 @@ erDiagram
         datetime updated_at
         string visibility
     }
+    assistant_chat {
+        datetime created_at
+        datetime expires_at
+        uuid id
+        uuid person_id
+        string title
+        datetime updated_at
+    }
     assistant_turn {
+        uuid assistant_chat_id
         string content
         uuid id
         int input_tokens
@@ -74,6 +83,7 @@ erDiagram
         string kind
         int output_tokens
         uuid person_id
+        int position
         string tool_name
         datetime updated_at
     }
@@ -2627,6 +2637,8 @@ erDiagram
     question }o--|| answer : references
     person }o--|| asset : references
     project }o--|| asset : references
+    person }o--|| assistant_chat : references
+    assistant_chat }o--|| assistant_turn : references
     person }o--|| assistant_turn : references
     notation }o--|| attestation : references
     person }o--|| attorney_rate : references
