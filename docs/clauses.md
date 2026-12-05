@@ -96,6 +96,10 @@ Association (AAA) arbitration. `dispute_resolution@1` serves agreements under th
 | `legal_plan_arag@1` | `benefit` selects flat-fee or consultation coverage. `plan_fee` is the authorized amount. |
 | `legal_plan_legalease@1` | `cap_shape` and `member_billing` independently select coverage and billing terms. |
 
+For unsigned onboarding Templates, the Project gate reports N132 advisories when the Project names ARAG or LegalEASE, or
+the prose discusses a supported Legal Plan or AI and technology, without including the matching Clause. A committed
+signed onboarding copy exempts the draft from these advisories.
+
 LegalEASE hourly and dollar caps use `plan_cap`, `plan_rate`, and `paralegal_rate`. A contested and uncontested benefit
 uses `contested_cap`, `uncontested_cap`, and `current_scope` in place of `plan_cap`. Bind `overage_rate` for the
 discounted overage branch. Bind every amount to a `custom_usd` state. The questionnaire can skip amount states that its

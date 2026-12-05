@@ -1967,6 +1967,7 @@ fn validate_templates(
     }
 
     let rules = templates_rule_set(executed_onboarding.is_some());
+    let legal_plan = super::manifest::read(root).and_then(|manifest| manifest.legal_plan);
     let mut declared_codes = BTreeMap::new();
     for path in &paths {
         lint_project_template(
@@ -1981,6 +1982,12 @@ fn validate_templates(
             if let Some(finding) = retirable_onboarding(path, evidence) {
                 warnings.push(finding);
             }
+        } else if let Ok(contents) = fs::read_to_string(path) {
+            warnings.extend(
+                rules::clauses::onboarding_clause_advisories(&contents, legal_plan.as_deref())
+                    .into_iter()
+                    .map(|message| Finding::at(path, format!("N132: {message}"))),
+            );
         }
     }
     paths.len()
@@ -6580,6 +6587,63 @@ jobs:
             warning.contains("blobs/onboarding/retainer_signed.yaml") && warning.contains("retire"),
             "{warning}"
         );
+    }
+
+    #[test]
+    fn unsigned_onboarding_warns_once_about_a_missing_legal_plan_clause() {
+        use std::fmt::Write as _;
+
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/synthetic_matter/navigator.yaml");
+        let manifest = std::fs::read_to_string(fixture)
+            .unwrap()
+            .replace("  lawyer_dri:", "  legal_plan: ARAG\n  lawyer_dri:");
+        for (signed, pinned, plan_body) in [
+            (false, false, "ARAG covers the stated scope."),
+            (false, false, "This letter records the stated scope."),
+            (false, true, "ARAG covers the stated scope."),
+            (true, false, "ARAG covers the stated scope."),
+        ] {
+            let pointers = signed.then(|| {
+                (
+                    "onboarding/retainer_signed.yaml",
+                    signed_pointer_yaml("onboarding"),
+                )
+            });
+            let checkout = onboarding_checkout(pointers.as_slice());
+            std::fs::write(checkout.path().join("navigator.yaml"), &manifest).unwrap();
+            let mut template = project_scaffold::template_stub("onboarding");
+            if pinned {
+                template = template.replace(
+                    "workflow:",
+                    concat!(
+                        "  plan:\n    source: legal_plan_arag@1\n    inputs:\n",
+                        "      benefit: custom_single_choice__benefit\n      plan_fee: custom_usd__plan_fee\n",
+                        "workflow:"
+                    )
+                );
+                template.push_str("\n{{> plan}}\n");
+            }
+            writeln!(template, "\n{plan_body}").unwrap();
+            let path = checkout.path().join("templates/onboarding__letter.md");
+            std::fs::write(path, template).unwrap();
+
+            let (errors, warnings) = template_gate_findings(checkout.path());
+            let names_plan_clause = |finding: &str| {
+                finding.starts_with("N132: ") && finding.contains("legal_plan_arag@1")
+            };
+            assert_eq!(
+                warnings
+                    .iter()
+                    .filter(|finding| names_plan_clause(finding))
+                    .count(),
+                usize::from(!signed && !pinned)
+            );
+            assert!(
+                !errors.iter().any(|finding| names_plan_clause(finding)),
+                "{errors:?}"
+            );
+        }
     }
 
     #[test]
