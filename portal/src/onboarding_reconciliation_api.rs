@@ -101,7 +101,7 @@ pub(super) async fn reconcile(
         .await
         .map_err(internal)?;
     let account = provider.account_id().parse().map_err(internal)?;
-    if store::project_envelopes::packet_project(&pg, firm, account, input.envelope_id)
+    if store::project_envelopes::packet_binding(&pg, firm, account, input.envelope_id)
         .await
         .map_err(internal)?
         .is_some()

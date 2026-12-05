@@ -332,6 +332,8 @@ pub(super) struct PacketDraft {
     #[serde(default)]
     firm: Option<Uuid>,
     project_id: Option<Uuid>,
+    #[serde(default)]
+    filing: bool,
     subject: String,
     document_name: String,
     document_base64: String,
@@ -468,6 +470,13 @@ pub(super) async fn create_packet_draft(
     headers: axum::http::HeaderMap,
     Json(mut input): Json<PacketDraft>,
 ) -> Result<Response, ApiError> {
+    if input.filing && input.project_id.is_none() {
+        return Ok(refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "filing_project_required",
+            "Filing classification requires a Project PDF draft.",
+        ));
+    }
     let project = match input.project_id {
         Some(project_id) => {
             let project = packet_project(&state, &lawyer, project_id, &mut input).await?;
@@ -567,6 +576,7 @@ pub(super) async fn create_packet_draft(
             account,
             project.id,
             envelope_id,
+            input.filing,
         )
         .await
         .map_err(internal)?

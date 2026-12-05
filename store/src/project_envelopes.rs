@@ -59,7 +59,9 @@ pub async fn observe(
            evidence=excluded.evidence || CASE
              WHEN project_envelope.project_id=excluded.project_id
              AND project_envelope.evidence @> jsonb_build_object('navigatorPacket',true)
-             THEN jsonb_build_object('navigatorPacket',true) ELSE '{}'::jsonb END
+             THEN jsonb_build_object('navigatorPacket',true,'navigatorFiling',
+                coalesce(project_envelope.evidence->'navigatorFiling','false'::jsonb))
+             ELSE '{}'::jsonb END
          WHERE project_envelope.observed_at<=excluded.observed_at AND
            (project_envelope.project_id=excluded.project_id OR EXISTS (
              SELECT 1 FROM signature s JOIN notation n ON n.id=s.notation_id
@@ -78,32 +80,49 @@ pub async fn record_packet_draft(
     account: Uuid,
     project: Uuid,
     envelope: Uuid,
+    filing: bool,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "INSERT INTO project_envelope (firm_id,account_id,project_id,envelope_id,observed_at,evidence)
-         SELECT $1,$2,id,$4,now(),jsonb_build_object('envelopeId',$4::uuid,'status','created','navigatorPacket',true)
+         SELECT $1,$2,id,$4,now(),jsonb_build_object('envelopeId',$4::uuid,'status','created',
+             'navigatorPacket',true,'navigatorFiling',$5::boolean)
          FROM project WHERE id=$3 AND firm_id=$1
          ON CONFLICT (firm_id,account_id,envelope_id) DO UPDATE SET
-           evidence=project_envelope.evidence || jsonb_build_object('navigatorPacket',true)
-         WHERE project_envelope.project_id=excluded.project_id",
+           evidence=project_envelope.evidence || jsonb_build_object('navigatorPacket',true,'navigatorFiling',$5::boolean)
+         WHERE project_envelope.project_id=excluded.project_id
+           AND (NOT (project_envelope.evidence @> jsonb_build_object('navigatorPacket',true))
+                OR (project_envelope.evidence @> jsonb_build_object('navigatorFiling',true))=$5)",
     )
-    .bind(firm).bind(account).bind(project).bind(envelope).execute(db.pool()).await?;
+    .bind(firm).bind(account).bind(project).bind(envelope).bind(filing).execute(db.pool()).await?;
     Ok(result.rows_affected() == 1)
 }
 
+/// The Project and requested completion classification for a prepared PDF.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PacketBinding {
+    pub project_id: Uuid,
+    pub filing: bool,
+}
+
 /// A provider envelope prepared directly on a Project in the owning account.
-pub async fn packet_project(
+pub async fn packet_binding(
     db: &PostgresDb,
     firm: Uuid,
     account: Uuid,
     envelope: Uuid,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT e.project_id FROM project_envelope e JOIN project p ON p.id=e.project_id AND p.firm_id=e.firm_id
+) -> Result<Option<PacketBinding>, sqlx::Error> {
+    let row: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT e.project_id, e.evidence @> jsonb_build_object('navigatorFiling',true) AS filing
+         FROM project_envelope e JOIN project p ON p.id=e.project_id AND p.firm_id=e.firm_id
          WHERE e.firm_id=$1 AND e.account_id=$2 AND e.envelope_id=$3
          AND e.evidence @> jsonb_build_object('navigatorPacket',true)",
     )
-    .bind(firm).bind(account).bind(envelope).fetch_optional(db.pool()).await
+    .bind(firm)
+    .bind(account)
+    .bind(envelope)
+    .fetch_optional(db.pool())
+    .await?;
+    Ok(row.map(|(project_id, filing)| PacketBinding { project_id, filing }))
 }
 
 pub async fn for_project(

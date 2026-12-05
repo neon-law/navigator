@@ -1930,6 +1930,9 @@ pub enum ProjectEnvelopeCmd {
         /// Open the unsent envelope in `DocuSign` for review.
         #[arg(long)]
         open: bool,
+        /// File the completed PDF and certificate as internal Filings.
+        #[arg(long)]
+        filing: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -3236,6 +3239,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 sign,
                 anchor,
                 open,
+                filing,
                 host,
             } => {
                 projects::signature_packet::prepare_pdf(
@@ -3245,6 +3249,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     &sign,
                     &anchor,
                     open,
+                    filing,
                 )
                 .await
             }

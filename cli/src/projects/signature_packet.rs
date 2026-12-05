@@ -403,6 +403,7 @@ pub async fn prepare_pdf(
     signers: &[String],
     anchors: &[String],
     open: bool,
+    filing: bool,
 ) -> ExitCode {
     let result = async {
         let name = path
@@ -411,13 +412,11 @@ pub async fn prepare_pdf(
             .ok_or_else(|| anyhow!("Give the reviewed PDF a filename"))?;
         let pdf = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
         let (spec, packet) = reviewed_pdf(name, pdf, signers, anchors)?;
-        submit_draft(
-            host,
-            Some(project),
-            draft_request(&spec, &packet, name),
-            open,
-        )
-        .await
+        let mut request = draft_request(&spec, &packet, name);
+        if filing {
+            request["filing"] = serde_json::json!(true);
+        }
+        submit_draft(host, Some(project), request, open).await
     }
     .await;
     match result {

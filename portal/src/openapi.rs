@@ -121,6 +121,7 @@ fn add_packet_draft_operation(document: &mut Value) {
           "properties": {
             "firm": { "type": "string", "format": "uuid" },
             "project_id": { "type": "string", "format": "uuid" },
+            "filing": { "type": "boolean", "default": false, "description": "File both completed PDFs as internal Filings. Requires project_id." },
             "subject": { "type": "string", "maxLength": 100 },
             "document_name": { "type": "string" },
             "document_base64": { "type": "string" },
@@ -136,7 +137,7 @@ fn add_packet_draft_operation(document: &mut Value) {
           "403": { "description": "Lawyer tier required" },
           "404": { "description": "The Project is unavailable or outside the caller's scope" },
           "409": { "description": "choose_firm: more than one reachable Firm DocuSign account and no `firm`" },
-          "422": { "description": "invalid_packet: an unreadable PDF, a field off the packet's pages, an undeclared role, or a signer with no signature field" },
+          "422": { "description": "invalid_packet: an unreadable PDF, a field off the packet's pages, an undeclared role, or a signer with no signature field. filing_project_required: filing needs project_id" },
           "503": { "description": "docusign_not_configured" }
         }
       }

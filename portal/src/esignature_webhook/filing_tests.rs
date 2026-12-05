@@ -201,6 +201,7 @@ async fn external_completion_files_two_classifiable_document_pointers_on_replay(
                     signed_pdf: pdf::render("Synthetic signed document").unwrap(),
                     certificate_pdf: pdf::render("Synthetic certificate").unwrap(),
                 },
+                false,
             )
             .await
             .unwrap();
