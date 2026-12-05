@@ -160,7 +160,10 @@ pub enum MatterFolder {
     /// Letters served on, or received from, another party.
     #[serde(rename = "Correspondence (Served)")]
     CorrespondenceServed,
-    /// Original messages filed as correspondence.
+    /// A matter's optional folder for original email.
+    #[serde(rename = "Emails")]
+    Emails,
+    /// The previous folder name for filed email, retained for existing pointers.
     #[serde(rename = "Mail (Correspondence)")]
     MailCorrespondence,
     /// Receipts and other evidence of costs incurred on the Project.
@@ -213,11 +216,12 @@ pub enum MatterFolder {
 impl MatterFolder {
     /// Every matter folder, in the order a Finder window lists them,
     /// including the bare `Discovery` folder older checkouts hold.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::ClientProduction,
         Self::ClientProductionAgreements,
         Self::ClientProductionScreenshots,
         Self::CorrespondenceServed,
+        Self::Emails,
         Self::Costs,
         Self::MailCorrespondence,
         Self::Discovery,
@@ -235,8 +239,7 @@ impl MatterFolder {
         Self::StipulationsWorkProduct,
     ];
 
-    /// The tree a fresh checkout creates (LAW-215): [`Self::ALL`] without
-    /// the bare `Discovery` folder, which only a migration refiles.
+    /// Managed folders used for provider folder mapping and reconciliation.
     pub const TREE: [Self; 18] = [
         Self::ClientProduction,
         Self::ClientProductionAgreements,
@@ -258,15 +261,6 @@ impl MatterFolder {
         Self::StipulationsWorkProduct,
     ];
 
-    /// The lawyer-named subfolders a fresh checkout also creates empty
-    /// (LAW-215), as paths below `documents/`. They are not Matter Folders:
-    /// a document below one files in its parent and keeps the subfolder in
-    /// its slug, like any folder a lawyer makes.
-    pub const SEEDED_SUBFOLDERS: [&'static str; 2] = [
-        "Work Product/Discovery (Work Product)/Evidence Summaries",
-        "Work Product/Pleadings (Work Product)/Answer",
-    ];
-
     /// The folder's name on disk and in a pointer's `folder:` key.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -275,6 +269,7 @@ impl MatterFolder {
             Self::ClientProductionAgreements => "Client Production/Agreements",
             Self::ClientProductionScreenshots => "Client Production/Screenshots",
             Self::CorrespondenceServed => "Correspondence (Served)",
+            Self::Emails => "Emails",
             Self::MailCorrespondence => "Mail (Correspondence)",
             Self::Costs => "Costs",
             Self::Discovery => "Discovery",
@@ -329,6 +324,7 @@ impl MatterFolder {
             Self::ClientProduction
             | Self::CorrespondenceServed
             | Self::Costs
+            | Self::Emails
             | Self::MailCorrespondence
             | Self::Discovery
             | Self::DiscoveryServed
@@ -391,7 +387,7 @@ impl MatterFolder {
     pub const fn default_kind(self) -> &'static str {
         match self {
             Self::ClientProduction => "exhibit",
-            Self::CorrespondenceServed | Self::MailCorrespondence => "letter",
+            Self::CorrespondenceServed | Self::Emails | Self::MailCorrespondence => "letter",
             Self::Costs => "receipt",
             Self::DocketFilings => "pleading",
             Self::ClientCallsWorkProduct => "transcript",

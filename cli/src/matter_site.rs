@@ -198,15 +198,48 @@ pub enum DocumentAction {
         /// Transcript quality marker. Only accepted when `--kind transcript`.
         #[arg(long, value_parser = parse_transcript_quality)]
         quality: Option<String>,
+        /// Land the generated Pointer through the Project's protected review lane.
+        #[arg(long, conflicts_with = "dir")]
+        land: bool,
         #[command(flatten)]
         execution: ExecutionArgs,
     },
-    /// OCR a PDF revision locally or file a reviewed transcript.
+    /// Rewrite a PDF locally as rendered pages for review before service.
+    Sanitize {
+        /// Project code matching the current checkout.
+        #[arg(long)]
+        project: String,
+        /// Source PDF to leave intact.
+        #[arg(long)]
+        file: PathBuf,
+        /// New PDF path for the distribution copy.
+        #[arg(long)]
+        out: PathBuf,
+        /// Approved current letterhead PDF for the Project Brand.
+        #[arg(long)]
+        letterhead: PathBuf,
+        /// Record a separate internal Document after local checks pass.
+        #[arg(long)]
+        record: bool,
+    },
+    /// Create a timecoded, unverified recording transcript locally with Whisper.
+    TranscribeMedia {
+        /// Local audio or video recording.
+        #[arg(long)]
+        file: PathBuf,
+        /// Already installed whisper.cpp model file.
+        #[arg(long)]
+        model: PathBuf,
+        /// New Markdown path for the unverified transcript.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// OCR a PDF revision locally or file a reviewed PDF or recording transcript.
     #[command(after_long_help = DOCUMENT_TRANSCRIBE_HELP)]
     Transcribe {
         /// Source document pointer under `blobs/`, or its bytes under `documents/`.
         pointer: PathBuf,
-        /// File a UTF-8 transcript already reviewed against this source PDF.
+        /// File a UTF-8 transcript reviewed against this exact source revision.
         #[arg(long)]
         text_file: Option<PathBuf>,
     },
@@ -863,6 +896,7 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
             folder,
             quality,
             execution,
+            land,
         } => {
             if let Some(dir) = dir {
                 return remote::document_upload_directory(
@@ -882,7 +916,7 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
             let Some(file) = file else {
                 return ExitCode::from(2);
             };
-            remote::document_upload(
+            remote::document_upload_landing(
                 host.host.as_deref(),
                 &project,
                 &file,
@@ -894,8 +928,19 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
                 quality.as_deref(),
                 &execution.record(),
                 folder,
+                land,
             )
             .await
+        }
+        DocumentAction::Sanitize {
+            project,
+            file,
+            out,
+            letterhead,
+            record,
+        } => crate::document_sanitize::run(project, file, out, letterhead, record).await,
+        DocumentAction::TranscribeMedia { file, model, out } => {
+            crate::media_transcribe::run(file, model, out).await
         }
         DocumentAction::Transcribe { pointer, text_file } => {
             remote::document_transcribe(&pointer, text_file.as_deref()).await
@@ -1156,6 +1201,7 @@ mod tests {
     #[tokio::test]
     async fn an_upload_without_a_file_or_directory_stops() {
         let code = run_document(DocumentAction::Upload {
+            land: false,
             host: HostOpt { host: None },
             project: "sample-matter".into(),
             file: None,

@@ -78,7 +78,6 @@ pub fn slug_from_pointer(root: &Path, pointer: &Path) -> Result<String> {
             crate::document_sync::POINTER_DIRECTORY
         ));
     }
-    // A matter folder is where the bytes live, not part of the slug (LAW-189).
     slash_path(&crate::document_sync::slug_of_document_bytes(root, relative)?.0)
 }
 
@@ -289,8 +288,7 @@ pub fn lexical(root: &Path, path: &Path) -> PathBuf {
 
 /// Refuse a `get` destination inside this checkout's `blobs/` tree, and inside
 /// its `documents/` tree except the one file `project sync` itself manages for
-/// `pointer`: its own raw copy (`documents/<slug>` for `blobs/<slug>.yaml`),
-/// and only while Git ignores it. Fetched
+/// `pointer`: the path named by its placement, and only while Git ignores it. Fetched
 /// bytes can then refresh that copy but never land where a commit would stage
 /// them or overwrite a different document.
 fn refuse_destination_in_documents(root: &Path, pointer: &Path, out: &Path) -> Result<()> {
@@ -306,9 +304,13 @@ fn refuse_destination_in_documents(root: &Path, pointer: &Path, out: &Path) -> R
     if !target.starts_with(&documents_dir) {
         return Ok(());
     }
-    let managed_copy = slug_from_pointer(root, &lexical(root, pointer))
-        .ok()
-        .map(|slug| documents_dir.join(slug));
+    let pointer = lexical(root, pointer);
+    let managed_copy = if let Ok(slug) = slug_from_pointer(root, &pointer) {
+        read_pointer(&pointer_yaml_path(root, &pointer)?)?
+            .map(|local| crate::document_layout::document_path(root, Path::new(&slug), &local))
+    } else {
+        None
+    };
     if managed_copy.as_deref() != Some(target.as_path()) {
         return Err(anyhow!(
             "refusing to write into {} — fetched bytes must never enter a Project repository \
@@ -327,7 +329,8 @@ fn refuse_destination_in_documents(root: &Path, pointer: &Path, out: &Path) -> R
 /// `navigator site document get <pointer> [--version N] --out <path>`.
 pub async fn get(pointer: &Path, version: Option<usize>, out: &Path) -> ExitCode {
     run(async {
-        let root = Path::new(".");
+        let root = std::env::current_dir().context("read current Project checkout")?;
+        let root = root.as_path();
         refuse_destination_in_documents(root, pointer, out)?;
         let Chain {
             live,
@@ -982,11 +985,27 @@ mod tests {
                 .success());
         };
         git(&["init", "--quiet"]);
-        std::fs::create_dir_all(root.path().join("documents/pleadings")).unwrap();
+        std::fs::create_dir_all(root.path().join("documents/Docket Filings/pleadings")).unwrap();
         std::fs::create_dir_all(root.path().join("blobs/pleadings")).unwrap();
         std::fs::write(
             root.path().join(".gitignore"),
             crate::projects::repository::ROOT_GITIGNORE,
+        )
+        .unwrap();
+        let pointer = serde_json::json!({
+            "kind": "pleading",
+            "visibility": "internal",
+            "current_version": {
+                "version": 1,
+                "asset_id": uuid::Uuid::nil(),
+                "created_at": "2026-01-01T00:00:00Z",
+                "sha256": "a".repeat(64),
+                "size_bytes": 5,
+            },
+        });
+        std::fs::write(
+            root.path().join("blobs/pleadings/motion.pdf.yaml"),
+            serde_yaml::to_string(&pointer).unwrap(),
         )
         .unwrap();
         root
@@ -1000,7 +1019,7 @@ mod tests {
         let other = refuse_destination_in_documents(
             root.path(),
             pointer,
-            Path::new("documents/pleadings/other.pdf"),
+            Path::new("documents/Docket Filings/pleadings/other.pdf"),
         )
         .unwrap_err()
         .to_string();
@@ -1013,16 +1032,18 @@ mod tests {
     #[test]
     fn the_pointers_own_gitignored_copy_may_be_refreshed() {
         let root = checkout();
-        let copy = root.path().join("documents/pleadings/motion.pdf");
+        let copy = root
+            .path()
+            .join("documents/Docket Filings/pleadings/motion.pdf");
         std::fs::write(&copy, b"stale").unwrap();
         for pointer in [
             "blobs/pleadings/motion.pdf.yaml",
-            "documents/pleadings/motion.pdf",
+            "documents/Docket Filings/pleadings/motion.pdf",
         ] {
             refuse_destination_in_documents(
                 root.path(),
                 Path::new(pointer),
-                Path::new("documents/pleadings/motion.pdf"),
+                Path::new("documents/Docket Filings/pleadings/motion.pdf"),
             )
             .unwrap();
         }
@@ -1035,7 +1056,7 @@ mod tests {
         let error = refuse_destination_in_documents(
             root.path(),
             Path::new("blobs/pleadings/motion.pdf.yaml"),
-            Path::new("documents/pleadings/motion.pdf"),
+            Path::new("documents/Docket Filings/pleadings/motion.pdf"),
         )
         .unwrap_err()
         .to_string();

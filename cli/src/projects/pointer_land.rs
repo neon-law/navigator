@@ -1,0 +1,385 @@
+//! Deliver an explicit set of generated pointers from an isolated Project worktree.
+use std::path::{Path, PathBuf};
+
+use anyhow::{ensure, Context, Result};
+
+use super::lifecycle::{git, git_text};
+
+const MAIN: &str = "refs/remotes/origin/main";
+
+pub fn require_checkout(root: &Path) -> Result<PathBuf> {
+    let root = root.canonicalize().context("resolve Project checkout")?;
+    let git_root = git_text(&root, &["rev-parse", "--show-toplevel"])?;
+    ensure!(
+        Path::new(&git_root).canonicalize()? == root,
+        "--land requires the Project repository root"
+    );
+    ensure!(
+        super::manifest::read(&root).is_some_and(|manifest| manifest.project.is_some()),
+        "--land requires a Project checkout"
+    );
+    Ok(root)
+}
+
+struct SelectedPointer {
+    relative: String,
+    bytes: Vec<u8>,
+}
+
+fn selected_pointers(root: &Path, paths: &[PathBuf]) -> Result<Vec<SelectedPointer>> {
+    let mut selected = std::collections::BTreeMap::new();
+    crate::document_sync::ensure_documents_tree_is_safe(&root.join("blobs"))?;
+    for path in paths {
+        let path = crate::document_read::lexical(root, path);
+        let relative = path.strip_prefix(root)?;
+        ensure!(
+            relative.starts_with("blobs")
+                && relative.extension().is_some_and(|ext| ext == "yaml")
+                && crate::document_sync::slug_for_pointer(relative).is_some(),
+            "pointer landing accepts only generated YAML under blobs/"
+        );
+        crate::document_sync::ensure_document_path_is_safe(root, &path, false, true)?;
+        let bytes = std::fs::read(&path)?;
+        let text = std::str::from_utf8(&bytes).context("the staged pointer is not UTF-8")?;
+        model::document_pointers::DocumentPointer::from_yaml(text)?;
+        selected.insert(crate::document_sync::slash_path(relative)?, bytes);
+    }
+    Ok(selected
+        .into_iter()
+        .map(|(relative, bytes)| SelectedPointer { relative, bytes })
+        .collect())
+}
+
+pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<()> {
+    if paths.is_empty() {
+        println!("No generated pointers to land.");
+        return Ok(());
+    }
+    let root = require_checkout(root)?;
+    let pointers = selected_pointers(&root, paths)?;
+    let origin = git_text(&root, &["remote", "get-url", "origin"])?;
+    super::workspace::verify_checkout_binding(&root, &origin).await?;
+    git_text(
+        &root,
+        &[
+            "fetch",
+            "--no-tags",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
+    )
+    .context("refresh the Project's origin/main")?;
+    if pointers.iter().all(|pointer| {
+        revision_bytes(&root, &pointer.relative).is_some_and(|bytes| bytes == pointer.bytes)
+    }) {
+        println!("All generated pointers are already on origin/main.");
+        return finish_checkout(&root);
+    }
+    let scratch = tempfile::tempdir().context("prepare isolated Project landing worktree")?;
+    let checkout = scratch.path().join("checkout");
+    let checkout_arg = checkout.to_str().context("unsupported worktree path")?;
+    git_text(
+        &root,
+        &["worktree", "add", "--detach", "--", checkout_arg, MAIN],
+    )?;
+    let result = async {
+        let working = super::manifest::read(&root).context("read source checkout manifest")?;
+        let reviewed = super::manifest::read(&checkout).context("read origin/main manifest")?;
+        ensure!(
+            working.project == reviewed.project
+                && working.host == reviewed.host
+                && working.firm == reviewed.firm
+                && working.brand == reviewed.brand,
+            "origin/main is bound to a different Project, host, Firm, or Brand"
+        );
+        land_isolated(&checkout, pointers).await
+    }
+    .await;
+    // A failed remote review keeps its topic branch for the existing push resume command.
+    let cleanup = git_text(
+        &root,
+        &["worktree", "remove", "--force", "--", checkout_arg],
+    );
+    match (result, cleanup) {
+        (Ok(()), Ok(_)) => {
+            git_text(
+                &root,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "origin",
+                    "+refs/heads/main:refs/remotes/origin/main",
+                ],
+            )?;
+            finish_checkout(&root)
+        }
+        (Err(error), _) => Err(error.context("Pointer files remain in the source checkout")),
+        (Ok(()), Err(error)) => {
+            let retained = scratch.keep();
+            Err(error.context(format!(
+                "Review completed; isolated worktree retained at {}",
+                retained.display()
+            )))
+        }
+    }
+}
+
+async fn land_isolated(checkout: &Path, pointers: Vec<SelectedPointer>) -> Result<()> {
+    for pointer in pointers {
+        let path = checkout.join(pointer.relative);
+        crate::document_sync::ensure_documents_tree_is_safe(&checkout.join("blobs"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        crate::document_sync::ensure_document_path_is_safe(checkout, &path, true, true)?;
+        std::fs::write(path, pointer.bytes)?;
+    }
+    let branch = format!("codex/file-documents-{}", uuid::Uuid::now_v7());
+    super::push::dispatch(
+        checkout,
+        "main",
+        Some(&branch),
+        "File Project documents",
+        None,
+        false,
+    )
+    .await
+    .with_context(|| format!("If the topic already exists, resume repository push on {branch}"))
+}
+
+fn revision_bytes(root: &Path, path: &str) -> Option<Vec<u8>> {
+    let target = format!("{MAIN}:{path}");
+    git(root, &["cat-file", "blob", &target])
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| output.stdout)
+}
+
+fn dirty_paths(root: &Path) -> Result<Vec<String>> {
+    let output = git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ],
+    )?;
+    ensure!(
+        output.status.success(),
+        "cannot inspect local working changes"
+    );
+    let status = std::str::from_utf8(&output.stdout).context("checkout paths must be UTF-8")?;
+    status
+        .split_terminator('\0')
+        .map(|entry| {
+            let path = entry.get(3..).context("invalid Git status record")?;
+            ensure!(!path.is_empty(), "invalid empty Git status path");
+            Ok(path.to_owned())
+        })
+        .collect()
+}
+
+fn all_match_upstream(root: &Path, paths: &[String]) -> bool {
+    paths.iter().all(|relative| {
+        let local = root.join(relative);
+        let Ok(metadata) = local.symlink_metadata() else {
+            return false;
+        };
+        if !metadata.is_file()
+            || crate::document_sync::ensure_document_path_is_safe(root, &local, false, true)
+                .is_err()
+        {
+            return false;
+        }
+        let Some(remote) = revision_bytes(root, relative) else {
+            return false;
+        };
+        let index = git(
+            root,
+            &[
+                "--literal-pathspecs",
+                "diff",
+                "--cached",
+                "--quiet",
+                MAIN,
+                "--",
+                relative,
+            ],
+        );
+        let index_matches = index.is_ok_and(|result| result.status.success());
+        let unstaged = git(
+            root,
+            &[
+                "--literal-pathspecs",
+                "diff",
+                "--cached",
+                "--quiet",
+                "--",
+                relative,
+            ],
+        );
+        let index_unchanged = unstaged.is_ok_and(|result| result.status.success());
+        (index_matches || index_unchanged)
+            && std::fs::read(local).is_ok_and(|bytes| bytes == remote)
+    })
+}
+
+fn can_fast_forward(root: &Path) -> bool {
+    git_text(root, &["symbolic-ref", "--short", "HEAD"]).is_ok_and(|branch| branch == "main")
+        && git(root, &["merge-base", "--is-ancestor", "HEAD", MAIN])
+            .is_ok_and(|result| result.status.success())
+}
+
+pub(super) fn stale_checkout(root: &Path) -> bool {
+    can_fast_forward(root)
+        && git_text(root, &["rev-list", "--count", &format!("HEAD..{MAIN}")])
+            .is_ok_and(|count| count != "0")
+        && dirty_paths(root)
+            .is_ok_and(|paths| !paths.is_empty() && all_match_upstream(root, &paths))
+}
+
+pub(crate) fn reconcile_local(root: &Path, apply: bool) -> Result<()> {
+    let root = require_checkout(root)?;
+    if stale_checkout(&root) {
+        if apply {
+            finish_checkout(&root)?;
+        } else {
+            println!("Local changes already match fetched origin/main. Use --apply to fast-forward and retain a backup stash.");
+        }
+    } else {
+        ensure!(
+            !apply,
+            "no duplicate local edits on a fast-forwardable main"
+        );
+        println!("No duplicate local edits on a fast-forwardable main.");
+    }
+    Ok(())
+}
+
+fn finish_checkout(root: &Path) -> Result<()> {
+    if !can_fast_forward(root) {
+        println!("The review merged. Local fast-forward requires main with no divergent commits.");
+        return Ok(());
+    }
+    let paths = dirty_paths(root)?;
+    if !all_match_upstream(root, &paths) {
+        println!(
+            "The review merged. Local work has additional changes; the checkout is preserved."
+        );
+        return Ok(());
+    }
+    let backup = if paths.is_empty() {
+        None
+    } else {
+        let old = git_text(root, &["rev-parse", "--verify", "refs/stash"]).ok();
+        let mut arguments = vec![
+            "--literal-pathspecs",
+            "stash",
+            "push",
+            "--include-untracked",
+            "-m",
+            "Navigator: changes already on origin/main",
+            "--",
+        ];
+        arguments.extend(paths.iter().map(String::as_str));
+        git_text(root, &arguments)
+            .context("save a backup of local changes already on origin/main")?;
+        let saved = git_text(root, &["rev-parse", "--verify", "refs/stash"])?;
+        ensure!(
+            Some(&saved) != old.as_ref(),
+            "Git did not create the expected backup"
+        );
+        println!("Saved local changes in Git stash {saved}.");
+        Some(saved)
+    };
+    match git_text(root, &["merge", "--ff-only", MAIN]) {
+        Ok(_) => {
+            println!("Local main now matches origin/main.");
+            Ok(())
+        }
+        Err(error) => {
+            if let Some(backup) = backup {
+                git_text(root, &["stash", "apply", "--index", &backup])
+                    .with_context(|| format!("Local fast-forward failed: {error:#}. Restore from stash {backup} if needed"))?;
+            }
+            Err(error.context("The review merged; could not fast-forward local main"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> tempfile::TempDir {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        git_text(root, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        for (key, value) in [
+            ("commit.gpgsign", "false"),
+            ("user.name", "Synthetic"),
+            ("user.email", "synthetic@example.test"),
+        ] {
+            git_text(root, &["config", key, value]).unwrap();
+        }
+        std::fs::write(root.join("navigator.yaml"), "project: synthetic\n").unwrap();
+        git_text(root, &["add", "navigator.yaml"]).unwrap();
+        git_text(root, &["commit", "-m", "base"]).unwrap();
+        fixture
+    }
+
+    #[test]
+    fn reapply_duplicate_changes_fast_forwards_and_preserves_a_git_backup() {
+        let fixture = setup();
+        let root = fixture.path();
+        let base = git_text(root, &["rev-parse", "HEAD"]).unwrap();
+        git_text(root, &["switch", "-c", "reviewed"]).unwrap();
+        std::fs::write(root.join("proof.txt"), "synthetic revision\n").unwrap();
+        git_text(root, &["add", "proof.txt"]).unwrap();
+        git_text(root, &["commit", "-m", "merged"]).unwrap();
+        let merged = git_text(root, &["rev-parse", "HEAD"]).unwrap();
+        git_text(root, &["update-ref", MAIN, &merged]).unwrap();
+        git_text(root, &["switch", "main"]).unwrap();
+        std::fs::write(root.join("proof.txt"), "synthetic revision\n").unwrap();
+        std::fs::write(root.join("other.txt"), "other work\n").unwrap();
+        assert!(!stale_checkout(root));
+        assert!(reconcile_local(root, true).is_err());
+        assert_eq!(git_text(root, &["rev-parse", "HEAD"]).unwrap(), base);
+        std::fs::remove_file(root.join("other.txt")).unwrap();
+        assert!(stale_checkout(root));
+        reconcile_local(root, false).unwrap();
+        assert_eq!(git_text(root, &["rev-parse", "HEAD"]).unwrap(), base);
+        reconcile_local(root, true).unwrap();
+        assert_eq!(git_text(root, &["rev-parse", "HEAD"]).unwrap(), merged);
+        let backup = git_text(root, &["show", "refs/stash^3:proof.txt"]).unwrap();
+        assert_eq!(backup, "synthetic revision");
+        assert!(dirty_paths(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn selection_refuses_raw_bytes_and_carries_only_named_validated_pointers() {
+        let fixture = setup();
+        let root = fixture.path();
+        let pointer = serde_json::json!({
+            "kind": "pleading", "visibility": "internal",
+            "current_version": { "version": 1, "asset_id": uuid::Uuid::max(),
+                "created_at": "2026-01-01T00:00:00Z", "sha256": "a".repeat(64), "size_bytes": 1 }
+        });
+        let yaml = serde_yaml::to_string(&pointer).unwrap();
+        for relative in [
+            "blobs/first.pdf.yaml",
+            "blobs/other.pdf.yaml",
+            "documents/first.pdf",
+        ] {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &yaml).unwrap();
+        }
+        let first = selected_pointers(root, &[root.join("blobs/first.pdf.yaml")]).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].relative, "blobs/first.pdf.yaml");
+        assert!(selected_pointers(root, &[root.join("documents/first.pdf")]).is_err());
+    }
+}

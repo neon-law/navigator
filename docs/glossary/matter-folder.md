@@ -3,23 +3,24 @@ title: "Matter Folder"
 description: "A Matter Folder is one of the lawyer-facing folders in a Project checkout that hold git-ignored bytes."
 ---
 
-One of the folders `navigator project sync` creates under a Project checkout's `documents/`: `Client Production`,
-`Correspondence (Served)`, `Costs`, `Discovery (Served)`, `Docket Filings`, `Court Rules`, `Engagement`, `Work Product`,
-and its seven fixed subfolders, each suffixed so it reads unambiguously out of context — `Client Calls (Work Product)`,
-`Correspondence (Work Product)`, `Discovery (Work Product)`, `Motions (Work Product)`, `Pleadings (Work Product)`,
-`Research (Work Product)`, and `Stipulations (Work Product)` — and the two fixed subfolders below `Client Production`:
-`Agreements` and `Screenshots` (LAW-215). Sync also creates two empty lawyer subfolders, `Discovery (Work
-Product)/Evidence Summaries` and `Pleadings (Work Product)/Answer`. A lawyer browses them in Finder the way a
-case-management system groups a matter's papers. Each holds [Document](document.md) [Blobs](blob.md) only, and Git
-ignores them.
+A Matter Folder holds Git-ignored [Document](document.md) bytes in a Project checkout. On a fresh checkout, `navigator
+project sync` creates five folders under `documents/`:
 
-The `(Work Product)` suffix separates the firm's drafts from what was actually served (`Correspondence (Work Product)`
-against `Correspondence (Served)`), and a downloaded or attached file reads unambiguously out of context. The bare
-`Discovery` folder a five-folder checkout holds predates LAW-215: a fresh checkout never creates it, and `navigator
-project repository migrate-folders` refiles it onto `Discovery (Served)`. For a document created in the checkout,
-lawyer-made subfolders inside a Matter Folder (one per motion, `Evidence Summaries/`, `Answer/`) stay part of the
-[Document Identity](document-identity.md) slug; the fixed `(Work Product)` names do not. Recursive Drive imports use the
-separate placement described below.
+- `Client Production`
+- `Correspondence (Served)`
+- `Docket Filings`
+- `Engagement`
+- `Work Product`
+
+`Work Product` has seven default subfolders: Client Calls, Correspondence, Discovery, Motions, Pleadings, Research, and
+Stipulations. Each carries the `(Work Product)` suffix. Sync leaves the folders in an established checkout to the
+lawyer. A matter can add an optional `Emails` folder for original email. Paper correspondence belongs in `Correspondence
+(Served)`.
+
+New files synced from a Matter Folder keep the path below `documents/` in their [Document
+Identity](document-identity.md). For example, `documents/Docket Filings/DKT 0004 - Notice.pdf` gets `blobs/Docket
+Filings/DKT 0004 - Notice.pdf.yaml`. The same path rule applies to Work Product subfolders. Sync uses each existing
+Pointer's identity and placement, including recognized legacy folders and rootless slugs.
 
 A document's [Pointer](pointer.md) lives at `blobs/<slug>.yaml`, never in a Matter Folder. Its optional `folder:` key
 names the Matter Folder — a `Work Product` subfolder's name is its whole path below `documents/`. Without one, the
@@ -30,8 +31,6 @@ folder follows from `kind`: `exhibit` → Client Production, `letter` → Corres
 Production/Screenshots` subfolders (LAW-215) hold their documents only where a pointer's `folder:` names them or a
 migration filed them there; no `kind` maps to them by default. New files dropped into Motions (Work Product) upload as
 `filing` with their folder recorded explicitly.
-
-The `Mail (Correspondence)` folder holds original .eml messages.
 
 The Documents page shows folders that contain a Document the reader can see, directly or in a subfolder. Each Document
 appears at its path below `documents/`. The page reads the live Document's folder and falls back to its kind's default.

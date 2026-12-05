@@ -1975,41 +1975,84 @@ fn site_sync_and_site_pull_are_gone() {
     }
 }
 
-/// LAW-189: a fresh checkout gets every matter folder under `documents/`,
-/// and `blobs/`, even with no documents.
-/// LAW-215: a fresh checkout gets the extended matter folder tree, which
-/// creates `Discovery (Served)` and the seven `Work Product` subfolders and
-/// leaves the bare `Discovery` folder to a migration.
 #[tokio::test(flavor = "multi_thread")]
-async fn project_sync_gives_a_fresh_checkout_the_matter_folder_tree() {
+async fn project_sync_seeds_only_the_default_folders_and_respects_later_changes() {
     let fx = checkout().await;
     mount_inventory(&fx.server, fx.project_id, Vec::new()).await;
 
     let (output, stdout, stderr) = fx.sync(&[]).await;
-
     assert!(output.status.success(), "{stdout}{stderr}");
     let root = fx.root.path();
-    for folder in [
-        "documents/Client Production",
-        "documents/Correspondence (Served)",
-        "documents/Discovery (Served)",
-        "documents/Docket Filings",
-        "documents/Court Rules",
-        "documents/Engagement",
-        "documents/Work Product",
-        "documents/Work Product/Client Calls (Work Product)",
-        "documents/Work Product/Correspondence (Work Product)",
-        "documents/Work Product/Discovery (Work Product)",
-        "documents/Work Product/Motions (Work Product)",
-        "documents/Work Product/Pleadings (Work Product)",
-        "documents/Work Product/Research (Work Product)",
-        "documents/Work Product/Stipulations (Work Product)",
-        "blobs",
-    ] {
-        assert!(root.join(folder).is_dir(), "missing {folder}/");
-    }
-    assert!(!root.join("documents/Discovery").exists());
+    let names = |dir: &str| {
+        let mut names: Vec<_> = fs::read_dir(root.join(dir))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names("documents"),
+        [
+            "Client Production",
+            "Correspondence (Served)",
+            "Docket Filings",
+            "Engagement",
+            "Work Product",
+        ]
+    );
+    assert_eq!(
+        names("documents/Work Product"),
+        [
+            "Client Calls (Work Product)",
+            "Correspondence (Work Product)",
+            "Discovery (Work Product)",
+            "Motions (Work Product)",
+            "Pleadings (Work Product)",
+            "Research (Work Product)",
+            "Stipulations (Work Product)",
+        ]
+    );
+    assert!(names("documents/Client Production").is_empty());
+    assert!(names("documents/Work Product/Discovery (Work Product)").is_empty());
+    assert!(root.join("blobs").is_dir());
+
+    fs::remove_dir(root.join("documents/Engagement")).unwrap();
+    fs::create_dir(root.join("documents/Work Product/Client Notes")).unwrap();
+    let (output, stdout, stderr) = fx.sync(&[]).await;
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(!root.join("documents/Engagement").exists());
+    assert!(root.join("documents/Work Product/Client Notes").is_dir());
     assert!(writes(&fx.server).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scoped_sync_files_one_new_document_under_its_rooted_identity() {
+    let fx = checkout().await;
+    mount_inventory(&fx.server, fx.project_id, Vec::new()).await;
+    let asset = Uuid::now_v7();
+    mount_revision_receipt(&fx.server, fx.project_id, asset, FILED, 1, None).await;
+    let slug = "Docket Filings/DKT 0004 - Notice.pdf";
+    let local = format!("documents/{slug}");
+    write(fx.root.path(), &local, FILED);
+    write(
+        fx.root.path(),
+        "documents/Docket Filings/DKT 0005 - Order.pdf",
+        NEWER,
+    );
+    let (output, stdout, stderr) = fx.sync(&["--only", &local, "--yes"]).await;
+    assert!(output.status.success(), "{stdout}{stderr}");
+    let uploads = writes(&fx.server).await;
+    assert_eq!(uploads.len(), 1);
+    let request = String::from_utf8_lossy(&uploads[0].body);
+    assert!(request.contains(slug), "{request}");
+    assert!(fx.root.path().join(format!("blobs/{slug}.yaml")).is_file());
+    assert!(!fx
+        .root
+        .path()
+        .join("blobs/DKT 0004 - Notice.pdf.yaml")
+        .exists());
+    assert_eq!(fs::read(fx.root.path().join(&local)).unwrap(), FILED);
 }
 
 /// LAW-189: a Project synced before the matter folders moves every pointer
@@ -2154,7 +2197,7 @@ fn migrate_documents_moves_flat_pointers_offline_and_is_idempotent() {
         fs::read(root.path().join("documents/Docket Filings/complaint.pdf")).unwrap(),
         FILED
     );
-    assert!(root.path().join("documents/Discovery (Served)").is_dir());
+    assert!(!root.path().join("documents/Discovery (Served)").exists());
 
     let second = migrate(&[]);
     assert!(second.contains("0 file(s) moved"), "{second}");
@@ -2407,7 +2450,7 @@ async fn scoped_sync_refiles_before_attempting_the_missing_local_copy() {
 async fn project_sync_files_draft_motions_with_an_accepted_document_kind() {
     let fx = checkout().await;
     let folder = "Work Product/Motions (Work Product)";
-    let slug = "dismiss/draft.pdf";
+    let slug = "Work Product/Motions (Work Product)/dismiss/draft.pdf";
     mount_inventory(&fx.server, fx.project_id, Vec::new()).await;
     Mock::given(method("POST"))
         .and(path(format!(
@@ -2425,7 +2468,7 @@ async fn project_sync_files_draft_motions_with_an_accepted_document_kind() {
         }))
         .mount(&fx.server)
         .await;
-    write(fx.root.path(), &format!("documents/{folder}/{slug}"), FILED);
+    write(fx.root.path(), &format!("documents/{slug}"), FILED);
 
     let (output, stdout, stderr) = fx.sync(&["--yes"]).await;
 
@@ -2433,7 +2476,10 @@ async fn project_sync_files_draft_motions_with_an_accepted_document_kind() {
     let pointer = fx.pointer(slug);
     assert_eq!(pointer.kind, "filing");
     assert_eq!(pointer.matter_folder().as_str(), folder);
-    assert_eq!(fx.local(slug), FILED);
+    assert_eq!(
+        fs::read(fx.root.path().join("documents").join(slug)).unwrap(),
+        FILED
+    );
 }
 
 /// A file dropped into Client Production is filed as an exhibit, and its
@@ -2467,6 +2513,11 @@ async fn project_sync_files_client_production_as_an_exhibit() {
     let posts = writes(&fx.server).await;
     let body: serde_json::Value = serde_json::from_slice(&posts[0].body).unwrap();
     assert_eq!(body["kind"], "exhibit");
-    let raw = fs::read_to_string(fx.root.path().join("blobs/screenshot.png.yaml")).unwrap();
+    let raw = fs::read_to_string(
+        fx.root
+            .path()
+            .join("blobs/Client Production/screenshot.png.yaml"),
+    )
+    .unwrap();
     assert!(!raw.contains("folder"), "{raw}");
 }

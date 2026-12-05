@@ -21,6 +21,17 @@ pub async fn run(host: Option<&str>, project: Option<&str>, json: bool, all: boo
         Ok(mut value) => {
             if matches!(value["project_status"].as_str(), Some("pitch" | "open")) {
                 value["workspace"] = super::workspace::inspect(&value).await;
+                if manifest::read(Path::new(".")).is_some_and(|local| {
+                    local
+                        .project
+                        .as_deref()
+                        .is_some_and(|project| value["code"].as_str() == Some(project))
+                }) && super::pointer_land::stale_checkout(Path::new("."))
+                {
+                    value["workspace"]["local_changes"] = serde_json::json!(
+                        "Local changes already match fetched origin/main; run navigator project repository reconcile-local --apply to fast-forward with a backup stash"
+                    );
+                }
             }
             if json {
                 println!("{value}");

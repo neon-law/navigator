@@ -2659,6 +2659,39 @@ pub async fn document_upload(
     execution: &DocumentExecution,
     folder: Option<model::document_pointers::MatterFolder>,
 ) -> ExitCode {
+    document_upload_landing(
+        host,
+        project_code,
+        file,
+        kind,
+        visibility,
+        description,
+        content_type,
+        slug,
+        transcript_quality,
+        execution,
+        folder,
+        false,
+    )
+    .await
+}
+
+/// The single-file upload followed by opt-in protected pointer landing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn document_upload_landing(
+    host: Option<&str>,
+    project_code: &str,
+    file: &Path,
+    kind: &str,
+    visibility: Option<&str>,
+    description: Option<&str>,
+    content_type: Option<&str>,
+    slug: Option<&str>,
+    transcript_quality: Option<&str>,
+    execution: &DocumentExecution,
+    folder: Option<model::document_pointers::MatterFolder>,
+    land: bool,
+) -> ExitCode {
     if let Err(error) = model::documents::validate_onboarding_envelope(
         kind,
         execution.signing,
@@ -2680,6 +2713,7 @@ pub async fn document_upload(
         transcript_quality,
         execution,
         folder,
+        land,
     )
     .await
 }
@@ -2698,12 +2732,33 @@ async fn document_upload_from(
     transcript_quality: Option<&str>,
     execution: &DocumentExecution,
     folder: Option<model::document_pointers::MatterFolder>,
+    land: bool,
 ) -> ExitCode {
     run(async {
         if transcript_quality.is_some() && kind != "transcript" {
             return Err(anyhow!("--quality is valid only with --kind transcript"));
         }
         let target = crate::upload_slug::resolve(root, project_code, file, slug)?;
+        let landing = if land {
+            let root = crate::projects::pointer_land::require_checkout(&target.root)?;
+            let manifest =
+                crate::projects::manifest::read(&root).context("read Project manifest")?;
+            anyhow::ensure!(
+                manifest.project.as_deref() == Some(project_code),
+                "the document does not belong to this checkout"
+            );
+            if let (Some(provided), Some(declared)) = (host, manifest.host.as_deref()) {
+                anyhow::ensure!(
+                    crate::credentials::base_url(provided)
+                        == crate::credentials::base_url(declared),
+                    "the selected host differs from the Project checkout"
+                );
+            }
+            Some((root, manifest.host))
+        } else {
+            None
+        };
+        let host = host.or_else(|| landing.as_ref().and_then(|(_, host)| host.as_deref()));
         validate_streaming_upload_size(document_file_size(&target.file)?)?;
         let bytes = std::fs::read(&target.file)
             .with_context(|| format!("read {}", target.file.display()))?;
@@ -2721,7 +2776,17 @@ async fn document_upload_from(
             execution,
             folder,
         )
-        .await
+        .await?;
+        if let Some((root, _)) = landing {
+            let name = target
+                .slug
+                .as_deref()
+                .or_else(|| target.file.file_name().and_then(std::ffi::OsStr::to_str))
+                .context("the document has no stable pointer path")?;
+            let pointer = crate::document_sync::pointer_path_for_slug(&root, Path::new(name));
+            crate::projects::pointer_land::land(&root, &[pointer]).await?;
+        }
+        Ok(())
     })
     .await
 }
@@ -2809,7 +2874,10 @@ async fn file_upload_target(
         let document_slug = slug.unwrap_or(filename);
         let pointer_path =
             crate::document_sync::write_uploaded_pointer(root, document_slug, &pointer)?;
-        println!("staged {}", pointer_path.display());
+        println!(
+            "staged {}; landing requires --land or project repository push",
+            pointer_path.display()
+        );
     }
     print!("{}", pointer.to_yaml()?);
     Ok(())
@@ -3057,15 +3125,39 @@ async fn document_transcribe_from(
             crate::document_sync::pointer_path_for_slug(root, Path::new(&source_slug));
         let pointer = crate::document_sync::read_pointer(&pointer_path)?
             .ok_or_else(|| anyhow!("{} does not exist", pointer_path.display()))?;
-        if !source_slug.to_ascii_lowercase().ends_with(".pdf") {
-            return Err(anyhow!("transcribe requires a PDF document pointer"));
+        let media = crate::media_transcribe::known_format(Path::new(&source_slug)).is_some();
+        if !media && !source_slug.to_ascii_lowercase().ends_with(".pdf") {
+            return Err(anyhow!(
+                "transcribe requires a PDF or supported recording pointer"
+            ));
         }
         let reviewed = text_file.map(read_reviewed_transcript).transpose()?;
+        if media {
+            anyhow::ensure!(
+                pointer.visibility == "internal",
+                "the source recording must be internal"
+            );
+            let text = reviewed.as_deref().context(
+                "run transcribe-media locally, then pass the reviewed text using --text-file",
+            )?;
+            crate::media_transcribe::verify_review(text, &pointer.current_version.sha256)?;
+        }
         let client = DocumentClient::connect(Some(host), project).await?;
         let revisions = client.list_revisions(&source_slug).await?;
         let source = source_revision(&pointer.current_version, &revisions.revisions)?;
+        if media {
+            anyhow::ensure!(
+                source.visibility == "internal",
+                "the live source recording must be internal"
+            );
+        }
         let (transcript, quality, description) = if let Some(transcript) = reviewed {
-            (transcript, "proofread", "Reviewed against the source scan.")
+            let description = if media {
+                "Reviewed against the source recording."
+            } else {
+                "Reviewed against the source scan."
+            };
+            (transcript, "proofread", description)
         } else {
             let bytes = client.download_revision(source.asset_id).await?;
             let digest = model::documents::sha256_hex(&bytes);
@@ -3089,6 +3181,11 @@ async fn document_transcribe_from(
             description,
         )
         .await?;
+        if media {
+            crate::document_sync::validate_upload_receipt(&filed, transcript.as_bytes())?;
+            let slug = transcript_slug(&source_slug)?;
+            crate::document_sync::write_uploaded_pointer(root, &slug, &filed)?;
+        }
         print!("{}", filed.to_yaml()?);
         Ok(())
     })
@@ -3109,7 +3206,7 @@ async fn upload_transcript(
         .filter(|stem| !stem.is_empty())
         .ok_or_else(|| anyhow!("source document slug has no filename stem"))?;
     let filename = format!("{stem}.transcript.md");
-    let transcript_slug = format!("transcripts/{filename}");
+    let transcript_slug = transcript_slug(source_slug)?;
     let derived_from = serde_json::json!({
         "document_id": source.asset_id,
         "version": source.version,
@@ -3131,6 +3228,18 @@ async fn upload_transcript(
             None,
         )
         .await
+}
+
+fn transcript_slug(source_slug: &str) -> Result<String> {
+    let source = Path::new(source_slug);
+    let stem = source
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .context("source document has no filename stem")?;
+    if crate::media_transcribe::known_format(source).is_some() {
+        return Ok(format!("transcripts/{source_slug}.transcript.md"));
+    }
+    Ok(format!("transcripts/{stem}.transcript.md"))
 }
 
 fn source_revision<'a>(
@@ -3582,6 +3691,56 @@ fn laid_out_bytes_relative(dir: &Path, key: &str, pointer: &str) -> String {
     }
 }
 
+/// A case-insensitive checkout can resolve the new spelling to the source entry.
+fn is_case_alias(source: &Path, target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    if source == target || !source.as_os_str().eq_ignore_ascii_case(target.as_os_str()) {
+        return false;
+    }
+    let (Ok(source), Ok(target)) = (
+        std::fs::symlink_metadata(source),
+        std::fs::symlink_metadata(target),
+    ) else {
+        return false;
+    };
+    source.is_file()
+        && target.is_file()
+        && source.ino() == target.ino()
+        && source.dev() == target.dev()
+        && source.nlink() == 1
+}
+
+fn occupied_move_target(source: &Path, target: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => Ok(!is_case_alias(source, target)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("inspect {}", target.display())),
+    }
+}
+
+fn rename_local_file(source: &Path, target: &Path) -> Result<()> {
+    if !is_case_alias(source, target) {
+        std::fs::rename(source, target)?;
+        return Ok(());
+    }
+    // POSIX rename can treat two spellings of the same directory entry as a no-op.
+    let scratch = tempfile::tempdir_in(source.parent().context("source has no parent")?)?;
+    let staged = scratch.path().join("move");
+    std::fs::rename(source, &staged)?;
+    if let Err(error) = std::fs::rename(&staged, target) {
+        if let Err(restore) = std::fs::rename(&staged, source) {
+            let retained = scratch.keep().join("move");
+            return Err(anyhow!(
+                "{error}; could not restore the source: {restore}; retained {}",
+                retained.display()
+            ));
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 /// Refuse local destinations before the live Document Identity changes.
 fn validate_local_pointer_move(dir: &Path, previous: &str, new_slug: &str) -> Result<()> {
     let Some(source) = pointer_candidates(previous, new_slug)
@@ -3592,16 +3751,12 @@ fn validate_local_pointer_move(dir: &Path, previous: &str, new_slug: &str) -> Re
     };
     let target_bytes = laid_out_bytes_relative(dir, new_slug, &blob_relative(&source));
     let source_bytes = laid_out_bytes_relative(dir, &source, &blob_relative(&source));
-    for relative in [
-        Some(blob_relative(new_slug)),
-        (target_bytes != source_bytes).then_some(target_bytes),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if dir.join(&relative).exists() {
+    let source_blob = blob_relative(&source);
+    let target_blob = blob_relative(new_slug);
+    for (from, to) in [(source_blob, target_blob), (source_bytes, target_bytes)] {
+        if from != to && occupied_move_target(&dir.join(from), &dir.join(&to))? {
             return Err(anyhow!(
-                "{relative} already exists in the checkout; no live or local move was made"
+                "{to} already exists in the checkout; no live or local move was made"
             ));
         }
     }
@@ -3614,6 +3769,9 @@ fn validate_local_pointer_move(dir: &Path, previous: &str, new_slug: &str) -> Re
 /// to overwrite an existing pointer or existing bytes, and rolls a bytes
 /// rename back if the pointer cannot follow it.
 fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Option<CheckoutMove>> {
+    if previous == new_slug {
+        return Ok(None);
+    }
     let Some(source_key) = pointer_candidates(previous, new_slug)
         .into_iter()
         .find(|key| dir.join(blob_relative(key)).is_file())
@@ -3623,7 +3781,7 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     let source = blob_relative(&source_key);
     let target_relative = blob_relative(new_slug);
     let target = dir.join(&target_relative);
-    if target.exists() {
+    if occupied_move_target(&dir.join(&source), &target)? {
         return Err(anyhow!(
             "the document moved, but {target_relative} already exists in the checkout; \
              leave {source} in place and run `navigator project gate --check`"
@@ -3632,15 +3790,16 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     // The bytes sit in their matter folder, or at the key itself before
     // `project sync` moved them there; they move into the folder.
     let laid_out = laid_out_bytes_relative(dir, &source_key, &source);
-    let source_bytes_relative = Some(if dir.join(&laid_out).is_file() {
+    let source_bytes_relative = if dir.join(&laid_out).is_file() {
         laid_out
     } else {
         bytes_relative(&source_key)
-    });
+    };
     let target_bytes_relative = laid_out_bytes_relative(dir, new_slug, &source);
     let target_bytes = dir.join(&target_bytes_relative);
-    let same_placement = source_bytes_relative.as_deref() == Some(target_bytes_relative.as_str());
-    if target_bytes.exists() && !same_placement {
+    let source_bytes = dir.join(&source_bytes_relative);
+    let same_placement = source_bytes_relative == target_bytes_relative;
+    if !same_placement && occupied_move_target(&source_bytes, &target_bytes)? {
         return Err(anyhow!(
             "the document moved, but {target_bytes_relative} already exists in the checkout; \
              leave {source} in place and run `navigator project gate --check`"
@@ -3649,29 +3808,20 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let moved_bytes = match source_bytes_relative {
-        Some(ref source_bytes_relative) => {
-            let source_bytes = dir.join(source_bytes_relative);
-            if source_bytes.is_file() && !same_placement {
-                if let Some(parent) = target_bytes.parent() {
-                    std::fs::create_dir_all(parent)
-                        .with_context(|| format!("create {}", parent.display()))?;
-                }
-                std::fs::rename(&source_bytes, &target_bytes).with_context(|| {
-                    format!("move {source_bytes_relative} to {target_bytes_relative}")
-                })?;
-                Some(source_bytes)
-            } else {
-                None
-            }
+    let moved_bytes = source_bytes.is_file() && !same_placement;
+    if moved_bytes {
+        if let Some(parent) = target_bytes.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create {}", parent.display()))?;
         }
-        None => None,
-    };
-    if let Err(error) = std::fs::rename(dir.join(&source), &target)
+        rename_local_file(&source_bytes, &target_bytes)
+            .with_context(|| format!("move {source_bytes_relative} to {target_bytes_relative}"))?;
+    }
+    if let Err(error) = rename_local_file(&dir.join(&source), &target)
         .with_context(|| format!("move {source} to {target_relative}"))
     {
-        if let Some(source_bytes) = moved_bytes {
-            std::fs::rename(&target_bytes, &source_bytes).with_context(|| {
+        if moved_bytes {
+            rename_local_file(&target_bytes, &source_bytes).with_context(|| {
                 format!(
                     "restore {} after the pointer could not move: {error:#}",
                     source_bytes.display()
@@ -3682,7 +3832,7 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     }
     Ok(Some(CheckoutMove {
         pointer: target_relative,
-        bytes: moved_bytes.map(|_| target_bytes_relative),
+        bytes: moved_bytes.then_some(target_bytes_relative),
     }))
 }
 
@@ -8334,6 +8484,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 Some(store::document_pointers::MatterFolder::Discovery),
+                false,
             )
             .await,
             ExitCode::SUCCESS
@@ -8422,6 +8573,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 None,
+                false,
             )
             .await,
             ExitCode::SUCCESS
@@ -8507,6 +8659,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 None,
+                false,
             )
             .await,
             ExitCode::SUCCESS
@@ -8617,14 +8770,14 @@ mod tests {
                 None,
                 &execution,
                 None,
+                false,
             )
             .await,
             ExitCode::SUCCESS
         );
-        let pointer = store::document_pointers::DocumentPointer::from_yaml(
-            &std::fs::read_to_string(dir.path().join("blobs/note.txt.yaml")).unwrap(),
-        )
-        .unwrap();
+        let pointer = crate::document_sync::read_pointer(&dir.path().join("blobs/note.txt.yaml"))
+            .unwrap()
+            .unwrap();
         assert_eq!(pointer.docusign_envelope_id, execution.envelope_id);
         assert_eq!(pointer.signing, execution.signing);
         assert_eq!(pointer.notarization, execution.notarization);
@@ -8750,6 +8903,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 None,
+                false,
             )
             .await,
             ExitCode::SUCCESS
@@ -9478,6 +9632,100 @@ mod tests {
             document_transcribe_from(root.path(), &pointer_path, None).await,
             ExitCode::from(2)
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_proofread_recording_transcript_carries_the_exact_internal_source_revision() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let host = server.uri();
+        let _env = CredentialsEnv::new(&host);
+        let project = Uuid::now_v7();
+        let source_id = Uuid::now_v7();
+        let transcript_id = Uuid::now_v7();
+        let source_hash = "a".repeat(64);
+        let reviewed = format!("Reviewed against the recording.\nSource SHA-256: `{source_hash}`\nSynthetic transcript.\n");
+        let transcript_hash = model::documents::sha256_hex(reviewed.as_bytes());
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        std::fs::write(
+            root.join("navigator.yaml"),
+            format!("host: {host}\nproject: acme\n"),
+        )
+        .unwrap();
+        let slug = "Client Production/recording.wav";
+        let linked = "transcripts/Client Production/recording.wav.transcript.md";
+        let source_pointer = root.join(format!("blobs/{slug}.yaml"));
+        std::fs::create_dir_all(source_pointer.parent().unwrap()).unwrap();
+        let revision = |id, sha: &str, size, name: &str| {
+            serde_json::json!({
+                "version": 1, "asset_id": id, "created_at": "2026-12-01T00:00:00Z",
+                "sha256": sha, "size_bytes": size, "filename": name, "operative": true,
+                "visibility": "internal"
+            })
+        };
+        let source = revision(source_id, &source_hash, 100, "recording.wav");
+        let pointer_yaml = |kind: &str, version: serde_json::Value| {
+            let current = serde_json::json!({
+                "version": version["version"], "asset_id": version["asset_id"],
+                "created_at": version["created_at"], "sha256": version["sha256"],
+                "size_bytes": version["size_bytes"],
+            });
+            serde_json::json!({"kind": kind, "visibility": "internal", "current_version": current})
+        };
+        std::fs::write(
+            &source_pointer,
+            serde_yaml::to_string(&pointer_yaml("exhibit", source.clone())).unwrap(),
+        )
+        .unwrap();
+        let text = root.join("review.md");
+        std::fs::write(&text, &reviewed).unwrap();
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([{"id": project, "code": "acme"}])),
+            )
+            .mount(&server)
+            .await;
+        let collection = format!("/app/api/projects/{project}/documents");
+        let revisions = format!("{collection}/revisions");
+        Mock::given(method("GET"))
+            .and(path(&revisions))
+            .and(wiremock::matchers::query_param("slug", slug))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"kind":"exhibit","revisions":[source]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(&revisions))
+            .and(wiremock::matchers::query_param("slug", linked))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"kind":"transcript","revisions":[]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST")).and(path(&collection)).and(wiremock::matchers::body_partial_json(
+            serde_json::json!({"kind":"transcript","slug":linked,"visibility":"internal",
+                "transcript_quality":"proofread","derived_from":{"document_id":source_id,"version":1,"sha256":source_hash}})
+        )).respond_with(ResponseTemplate::new(201).set_body_json(pointer_yaml("transcript",
+            revision(transcript_id, &transcript_hash, reviewed.len(), "recording.transcript.md")
+        ))).expect(1).mount(&server).await;
+        assert_eq!(
+            document_transcribe_from(root, &source_pointer, Some(&text)).await,
+            ExitCode::SUCCESS
+        );
+        assert!(root.join(format!("blobs/{linked}.yaml")).is_file());
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| { !request.url.path().ends_with("/download") }));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -11483,6 +11731,48 @@ mod tests {
     }
 
     #[test]
+    fn a_case_only_rooted_rename_changes_the_directory_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = "Docket Filings/DKT 0004 - Notice.pdf";
+        let target = "Docket Filings/DKT 0004 - NOTICE.pdf";
+        let pointer = serde_json::json!({
+            "kind": "pleading", "visibility": "internal",
+            "current_version": {
+                "version": 1, "asset_id": uuid::Uuid::max(), "created_at": "2026-01-01T00:00:00Z",
+                "sha256": "a".repeat(64), "size_bytes": 15,
+            },
+        });
+        let yaml = serde_yaml::to_string(&pointer).unwrap();
+        for (relative, bytes) in [
+            (format!("blobs/{source}.yaml"), yaml.as_str()),
+            (format!("documents/{source}"), "synthetic bytes"),
+        ] {
+            let path = dir.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        super::validate_local_pointer_move(dir.path(), source, target).unwrap();
+        let moved = move_local_pointer(dir.path(), source, target)
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.pointer, format!("blobs/{target}.yaml"));
+        assert_eq!(
+            moved.bytes.as_deref(),
+            Some(format!("documents/{target}").as_str())
+        );
+        for (parent, name) in [
+            ("blobs/Docket Filings", "DKT 0004 - NOTICE.pdf.yaml"),
+            ("documents/Docket Filings", "DKT 0004 - NOTICE.pdf"),
+        ] {
+            let entries: Vec<_> = std::fs::read_dir(dir.path().join(parent))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(entries, [std::ffi::OsString::from(name)]);
+        }
+    }
+
+    #[test]
     fn a_local_pointer_follows_a_moved_slug_and_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("blobs/notes/a.pdf.yaml");
@@ -11841,13 +12131,8 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("blobs/notes")).unwrap();
         std::fs::write(dir.path().join("blobs/notes/a.pdf.yaml"), "pointer").unwrap();
         std::fs::write(dir.path().join("documents/notes/a.pdf"), "bytes").unwrap();
-        std::fs::create_dir_all(dir.path().join("documents")).unwrap();
-        std::fs::create_dir_all(dir.path().join("blobs")).unwrap();
-        std::fs::write(
-            dir.path().join("documents/filed"),
-            "blocks target directory",
-        )
-        .unwrap();
+        let blocker = dir.path().join("documents/filed");
+        let arriving_blocker = blocker.clone();
         let endpoint = format!("/app/api/projects/{project_id}/documents/{asset_id}");
         Mock::given(method("PATCH"))
             .and(path(endpoint.clone()))
@@ -11865,9 +12150,13 @@ mod tests {
             .and(body_json(serde_json::json!({
                 "slug": "filed/forms/a.pdf", "reslug": true, "dry_run": false
             })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "slug": "filed/forms/a.pdf", "previous_slug": "notes/a.pdf", "dry_run": false
-            })))
+            .respond_with(move |_: &wiremock::Request| {
+                // The obstruction arrives after local preflight, as the live move succeeds.
+                std::fs::write(&arriving_blocker, "blocks target directory").unwrap();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "slug": "filed/forms/a.pdf", "previous_slug": "notes/a.pdf", "dry_run": false
+                }))
+            })
             .expect(1)
             .mount(&server)
             .await;
@@ -11898,10 +12187,8 @@ mod tests {
             std::fs::read(dir.path().join("documents/notes/a.pdf")).unwrap(),
             b"bytes"
         );
-        assert_eq!(
-            std::fs::read(dir.path().join("documents/filed")).unwrap(),
-            b"blocks target directory"
-        );
+        assert_eq!(std::fs::read(blocker).unwrap(), b"blocks target directory");
+        assert!(!dir.path().join("blobs/filed/forms/a.pdf.yaml").exists());
     }
 
     #[tokio::test]
@@ -12047,6 +12334,7 @@ mod tests {
             None,
             &DocumentExecution::default(),
             None,
+            false,
         )
         .await;
         let posted_slugs = server

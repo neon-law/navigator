@@ -1925,6 +1925,14 @@ pub enum ProjectRepositoryCmd {
         #[arg(long)]
         review: u64,
     },
+    /// Check whether local edits already exist on fetched origin/main.
+    ReconcileLocal {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Fast-forward with a Git stash backup if the edits already match.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Restore missing or drifted canonical Agent Skills, `AGENTS.md`, and
     /// the root `.gitignore` lines this release requires.
     SyncSkills {
@@ -2051,6 +2059,9 @@ pub enum DocketCmd {
         /// Print the plan without downloading, uploading, or writing anything.
         #[arg(long)]
         dry_run: bool,
+        /// Land the generated Pointers through the Project's protected review lane.
+        #[arg(long, conflicts_with = "dry_run")]
+        land: bool,
         /// File only this docket entry number. Repeatable.
         #[arg(long)]
         only: Vec<String>,
@@ -3197,20 +3208,24 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 DocketCmd::Ingest {
                     notices,
                     dry_run,
+                    land,
                     only,
                     skip_pattern,
                     kind,
                     host,
                 },
         } => {
-            projects::docket::ingest::run(projects::docket::ingest::Options {
-                notices,
-                dry_run,
-                only,
-                skip_patterns: skip_pattern,
-                kind,
-                host: host.host,
-            })
+            projects::docket::ingest::run(
+                projects::docket::ingest::Options {
+                    notices,
+                    dry_run,
+                    only,
+                    skip_patterns: skip_pattern,
+                    kind,
+                    host: host.host,
+                },
+                land,
+            )
             .await
         }
         ProjectsCmd::Docket {
@@ -4246,6 +4261,15 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
             ProjectRepositoryCmd::Reconcile { dir, review } => {
                 match projects::push::reconcile(&dir, review).await {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("navigator: {error:#}");
+                        ExitCode::from(2)
+                    }
+                }
+            }
+            ProjectRepositoryCmd::ReconcileLocal { dir, apply } => {
+                match projects::pointer_land::reconcile_local(&dir, apply) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!("navigator: {error:#}");
@@ -6126,7 +6150,7 @@ pub fn parse_transcript_quality(value: &str) -> Result<String, String> {
 
 pub const DOCUMENT_UPLOAD_KIND_HELP: &str = "Accepted --kind values: letter, filing, will, trust, directive, agreement, pleading, declaration, affidavit, onboarding, offboarding, memo, resume, trial_prep, transcript, inbound_contract, certificate_of_naturalization, exhibit, order, closed_repository, invoice, receipt, unclassified.";
 
-pub const DOCUMENT_TRANSCRIBE_HELP: &str = "Each page is rendered locally, orientation-corrected, deskewed, and OCR'd before the transcript is uploaded as a `transcript` revision linked to the exact source asset id, version, and SHA-256. OCR requires local Poppler (`pdftoppm`) and Tesseract with the `eng` and `osd` language data. Use --text-file to file a reviewed UTF-8 transcript against the same source revision without running OCR. Source pages and transcript text are sent to no OCR provider and are never written into Git.";
+pub const DOCUMENT_TRANSCRIBE_HELP: &str = "Each page is rendered locally, orientation-corrected, deskewed, and OCR'd before the transcript is uploaded as a `transcript` revision linked to the exact source asset id, version, and SHA-256. OCR requires local Poppler (`pdftoppm`) and Tesseract with the `eng` and `osd` language data. Use --text-file to file a reviewed UTF-8 transcript against the same source revision without running OCR. Source pages and transcript text are sent to no OCR provider and are never written into Git. For recordings, use transcribe-media first and pass the reviewed draft with --text-file. Keep its source SHA-256 and file both the recording and transcript as internal.";
 
 pub const DOCUMENT_SYNC_HELP: &str = "Defaults: staged pointers are internal-visible and preserve that visibility when they already exist. Kind inference maps pleadings to filing, exhibits to exhibit, agreements to agreement, invoices to invoice, memos to memo, transcripts to transcript, and everything else to unclassified — except documents/cases/** and documents/rules/**, which are not Project documents at all: each is routed through `navigator site authorities create` (a sidecar carrying citation/class/title/canonical_url/checked_on is required beside each capture) and its committed pointer carries an authority_id rather than a plain kind inference. documents/cases/** is case_law only; documents/rules/** is every other Authority class (statute, regulation, administrative, secondary) — a sidecar whose class disagrees with its folder is refused. A documents/invoices/** filename must match `INV-<digits>.<ext>`. Storage remains content-addressed under the existing Project documents keys; sync does not rename or migrate those keys. A folder outside those categories is therefore intentionally unclassified, not an error.";
 

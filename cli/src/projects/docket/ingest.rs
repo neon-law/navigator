@@ -145,7 +145,14 @@ fn embedded_document(page: &str) -> Option<String> {
 }
 
 /// `navigator project docket ingest`, from the working directory.
-pub async fn run(options: Options) -> ExitCode {
+pub async fn run(options: Options, land: bool) -> ExitCode {
+    let root = Path::new(".");
+    if land {
+        if let Err(error) = super::super::pointer_land::require_checkout(root) {
+            eprintln!("navigator project docket ingest: {error:#}");
+            return ExitCode::from(2);
+        }
+    }
     let free_look = match HttpFreeLook::new() {
         Ok(free_look) => free_look,
         Err(error) => {
@@ -161,7 +168,19 @@ pub async fn run(options: Options) -> ExitCode {
         }
     };
     match ingest(Path::new("."), &options, &free_look, &agent).await {
-        Ok(report) if report.failures == 0 => ExitCode::SUCCESS,
+        Ok(report) if report.failures == 0 => {
+            if land {
+                if let Err(error) = super::super::pointer_land::land(root, &report.pointers).await {
+                    eprintln!("navigator project docket ingest: {error:#}");
+                    return ExitCode::from(2);
+                }
+            } else if !options.dry_run && !report.pointers.is_empty() {
+                println!(
+                    "Pointers are staged; use --land or project repository push to land them."
+                );
+            }
+            ExitCode::SUCCESS
+        }
         Ok(report) => {
             eprintln!(
                 "navigator project docket ingest: {} document(s) failed; their notices can be re-run",
@@ -190,6 +209,7 @@ pub struct Report {
     /// no free-look fallback could satisfy, or a link that names no docket
     /// entry number to file under.
     pub manual: usize,
+    pointers: Vec<PathBuf>,
 }
 
 /// The Project this checkout declares, and the dockets it owns.
@@ -815,6 +835,12 @@ pub async fn ingest(
                     item.case_no,
                     item.label()
                 );
+                report
+                    .pointers
+                    .push(crate::document_sync::pointer_path_for_slug(
+                        root,
+                        Path::new(existing),
+                    ));
                 report.duplicates += 1;
                 continue;
             }
@@ -1125,6 +1151,7 @@ async fn file_planned(
         match file_one(root, &client, free_look, agent, free_looks, item, filed).await {
             Ok(pointer_path) => {
                 println!("staged {}", pointer_path.display());
+                report.pointers.push(pointer_path);
                 report.filed += 1;
             }
             Err(error) if error.downcast_ref::<Handoff>().is_some() => {
@@ -2065,20 +2092,24 @@ mod tests {
         .await
         .unwrap();
 
+        let names = [
+            "DKT 0029 - Notice of Transfer of Claim.pdf",
+            "DKT 0033 - Notice of Amendments.pdf",
+        ];
         assert_eq!(
             report,
             Report {
                 filed: 2,
                 manual: 1,
                 entries: 2,
+                pointers: names
+                    .map(|name| dir.path().join(format!("blobs/{name}.yaml")))
+                    .to_vec(),
                 ..Report::default()
             }
         );
         assert_eq!(agent.calls.load(Ordering::SeqCst), 2);
-        for name in [
-            "DKT 0029 - Notice of Transfer of Claim.pdf",
-            "DKT 0033 - Notice of Amendments.pdf",
-        ] {
+        for name in names {
             let saved = dir.path().join(format!("documents/Docket Filings/{name}"));
             assert!(
                 std::fs::read(&saved).unwrap().starts_with(b"%PDF"),
@@ -2206,6 +2237,7 @@ mod tests {
                 duplicates: 1,
                 manual: 2,
                 entries: 3,
+                pointers: vec![dir.path().join("blobs/DKT 0029 - Notice of Transfer of Claim.pdf.yaml")],
                 ..Report::default()
             },
             "the court's own notice names the same entry 29: the second item of the pair is a duplicate"

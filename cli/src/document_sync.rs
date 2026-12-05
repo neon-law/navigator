@@ -38,32 +38,49 @@ pub fn pointer_path_for_slug(root: &Path, slug: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Resolve a provider placement or legacy rooted path to its committed identity.
+/// Resolve a local copy to an existing identity, or use its full Matter Folder path.
 pub fn slug_of_document_bytes(
     root: &Path,
     relative: &Path,
 ) -> Result<(PathBuf, Option<model::document_pointers::MatterFolder>)> {
+    let folder = crate::document_layout::matter_folder_of(relative);
+    if let Some(committed) = committed_slug_of_document_bytes(root, relative)? {
+        return Ok(committed);
+    }
+    if model::document_pointers::is_legacy_rooted_slug(relative) {
+        return Ok((relative.to_path_buf(), folder));
+    }
+    Ok(crate::document_layout::slug_of_bytes(relative))
+}
+
+type LocatedDocument = (PathBuf, Option<model::document_pointers::MatterFolder>);
+
+/// Resolve an existing Blob by the path where it actually keeps the bytes.
+pub(crate) fn committed_slug_of_document_bytes(
+    root: &Path,
+    relative: &Path,
+) -> Result<Option<LocatedDocument>> {
     let mut found = None;
-    let rooted = model::document_pointers::is_legacy_rooted_slug(relative);
+    let target = root.join(DOCUMENT_DIRECTORY).join(relative);
     for pointer_path in crate::document_read::discover_pointers(root)? {
         let Some(pointer) = read_pointer(&root.join(&pointer_path))? else {
             continue;
         };
-        let explicit = pointer.checkout_path.as_deref().map(Path::new);
         let slug =
             slug_for_pointer(&pointer_path).ok_or_else(|| anyhow!("invalid document pointer"))?;
-        if (explicit == Some(relative) || (explicit.is_none() && rooted && slug == relative))
-            && found.replace(slug).is_some()
+        let folder = pointer
+            .checkout_path
+            .is_none()
+            .then(|| pointer.matter_folder());
+        if crate::document_layout::document_path(root, &slug, &pointer) == target
+            && found.replace((slug, folder)).is_some()
         {
             return Err(anyhow!(
                 "multiple identities use provider checkout placement or legacy document path"
             ));
         }
     }
-    Ok(found.map_or_else(
-        || crate::document_layout::slug_of_bytes(relative),
-        |slug| (slug, None),
-    ))
+    Ok(found)
 }
 
 /// The bytes `documents/<slug>` a pointer `blobs/<slug>.yaml` names.
@@ -445,7 +462,7 @@ async fn resolve_pointer_for_binary(
         .map(|receipt| serde_json::json!({ "receipt": receipt }));
     let execution = crate::remote::DocumentExecution {
         folder: dropped_into
-            .filter(|folder| *folder == model::document_pointers::MatterFolder::MotionsWorkProduct),
+            .filter(|folder| *folder != model::document_pointers::MatterFolder::for_kind(kind)),
         ..Default::default()
     };
     let uploaded_pointer = client
@@ -695,7 +712,6 @@ impl DocumentScope {
                 }
             }
         }
-        // Bytes in a matter folder name the slug below it (LAW-189).
         let source = match relative.to_str().and_then(strip_pointer_extension) {
             Some(slug) => PathBuf::from(slug),
             None if path.starts_with(DOCUMENT_DIRECTORY) => {
@@ -1209,7 +1225,9 @@ fn project_sync_plans_scoped(
                     if path == document_target || !path.try_exists()? {
                         continue;
                     }
-                    if slug_of_document_bytes(root, &candidate)?.0 != relative {
+                    if committed_slug_of_document_bytes(root, &candidate)?
+                        .is_some_and(|(slug, _)| slug != relative)
+                    {
                         continue;
                     }
                     if previous_document_target.replace(path).is_some() {
@@ -1552,29 +1570,38 @@ struct LocalOnly {
 
 fn local_only_documents(
     root: &Path,
-    live: &std::collections::BTreeSet<String>,
+    plans: &[ProjectSyncPlan],
     removed: &RemovedPointers,
     scope: &DocumentScope,
 ) -> Result<LocalOnly> {
     let documents = root.join(DOCUMENT_DIRECTORY);
     let binaries = discover(&documents)?;
+    let live_paths: std::collections::BTreeSet<_> = plans
+        .iter()
+        .flat_map(|plan| {
+            [
+                Some(&plan.document_target),
+                plan.previous_document_target.as_ref(),
+            ]
+        })
+        .flatten()
+        .collect();
+    let live: std::collections::BTreeSet<_> = plans
+        .iter()
+        .filter_map(|plan| plan.label.strip_prefix("documents/"))
+        .collect();
     let mut local = LocalOnly::default();
     for path in binaries {
         ensure_document_path_is_safe(root, &path, false, true)?;
         let relative = path
             .strip_prefix(&documents)
             .map_err(|_| anyhow!("{} is outside documents/", path.display()))?;
-        // Bytes in a matter folder name the slug below it (LAW-189).
         let (slug_path, _) = slug_of_document_bytes(root, relative)?;
         if !scope.includes(&slug_path) {
             continue;
         }
         let slug = slash_path(&slug_path)?;
-        if live.contains(&slug)
-            || (model::document_pointers::is_legacy_rooted_slug(relative)
-                && live.contains(&slash_path(relative)?))
-            || pointer_path_for_source(root, &path)?.1
-        {
+        if live_paths.contains(&path) || pointer_path_for_source(root, &path)?.1 {
             continue;
         }
         // An Authority capture needs its sidecar; without one it is reported,
@@ -1612,7 +1639,7 @@ fn local_only_documents(
             continue;
         }
         let slug = slash_path(&slug)?;
-        if !live.contains(&slug) {
+        if !live.contains(slug.as_str()) {
             local.orphan_pointers.push(slash_path(&pointer)?);
         }
     }
@@ -1757,8 +1784,6 @@ async fn upload_local_revision(
     let relative = path
         .strip_prefix(root.join(DOCUMENT_DIRECTORY))
         .map_err(|_| anyhow!("{} is outside documents/", path.display()))?;
-    // Bytes in a matter folder name the slug below it, and that folder is
-    // where they stay (LAW-189).
     let (slug_path, dropped_into) = slug_of_document_bytes(root, relative)?;
     let slug = slash_path(&slug_path)?;
     let (pointer_path, has_existing_pointer) = pointer_path_for_source(root, path)?;
@@ -1875,6 +1900,9 @@ async fn sync_case_timeline(
     dry_run: bool,
     yes_delete: bool,
 ) -> Result<()> {
+    if !crate::projects::docket::timeline_write::has_folder(root) {
+        return Ok(());
+    }
     let coordinates = crate::projects::docket::entries::Coordinates {
         base: client.base().to_string(),
         token: client.token().to_string(),
@@ -2034,8 +2062,12 @@ fn declared_matter(contents: &str) -> Result<MatterBlock> {
 /// is refused rather than rewritten, and `project gate` names the fix.
 pub fn ensure_documents_ignored(root: &Path) -> Result<()> {
     let documents = root.join(DOCUMENT_DIRECTORY);
-    std::fs::create_dir_all(&documents)
-        .with_context(|| format!("create {}", documents.display()))?;
+    check_documents_ignored(root)?;
+    std::fs::create_dir_all(&documents).with_context(|| format!("create {}", documents.display()))
+}
+
+fn check_documents_ignored(root: &Path) -> Result<()> {
+    let documents = root.join(DOCUMENT_DIRECTORY);
     ensure_documents_tree_is_safe(&documents)?;
     let ignore = ensure_root_gitignore(root)?;
     raw_document_is_git_ignored(root, &documents.join(".navigator-ignore-probe")).map_err(|_| {
@@ -2341,17 +2373,13 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
     };
     let plans = project_sync_plans_scoped(root, inventory, &removed, &mode.scope, &live_service)?;
     let authorities = authority_copies(root, &mode.scope)?;
-    let live: std::collections::BTreeSet<String> = plans
-        .iter()
-        .filter_map(|plan| plan.label.strip_prefix("documents/").map(str::to_string))
-        .collect();
-    let local = local_only_documents(root, &live, &removed, &mode.scope)?;
+    let local = local_only_documents(root, &plans, &removed, &mode.scope)?;
     if mode.dry_run {
         report_dry_run_plans(&plans, &authorities, &local);
         return Ok(());
     }
 
-    ensure_documents_ignored(root)?;
+    check_documents_ignored(root)?;
     crate::document_layout::ensure_tree(root)?;
     for plan in &plans {
         raw_document_is_git_ignored(root, &plan.document_target)?;
@@ -4523,7 +4551,16 @@ mod tests {
             assert!(!scope.includes(Path::new("cases-old/roe.html")), "{only}");
         }
         let filed = parse("documents/Work Product/memo.pdf").unwrap();
-        assert!(filed.includes(Path::new("memo.pdf")));
+        assert!(filed.includes(Path::new("Work Product/memo.pdf")));
+        assert!(!filed.includes(Path::new("memo.pdf")));
+        write_under(
+            dir.path(),
+            "blobs/memo.pdf.yaml",
+            &format!("folder: Work Product\n{}", memo_yaml(None)),
+        );
+        let existing = parse("documents/Work Product/memo.pdf").unwrap();
+        assert!(existing.includes(Path::new("memo.pdf")));
+        assert!(!existing.includes(Path::new("Work Product/memo.pdf")));
     }
 
     #[test]

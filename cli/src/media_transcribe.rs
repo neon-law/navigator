@@ -1,0 +1,355 @@
+//! Local audio transcription. Media, conversion, model use, and draft output stay on the workstation.
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Output};
+
+use anyhow::{ensure, Context, Result};
+use sha2::{Digest, Sha256};
+
+const MAX_INPUT_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_DURATION: f64 = 10_800.0;
+pub(crate) const UNVERIFIED: &str = "Unverified machine transcript";
+
+pub async fn run(file: PathBuf, model: PathBuf, out: PathBuf) -> ExitCode {
+    match tokio::task::spawn_blocking(move || {
+        transcribe(&file, &model, &out, Path::new("whisper-cli"))
+    })
+    .await
+    {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(error)) => {
+            eprintln!("navigator: {error:#}");
+            ExitCode::from(2)
+        }
+        Err(error) => {
+            eprintln!("navigator: local transcription stopped: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+pub(crate) fn known_format(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "wav" => Some("wav"),
+        "mp3" => Some("mp3"),
+        "mp4" | "m4a" | "mov" => Some("mov"),
+        "mkv" | "webm" => Some("matroska"),
+        "aif" | "aiff" => Some("aiff"),
+        "flac" => Some("flac"),
+        "ogg" | "opus" => Some("ogg"),
+        _ => None,
+    }
+}
+
+fn new_draft_path(path: &Path) -> Result<PathBuf> {
+    ensure!(
+        path.extension().is_some_and(|ext| ext == "md"),
+        "draft output must have an .md extension"
+    );
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent
+        .canonicalize()
+        .context("resolve the draft output directory")?;
+    let path = parent.join(path.file_name().context("output has no filename")?);
+    let root = std::env::current_dir()?;
+    if crate::projects::manifest::read(&root).is_some() && path.starts_with(&root) {
+        ensure!(
+            path.starts_with(root.join("documents")),
+            "save the draft under git-ignored documents/ or outside the checkout"
+        );
+        crate::document_sync::ensure_managed_copy_target(&root, &path)?;
+    }
+    ensure!(
+        path.symlink_metadata().is_err(),
+        "choose a new draft output path"
+    );
+    Ok(path)
+}
+
+fn local_command(command: &mut Command, operation: &str) -> Result<Output> {
+    let output = command
+        .output()
+        .with_context(|| format!("run {operation}"))?;
+    ensure!(
+        output.status.success(),
+        "{operation} could not process the local recording"
+    );
+    Ok(output)
+}
+
+/// Hash the exact private snapshot that reaches ffprobe and ffmpeg.
+fn snapshot(source: &Path, target: &Path) -> Result<String> {
+    ensure!(
+        source.symlink_metadata()?.is_file(),
+        "choose a regular local recording"
+    );
+    let mut source = std::fs::File::open(source)?.take(MAX_INPUT_BYTES + 1);
+    let mut target = std::fs::File::create(target)?;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut digest = Sha256::new();
+    let mut size = 0_u64;
+    loop {
+        let count = source.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        size += count as u64;
+        ensure!(
+            size <= MAX_INPUT_BYTES,
+            "recording exceeds the 1 GiB local processing limit"
+        );
+        let bytes = &buffer[..count];
+        target.write_all(bytes)?;
+        digest.update(bytes);
+    }
+    ensure!(size > 0, "the recording is empty");
+    let mut hex = String::with_capacity(64);
+    for byte in digest.finalize() {
+        write!(hex, "{byte:02x}")?;
+    }
+    Ok(hex)
+}
+
+#[derive(serde::Deserialize)]
+struct Recording {
+    streams: Vec<MediaStream>,
+    format: MediaFormat,
+}
+
+#[derive(serde::Deserialize)]
+struct MediaStream {
+    codec_type: String,
+}
+
+#[derive(serde::Deserialize)]
+struct MediaFormat {
+    duration: String,
+}
+
+fn inspect_recording(source: &Path, format: &str) -> Result<f64> {
+    let result = local_command(
+        Command::new("ffprobe")
+            .args(["-v", "error", "-protocol_whitelist", "file", "-f", format])
+            .args([
+                "-of",
+                "json",
+                "-show_entries",
+                "stream=codec_type:format=duration",
+                "-i",
+            ])
+            .arg(source),
+        "ffprobe",
+    )?;
+    let probe: Recording = serde_json::from_slice(&result.stdout)
+        .context("read the recording's streams and duration")?;
+    ensure!(
+        probe
+            .streams
+            .iter()
+            .any(|stream| stream.codec_type == "audio"),
+        "the recording has no audio stream; make a timecoded visual log instead"
+    );
+    let duration: f64 = probe.format.duration.parse()?;
+    ensure!(
+        duration.is_finite() && duration > 0.0 && duration <= MAX_DURATION,
+        "recording duration must be within three hours"
+    );
+    Ok(duration)
+}
+
+fn transcribe(file: &Path, model: &Path, output: &Path, whisper: &Path) -> Result<()> {
+    let format = known_format(file)
+        .context("choose a WAV, MP3, M4A, MP4, MOV, WebM, MKV, AIFF, FLAC, or Ogg recording")?;
+    let output = new_draft_path(output)?;
+    let model = model
+        .canonicalize()
+        .context("supply an installed whisper.cpp model file with --model")?;
+    ensure!(
+        model.is_file(),
+        "supply an installed whisper.cpp model file"
+    );
+    let scratch = tempfile::tempdir().context("create private transcription directory")?;
+    let input = scratch.path().join("recording");
+    let sha = snapshot(file, &input)?;
+    let duration = inspect_recording(&input, format)?;
+    let wave = scratch.path().join("recording.wav");
+    local_command(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-nostdin",
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                format,
+                "-i",
+            ])
+            .arg(&input)
+            .args([
+                "-map",
+                "0:a:0",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "pcm_s16le",
+                "-f",
+                "wav",
+            ])
+            .arg(&wave),
+        "FFmpeg local audio conversion",
+    )?;
+    let briefing = scratch.path().join("recognized");
+    local_command(
+        Command::new(whisper)
+            .arg("-m")
+            .arg(&model)
+            .arg("-f")
+            .arg(wave)
+            .args(["-osrt", "-of"])
+            .arg(&briefing),
+        "local whisper.cpp",
+    )?;
+    let srt = std::fs::read_to_string(briefing.with_extension("srt"))
+        .context("read local Whisper timecodes")?;
+    let draft = render_draft(&srt, &sha, duration);
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(output.parent().context("draft output directory")?)?;
+    tmp.write_all(draft.as_bytes())?;
+    tmp.persist_noclobber(&output)
+        .context("save a new transcript draft")?;
+    println!(
+        "Saved local transcript draft at {}. Verify it against the recording before filing.",
+        output.display()
+    );
+    Ok(())
+}
+
+fn render_draft(srt: &str, sha: &str, duration: f64) -> String {
+    let mut markdown = format!(
+        "# Recording transcript\n\n> {UNVERIFIED}. Check every line, including short answers and speakers, against the recording.\n\nSource SHA-256: `{sha}`\n\nDuration: {duration:.3} seconds\n\n| Time | Transcript |\n| --- | --- |\n"
+    );
+    let normalized = srt.replace("\r\n", "\n");
+    let mut segments = 0_usize;
+    for block in normalized.split("\n\n") {
+        let mut lines = block.lines();
+        if lines
+            .next()
+            .is_none_or(|line| line.trim().parse::<u32>().is_err())
+        {
+            continue;
+        }
+        let Some(time) = lines
+            .next()
+            .filter(|line| line.contains(" --> ") && !line.contains('|'))
+        else {
+            continue;
+        };
+        let text = lines
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim()
+            .replace('\\', "\\\\")
+            .replace('|', "\\|")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        if !text.is_empty() {
+            let _ = writeln!(markdown, "| {time} | {text} |");
+            segments += 1;
+        }
+    }
+    if segments == 0 {
+        markdown.push_str("| — | No speech was recognized. Listen to the original. |\n");
+    }
+    markdown
+}
+
+pub(crate) fn verify_review(text: &str, hash: &str) -> Result<()> {
+    ensure!(
+        !text.contains(UNVERIFIED)
+            && text.lines().any(|line| line == format!("Source SHA-256: `{hash}`"))
+            && text.lines().any(|line| line == "Reviewed against the recording."),
+        "review the transcript against the recording, keep its original SHA-256, and replace the unverified warning with 'Reviewed against the recording.'"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine_wav(path: &Path) -> Vec<u8> {
+        let count = 16_000_u32 * 30;
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend_from_slice(&(36 + count * 2).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&[16, 0, 0, 0, 1, 0, 1, 0]);
+        bytes.extend_from_slice(&16_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&32_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&[2, 0, 16, 0]);
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(count * 2).to_le_bytes());
+        for index in 0..count {
+            let sample = if index % 56 < 28 { 500_i16 } else { -500_i16 };
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::write(path, &bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn local_audio_pipeline_binds_a_timecoded_draft_to_the_source() {
+        use std::os::unix::fs::PermissionsExt;
+        if ["ffmpeg", "ffprobe"]
+            .iter()
+            .any(|program| Command::new(program).arg("-version").output().is_err())
+        {
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("recording.wav");
+        let model = scratch.path().join("synthetic-model.bin");
+        let output = scratch.path().join("review.md");
+        let shim = scratch.path().join("whisper-fixture");
+        let bytes = sine_wav(&source);
+        let hash = model::documents::sha256_hex(&bytes);
+        std::fs::write(&model, b"synthetic model fixture").unwrap();
+        std::fs::write(
+            &shim,
+            r#"#!/bin/sh
+test "$1" = -m && test -f "$2" && test "$3" = -f && test -s "$4" &&
+test "$5" = -osrt && test "$6" = -of || exit 2
+printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+        transcribe(&source, &model, &output, &shim).unwrap();
+        let draft = std::fs::read_to_string(&output).unwrap();
+        assert!(draft.contains(&format!("Source SHA-256: `{hash}`")));
+        assert!(draft.contains("Duration: 30.000 seconds"));
+        assert!(draft.contains("00:00:02,000 --> 00:00:04,000 | Synthetic \\| speech"));
+        assert!(verify_review(&draft, &hash).is_err());
+        let reviewed = draft
+            .lines()
+            .map(|line| {
+                if line.contains(UNVERIFIED) {
+                    "Reviewed against the recording."
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        verify_review(&reviewed, &hash).unwrap();
+        assert!(verify_review(&reviewed, &"0".repeat(64)).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        assert!(transcribe(&source, &model, &output, &shim).is_err());
+    }
+}
