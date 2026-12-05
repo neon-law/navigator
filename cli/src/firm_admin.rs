@@ -1,4 +1,4 @@
-//! `navigator site firm list|rename|theme|delete` and `navigator site brand
+//! `navigator site firm list|rename|theme|add-member|delete` and `navigator site brand
 //! move|detach|delete`: administer Firms and the Brands they wear on a
 //! deployment.
 //!
@@ -59,6 +59,10 @@ pub enum Action<'a> {
     Delete {
         slug: &'a str,
     },
+    AddMember {
+        slug: &'a str,
+        email: &'a str,
+    },
     MoveBrand {
         key: &'a str,
         to: &'a str,
@@ -91,6 +95,25 @@ impl Site {
             "set Firm hearing policy",
         )
         .await
+    }
+
+    async fn add_member(&self, slug: &str, email: &str) -> Result<String> {
+        let firm = self.firm(slug).await?;
+        let granted = self
+            .send(
+                reqwest::Method::POST,
+                &format!("/app/api/firms/{}/members", firm.id),
+                &serde_json::json!({ "email": email }),
+                "add Firm member",
+            )
+            .await?;
+        let granted: serde_json::Value =
+            serde_json::from_str(&granted).context("read the new membership")?;
+        Ok(format!(
+            "{}: {email} joined as {}",
+            firm.slug,
+            granted["membership"].as_str().unwrap_or("member")
+        ))
     }
 
     async fn calendar_owner(&self, slug: &str, owner: Option<&str>) -> Result<String> {
@@ -272,6 +295,7 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
                 .await?;
             Ok(format!("{}: deleted {:?}", firm.slug, firm.name))
         }
+        Action::AddMember { slug, email } => site.add_member(slug, email).await,
         Action::MoveBrand { key, to } => {
             let target = site.firm(to).await?;
             let body = serde_json::json!({ "firm_id": target.id });
@@ -529,6 +553,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn add_member_posts_the_email_to_the_visible_firm_and_reports_the_membership() {
+        let server = directory().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{TARGET}/members")))
+            .and(body_json(json!({ "email": "member@example.test" })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "person_id": SOURCE, "firm_id": TARGET, "membership": "lawyer"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let added = Action::AddMember {
+            slug: "example-survivor",
+            email: "member@example.test",
+        };
+        assert_eq!(
+            run_at(&server.uri(), "t", added).await.unwrap(),
+            "example-survivor: member@example.test joined as lawyer"
+        );
+    }
+
+    #[tokio::test]
     async fn the_servers_refusal_is_reported_and_an_unknown_slug_writes_nothing() {
         let server = directory().await;
         Mock::given(method("DELETE"))
@@ -676,6 +722,18 @@ pub enum SiteFirmCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Give an existing Person a membership at this Firm: the membership
+    /// their role names. Owner, or an Admin of the Firm for a Person already
+    /// in its directory; only the Owner grants an Admin membership.
+    AddMember {
+        /// The Firm's slug, as `navigator site firm list` prints it.
+        slug: String,
+        /// The Person's email address, primary or alias.
+        #[arg(long)]
+        email: String,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Delete a Firm and its memberships. Refused while the Firm owns any
     /// Project or Brand: move each Brand with `navigator site brand move`
     /// first. Owner, or an Admin of the Firm.
@@ -740,6 +798,14 @@ async fn set_mail_provider(
     run(host, Action::MailProvider { slug, settings }).await
 }
 
+async fn set_hearing_policy(
+    host: Option<&str>,
+    slug: &str,
+    policy: model::project_deadlines::HearingPolicy,
+) -> ExitCode {
+    run(host, Action::HearingPolicy { slug, policy }).await
+}
+
 pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
     match action {
         SiteFirmCmd::MailProvider {
@@ -756,18 +822,12 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
             daily_cap,
             host,
         } => {
-            run(
-                host.host.as_deref(),
-                Action::HearingPolicy {
-                    slug: &slug,
-                    policy: model::project_deadlines::HearingPolicy {
-                        remote_buffer_minutes,
-                        in_person_buffer_minutes,
-                        daily_cap,
-                    },
-                },
-            )
-            .await
+            let policy = model::project_deadlines::HearingPolicy {
+                remote_buffer_minutes,
+                in_person_buffer_minutes,
+                daily_cap,
+            };
+            set_hearing_policy(host.host.as_deref(), &slug, policy).await
         }
         SiteFirmCmd::CalendarOwner {
             slug,
@@ -825,6 +885,16 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
                 Action::Theme {
                     slug: &slug,
                     key: key.as_deref(),
+                },
+            )
+            .await
+        }
+        SiteFirmCmd::AddMember { slug, email, host } => {
+            run(
+                host.host.as_deref(),
+                Action::AddMember {
+                    slug: &slug,
+                    email: &email,
                 },
             )
             .await

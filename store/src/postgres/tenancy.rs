@@ -465,6 +465,55 @@ async fn change_membership(
     membership_row(&updated).map_err(firms::FirmError::Postgres)
 }
 
+/// Give an existing Person a membership at a Firm. The membership follows the
+/// Person's role, so a grant never raises anyone's standing; an Admin
+/// membership is the Owner's to grant, as creating an Admin is, and an Admin
+/// grants only a Person already in this Firm's directory.
+pub async fn grant_membership(
+    actor_role: crate::persons::Role,
+    actor_person_id: Option<Uuid>,
+    person_id: Uuid,
+    firm_id: Uuid,
+) -> Result<firms::PersonFirmRole, firms::FirmError> {
+    let pg = db().await?;
+    authorize_firm_management(pg.pool(), actor_role, actor_person_id, firm_id).await?;
+    let role: Option<String> = sqlx::query_scalar("SELECT role FROM person WHERE id=$1")
+        .bind(person_id)
+        .fetch_optional(pg.pool())
+        .await?;
+    let role = role.ok_or(firms::FirmError::NoSuchPerson(person_id))?;
+    let membership = match crate::persons::Role::parse(&role) {
+        Some(crate::persons::Role::Owner) => firms::FirmMembership::Admin,
+        Some(role) => firms::FirmMembership::for_role(role)
+            .ok_or(firms::FirmError::ClientCannotJoinFirm(person_id))?,
+        None => return Err(firms::FirmError::NoSuchPerson(person_id)),
+    };
+    if actor_role != crate::persons::Role::Owner {
+        // An Admin grants only a Person this Firm can already see, so a grant
+        // never reaches into another Firm's directory.
+        let visible: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM firm_visible_person WHERE firm_id=$1 AND person_id=$2)",
+        )
+        .bind(firm_id)
+        .bind(person_id)
+        .fetch_one(pg.pool())
+        .await?;
+        if !visible || membership == firms::FirmMembership::Admin {
+            return Err(firms::FirmError::NotAuthorized);
+        }
+    }
+    add_membership_on(
+        &pg,
+        &firms::NewPersonFirmRole {
+            person_id,
+            firm_id,
+            membership,
+            is_dri: false,
+        },
+    )
+    .await
+}
+
 pub async fn remove_membership(
     actor_role: crate::persons::Role,
     actor_person_id: Option<Uuid>,

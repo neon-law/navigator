@@ -1471,6 +1471,27 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/firms/{id}/members": {
+          "post": {
+            "operationId": "addFirmMember",
+            "summary": "Give an existing Person a Firm membership",
+            "description": "Grants the Person who answers to `email` the membership their role names; never the Admin DRI. Owner, or an Admin whose membership admits `manage_membership` on the Firm. An Admin reaches only a Person already in the Firm's directory, and only the Owner grants an Admin membership.",
+            "tags": ["Firms"],
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["email"], "properties": { "email": { "type": "string" } } } } } },
+            "responses": {
+              "201": { "description": "The new membership", "content": { "application/json": { "schema": {
+                "type": "object", "required": ["person_id", "firm_id", "membership"], "properties": {
+                  "person_id": { "type": "string", "format": "uuid" }, "firm_id": { "type": "string", "format": "uuid" },
+                  "membership": { "type": "string", "enum": ["admin", "lawyer", "clerk"] } } } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Caller is not Owner or Admin, or holds a scoped session" },
+              "404": { "description": "Firm or Person unavailable to this caller" },
+              "409": { "description": "The Person already belongs to the Firm, or is a client" }
+            }
+          }
+        },
         "/app/api/firms/{id}/brands/{key}": {
           "delete": {
             "operationId": "detachFirmBrand",
