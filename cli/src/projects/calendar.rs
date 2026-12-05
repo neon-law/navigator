@@ -150,6 +150,12 @@ enum ProjectAction {
     Check(Availability),
     /// Check access to the Project and its attorney calendars.
     Access,
+    /// Provision only this Project's shared Calendar.
+    Ensure {
+        /// Inspect the planned outcome without applying changes.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 impl PersonalCalendarArgs {
@@ -207,18 +213,47 @@ impl PersonalCalendarArgs {
 impl ProjectCalendarArgs {
     pub async fn run(self) -> ExitCode {
         let target = super::project_target(self.host.as_deref(), self.project.as_deref());
-        let (host, project) = match target {
+        let (host, target_code) = match target {
             Ok(target) => target,
             Err(error) => return finish("navigator project calendar", Err(error), false),
         };
         let host = host.as_deref();
-        let project = Some(project.as_str());
+        let project = Some(target_code.as_str());
         match self.action.unwrap_or(ProjectAction::Events(self.agenda)) {
             ProjectAction::Events(agenda) => events(host, project, agenda, false).await,
             ProjectAction::Freebusy(window) => availability(host, project, window, false).await,
             ProjectAction::Check(window) => availability(host, project, window, true).await,
             ProjectAction::Access => access(host, project).await,
+            ProjectAction::Ensure { dry_run } => {
+                ensure_project_calendar(host, &target_code, dry_run).await
+            }
         }
+    }
+}
+
+async fn ensure_project_calendar(host: Option<&str>, code: &str, dry_run: bool) -> ExitCode {
+    let result = async {
+        let (base, token) = remote::resolve(host)?;
+        post(
+            &base,
+            &token,
+            "/app/api/integrations/calendar/ensure",
+            json!({"project_code": code, "dry_run": dry_run}),
+        )
+        .await
+    }
+    .await;
+    let failed = result.as_ref().is_ok_and(|report| {
+        !matches!(
+            report.pointer("/results/0/outcome").and_then(Value::as_str),
+            Some("created" | "adopted" | "present" | "read_only")
+        )
+    });
+    let exit = finish("navigator project calendar ensure", result, false);
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        exit
     }
 }
 

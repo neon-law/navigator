@@ -14,11 +14,13 @@ include its scheduled events. Navigator checks the recorded calendar ID against 
 events appear as Busy. If the provider is unavailable, the portal identifies the failure and still shows recorded matter
 dates.
 
-`navigator project setup` creates or adopts the named calendar and records its id. A new calendar starts with only its
-owner. Setup, the Deadline mirror, and closing check the recorded id against the expected name and delegated owner. A
-missing or mismatched calendar returns `recorded_resource_missing`. Run `navigator project deadline sync --dry-run` to
-check the delegated owner, Project name, and deployment. Preserve the recorded ID while investigating visibility. Use
-`navigator project set --calendar <id>` after verifying the intended replacement. A rerun reuses the verified calendar.
+`navigator project calendar ensure --dry-run` previews calendar-only provisioning. Run the command without `--dry-run`
+to create or adopt that calendar and record its ID. The Project page links the saved Calendar in Resources. `navigator
+project setup` also provisions the named calendar. A new calendar starts with only its owner. Setup, the Deadline
+mirror, and closing check the recorded id against the expected name and delegated owner. A missing or mismatched
+calendar returns `recorded_resource_missing`. Run `navigator project deadline sync --dry-run` to check the delegated
+owner, Project name, and deployment. Preserve the recorded ID while investigating visibility. Use `navigator project set
+--calendar <id>` after verifying the intended replacement. A rerun reuses the verified calendar.
 
 When a deadline sync loses its response, Navigator checks the calendar and event state with a dry run. A completed check
 reports whether the calendar is recorded and whether event changes remain. If provider state is still unknown, use

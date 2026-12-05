@@ -110,6 +110,10 @@ pub(crate) struct ProjectOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     calendar_recorded: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    calendar_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dry_run: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pending_changes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider_reason: Option<&'static str>,
@@ -124,6 +128,8 @@ impl ProjectOutcome {
             outcome,
             detail: None,
             calendar_recorded: None,
+            calendar_id: None,
+            dry_run: None,
             pending_changes: None,
             provider_reason: None,
             provider_action: None,
@@ -1027,18 +1033,30 @@ pub(crate) async fn calendar_events_door(
     }
 }
 
-/// `POST /app/api/integrations/calendar/ensure` — create or adopt one
-/// Project's shared Google Calendar, record its id, and share it with the
-/// firm-side participants. A closed matter's calendar is made read-only
-/// instead. See [`store::project_calendar`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CalendarEnsureRequest {
+    project_code: Option<String>,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// Create, adopt, or preview the Project's shared Google Calendar.
+/// The independent membership reconciler applies the Firm's sharing policy.
 pub(crate) async fn calendar_ensure_door(
     State(state): State<ApiState>,
     authed: AdminSession,
-    Json(selector): Json<ProjectSelector>,
+    Json(input): Json<CalendarEnsureRequest>,
 ) -> Result<Response, ApiError> {
+    let selector = ProjectSelector {
+        project_code: input.project_code,
+        all: input.all,
+    };
     let mut results = Vec::new();
     for project in targets(&state, &authed, &selector).await? {
-        results.push(ensure_one_calendar(&state, &project).await);
+        results.push(ensure_one_calendar(&state, &project, input.dry_run).await);
     }
     Ok((StatusCode::OK, Json(IntegrationReport { results })).into_response())
 }
@@ -1092,6 +1110,20 @@ async fn sync_one_contacts(state: &ApiState, project: &store::projects::Project)
 async fn ensure_one_calendar(
     state: &ApiState,
     project: &store::projects::Project,
+    dry_run: bool,
+) -> ProjectOutcome {
+    let mut outcome = provision_calendar(state, project, dry_run).await;
+    outcome.dry_run = Some(dry_run);
+    if outcome.calendar_id.is_none() {
+        outcome.calendar_id.clone_from(&project.calendar_id);
+    }
+    outcome
+}
+
+async fn provision_calendar(
+    state: &ApiState,
+    project: &store::projects::Project,
+    dry_run: bool,
 ) -> ProjectOutcome {
     let calendar = match state
         .integration_providers
@@ -1101,13 +1133,25 @@ async fn ensure_one_calendar(
         Ok(calendar) => calendar,
         Err(error) => return unavailable(project, &error),
     };
-    let Ok(_guard) = calendar_lock(project.id).await else {
-        return ProjectOutcome::plain(project.code.clone(), "provider_unavailable");
-    };
-    match store::project_calendar::ensure(&state.application_store, project.id, calendar.as_ref())
+    let review = if dry_run {
+        store::project_calendar::preview_ensure(
+            &state.application_store,
+            project.id,
+            calendar.as_ref(),
+        )
         .await
-    {
-        Ok(report) => ProjectOutcome::plain(project.code.clone(), report.outcome.slug()),
+    } else {
+        let Ok(_guard) = calendar_lock(project.id).await else {
+            return ProjectOutcome::plain(project.code.clone(), "provider_unavailable");
+        };
+        store::project_calendar::ensure(&state.application_store, project.id, calendar.as_ref())
+            .await
+    };
+    match review {
+        Ok(report) => ProjectOutcome {
+            calendar_id: report.calendar_id,
+            ..ProjectOutcome::plain(project.code.clone(), report.outcome.slug())
+        },
         Err(store::project_calendar::ProjectCalendarError::Calendar(
             cloud::CalendarError::AmbiguousSummary { count },
         )) => ProjectOutcome::with_detail(

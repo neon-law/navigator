@@ -2438,9 +2438,13 @@ fn canonical_document(base: &str) -> Value {
           "post": {
             "summary": "Create or adopt each Project's shared Google Calendar (admin)",
             "description":
-              "Creates or adopts the Project's Google Calendar under the Firm's delegated Workspace calendar owner. The name is the Project code, with a staging- prefix on staging. It records the calendar id before granting direct read access to eligible firm-side participants, including supervised Clerks. Navigator writes the mirrored Deadline events. A recorded calendar is checked by id and never replaced. A closed or archived Project's calendar is made read-only instead and its booking link cleared. Outcomes: `created`, `adopted`, `present`, `read_only`, `recorded_resource_missing`, `duplicate`, `runtime_not_configured`, `credential_unusable`, `provider_unavailable`, `address_not_recorded`; `runtime_not_configured` carries a `detail` naming the missing deployment variable and the operator step that supplies it. The response carries outcomes only. Authorization: admin-tier, plus `use_integrations` on the Project's owning Firm.",
+              "Creates or adopts the Project's Google Calendar under the Firm's delegated Workspace calendar owner. The name is the Project code, with a staging- prefix on staging. It records the calendar id for the existing Project resources link. Firm membership and Deadline mirroring reconcile separately. A recorded calendar is checked by id and never replaced. A closed or archived Project's calendar is made read-only instead and its booking link cleared. Outcomes: `created`, `adopted`, `present`, `read_only`, `recorded_resource_missing`, `duplicate`, `runtime_not_configured`, `credential_unusable`, `provider_unavailable`, `address_not_recorded`; `runtime_not_configured` carries a `detail` naming the missing deployment variable and the operator step that supplies it. Calendar outcomes include the identifier when known and the dry-run flag. Authorization: admin-tier, plus `use_integrations` on the Project's owning Firm.",
             "requestBody": { "required": true, "content": { "application/json": {
-              "schema": { "$ref": "#/components/schemas/ProjectSelector" }
+              "schema": { "type": "object", "additionalProperties": false, "properties": {
+                "project_code": { "type": "string" },
+                "all": { "type": "boolean", "default": false },
+                "dry_run": { "type": "boolean", "default": false, "description": "Plan with provider reads and no writes" }
+              } }
             } } },
             "responses": {
               "200": { "description": "One outcome per selected Project", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IntegrationReport" } } } },
