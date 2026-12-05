@@ -1518,6 +1518,8 @@ fn canonical_document(base: &str) -> Value {
             "responses": {
               "200": { "description": "Saved Firm hearing policy" },
               "400": { "description": "Invalid hearing policy" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Firm Owner session required" },
               "404": { "description": "Firm unavailable to the caller" }
             }
           }
@@ -2403,6 +2405,29 @@ fn canonical_document(base: &str) -> Value {
                 "description": "Set personal=true for the signed-in attorney's busy blocks. Set project_code for the Project and its participating attorneys. Without either, the report covers the caller's Firms. An unreadable calendar is reported and is never an empty busy list. Event details are not included. Authorization: lawyer tier, plus read_attorney_calendars on the owning Firm.",
                 "responses": { "200": { "description": "Busy blocks and any unreadable calendars" }, "401": { "description": "No authenticated session" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "The Project or Firm is outside the caller's scope" } }
             }
+        },
+        "/app/api/calendars/invitation-check": {
+          "post": {
+            "summary": "Compare an invitation with the participating lawyer's signed-in agenda",
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "additionalProperties": false,
+              "required": ["project_code", "uid", "start", "end", "participants"],
+              "properties": {
+                "project_code": { "type": "string" },
+                "uid": { "type": "string" },
+                "start": { "type": "string", "format": "date-time" },
+                "end": { "type": "string", "format": "date-time" },
+                "participants": { "type": "array", "items": { "type": "string" } }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "Calendar read coverage and exact UID matches" },
+              "400": { "description": "Invalid invitation scope or time window" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Unrestricted lawyer-tier session required" },
+              "404": { "description": "No accessible Project" }
+            }
+          }
         },
         "/app/api/calendars/events": {
             "post": {
@@ -4303,6 +4328,8 @@ fn canonical_document(base: &str) -> Value {
             ],
             "responses": {
               "200": { "description": "Candidates with original evidence, civil due dates and Task matches" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
               "404": { "description": "No accessible Project" }
             }
           }
@@ -4325,6 +4352,8 @@ fn canonical_document(base: &str) -> Value {
             "responses": {
               "200": { "description": "Saved disposition receipt" },
               "400": { "description": "The Deadline or selected Task is ineligible" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
               "404": { "description": "No accessible Deadline" },
               "409": { "description": "The review revision or disposition conflicts with the saved record" }
             }

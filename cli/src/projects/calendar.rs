@@ -13,6 +13,7 @@ use crate::remote;
 type Instant = DateTime<FixedOffset>;
 
 mod dated;
+mod invitation;
 
 #[derive(Args)]
 pub struct PersonalCalendarArgs {
@@ -150,6 +151,12 @@ enum ProjectAction {
     Check(Availability),
     /// Check access to the Project and its attorney calendars.
     Access,
+    /// Compare local invitation files with your signed-in agenda.
+    ReconcileInvitation {
+        /// Local .ics or Gmail MCP-exported .eml files.
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+    },
     /// Provision only this Project's shared Calendar.
     Ensure {
         /// Inspect the planned outcome without applying changes.
@@ -224,6 +231,9 @@ impl ProjectCalendarArgs {
             ProjectAction::Freebusy(window) => availability(host, project, window, false).await,
             ProjectAction::Check(window) => availability(host, project, window, true).await,
             ProjectAction::Access => access(host, project).await,
+            ProjectAction::ReconcileInvitation { files } => {
+                invitation::run(host, &target_code, files).await
+            }
             ProjectAction::Ensure { dry_run } => {
                 ensure_project_calendar(host, &target_code, dry_run).await
             }

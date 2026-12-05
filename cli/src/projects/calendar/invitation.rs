@@ -1,0 +1,528 @@
+//! Compare locally supplied invitation evidence with the Project lawyer's signed-in agenda.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{ensure, Context, Result};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+type Instant = DateTime<FixedOffset>;
+const MAX_SOURCE_BYTES: u64 = 16 << 20;
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+struct IcsTime {
+    raw: String,
+    timezone: Option<String>,
+}
+
+impl IcsTime {
+    fn instant(&self) -> Option<Instant> {
+        if let Some(raw) = self.raw.strip_suffix('Z') {
+            return Some(
+                NaiveDateTime::parse_from_str(raw, "%Y%m%dT%H%M%S")
+                    .ok()?
+                    .and_utc()
+                    .fixed_offset(),
+            );
+        }
+        if let Some(day) = self.date() {
+            return Some(day.and_hms_opt(0, 0, 0)?.and_utc().fixed_offset());
+        }
+        let zone: chrono_tz::Tz = self.timezone.as_deref()?.parse().ok()?;
+        let local = NaiveDateTime::parse_from_str(&self.raw, "%Y%m%dT%H%M%S").ok()?;
+        zone.from_local_datetime(&local)
+            .single()
+            .map(|value| value.fixed_offset())
+    }
+
+    fn key(&self) -> String {
+        if let Some(date) = self.date() {
+            return date.to_string();
+        }
+        self.instant().map_or_else(
+            || {
+                format!(
+                    "{}:{}",
+                    self.timezone.as_deref().unwrap_or_default(),
+                    self.raw
+                )
+            },
+            |instant| instant.to_utc().to_rfc3339(),
+        )
+    }
+
+    fn date(&self) -> Option<NaiveDate> {
+        NaiveDate::parse_from_str(&self.raw, "%Y%m%d").ok()
+    }
+
+    fn matches(&self, observed: &Value) -> bool {
+        if let Some(day) = self.date() {
+            return observed["date"]
+                .as_str()
+                .and_then(|value| value.parse().ok())
+                == Some(day);
+        }
+        let instant = observed["dateTime"]
+            .as_str()
+            .and_then(|value| value.parse().ok());
+        self.instant()
+            .is_some_and(|expected| Some(expected) == instant)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+struct Invitation {
+    uid: String,
+    recurrence_id: Option<IcsTime>,
+    start: Option<IcsTime>,
+    end: Option<IcsTime>,
+    sequence: u32,
+    stamp: Option<String>,
+    cancelled: bool,
+    participants: BTreeSet<String>,
+    reminder_minutes: BTreeSet<u32>,
+    reminder_unresolved: bool,
+}
+
+fn property(line: &str) -> Option<(&str, &str, &str)> {
+    let mut quoted = false;
+    let (index, _) = line.char_indices().find(|&(_, character)| {
+        if character == '"' {
+            quoted = !quoted;
+        }
+        character == ':' && !quoted
+    })?;
+    let (name, parameters) = line[..index]
+        .split_once(';')
+        .unwrap_or((&line[..index], ""));
+    Some((name, parameters, &line[index + 1..]))
+}
+
+fn alarm_minutes(value: &str) -> Option<u32> {
+    let mut digits = String::new();
+    let mut minutes: u32 = 0;
+    for character in value.strip_prefix("-P")?.chars() {
+        if character.is_ascii_digit() {
+            digits.push(character);
+        } else if character != 'T' {
+            let quantity: u32 = digits.parse().ok()?;
+            digits.clear();
+            let multiplier = match character {
+                'W' => 7 * 24 * 60,
+                'D' => 24 * 60,
+                'H' => 60,
+                'M' => 1,
+                _ => return None,
+            };
+            minutes = minutes.checked_add(quantity.checked_mul(multiplier)?)?;
+        }
+    }
+    (digits.is_empty() && minutes > 0).then_some(minutes)
+}
+
+fn apply_property(event: &mut Invitation, name: &str, parameters: &str, value: &str) -> Result<()> {
+    let time = || IcsTime {
+        raw: value.to_owned(),
+        timezone: parameters.split(';').find_map(|parameter| {
+            let (key, zone) = parameter.split_once('=')?;
+            key.eq_ignore_ascii_case("TZID")
+                .then(|| zone.trim_matches('"').to_owned())
+        }),
+    };
+    match name.to_ascii_uppercase().as_str() {
+        "UID" => value.clone_into(&mut event.uid),
+        "DTSTART" => event.start = Some(time()),
+        "DTEND" => event.end = Some(time()),
+        "RECURRENCE-ID" => event.recurrence_id = Some(time()),
+        "SEQUENCE" => event.sequence = value.parse().context("invalid invitation sequence")?,
+        "DTSTAMP" => event.stamp = Some(value.to_owned()),
+        "STATUS" => event.cancelled |= value.eq_ignore_ascii_case("CANCELLED"),
+        "ATTENDEE" | "ORGANIZER" => {
+            if let Some((scheme, email)) = value.split_once(':') {
+                if scheme.eq_ignore_ascii_case("mailto") {
+                    event.participants.insert(email.trim().to_ascii_lowercase());
+                }
+            }
+        }
+        "TRIGGER" => match alarm_minutes(value) {
+            Some(minutes) if !parameters.to_ascii_uppercase().contains("RELATED=END") => {
+                event.reminder_minutes.insert(minutes);
+            }
+            _ => event.reminder_unresolved = true,
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
+fn read_ics(raw: &[u8]) -> Result<Vec<Invitation>> {
+    let raw = std::str::from_utf8(raw).context("calendar content is not UTF-8")?;
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        if let Some(suffix) = line.strip_prefix([' ', '\t']) {
+            lines
+                .last_mut()
+                .context("unexpected first folded calendar line")?
+                .push_str(suffix);
+        } else {
+            lines.push(line.into());
+        }
+    }
+    let mut invitations = Vec::new();
+    let mut current = None;
+    let mut cancellation = false;
+    for line in &lines {
+        let Some((name, parameters, value)) = property(line) else {
+            continue;
+        };
+        match (
+            name.to_ascii_uppercase().as_str(),
+            value.to_ascii_uppercase().as_str(),
+        ) {
+            ("BEGIN", "VCALENDAR") => cancellation = false,
+            ("METHOD", "CANCEL") => cancellation = true,
+            ("BEGIN", "VEVENT") => {
+                current = Some(Invitation {
+                    cancelled: cancellation,
+                    ..Invitation::default()
+                });
+            }
+            ("END", "VEVENT") => {
+                let event: Invitation = current.take().context("VEVENT ended before it started")?;
+                ensure!(!event.uid.is_empty(), "VEVENT has no UID");
+                invitations.push(event);
+            }
+            _ => {
+                if let Some(event) = current.as_mut() {
+                    apply_property(event, name, parameters, value)?;
+                }
+            }
+        }
+    }
+    ensure!(current.is_none(), "unterminated VEVENT");
+    Ok(invitations)
+}
+
+fn read_source(path: &Path) -> Result<Vec<Invitation>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_SOURCE_BYTES,
+        "invitation file exceeds 16 MiB"
+    );
+    if path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ics"))
+    {
+        return read_ics(&bytes);
+    }
+    let mail = mail_parser::MessageParser::default()
+        .parse(&bytes)
+        .context("invitation source is not a parsed MIME message")?;
+    let mut invitations = Vec::new();
+    for part in mail.parts() {
+        let calendar_type = part.content_type().is_some_and(|content| {
+            content.ctype().eq_ignore_ascii_case("text")
+                && content
+                    .subtype()
+                    .is_some_and(|value| value.eq_ignore_ascii_case("calendar"))
+        });
+        let calendar_attachment = part.attachment_name().is_some_and(|name| {
+            Path::new(name)
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ics"))
+        });
+        if calendar_type || calendar_attachment {
+            invitations.extend(read_ics(&part.decoded())?);
+        }
+    }
+    Ok(invitations)
+}
+
+fn latest(events: Vec<Invitation>) -> Vec<(Invitation, bool)> {
+    let mut slots = BTreeMap::<_, (Invitation, bool)>::new();
+    for mut event in events {
+        let key = (
+            event.uid.clone(),
+            event.recurrence_id.as_ref().map(IcsTime::key),
+        );
+        match slots.entry(key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((event, false));
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let (saved, ambiguous) = entry.get_mut();
+                match (&event.sequence, &event.stamp).cmp(&(&saved.sequence, &saved.stamp)) {
+                    std::cmp::Ordering::Greater => {
+                        if event.cancelled {
+                            event.start = event.start.or_else(|| saved.start.clone());
+                            event
+                                .participants
+                                .extend(saved.participants.iter().cloned());
+                        }
+                        *saved = event;
+                        *ambiguous = false;
+                    }
+                    std::cmp::Ordering::Equal if event != *saved => *ambiguous = true,
+                    std::cmp::Ordering::Less if saved.cancelled => {
+                        if saved.start.is_none() {
+                            saved.start = event.start;
+                        }
+                        saved.participants.extend(event.participants);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    slots.into_values().collect()
+}
+
+fn classify(invitation: &Invitation, report: &Value) -> &'static str {
+    let comparison = &report["comparison"];
+    if comparison["coverage"] != "verified" {
+        return match comparison["coverage"].as_str() {
+            Some("participant_unverified") => "participant_unverified",
+            _ => "agenda_unverified",
+        };
+    }
+    let Some(events) = comparison["events"].as_array() else {
+        return "agenda_unverified";
+    };
+    let candidates: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            invitation.recurrence_id.as_ref().map_or_else(
+                || {
+                    event["original_start"].is_null()
+                        || invitation
+                            .start
+                            .as_ref()
+                            .is_some_and(|start| start.matches(&event["start"]))
+                },
+                |instance| instance.matches(&event["original_start"]),
+            )
+        })
+        .collect();
+    let event = match candidates.as_slice() {
+        [] if invitation.cancelled => return "cancellation_absent",
+        [] => return "missing_event",
+        [event] => *event,
+        _ => return "ambiguous_agenda_match",
+    };
+    if invitation.cancelled {
+        return if event["status"] == "cancelled" {
+            "cancellation_present"
+        } else {
+            "cancellation_pending"
+        };
+    }
+    if event["status"] == "cancelled"
+        || event["sequence"]
+            .as_u64()
+            .is_some_and(|value| value != u64::from(invitation.sequence))
+        || !invitation
+            .start
+            .as_ref()
+            .is_some_and(|start| start.matches(&event["start"]))
+        || invitation
+            .end
+            .as_ref()
+            .is_some_and(|end| !end.matches(&event["end"]))
+    {
+        return "agenda_differs";
+    }
+    let reminders = &event["reminders"];
+    if invitation.reminder_unresolved
+        || (reminders["useDefault"] != false && reminders["defaultResolved"] != true)
+    {
+        return "reminder_unverified";
+    }
+    let minutes: BTreeSet<_> = event["reminders"]["overrides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            row["minutes"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+        })
+        .collect();
+    if minutes.is_empty() {
+        "missing_reminder"
+    } else if !invitation.reminder_minutes.is_subset(&minutes) {
+        "reminder_differs"
+    } else {
+        "matched"
+    }
+}
+
+pub(super) async fn run(host: Option<&str>, code: &str, files: Vec<PathBuf>) -> ExitCode {
+    let report = async {
+        let mut events = Vec::new();
+        for file in files {
+            events.extend(read_source(&file)?);
+        }
+        ensure!(
+            !events.is_empty(),
+            "no calendar invitations were found in the supplied files"
+        );
+        let (base, token) = crate::remote::resolve(host)?;
+        let mut rows = Vec::new();
+        for (invitation, ambiguous) in latest(events) {
+            let anchor = invitation
+                .start
+                .as_ref()
+                .or(invitation.recurrence_id.as_ref())
+                .and_then(IcsTime::instant);
+            let start = anchor.and_then(|time| time.checked_sub_signed(TimeDelta::days(1)));
+            let end = anchor.and_then(|time| time.checked_add_signed(TimeDelta::days(2)));
+            let outcome = match (ambiguous, start, end) {
+                (true, _, _) => "ambiguous_invitation_revision",
+                (false, Some(start), Some(end)) => {
+                    let result = super::post(
+                        &base,
+                        &token,
+                        "/app/api/calendars/invitation-check",
+                        json!({
+                            "project_code": code, "uid": invitation.uid, "start": start, "end": end,
+                            "participants": invitation.participants,
+                        }),
+                    )
+                    .await?;
+                    classify(&invitation, &result)
+                }
+                _ => "calendar_time_unverified",
+            };
+            rows.push(json!({
+                "invitation": invitation, "outcome": outcome,
+                "starts_in_future": anchor.is_some_and(|value| value > Utc::now()),
+            }));
+        }
+        let complete = rows.iter().all(|row| {
+            matches!(
+                row["outcome"].as_str(),
+                Some("matched" | "cancellation_absent" | "cancellation_present")
+            )
+        });
+        Ok::<_, anyhow::Error>(json!({"project_code":code,"invitations":rows,"complete":complete}))
+    }
+    .await;
+    super::finish(
+        "navigator project calendar reconcile-invitation",
+        report,
+        true,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+
+    #[test]
+    fn inline_and_attached_invitation_cancellation_use_the_same_identity() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("synthetic.eml");
+        let source = concat!(
+            "From: organizer@example.test
+MIME-Version: 1.0
+",
+            "Content-Type: multipart/mixed; boundary=invite
+
+",
+            "--invite
+Content-Type: text/calendar; method=REQUEST
+
+",
+            "BEGIN:VCALENDAR
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:unique@example.test
+",
+            "SEQUENCE:1
+DTSTART:20261212T100000Z
+ATTENDEE:mailto:lawyer@example.test
+",
+            "END:VEVENT
+END:VCALENDAR
+",
+            "--invite
+Content-Type: application/octet-stream
+",
+            "Content-Disposition: attachment; filename=invite.ics
+
+",
+            "BEGIN:VCALENDAR
+METHOD:CANCEL
+BEGIN:VEVENT
+UID:unique@example.test
+",
+            "SEQUENCE:2
+END:VEVENT
+END:VCALENDAR
+--invite--
+"
+        );
+        std::fs::write(&path, source).unwrap();
+        let entries = read_source(&path).unwrap();
+        assert_eq!(entries.len(), 2);
+        let latest = latest(entries);
+        assert_eq!(latest.len(), 1);
+        let (invitation, ambiguous) = &latest[0];
+        assert!(!ambiguous);
+        assert!(invitation.cancelled);
+        assert!(invitation.start.is_some());
+        assert!(invitation.participants.contains("lawyer@example.test"));
+        assert_eq!(
+            classify(
+                invitation,
+                &json!({"comparison":{"coverage":"verified","events":[]}})
+            ),
+            "cancellation_absent"
+        );
+    }
+
+    #[test]
+    fn sequence_recurring_instance_timezone_and_reminder_survive_reconciliation() {
+        let mut source = String::new();
+        for (sequence, hour) in [(2, "10"), (3, "11")] {
+            write!(source, "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:sample@example.test\r\nSEQUENCE:{sequence}\r\nRECURRENCE-ID;TZID=America/Los_Angeles:20261208T100000\r\nDTSTART;TZID=America/Los_Angeles:20261208T{hour}0000\r\nATTENDEE;CN=\"Attorney: Test\":mailto:lawyer@example.test\r\nBEGIN:VALARM\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n").unwrap();
+        }
+        let entries = latest(read_ics(source.as_bytes()).unwrap());
+        assert_eq!(entries.len(), 1);
+        let (invitation, ambiguous) = &entries[0];
+        assert!(!ambiguous);
+        assert_eq!(invitation.sequence, 3);
+        assert!(invitation.participants.contains("lawyer@example.test"));
+        let observed = json!({"comparison":{"coverage":"verified","events":[{
+            "original_start":{"dateTime":"2026-12-08T18:00:00Z"},
+            "start":{"dateTime":"2026-12-08T19:00:00Z"},
+            "sequence":3,"status":"confirmed",
+            "reminders":{"useDefault":false,"overrides":[{"minutes":15}]}
+        }]}});
+        assert_eq!(classify(invitation, &observed), "matched");
+        assert_eq!(
+            classify(
+                invitation,
+                &json!({"comparison":{"coverage":"verified","events":[]}})
+            ),
+            "missing_event"
+        );
+        assert_eq!(
+            classify(
+                invitation,
+                &json!({"comparison":{"coverage":"agenda_unverified"}})
+            ),
+            "agenda_unverified"
+        );
+    }
+}

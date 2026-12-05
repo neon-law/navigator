@@ -58,6 +58,12 @@ Run `navigator project calendar` in the Project checkout or give it `--project <
 and times for the next 24 hours by default. Use `--start` and `--end` for an RFC 3339 window of up to 31 days. The
 recorded Calendar ID must match the calendar the deployment owns for the Project.
 
+Use `navigator project calendar reconcile-invitation <files> --project <code>` after identifying the Project from the
+invitation's source. Supply a local `.ics` file or a local `.eml` export obtained through the Gmail MCP connector.
+Navigator checks the signed-in lawyer's participation and compares the invitation UID, recurrence instance, revision,
+time and reminders with the lawyer's primary Calendar. Review missing, ambiguous, or unverified entries before the
+start.
+
 `navigator project calendar check --start <RFC3339> --end <RFC3339>` checks the Project Calendar, its open
 [Deadlines](deadline.md), and the [Attorney Calendars](attorney-calendar.md) of its firm-side participants. The caller
 needs firm-side Project access and the Firm's calendar capability.

@@ -211,6 +211,57 @@ pub(crate) async fn check_door(
     .into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InvitationCheck {
+    project_code: String,
+    uid: String,
+    start: DateTime<FixedOffset>,
+    end: DateTime<FixedOffset>,
+    participants: Vec<String>,
+}
+
+pub(crate) async fn invitation_check(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Json(request): Json<InvitationCheck>,
+) -> Result<Response, ApiError> {
+    window(request.start, request.end)?;
+    if request.uid.trim().is_empty() || request.uid.len() > 1024 || request.participants.len() > 250
+    {
+        return Err(ApiError::MalformedBody(
+            "provide a bounded invitation identity".into(),
+        ));
+    }
+    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+        return Err(ApiError::Forbidden);
+    }
+    let project = authorized_project(&state, &session, &request.project_code).await?;
+    let participant_confirmed = session.email.as_deref().is_some_and(|email| {
+        request
+            .participants
+            .iter()
+            .any(|participant| participant.eq_ignore_ascii_case(email))
+    });
+    let report = if participant_confirmed {
+        match own_events(&state, &session, request.start, request.end).await {
+            Some(events) => serde_json::json!({
+                "coverage": "verified",
+                "events": events.iter().filter(|event| event.ical_uid.as_deref() == Some(&request.uid))
+                    .map(cloud::ProjectCalendarEvent::invitation_evidence).collect::<Vec<_>>()
+            }),
+            None => serde_json::json!({"coverage": "agenda_unverified"}),
+        }
+    } else {
+        serde_json::json!({"coverage": "participant_unverified"})
+    };
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({"project_code": project.code, "comparison": report})),
+    )
+        .into_response())
+}
+
 /// `POST /app/api/calendars/events` — the signed-in attorney's primary calendar or a Project Calendar.
 pub(crate) async fn events_door(
     State(state): State<ApiState>,
