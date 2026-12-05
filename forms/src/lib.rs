@@ -171,6 +171,18 @@ const USCIS_N400_URL: &str = "https://www.uscis.gov/n-400";
 
 const BUNDLED: &[FormMeta] = &[
     FormMeta {
+        code: "us__form_4626",
+        jurisdiction: "US",
+        title: "Alternative Minimum Tax — Corporations (2025 Form 4626)",
+        origin_url: "https://www.irs.gov/pub/irs-prior/f4626--2025.pdf",
+        object_path: "forms/united_states/federal/irs/us__form_4626.pdf",
+        sha256_pin: include_str!(
+            "../../templates/notations/forms/united_states/federal/irs/us__form_4626.sha256"
+        ),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
         code: "us__form_w9",
         jurisdiction: "US",
         title: "Request for Taxpayer Identification Number and Certification (Form W-9)",

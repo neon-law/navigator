@@ -17,6 +17,7 @@ pub(crate) fn form_answers(
     answers: &Answers,
 ) -> Result<Option<Answers>, FieldMapError> {
     match form_code {
+        "us__form_4626" => form_4626_answers(answers).map(Some),
         "us__form_w9" => w9_answers(answers).map(Some),
         _ => Ok(None),
     }
@@ -113,4 +114,85 @@ fn tin_digits(
         return Err(invalid(field, "enter nine digits in the official format"));
     }
     Ok(digits)
+}
+
+const PART_I: &str = "schedule__part_i";
+const PART_I_LINES: &[&str] = &[
+    "1a", "1b", "1c", "1d", "1f", "2a", "2b", "2c", "2d", "2e", "2f", "2g", "2h", "2i", "2j", "2k",
+    "2l", "2m", "2n", "2o", "2z", "4", "5",
+];
+
+fn form_4626_answers(answers: &Answers) -> Result<Answers, FieldMapError> {
+    let mut normalized = answers.clone();
+    for field in [
+        "custom_datetime__first_year_end",
+        "custom_datetime__second_year_end",
+        "custom_datetime__third_year_end",
+    ] {
+        if let Some(value) = answer(answers, field) {
+            let date = value.split('T').next().unwrap_or(value);
+            let parts = date.split('-').collect::<Vec<_>>();
+            let [year, month, day] = parts.as_slice() else {
+                return Err(invalid(field, "enter a tax year ending date"));
+            };
+            if year.len() != 4
+                || !year.bytes().all(|byte| byte.is_ascii_digit())
+                || month.len() != 2
+                || !month
+                    .parse::<u8>()
+                    .is_ok_and(|value| (1..=12).contains(&value))
+                || day.len() != 2
+                || !day
+                    .parse::<u8>()
+                    .is_ok_and(|value| (1..=31).contains(&value))
+            {
+                return Err(invalid(field, "enter a tax year ending date"));
+            }
+            for (suffix, part) in [("year", year), ("month", month), ("day", day)] {
+                normalized.insert(format!("{field}.{suffix}"), (*part).into());
+            }
+        }
+    }
+    if let Some(value) = answer(answers, PART_I) {
+        let rows: Vec<BTreeMap<String, serde_json::Value>> =
+            serde_json::from_str(value).map_err(|_| {
+                invalid(
+                    PART_I,
+                    "enter rows with a printed line number and the supplied amounts",
+                )
+            })?;
+        let mut seen = std::collections::BTreeSet::new();
+        for row in &rows {
+            let line = row
+                .get("line")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| invalid(PART_I, "enter the printed line number for each row"))?;
+            if !PART_I_LINES.contains(&line) || !seen.insert(line) {
+                return Err(invalid(
+                    PART_I,
+                    "provide each printed Part I line at most once",
+                ));
+            }
+            for column in ["a", "b", "c"] {
+                let field = format!("{PART_I}.{column}_{line}");
+                match row.get(column) {
+                    None | Some(serde_json::Value::Null) => {}
+                    Some(serde_json::Value::String(value)) if value.trim().is_empty() => {}
+                    Some(serde_json::Value::String(value)) => {
+                        normalized.insert(field, value.trim().to_owned());
+                    }
+                    Some(serde_json::Value::Number(value)) => {
+                        normalized.insert(field, value.to_string());
+                    }
+                    _ => {
+                        return Err(invalid(
+                            PART_I,
+                            "enter an approved amount or leave it blank",
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    Ok(normalized)
 }

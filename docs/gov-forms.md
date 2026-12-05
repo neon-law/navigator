@@ -75,6 +75,25 @@ The local PDF retains the editable form fields for attorney review. Generating i
 state fee. The state charges filing fees separately, and the Firm passes them through at cost. The server workflow
 supports Lawyer Review and freezes the approved fields before filing.
 
+## Render a Project-local form
+
+A Project can review an uncatalogued form without waiting for a release. Put a public blank with a named AcroForm in the
+ignored `documents/forms/<code>.pdf` directory in the Project checkout. Keep matter Answers and rendered PDFs in the
+Project's private storage. In its notation, declare the form code, the government's HTTPS source, and the SHA-256 of the
+exact local blank:
+
+```yaml
+output: form
+form: example__local_form
+origin_url: https://example.gov/form.pdf
+form_sha256: "<64 lowercase hex characters>"
+```
+
+Each fillable field name must start with a declared questionnaire state and may include an answer property such as
+`entity__issuer.name`. Fields beginning with `unmapped__` stay blank. Run `navigator notation pdf` with the notation and
+its private Answers file. The renderer checks the local pin and field names before filling. The Project-local path
+produces an editable review artifact and never publishes the blank or uploads the filled PDF.
+
 ## Vendoring
 
 `hudson forms sync` closes the loop in both directions, per registry form:

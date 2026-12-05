@@ -58,3 +58,36 @@ fn w9_refuses_a_second_tin_and_never_includes_it_in_the_error() {
     assert!(error.contains("enter either an EIN"));
     assert!(!error.contains(&claimed_ssn));
 }
+
+#[test]
+fn form_4626_preserves_the_confirmed_years_and_part_i_columns() {
+    let code = "us__form_4626";
+    let form = forms::get(code)
+        .unwrap()
+        .expect("catalogued 2025 Form 4626");
+    assert_eq!(
+        form.origin_url,
+        "https://www.irs.gov/pub/irs-prior/f4626--2025.pdf"
+    );
+    let answers = BTreeMap::from([
+        ("entity__client.name".into(), "Example Manufacturing".into()),
+        (
+            "custom_datetime__first_year_end".into(),
+            "2025-12-31".into(),
+        ),
+        (
+            "schedule__part_i".into(),
+            r#"[{"line":"1a","a":"15","b":"0","c":"-3"}]"#.into(),
+        ),
+        ("custom_yes_no__above_threshold".into(), "no".into()),
+    ]);
+    let fields = forms::fill_values(code, &answers).unwrap().unwrap();
+    assert_eq!(fields["custom_datetime__first_year_end.month"], "12");
+    assert_eq!(fields["custom_datetime__first_year_end.day"], "31");
+    assert_eq!(fields["custom_datetime__first_year_end.year"], "2025");
+    assert_eq!(fields["schedule__part_i.a_1a"], "15");
+    assert_eq!(fields["schedule__part_i.b_1a"], "0");
+    assert_eq!(fields["schedule__part_i.c_1a"], "-3");
+    assert!(!fields.contains_key("schedule__part_i.a_1b"));
+    assert_eq!(fields["custom_yes_no__above_threshold"], "no");
+}

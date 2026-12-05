@@ -1,0 +1,377 @@
+form_code = "us__form_4626"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_01[0]"
+question = "entity__client.name"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_02[0]"
+question = "entity__client.ein"
+
+[[field]]
+name = "topmostSubform[0].Page2[0].f2_01[0]"
+question = "custom_usd__afs_income_total"
+
+[[field]]
+name = "topmostSubform[0].Page2[0].f2_02[0]"
+question = "custom_usd__average_annual_income"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Header[0].ColA[0].f1_03[0]"
+question = "custom_datetime__first_year_end.month"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Header[0].ColA[0].f1_04[0]"
+question = "custom_datetime__first_year_end.day"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Header[0].ColA[0].f1_05[0]"
+question = "custom_datetime__first_year_end.year"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Header[0].ColB[0].f1_06[0]"
+question = "custom_datetime__second_year_end.month"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Header[0].ColB[0].f1_07[0]"
+question = "custom_datetime__second_year_end.day"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Header[0].ColB[0].f1_08[0]"
+question = "custom_datetime__second_year_end.year"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Header[0].ColC[0].f1_09[0]"
+question = "custom_datetime__third_year_end.month"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Header[0].ColC[0].f1_10[0]"
+question = "custom_datetime__third_year_end.day"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Header[0].ColC[0].f1_11[0]"
+question = "custom_datetime__third_year_end.year"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1a[0].f1_12[0]"
+question = "schedule__part_i.a_1a"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1a[0].f1_13[0]"
+question = "schedule__part_i.b_1a"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1a[0].f1_14[0]"
+question = "schedule__part_i.c_1a"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1b[0].f1_15[0]"
+question = "schedule__part_i.a_1b"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1b[0].f1_16[0]"
+question = "schedule__part_i.b_1b"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1b[0].f1_17[0]"
+question = "schedule__part_i.c_1b"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1c[0].f1_18[0]"
+question = "schedule__part_i.a_1c"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1c[0].f1_19[0]"
+question = "schedule__part_i.b_1c"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1c[0].f1_20[0]"
+question = "schedule__part_i.c_1c"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1d[0].f1_21[0]"
+question = "schedule__part_i.a_1d"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1d[0].f1_22[0]"
+question = "schedule__part_i.b_1d"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1d[0].f1_23[0]"
+question = "schedule__part_i.c_1d"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1f[0].f1_27[0]"
+question = "schedule__part_i.a_1f"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1f[0].f1_28[0]"
+question = "schedule__part_i.b_1f"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line1f[0].f1_29[0]"
+question = "schedule__part_i.c_1f"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2a[0].f1_30[0]"
+question = "schedule__part_i.a_2a"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2a[0].f1_31[0]"
+question = "schedule__part_i.b_2a"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2a[0].f1_32[0]"
+question = "schedule__part_i.c_2a"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2b[0].f1_33[0]"
+question = "schedule__part_i.a_2b"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2b[0].f1_34[0]"
+question = "schedule__part_i.b_2b"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2b[0].f1_35[0]"
+question = "schedule__part_i.c_2b"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2c[0].f1_36[0]"
+question = "schedule__part_i.a_2c"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2c[0].f1_37[0]"
+question = "schedule__part_i.b_2c"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2c[0].f1_38[0]"
+question = "schedule__part_i.c_2c"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2d[0].f1_39[0]"
+question = "schedule__part_i.a_2d"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2d[0].f1_40[0]"
+question = "schedule__part_i.b_2d"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2d[0].f1_41[0]"
+question = "schedule__part_i.c_2d"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2e[0].f1_42[0]"
+question = "schedule__part_i.a_2e"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2e[0].f1_43[0]"
+question = "schedule__part_i.b_2e"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2e[0].f1_44[0]"
+question = "schedule__part_i.c_2e"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2f[0].f1_45[0]"
+question = "schedule__part_i.a_2f"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2f[0].f1_46[0]"
+question = "schedule__part_i.b_2f"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2f[0].f1_47[0]"
+question = "schedule__part_i.c_2f"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2g[0].f1_48[0]"
+question = "schedule__part_i.a_2g"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2g[0].f1_49[0]"
+question = "schedule__part_i.b_2g"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2g[0].f1_50[0]"
+question = "schedule__part_i.c_2g"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2h[0].f1_51[0]"
+question = "schedule__part_i.a_2h"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2h[0].f1_52[0]"
+question = "schedule__part_i.b_2h"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2h[0].f1_53[0]"
+question = "schedule__part_i.c_2h"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2i[0].f1_54[0]"
+question = "schedule__part_i.a_2i"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2i[0].f1_55[0]"
+question = "schedule__part_i.b_2i"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2i[0].f1_56[0]"
+question = "schedule__part_i.c_2i"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2j[0].f1_57[0]"
+question = "schedule__part_i.a_2j"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2j[0].f1_58[0]"
+question = "schedule__part_i.b_2j"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2j[0].f1_59[0]"
+question = "schedule__part_i.c_2j"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2k[0].f1_60[0]"
+question = "schedule__part_i.a_2k"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2k[0].f1_61[0]"
+question = "schedule__part_i.b_2k"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2k[0].f1_62[0]"
+question = "schedule__part_i.c_2k"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2l[0].f1_63[0]"
+question = "schedule__part_i.a_2l"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2l[0].f1_64[0]"
+question = "schedule__part_i.b_2l"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2l[0].f1_65[0]"
+question = "schedule__part_i.c_2l"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2m[0].f1_66[0]"
+question = "schedule__part_i.a_2m"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2m[0].f1_67[0]"
+question = "schedule__part_i.b_2m"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2m[0].f1_68[0]"
+question = "schedule__part_i.c_2m"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2n[0].f1_69[0]"
+question = "schedule__part_i.a_2n"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2n[0].f1_70[0]"
+question = "schedule__part_i.b_2n"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2n[0].f1_71[0]"
+question = "schedule__part_i.c_2n"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2o[0].f1_72[0]"
+question = "schedule__part_i.a_2o"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2o[0].f1_73[0]"
+question = "schedule__part_i.b_2o"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2o[0].f1_74[0]"
+question = "schedule__part_i.c_2o"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2z[0].f1_87[0]"
+question = "schedule__part_i.a_2z"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2z[0].f1_88[0]"
+question = "schedule__part_i.b_2z"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line2z[0].f1_89[0]"
+question = "schedule__part_i.c_2z"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line4[0].f1_93[0]"
+question = "schedule__part_i.a_4"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line4[0].f1_94[0]"
+question = "schedule__part_i.b_4"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line4[0].f1_95[0]"
+question = "schedule__part_i.c_4"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line5[0].f1_96[0]"
+question = "schedule__part_i.a_5"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line5[0].f1_97[0]"
+question = "schedule__part_i.b_5"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Table_Lines1-5[0].Line5[0].f1_98[0]"
+question = "schedule__part_i.c_5"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].c1_1[0]"
+question = "custom_yes_no__controlled_group"
+checked_when = "yes"
+on_state = "1"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].c1_1[1]"
+question = "custom_yes_no__controlled_group"
+checked_when = "no"
+on_state = "2"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].c1_2[0]"
+question = "custom_yes_no__foreign_parented_group"
+checked_when = "yes"
+on_state = "1"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].c1_2[1]"
+question = "custom_yes_no__foreign_parented_group"
+checked_when = "no"
+on_state = "2"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].c1_3[0]"
+question = "custom_yes_no__already_applicable"
+checked_when = "yes"
+on_state = "1"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].c1_3[1]"
+question = "custom_yes_no__already_applicable"
+checked_when = "no"
+on_state = "2"
+
+[[field]]
+name = "topmostSubform[0].Page2[0].c2_1[0]"
+question = "custom_yes_no__above_threshold"
+checked_when = "yes"
+on_state = "1"
+
+[[field]]
+name = "topmostSubform[0].Page2[0].c2_1[1]"
+question = "custom_yes_no__above_threshold"
+checked_when = "no"
+on_state = "2"
