@@ -1,6 +1,8 @@
 ---
 name: today
-description: Give a read-only brief of today's Navigator Deadlines, calendar events, and Tasks. Use for /today.
+description: >-
+  Start a lawyer workspace session with a read-only Navigator agenda and hand off a selected Project to its pinned
+  skills. Use for /today or when the lawyer asks to start a workspace session.
 ---
 
 # Today
@@ -40,3 +42,18 @@ brief in the lawyer's session.
 
 Keep `/today` read-only. The Gmail MCP connector is the only path for Gmail mailbox operations. Agents never send email.
 Every composed email remains an unsent draft for the lawyer to send personally.
+
+## Hand off a selected Project
+
+Wait for the lawyer to select a Project before moving from the workspace brief into matter work. Verify its code, host,
+and owning Firm against the lawyer's authorized live Project inventory and the checkout's `navigator.yaml`. Keep the
+response at workspace scope and report the specific gap if the selection is ambiguous, the authorization read is
+incomplete, or the local binding differs.
+
+Carry the selected Project's agenda and source links into that checkout. Read its `AGENTS.md` and use its rendered
+`AGENTS.override.md` for Codex or `.claude/rules/AGENTS.md` for Claude. Load the Project Skills named in its manifest
+and the applicable Agent Skills installed for that checkout. Keep Firm rules and skills scoped to the verified Firm.
+Report a missing instruction file or pinned skill before proceeding. Use `navigator sync --dry-run` with the verified
+host and workspace directory to preview a stale checkout. Make workspace changes only when requested, through
+Navigator's normal sync. Preserve private mail and documents in their approved stores and use Navigator CLI filing for
+authorized matter work.

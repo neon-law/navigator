@@ -10,6 +10,18 @@
 /// `(name, SKILL.md)` for every workspace-level skill, embedded from its canonical file.
 pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
     (
+        "arag-cases",
+        include_str!("../../.agents/skills/arag-cases/SKILL.md"),
+    ),
+    (
+        "arag-consult-only",
+        include_str!("../../.agents/skills/arag-consult-only/SKILL.md"),
+    ),
+    (
+        "arag-consult-unaccepted",
+        include_str!("../../.agents/skills/arag-consult-unaccepted/SKILL.md"),
+    ),
+    (
         "benton-county-wa-efiling",
         include_str!("../../.agents/skills/benton-county-wa-efiling/SKILL.md"),
     ),
@@ -106,6 +118,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/los-angeles-superior-efiling/SKILL.md"),
     ),
     (
+        "mercury-receipt-matching",
+        include_str!("../../.agents/skills/mercury-receipt-matching/SKILL.md"),
+    ),
+    (
         "message-processing",
         include_str!("../../.agents/skills/message-processing/SKILL.md"),
     ),
@@ -132,6 +148,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
     (
         "nyc-special-education-hearings",
         include_str!("../../.agents/skills/nyc-special-education-hearings/SKILL.md"),
+    ),
+    (
+        "onboarding-retainer",
+        include_str!("../../.agents/skills/onboarding-retainer/SKILL.md"),
     ),
     (
         "outlook-triage",
