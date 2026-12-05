@@ -1,0 +1,46 @@
+form_code = "wa__fl_divorce_201"
+
+[[field]]
+name = "custom_text__county"
+page = 1
+rect = [361, 555, 527, 569]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [362, 533, 535, 547]
+
+[[field]]
+name = "person__petitioner.name"
+page = 1
+rect = [82, 497, 304, 512]
+
+[[field]]
+name = "person__respondent.name"
+page = 1
+rect = [82, 459, 304, 474]
+
+[[field]]
+name = "custom_text__item_1_petitioner_county"
+page = 1
+rect = [239, 389, 533, 404]
+
+[[field]]
+name = "custom_text__item_1_respondent_county"
+page = 1
+rect = [251, 370, 533, 386]
+
+[[field]]
+name = "custom_datetime__item_2_marriage_date"
+page = 1
+rect = [244, 334, 352, 349]
+
+[[field]]
+name = "custom_text__item_2_marriage_location"
+page = 1
+rect = [444, 334, 535, 349]
+
+[[field]]
+name = "custom_datetime__item_2_separation_date"
+page = 1
+rect = [375, 116, 532, 131]

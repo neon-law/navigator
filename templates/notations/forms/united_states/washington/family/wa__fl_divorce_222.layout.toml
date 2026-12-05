@@ -1,0 +1,51 @@
+form_code = "wa__fl_divorce_222"
+
+[[field]]
+name = "custom_text__county"
+page = 1
+rect = [361, 555, 527, 569]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [362, 519, 535, 533]
+
+[[field]]
+name = "person__petitioner.name"
+page = 1
+rect = [82, 493, 304, 508]
+
+[[field]]
+name = "person__respondent.name"
+page = 1
+rect = [82, 447, 304, 462]
+
+[[field]]
+name = "custom_datetime__item_2_hearing_date"
+page = 1
+rect = [124, 299, 375, 314]
+
+[[field]]
+name = "custom_text__item_2_hearing_time"
+page = 1
+rect = [405, 299, 532, 314]
+
+[[field]]
+name = "address__item_2_court_address.formatted"
+page = 1
+rect = [124, 267, 439, 281]
+
+[[field]]
+name = "custom_text__item_2_hearing_department"
+page = 1
+rect = [451, 267, 535, 281]
+
+[[field]]
+name = "custom_text__item_2_hearing_calendar"
+page = 1
+rect = [124, 237, 532, 253]
+
+[[field]]
+name = "person__item_3_restrained_person.name"
+page = 1
+rect = [258, 172, 532, 186]

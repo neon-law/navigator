@@ -2817,6 +2817,12 @@ enum FormsAction {
     /// pin mismatch fails loudly. Auth is ADC; the emulator endpoint
     /// is honored via `NAVIGATOR_STORAGE_ENDPOINT`.
     Sync {
+        /// Limit the operation to a registry form. Repeat to select more forms.
+        #[arg(long = "form")]
+        forms: Vec<String>,
+        /// Directory of freshly obtained <code>-official.pdf files to verify before syncing.
+        #[arg(long)]
+        sources: Option<PathBuf>,
         /// Target bucket. Defaults to `NAVIGATOR_ASSETS_BUCKET`.
         #[arg(long, env = "NAVIGATOR_ASSETS_BUCKET")]
         bucket: Option<String>,
@@ -2840,9 +2846,12 @@ enum FormsAction {
     /// every rename, checkbox-pair → radio merge, and pre-printed
     /// literal; unmapped fields land in the `unmapped__` namespace.
     /// Writes the transformed working copy to `templates/notations/<object_path>`
-    /// plus its diffable `.fields` manifest; visual QA, `forms sync`,
-    /// and deleting the consumed `.fields.toml` remain human steps.
+    /// plus its diffable `.fields` manifest. Review a sample before syncing.
+    /// A source-pinned layout can add fields to a flat official PDF.
     ReAuthor {
+        /// Original government PDF, verified against the source pin in this checkout.
+        #[arg(long)]
+        source: Option<PathBuf>,
         /// Form code, e.g. `nv__llc_formation`.
         code: String,
         /// Source bucket. Defaults to `NAVIGATOR_ASSETS_BUCKET`.
@@ -3037,13 +3046,19 @@ fn run() -> ExitCode {
             cli::glossary::run(action)
         }
         Command::Forms { action } => match action {
-            FormsAction::Sync { bucket } => forms_sync::run_sync(bucket.as_deref()),
+            FormsAction::Sync {
+                bucket,
+                forms,
+                sources,
+            } => forms_sync::run_sync(bucket.as_deref(), &forms, sources.as_deref()),
             FormsAction::Fields { code, bucket } => {
                 forms_sync::run_fields(&code, bucket.as_deref())
             }
-            FormsAction::ReAuthor { code, bucket } => {
-                forms_sync::run_reauthor(&code, bucket.as_deref())
-            }
+            FormsAction::ReAuthor {
+                code,
+                bucket,
+                source,
+            } => forms_sync::run_reauthor(&code, bucket.as_deref(), source.as_deref()),
         },
         Command::Site { action } => match action {
             SiteCmd::Person {

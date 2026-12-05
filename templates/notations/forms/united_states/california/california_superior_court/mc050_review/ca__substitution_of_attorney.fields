@@ -1,4 +1,6 @@
 custom_phone__attorney_phone
+custom_single_choice__former_counsel_consents
+custom_single_choice__former_representation
 custom_single_choice__party_role
 custom_text__attorney_caption
 custom_text__attorney_city
@@ -18,7 +20,6 @@ person__client.name
 person__firm.email
 person__firm.name
 person__former_attorney.name
-unmapped__CheckBox11
 unmapped__CheckBox12
 unmapped__CheckBox9
 unmapped__FillText16

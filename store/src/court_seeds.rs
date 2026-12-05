@@ -31,21 +31,15 @@
 //! surveys of 2026-10-30 — see the project artifacts
 //! "California/Washington/Nevada/New York Court Self-Help Form Inventory")
 //!
-//! - Every `forms:` entry is a template-backed form (the 12 templates from
-//!   the notation wave); everything else lives in `surveyed_forms:`, which
-//!   is registry data only — the same provenance fields, no template join.
-//! - Every sha256 was computed from the official blank downloaded
-//!   2026-10-31 and is never the bytes themselves. New York blanks are
-//!   pinned from Wayback-archived copies (nycourts.gov serves a Cloudflare
-//!   bot challenge to plain clients); the live URLs are the ones the UCS
-//!   pages link today.
+//! - Every `forms:` entry is template-backed. The `surveyed_forms:` entries carry public source metadata with
+//!   no template join.
+//! - Template-backed forms use the vendored fillable asset pin. Surveyed forms use the recorded official blank pin.
+//!   New York survey pins come from archived blanks because the official host serves a bot challenge to plain clients.
 //! - `fillability` is the survey's binary AcroForm check: `Fillable`
 //!   (field dictionary carries widgets), `UnfillableSource` (0 fields,
 //!   whatever the filename claims), or `Unverified` (not binary-checked).
-//! - `fee_waiver_code` stays `None` throughout: the guard test resolves it
-//!   to a forms-shelf template, and no fee-waiver template is vendored
-//!   yet — the waiver form each office accepts is named in the fee note
-//!   instead.
+//! - `fee_waiver_code` identifies a complete waiver template when the filing office accepts one in the catalog.
+//!   The GR 34 financial statement is an attachment. The fee note records any verified waiver instructions.
 //! - CA Drupal JSON:API harvest: the root endpoint
 //!   (https://selfhelp.courts.ca.gov/jsonapi) was live on 2026-10-31 but
 //!   returns an empty default collection, and content-type probes beneath
@@ -70,6 +64,29 @@
 use std::sync::LazyLock;
 
 use crate::courts::{Court, CourtForm, CourtLevel, FilingFee, Fillability, SurveyedForm};
+
+// Store the canonical fillable pin here; the agency's original pin stays beside its layout.
+macro_rules! washington_family_form {
+    ($code:literal, $title:literal, $number:literal, $url:literal, $office:literal) => {
+        CourtForm {
+            code: $code.into(),
+            title: $title.into(),
+            form_number: Some($number.into()),
+            source_url: $url.into(),
+            sha256: include_str!(concat!(
+                "../../templates/notations/forms/united_states/washington/family/",
+                $code,
+                ".sha256"
+            ))
+            .trim()
+            .into(),
+            filing_office: $office.into(),
+            filing_fee: None,
+            fee_note: None,
+            fee_waiver_code: None,
+        }
+    };
+}
 
 /// The court seeds, one [`Court`] per court or statewide form-set approver.
 pub static COURT_SEEDS: LazyLock<Vec<Court>> = LazyLock::new(|| {
@@ -147,7 +164,7 @@ form_number: Some("CM-010".into()),
             title: "Substitution of Attorney—Civil (Without Court Order)".into(),
 form_number: Some("MC-050".into()),
             source_url: "https://www.courts.ca.gov/documents/mc050.pdf".into(),
-            sha256: "f47097d19e2303f613270809a6d22542fdc0918b0b814c1ae582fa5e36bf5337".into(),
+            sha256: include_str!("../../templates/notations/forms/united_states/california/california_superior_court/mc050_review/ca__substitution_of_attorney.sha256").trim().into(),
             filing_office: "Filed with the Superior Court Clerk's Office after service on every party".into(),
             filing_fee: None,
             fee_note: None,
@@ -1682,7 +1699,85 @@ form_number: None,
         county: None,
         city: None,
         level: CourtLevel::Supreme,
-        forms: Vec::new(),
+        forms: vec![
+            washington_family_form!(
+                "wa__domestic_case_cover_sheet",
+                "Superior Court Case Information Cover Sheet, Domestic",
+                "CICS",
+                "https://www.courts.wa.gov/forms/documents/Domestic%20Case%20Cover%20Sheet%20Superior%20Court_202605.pdf",
+                "Superior Court Clerk's Office"
+            ),
+            washington_family_form!(
+                "wa__fl_all_family_001",
+                "Confidential Information (CIF)",
+                "FL All Family 001",
+                "https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20001%20Confidential%20Info%20Form_2026_01.pdf",
+                "Superior Court Clerk's Office"
+            ),
+            washington_family_form!(
+                "wa__fl_all_family_140",
+                "Parenting Plan",
+                "FL All Family 140",
+                "https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20140%20Parenting%20Plan%2007.2025.pdf",
+                "Superior Court Clerk's Office"
+            ),
+            washington_family_form!(
+                "wa__fl_all_family_185",
+                "Notice of Hearing",
+                "FL All Family 185",
+                "https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20185%20Notice%20of%20Hearing%20%282%29.pdf",
+                "Superior Court Clerk's Office"
+            ),
+            washington_family_form!(
+                "wa__fl_divorce_200",
+                "Summons: Notice About a Marriage or Domestic Partnership",
+                "FL Divorce 200",
+                "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20200%20Summons%202026.09.pdf",
+                "Superior Court Clerk's Office"
+            ),
+            washington_family_form!(
+                "wa__fl_divorce_201",
+                "Petition for Divorce (Dissolution)",
+                "FL Divorce 201",
+                "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20201%20Petition%20for%20Divorce_2023%2001%20%282%29.pdf",
+                "Superior Court Clerk's Office"
+            ),
+            washington_family_form!(
+                "wa__fl_divorce_221",
+                "Motion for Immediate Restraining Order (Ex Parte)",
+                "FL Divorce 221",
+                "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20221%20Motion%20for%20Immediate%20Restraining%20Order_06_2024%20%282%29.pdf",
+                "Superior Court Clerk's Office"
+            ),
+            washington_family_form!(
+                "wa__fl_divorce_222",
+                "Immediate Restraining Order and Hearing Notice",
+                "FL Divorce 222",
+                "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20222%20Immediate%20Restraining%20Order%202024_01%20%282%29.pdf",
+                "Superior Court Clerk's Office"
+            ),
+            washington_family_form!(
+                "wa__fl_divorce_223",
+                "Motion for Temporary Family Law Order and Restraining Order",
+                "FL Divorce 223",
+                "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20223%20Motion%20for%20Temp%20Family%20Law%20Order_07.2025.pdf",
+                "Superior Court Clerk's Office"
+            ),
+            washington_family_form!(
+                "wa__gr34_financial_statement",
+                "GR 34 Financial Statement (Attachment)",
+                "WPF GR 34.0300",
+                "https://www.courts.wa.gov/forms/documents/GR%2034_0300%20Financial%20Statement%2802%29.pdf",
+                "Filed with the underlying case at the clerk's office"
+            ),
+            washington_family_form!(
+                "wa__po_003",
+                "Law Enforcement and Confidential Information (LECIF)",
+                "PO 003",
+                "https://www.courts.wa.gov/forms/documents/PO%20003%20Law%20Enforcement%20and%20Confidential%20Info_2026_03.pdf",
+                "Clerk of the court handling the protection-order proceeding"
+            ),
+        ],
         surveyed_forms: vec![
             SurveyedForm {
             key: "PO001".into(),
@@ -1705,18 +1800,6 @@ form_number: Some("POi 001".into()),
             filing_office: "Superior Court Clerk's Office or district court clerk (either accepts protection-order petitions); many counties also operate a dedicated protection-order office".into(),
             filing_fee: None,
             fee_note: Some("n/a (instructions).".into()),
-            fillability: Some(Fillability::Unverified),
-
-            },
-            SurveyedForm {
-            key: "PO003".into(),
-            title: "Law Enforcement and Confidential Information (LECIF)".into(),
-form_number: Some("PO 003".into()),
-            source_url: "https://www.courts.wa.gov/forms/documents/PO%20003%20Law%20Enforcement%20and%20Confidential%20Info_2026_03.pdf".into(),
-            sha256: "0e97647445df9cff3c82ed79e4fad21f8faf3b44cab61c4918e36cc5bd97994f".into(),
-            filing_office: "Superior Court Clerk's Office or district court clerk (either accepts protection-order petitions); many counties also operate a dedicated protection-order office".into(),
-            filing_fee: None,
-            fee_note: None,
             fillability: Some(Fillability::Unverified),
 
             },
@@ -1922,18 +2005,6 @@ form_number: Some("WPF GR 34.0200".into()),
             filing_fee: None,
             fee_note: None,
             fillability: Some(Fillability::Unverified),
-
-            },
-            SurveyedForm {
-            key: "GR340300".into(),
-            title: "Financial Statement (attachment)".into(),
-form_number: Some("WPF GR 34.0300".into()),
-            source_url: "https://www.courts.wa.gov/forms/documents/GR%2034_0300%20Financial%20Statement(02).pdf".into(),
-            sha256: "712c44c1d8d92cc04ce5961b43904ed13f3ef155793f4837d430eb024fc93c49".into(),
-            filing_office: "Filed with the underlying case at the clerk's office".into(),
-            filing_fee: None,
-            fee_note: None,
-            fillability: Some(Fillability::UnfillableSource),
 
             },
             SurveyedForm {
@@ -2854,10 +2925,9 @@ mod tests {
         }
     }
 
-    /// The provenance discipline the surveys committed to: no waiver
-    /// template is vendored yet, so no entry names one.
+    /// A financial attachment does not supply a complete court fee-waiver form.
     #[test]
-    fn fee_waiver_codes_stay_null_until_a_waiver_template_is_vendored() {
+    fn fee_waiver_codes_stay_null_until_a_complete_waiver_template_is_vendored() {
         for court in COURT_SEEDS.iter() {
             for form in &court.forms {
                 assert!(
@@ -2872,8 +2942,8 @@ mod tests {
     }
 
     /// The inventory the four verified regional surveys captured, plus the
-    /// Benton County Superior Court survey: 22 court records, 29
-    /// template-backed form entries, 167 surveyed-only entries.
+    /// Benton County Superior Court survey: 22 court records, 40
+    /// template-backed form entries and 165 surveyed-only entries.
     #[test]
     fn the_seed_inventory_is_what_the_surveys_captured() {
         let forms: usize = COURT_SEEDS.iter().map(|court| court.forms.len()).sum();
@@ -2882,7 +2952,7 @@ mod tests {
             .map(|court| court.surveyed_forms.len())
             .sum();
         assert_eq!(COURT_SEEDS.len(), 22, "court records");
-        assert_eq!(forms, 29, "template-backed form entries");
-        assert_eq!(surveyed, 167, "surveyed-only entries");
+        assert_eq!(forms, 40, "template-backed form entries");
+        assert_eq!(surveyed, 165, "surveyed-only entries");
     }
 }

@@ -139,8 +139,8 @@ fn a_registered_vendored_blank_fills_unflattened() {
 }
 
 /// The old defect: `output: form` fell through `unwrap_or_default()` to
-/// a plain Typst page and exited 0. An unregistered code must refuse
-/// instead — non-zero, no document, no "Rendered" line.
+/// a plain Typst page and exited 0. A Project-local form without a pin must
+/// refuse without a document or a "Rendered" line.
 #[test]
 fn a_form_template_never_falls_back_to_a_plain_render() {
     let template =
@@ -154,7 +154,7 @@ fn a_form_template_never_falls_back_to_a_plain_render() {
         .code(2)
         .stdout(predicate::str::contains("Rendered").not())
         .stderr(predicate::str::contains(
-            "vendored forms registry (`templates/notations/forms/`)",
+            "uncatalogued form `no_such_registry_entry` needs its lowercase form_sha256 pin",
         ));
 
     assert!(

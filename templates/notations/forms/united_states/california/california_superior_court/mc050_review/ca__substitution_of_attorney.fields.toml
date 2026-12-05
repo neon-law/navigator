@@ -98,7 +98,15 @@ question = "person__firm.name"
 
 [[field]]
 name = "CheckBx11"
-literal = "1"
+question = "custom_single_choice__former_representation"
+checked_when = "attorney"
+on_state = "1"
+
+[[field]]
+name = "CheckBox11"
+question = "custom_single_choice__former_representation"
+checked_when = "self"
+on_state = "1"
 
 [[field]]
 name = "CheckBx9"
@@ -106,7 +114,7 @@ literal = "1"
 
 [[field]]
 name = "CheckBox2"
-literal = "1"
+question = "custom_single_choice__former_counsel_consents"
 
 [[field]]
 name = "CheckBox1"

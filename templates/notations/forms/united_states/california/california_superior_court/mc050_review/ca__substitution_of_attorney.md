@@ -7,6 +7,7 @@ origin_url: https://www.courts.ca.gov/documents/mc050.pdf
 confidential: true
 output: form
 form: ca__substitution_of_attorney
+revision: 2009-01
 signers:
   - role: client
     routing_order: 1
@@ -20,8 +21,13 @@ questionnaire:
   BEGIN:
     _: person__client
   person__client:
-    _: person__former_attorney
+    _: custom_single_choice__former_representation
+  custom_single_choice__former_representation:
+    attorney: person__former_attorney
+    _: person__firm
   person__former_attorney:
+    _: custom_single_choice__former_counsel_consents
+  custom_single_choice__former_counsel_consents:
     _: person__firm
   person__firm:
     _: custom_text__attorney_caption
@@ -60,6 +66,8 @@ questionnaire:
     _: END
   END: {}
 prompts:
+  former_representation: How was the party represented before this substitution?
+  former_counsel_consents: Does the former attorney consent to the substitution?
   attorney_caption: What incoming attorney name and bar number go in the caption?
   incoming_firm: What is the incoming law firm’s name?
   attorney_street: What is the incoming attorney’s street address?
@@ -77,6 +85,12 @@ prompts:
   party_role: Which party is changing attorneys?
   other_role: If you selected Other, what is the party’s role?
 choices:
+  former_counsel_consents:
+    "1": Former counsel consents
+    "Off": Leave the consent box blank
+  former_representation:
+    attorney: Attorney
+    self: Party represented self
   party_role:
     plaintiff: Plaintiff
     defendant: Defendant

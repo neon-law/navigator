@@ -387,6 +387,7 @@ pub fn description_for_code(code: &str) -> &'static str {
             "Signature placeholders must name a known signer/field and a signing workflow state"
         }
         "N108" => "Notation template codes come from filename stems; remove legacy `code:` metadata",
+        "N135" => "Form notation pins a superseded official blank",
         "N109" => "Notation template `output:` must name a known render format",
         "N110" => {
             "Notation template must live on the catalog shelves or as a Project templates/<code>.md, and declare jurisdiction"
@@ -524,7 +525,7 @@ pub fn severity_for_code(code: &str) -> Severity {
         // than blocking. (M057, the disk-resolution check, stays an
         // error — a broken path is a bug.) N108 blocks once this package
         // is newer than `F108TemplateCodeRequired::FINAL_COMPATIBILITY_RELEASE`.
-        "N112" | "N133" | "N134" | "M061" => Severity::Warning,
+        "N112" | "N133" | "N134" | "N135" | "M061" => Severity::Warning,
         "N108" if !n108_compatibility_expired() => Severity::Warning,
         _ => Severity::Error,
     }

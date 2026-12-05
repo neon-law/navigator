@@ -93,6 +93,11 @@ enum Command {
         #[command(subcommand)]
         action: crate::counsel::CounselCmd,
     },
+    /// Prepare and check official government forms.
+    Form {
+        #[command(subcommand)]
+        action: crate::form_command::FormCmd,
+    },
     /// Set a Firm-wide Attorney Rate or review its history.
     Firm {
         #[command(subcommand)]
@@ -707,6 +712,7 @@ fn run() -> ExitCode {
         Command::Downloads { action } => runtime().block_on(crate::downloads::run(action)),
         Command::Journal { action } => runtime().block_on(mercury_receipts::run(action)),
         Command::Counsel { action } => runtime().block_on(crate::counsel::run(action)),
+        Command::Form { action } => runtime().block_on(crate::form_command::run(action)),
         Command::LegalPlans { firm, host, action } => {
             runtime().block_on(crate::legal_plans::run(firm, host, action))
         }
@@ -5326,8 +5332,13 @@ pub fn run_validate_fix(dir: &std::path::Path) -> ExitCode {
 #[must_use]
 pub fn run_validate_scan(dir: &std::path::Path, errors_only: bool) -> ExitCode {
     let question_codes = rules::canonical_question_codes();
+    let form_pins = forms::registry()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|form| (form.code.to_string(), form.pinned_sha256().to_string()));
     let mut report = match rules::ClassifiedRuleEngine::new()
         .with_question_codes(question_codes)
+        .with_form_pins(form_pins)
         .lint_directory(dir)
     {
         Ok(report) => report,

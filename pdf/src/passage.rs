@@ -227,7 +227,6 @@ pub fn tokens(pdf: &[u8], prefix: &str) -> Result<Vec<TextToken>, PassageError> 
         return Err(PassageError::EmptyQuote);
     }
     let doc = extract(&load(pdf)?);
-    let measurable = doc.unmeasurable_fonts.is_empty();
     Ok(doc
         .matches(&needle)
         .into_iter()
@@ -242,7 +241,7 @@ pub fn tokens(pdf: &[u8], prefix: &str) -> Result<Vec<TextToken>, PassageError> 
                 .collect();
             let first = glyphs.first()?;
             let b = doc.boxes[first.page];
-            let rect = measurable.then(|| {
+            let rect = glyphs.iter().all(|glyph| glyph.measurable).then(|| {
                 let fold = |init: f64, pick: fn(&Glyph) -> f64, f: fn(f64, f64) -> f64| {
                     glyphs.iter().map(|g| pick(g)).fold(init, f)
                 };
@@ -351,6 +350,7 @@ struct Glyph {
     x1: f64,
     top: f64,
     bottom: f64,
+    measurable: bool,
 }
 
 /// A page's box, for normalising against.
@@ -659,9 +659,8 @@ struct Run {
     tolerance: f64,
     glyphs: Vec<Glyph>,
     /// The first font in this run that declared no glyph widths, if
-    /// any. Positions after such a glyph cannot be trusted, so only
-    /// text-only searches may look past it (`occurrence_count`);
-    /// anything that returns rects refuses the document instead.
+    /// any. That text matrix cannot locate later glyphs until it is reset.
+    /// Ordinary passage location still refuses the entire document.
     unmeasurable_font: Option<String>,
 }
 
@@ -699,21 +698,29 @@ fn walk_page(doc: &Document, page_id: ObjectId, fonts: &BTreeMap<String, Font>) 
 
     let mut runs: Vec<Run> = Vec::new();
     let mut ctm = Matrix::IDENTITY;
-    let mut ctm_stack: Vec<Matrix> = Vec::new();
+    let mut stack: Vec<(Matrix, TextState)> = Vec::new();
     let mut ts = TextState::default();
-    let mut tm = Matrix::IDENTITY;
+    let mut position = TextPosition {
+        matrix: Matrix::IDENTITY,
+        measurable: true,
+    };
     let mut tlm = Matrix::IDENTITY;
 
     for op in content.operations {
         let nums: Vec<f64> = op.operands.iter().filter_map(number).collect();
         match op.operator.as_str() {
-            "q" => ctm_stack.push(ctm),
-            "Q" => ctm = ctm_stack.pop().unwrap_or(Matrix::IDENTITY),
+            "q" => stack.push((ctm, ts.clone())),
+            "Q" => {
+                if let Some((matrix, state)) = stack.pop() {
+                    ctm = matrix;
+                    ts = state;
+                }
+            }
             "cm" if nums.len() >= 6 => {
                 ctm = Matrix([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]).then(ctm);
             }
             "BT" => {
-                tm = Matrix::IDENTITY;
+                position.reset(Matrix::IDENTITY);
                 tlm = Matrix::IDENTITY;
             }
             "Tf" => {
@@ -729,20 +736,20 @@ fn walk_page(doc: &Document, page_id: ObjectId, fonts: &BTreeMap<String, Font>) 
             "Ts" if !nums.is_empty() => ts.rise = nums[0],
             "Td" if nums.len() >= 2 => {
                 tlm = Matrix::translate(nums[0], nums[1]).then(tlm);
-                tm = tlm;
+                position.reset(tlm);
             }
             "TD" if nums.len() >= 2 => {
                 ts.leading = -nums[1];
                 tlm = Matrix::translate(nums[0], nums[1]).then(tlm);
-                tm = tlm;
+                position.reset(tlm);
             }
             "Tm" if nums.len() >= 6 => {
                 tlm = Matrix([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]);
-                tm = tlm;
+                position.reset(tlm);
             }
             "T*" => {
                 tlm = Matrix::translate(0.0, -ts.leading).then(tlm);
-                tm = tlm;
+                position.reset(tlm);
             }
             "Tj" | "'" | "\"" => {
                 if op.operator != "Tj" {
@@ -751,12 +758,12 @@ fn walk_page(doc: &Document, page_id: ObjectId, fonts: &BTreeMap<String, Font>) 
                         ts.char_spacing = nums[1];
                     }
                     tlm = Matrix::translate(0.0, -ts.leading).then(tlm);
-                    tm = tlm;
+                    position.reset(tlm);
                 }
                 if let Some(Object::String(bytes, _)) =
                     op.operands.iter().find(|o| matches!(o, Object::String(..)))
                 {
-                    let run = show(bytes, &ts, fonts, &mut tm, ctm);
+                    let run = show(bytes, &ts, fonts, &mut position, ctm);
                     push_run(&mut runs, run);
                 }
             }
@@ -770,7 +777,7 @@ fn walk_page(doc: &Document, page_id: ObjectId, fonts: &BTreeMap<String, Font>) 
                 for item in items {
                     match item {
                         Object::String(bytes, _) => {
-                            let run = show(bytes, &ts, fonts, &mut tm, ctm);
+                            let run = show(bytes, &ts, fonts, &mut position, ctm);
                             if start.is_none() {
                                 start = Some((run.baseline, run.x0, run.tolerance));
                             }
@@ -780,7 +787,7 @@ fn walk_page(doc: &Document, page_id: ObjectId, fonts: &BTreeMap<String, Font>) 
                         other => {
                             if let Some(adj) = number(other) {
                                 let tx = -adj / 1000.0 * ts.size * ts.h_scale;
-                                tm = Matrix::translate(tx, 0.0).then(tm);
+                                position.matrix = Matrix::translate(tx, 0.0).then(position.matrix);
                             }
                         }
                     }
@@ -810,6 +817,18 @@ fn push_run(runs: &mut Vec<Run>, run: Run) {
     }
 }
 
+struct TextPosition {
+    matrix: Matrix,
+    measurable: bool,
+}
+
+impl TextPosition {
+    fn reset(&mut self, matrix: Matrix) {
+        self.matrix = matrix;
+        self.measurable = true;
+    }
+}
+
 /// Lay out one shown string, advancing the text matrix as it goes.
 /// Never fails: a font that cannot be measured still yields text, and
 /// the refusal is recorded on the run for `locate` to raise later.
@@ -817,11 +836,11 @@ fn show(
     bytes: &[u8],
     ts: &TextState,
     fonts: &BTreeMap<String, Font>,
-    tm: &mut Matrix,
+    position: &mut TextPosition,
     ctm: Matrix,
 ) -> Run {
     let font = ts.font.as_ref().and_then(|n| fonts.get(n));
-    let (origin_x, origin_y) = tm.then(ctm).apply(0.0, 0.0);
+    let (origin_x, origin_y) = position.matrix.then(ctm).apply(0.0, 0.0);
     let mut run = Run {
         baseline: origin_y,
         x0: origin_x,
@@ -830,6 +849,7 @@ fn show(
         unmeasurable_font: None,
     };
     let Some(font) = font else {
+        position.measurable &= bytes.is_empty();
         return run;
     };
 
@@ -839,9 +859,11 @@ fn show(
         // refusal on the run instead of aborting the page: the text
         // layer stays searchable, and `locate` (which returns rects)
         // refuses the document before any approximate box escapes.
-        let (w0, unmeasurable) = match font.width(code) {
-            Ok(w) => (w, None),
-            Err(_) => (0.0, Some(font.name.clone())),
+        let (w0, unmeasurable) = if let Ok(width) = font.width(code) {
+            (width, None)
+        } else {
+            position.measurable = false;
+            (0.0, Some(font.name.clone()))
         };
         run.unmeasurable_font = run.unmeasurable_font.or(unmeasurable);
         let advance = (w0 * ts.size
@@ -852,7 +874,7 @@ fn show(
                 0.0
             })
             * ts.h_scale;
-        let trm = tm.then(ctm);
+        let trm = position.matrix.then(ctm);
         let (x0, _) = trm.apply(0.0, ts.rise);
         let (x1, _) = trm.apply(w0 * ts.size * ts.h_scale, ts.rise);
         let (_, top) = trm.apply(0.0, ts.rise + font.ascent * ts.size);
@@ -866,9 +888,10 @@ fn show(
                 x1: x0.max(x1),
                 top: top.max(bottom),
                 bottom: top.min(bottom),
+                measurable: position.measurable,
             });
         }
-        *tm = Matrix::translate(advance, 0.0).then(*tm);
+        position.matrix = Matrix::translate(advance, 0.0).then(position.matrix);
     }
     run
 }

@@ -14,8 +14,10 @@
 //! never a fallback.
 
 pub mod fieldmap;
+mod irs;
 pub mod notation;
 pub mod reauthor;
+pub mod washington;
 
 pub use fieldmap::{parse_field_map, FieldMap, FieldMapError, FieldRule};
 pub use reauthor::{manifest, resolve_reauthored, ReauthorPlanError, UNMAPPED_PREFIX};
@@ -33,6 +35,12 @@ pub fn fill_values(
 ) -> Result<Option<std::collections::BTreeMap<String, String>>, FieldMapError> {
     match reauthor::manifest(form_code) {
         Some(names) => {
+            let normalized = if washington::is_family_form(form_code) {
+                washington::form_answers(form_code, &names, answers)?
+            } else {
+                irs::form_answers(form_code, answers)?
+            };
+            let answers = normalized.as_ref().unwrap_or(answers);
             let names: Vec<String> = names.into_iter().map(ToString::to_string).collect();
             Ok(Some(reauthor::resolve_reauthored_with_title_defaults(
                 &names,
@@ -168,6 +176,140 @@ const USCIS_N400_URL: &str = "https://www.uscis.gov/n-400";
 
 const BUNDLED: &[FormMeta] = &[
     FormMeta {
+        code: "wa__gr34_financial_statement",
+        jurisdiction: "WA",
+        title: "GR 34 Financial Statement (Attachment)",
+        origin_url: "https://www.courts.wa.gov/forms/documents/GR%2034_0300%20Financial%20Statement%2802%29.pdf",
+        object_path: "forms/united_states/washington/family/wa__gr34_financial_statement.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__gr34_financial_statement.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__domestic_case_cover_sheet",
+        jurisdiction: "WA",
+        title: "Superior Court Case Information Cover Sheet, Domestic",
+        origin_url: "https://www.courts.wa.gov/forms/documents/Domestic%20Case%20Cover%20Sheet%20Superior%20Court_202605.pdf",
+        object_path: "forms/united_states/washington/family/wa__domestic_case_cover_sheet.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__domestic_case_cover_sheet.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__fl_divorce_200",
+        jurisdiction: "WA",
+        title: "Summons: Notice About a Marriage or Domestic Partnership",
+        origin_url: "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20200%20Summons%202026.09.pdf",
+        object_path: "forms/united_states/washington/family/wa__fl_divorce_200.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_200.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__fl_divorce_201",
+        jurisdiction: "WA",
+        title: "Petition for Divorce (Dissolution)",
+        origin_url: "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20201%20Petition%20for%20Divorce_2023%2001%20%282%29.pdf",
+        object_path: "forms/united_states/washington/family/wa__fl_divorce_201.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_201.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__fl_divorce_221",
+        jurisdiction: "WA",
+        title: "Motion for Immediate Restraining Order (Ex Parte)",
+        origin_url: "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20221%20Motion%20for%20Immediate%20Restraining%20Order_06_2024%20%282%29.pdf",
+        object_path: "forms/united_states/washington/family/wa__fl_divorce_221.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_221.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__fl_divorce_222",
+        jurisdiction: "WA",
+        title: "Immediate Restraining Order and Hearing Notice",
+        origin_url: "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20222%20Immediate%20Restraining%20Order%202024_01%20%282%29.pdf",
+        object_path: "forms/united_states/washington/family/wa__fl_divorce_222.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_222.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__fl_divorce_223",
+        jurisdiction: "WA",
+        title: "Motion for Temporary Family Law Order and Restraining Order",
+        origin_url: "https://www.courts.wa.gov/forms/documents/FL%20Divorce%20223%20Motion%20for%20Temp%20Family%20Law%20Order_07.2025.pdf",
+        object_path: "forms/united_states/washington/family/wa__fl_divorce_223.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_divorce_223.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__fl_all_family_001",
+        jurisdiction: "WA",
+        title: "Confidential Information (CIF)",
+        origin_url: "https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20001%20Confidential%20Info%20Form_2026_01.pdf",
+        object_path: "forms/united_states/washington/family/wa__fl_all_family_001.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_all_family_001.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__fl_all_family_140",
+        jurisdiction: "WA",
+        title: "Parenting Plan",
+        origin_url: "https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20140%20Parenting%20Plan%2007.2025.pdf",
+        object_path: "forms/united_states/washington/family/wa__fl_all_family_140.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_all_family_140.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__fl_all_family_185",
+        jurisdiction: "WA",
+        title: "Notice of Hearing",
+        origin_url: "https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20185%20Notice%20of%20Hearing%20%282%29.pdf",
+        object_path: "forms/united_states/washington/family/wa__fl_all_family_185.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__fl_all_family_185.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "wa__po_003",
+        jurisdiction: "WA",
+        title: "Law Enforcement and Confidential Information (LECIF)",
+        origin_url: "https://www.courts.wa.gov/forms/documents/PO%20003%20Law%20Enforcement%20and%20Confidential%20Info_2026_03.pdf",
+        object_path: "forms/united_states/washington/family/wa__po_003.pdf",
+        sha256_pin: include_str!("../../templates/notations/forms/united_states/washington/family/wa__po_003.sha256"),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "us__form_4626",
+        jurisdiction: "US",
+        title: "Alternative Minimum Tax — Corporations (2025 Form 4626)",
+        origin_url: "https://www.irs.gov/pub/irs-prior/f4626--2025.pdf",
+        object_path: "forms/united_states/federal/irs/us__form_4626.pdf",
+        sha256_pin: include_str!(
+            "../../templates/notations/forms/united_states/federal/irs/us__form_4626.sha256"
+        ),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
+        code: "us__form_w9",
+        jurisdiction: "US",
+        title: "Request for Taxpayer Identification Number and Certification (Form W-9)",
+        origin_url: "https://www.irs.gov/pub/irs-pdf/fw9.pdf",
+        object_path: "forms/united_states/federal/irs/us__form_w9.pdf",
+        sha256_pin: include_str!(
+            "../../templates/notations/forms/united_states/federal/irs/us__form_w9.sha256"
+        ),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
         code: "us__naturalization",
         jurisdiction: "US",
         title: "Application for Naturalization -- Form N-400",
@@ -283,9 +425,9 @@ const BUNDLED: &[FormMeta] = &[
         jurisdiction: "CA",
         title: "Substitution of Attorney—Civil (Without Court Order)",
         origin_url: "https://www.courts.ca.gov/documents/mc050.pdf",
-        object_path: "forms/united_states/california/california_superior_court/ca__substitution_of_attorney.pdf",
+        object_path: "forms/united_states/california/california_superior_court/mc050_review/ca__substitution_of_attorney.pdf",
         sha256_pin: include_str!(
-            "../../templates/notations/forms/united_states/california/california_superior_court/ca__substitution_of_attorney.sha256"
+            "../../templates/notations/forms/united_states/california/california_superior_court/mc050_review/ca__substitution_of_attorney.sha256"
         ),
         filing_fee: None,
         fee_waiver_code: None,

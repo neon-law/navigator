@@ -21,6 +21,21 @@ pub fn readme_html() -> String {
     render_with_link_filter(strip_leading_h1(README), rewrite_link)
 }
 
+/// Whether a bundled notation allows a public preview. Blank government assets can be public
+/// while their authored workflow uses `public_preview: false` to stay out of the preview routes.
+#[must_use]
+pub fn allows_public_preview(markdown: &str) -> bool {
+    let Some(frontmatter) = rules::frontmatter::extract(markdown) else {
+        return true;
+    };
+    serde_yaml::from_str::<Option<serde_yaml::Mapping>>(frontmatter).is_ok_and(|mapping| {
+        mapping
+            .as_ref()
+            .and_then(|fields| fields.get("public_preview"))
+            .is_none_or(|flag| flag.as_bool() == Some(true))
+    })
+}
+
 /// Drop the leading top-level `# ...` heading line (and the blank lines after
 /// it) so the hero band, not the body, carries the page title.
 fn strip_leading_h1(md: &str) -> &str {
@@ -78,7 +93,16 @@ fn with_anchor(base: &str, anchor: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{readme_html, rewrite_link, strip_leading_h1, README};
+    use super::{allows_public_preview, readme_html, rewrite_link, strip_leading_h1, README};
+
+    #[test]
+    fn public_preview_respects_authored_visibility() {
+        assert!(allows_public_preview("---\nconfidential: true\n---\n"));
+        assert!(allows_public_preview("---\npublic_preview: true\n---\n"));
+        assert!(!allows_public_preview("---\npublic_preview: false\n---\n"));
+        assert!(!allows_public_preview("---\npublic_preview: [true]\n---\n"));
+        assert!(!allows_public_preview("---\npublic_preview: [\n---\n"));
+    }
 
     #[test]
     fn strip_leading_h1_drops_only_the_first_heading_line() {

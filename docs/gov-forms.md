@@ -20,7 +20,7 @@ templates/notations/forms/<country>/<jurisdiction>/<office>/<code>.pdf   (untrac
    ▼
 public assets bucket: forms/<country>/<jurisdiction>/<office>/<code>.pdf
    │
-   │  repo keeps: <code>.md  <code>.fields  <code>.sha256   (a <code>.fields.toml is a transient re-author input)
+   │  repo keeps: <code>.md  <code>.fields  <code>.sha256   (a source-pinned form keeps its authoring map or layout beside the pins)
    ▼
 forms crate registry (metadata + pin) + manifest resolution
    │
@@ -41,14 +41,13 @@ so what the worker fills is byte-identical to what was verified.
 The `.md` file is the catalog card and workflow. It declares the form identity:
 
 ```yaml
-code: nv__llc_formation
 jurisdiction: NV
 origin_url: https://www.nvsos.gov/businesses/commercial-recordings/forms-fees/all-business-forms
 form: nv__llc_formation
 ```
 
-`code`, the filename stem, and the `form:` binding match. `origin_url` points at the government page where the blank can
-be obtained. The bucket holds the vendored bytes; the `.sha256` pin records exactly which bytes; the URL records
+The filename stem and the `form:` binding match. `origin_url` points at the government page where the blank can be
+obtained. The bucket holds the vendored bytes; the `.sha256` pin records exactly which bytes; the URL records
 provenance.
 
 ## Fill The Nevada LLC Packet Locally
@@ -67,13 +66,45 @@ Use a scalar for a single answer, a map for record properties such as `entity__c
 corresponding field. For example, `--answer 'people__managing_members.0.title=Manager'` overrides the first row's title.
 The `.fields` manifest lists the answer paths the PDF accepts.
 
-Hudson verifies the pinned blank before filling it. It uses the checkout's working copy, the local cache, or a download
-from the configured assets storage. Set `NAVIGATOR_ASSETS_BUCKET` to use the deployment's assets bucket, or place a
-pin-matching blank beside the catalog card for a local render. Use `--ci` to prevent a download.
+Navigator verifies the pinned blank before filling it. It uses the checkout's working copy, the local cache, or a
+download from the configured assets storage. Set `NAVIGATOR_ASSETS_BUCKET` to use the deployment's assets bucket, or
+place a pin-matching blank beside the catalog card for a local render. Use `--ci` to prevent a download.
 
 The local PDF retains the editable form fields for attorney review. Generating it does not file the packet or pay the
 state fee. The state charges filing fees separately, and the Firm passes them through at cost. The server workflow
 supports Lawyer Review and freezes the approved fields before filing.
+
+## Render a Project-local form
+
+A Project can review an uncatalogued form without waiting for a release. Put a public blank with a named AcroForm in the
+ignored `documents/forms/<code>.pdf` directory in the Project checkout. Keep matter Answers and rendered PDFs in the
+Project's private storage. In its notation, declare the form code, the government's HTTPS source, and the SHA-256 of the
+exact local blank:
+
+```yaml
+output: form
+form: example__local_form
+origin_url: https://example.gov/form.pdf
+form_sha256: "<64 lowercase hex characters>"
+```
+
+Each fillable field name must start with a declared questionnaire state and may include an answer property such as
+`entity__issuer.name`. Fields beginning with `unmapped__` stay blank. Run `navigator notation pdf` with the notation and
+its private Answers file. The renderer checks the local pin and field names before filling. The Project-local path
+produces an editable review artifact and never publishes the blank or uploads the filled PDF.
+
+## Prepare the California MC-050 signature page
+
+From the Project checkout, run `navigator form fill mc-050 --project <code> --out <private-pdf-path>`. The signed-in
+lawyer supplies the active California bar admission and Office. The Project's `matter` declares the case number and
+caption parties. Its `court_record` declares the county, branch, street, mailing address, and city with ZIP. Its
+`representation` names the caption party, the case name, and the former representation as `self_represented` or
+`attorney`. When an attorney represented the party, enter the former attorney's name and confirm their consent before
+checking the corresponding box.
+
+The command verifies the pinned blank and prints page one with the review fields flattened. Signature and date anchors
+are present for the party and incoming attorney. Former counsel's anchors are present when the Project identifies them.
+Complete the form's page-two proof of service after mailing.
 
 ## Vendoring
 
@@ -104,13 +135,51 @@ asserts identical sha-256, so the committed pin is reproducible from the origina
 it cannot cleanly express: a `value_map`/`present_in` rule (re-express the judgment in the map first), two plan entries
 minting the same final `/T` name (a by-name fill would leave one a silent blank box), two radio members claiming the
 same final answer, a checkbox rule with only one of `checked_when` / `on_state`, and a numeric dotted segment no
-`row`/`part` list rule minted (the fill path would claim it as a people-row slot). It writes the working copy plus the
-sorted `.fields` manifest; visual QA of a sample fill, `hudson forms sync`, and deleting the consumed `.fields.toml`
-remain the human steps.
+`row`/`part` list rule minted (the fill path would claim it as a people-row slot). It writes the working copy and sorted
+`.fields` manifest. Review a sample fill before syncing the verified blank.
 
 All three subcommands target `NAVIGATOR_ASSETS_BUCKET` (or `--bucket`) and honor the `NAVIGATOR_STORAGE_ENDPOINT`
 emulator override, so the commands vendor into KIND's SeaweedFS `navigator-assets` bucket. Before its first filing, a
 fresh environment downloads each blank from its `origin_url` to the working-copy path and runs the sync.
+
+## Author Washington family-law blanks
+
+The Washington Administrative Office of the Courts publishes flat PDF pattern forms. Each reviewed `layout.toml` places
+named fields on the exact printed page. Use the published file the registry's `origin_url` names and keep the original
+bytes while authoring:
+
+```bash
+hudson forms re-author wa__fl_divorce_200 --source /tmp/wa__fl_divorce_200-official.pdf
+hudson forms sync --form wa__fl_divorce_200 --sources /tmp
+hudson forms fields wa__fl_divorce_200
+```
+
+The source pin records the agency's PDF. The canonical pin records the resulting fillable blank. The command leaves the
+original page content in place and adds text fields or printable checkbox widgets. The `--sources` preflight checks
+every selected official PDF before the sync writes to storage. Confirm a changed original and review its layout before
+updating either pin. `navigator validate` reports N135 when a notation explicitly pins a superseded blank.
+
+Render a private review copy with `navigator notation pdf` and the appropriate Washington notation. Review the remaining
+printed items and any county or filing-provider requirements before signing or submitting the forms.
+
+The IRS and Washington family-law workflows declare `public_preview: false`. The public resources directory can link to
+the official blank PDFs. Use the Project workflow or local CLI to answer the questionnaires and prepare filled copies.
+
+## Review a Washington dissolution packet
+
+Run `navigator form wa-plan` to list the statewide pattern forms for the selected requests. Options add the parenting
+plan, immediate or temporary orders, a hearing notice, or the GR 34 financial attachment. Supply the verified county,
+filing provider, and any applicable fee with `--county`, `--filing-provider`, and `--filing-fee-cents`. A fee-waiver
+request does not set the fee.
+
+Use separate private Answers files for FL All Family 001 and the GR 34 statement. Record the actual residence status,
+keep a lawyer-approved office care-of address in the mailing box, and explain unavailable facts about the other party in
+the space provided. Enter approved income, expenses, debts, and assets separately. Record who holds each additional
+asset and whether the applicant can access it. Leave unconfirmed amounts blank and enter zero only when confirmed.
+
+After rendering, run `navigator form check <code> --answers-file <private-answers> --pdf <review-pdf>`. The command
+identifies outstanding Answers or verifies the review copy's page count, official field names, and confirmed Answers.
+Review the remaining printed boxes before signature or filing.
 
 ## Field Maps and Manifests
 

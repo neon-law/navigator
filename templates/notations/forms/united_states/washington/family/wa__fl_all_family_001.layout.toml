@@ -1,0 +1,163 @@
+form_code = "wa__fl_all_family_001"
+
+[[field]]
+name = "custom_text__county"
+page = 1
+rect = [126, 614, 537, 627]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [135, 595, 535, 608]
+
+[[field]]
+name = "person__item_1_preparer.name"
+page = 1
+rect = [282, 531, 538, 545]
+
+[[field]]
+name = "custom_yes_no__item_2_order_no"
+page = 1
+rect = [489.5, 516.0, 498.5, 525.0]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_2_order_yes"
+page = 1
+rect = [95.0, 502.0, 104.0, 511.0]
+checkbox = true
+
+[[field]]
+name = "person__item_2_protected_person.name"
+page = 1
+rect = [360, 501, 535, 514]
+
+[[field]]
+name = "custom_yes_no__item_3_privacy_no"
+page = 1
+rect = [285.5, 472.0, 294.5, 481.0]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_3_privacy_yes"
+page = 1
+rect = [322.5, 472.0, 331.5, 481.0]
+checkbox = true
+
+[[field]]
+name = "custom_text__item_3_privacy_reason"
+page = 1
+rect = [196, 447, 528, 460]
+
+[[field]]
+name = "person__item_4_party.name"
+page = 1
+rect = [95, 386, 354, 401]
+
+[[field]]
+name = "custom_datetime__item_4_date_of_birth"
+page = 1
+rect = [360, 386, 469, 401]
+
+[[field]]
+name = "address__item_4_mailing.formatted"
+page = 1
+rect = [95, 328, 526, 343]
+
+[[field]]
+name = "custom_yes_no__item_4_home_same"
+page = 1
+rect = [210.5, 286.0, 219.5, 295.0]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_4_home_listed"
+page = 1
+rect = [328.0, 286.0, 337.0, 295.0]
+checkbox = true
+
+[[field]]
+name = "address__item_4_residence.formatted"
+page = 1
+rect = [95, 272, 526, 285]
+
+[[field]]
+name = "person__item_4_contact.email"
+page = 1
+rect = [120, 315, 353, 328]
+
+[[field]]
+name = "custom_phone__item_4_phone"
+page = 1
+rect = [391, 315, 520, 328]
+
+[[field]]
+name = "person__item_5_party.name"
+page = 1
+rect = [95, 153, 354, 168]
+
+[[field]]
+name = "custom_datetime__item_5_date_of_birth"
+page = 1
+rect = [360, 153, 469, 168]
+
+[[field]]
+name = "address__item_5_mailing.formatted"
+page = 1
+rect = [95, 95, 526, 110]
+
+[[field]]
+name = "custom_yes_no__item_5_home_same"
+page = 2
+rect = [210.5, 691.0, 219.5, 700.0]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_5_home_listed"
+page = 2
+rect = [328.0, 691.0, 337.0, 700.0]
+checkbox = true
+
+[[field]]
+name = "address__item_5_residence.formatted"
+page = 2
+rect = [95, 677, 526, 690]
+
+[[field]]
+name = "person__item_5_contact.email"
+page = 1
+rect = [120, 82, 353, 95]
+
+[[field]]
+name = "custom_phone__item_5_phone"
+page = 1
+rect = [391, 82, 520, 95]
+
+[[field]]
+name = "custom_text__item_5_unavailable_explanation"
+page = 2
+rect = [218, 208, 534, 226]
+
+[[field]]
+name = "custom_yes_no__item_4_petitioner"
+page = 1
+rect = [338, 433, 347, 442]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_4_respondent"
+page = 1
+rect = [406, 433, 415, 442]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_5_petitioner"
+page = 1
+rect = [382, 204, 391, 213]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__item_5_respondent"
+page = 1
+rect = [450, 204, 459, 213]
+checkbox = true

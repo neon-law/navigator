@@ -49,6 +49,9 @@ struct FrontmatterShape {
 /// role whose value is genuinely one-off narrative or a primitive the
 /// registry has no better shape for — never a glossary noun.
 pub const ALLOWED_CUSTOM_TEXT_ROLES: &[&str] = &[
+    "w9_other_classification", // The taxpayer’s explanation when the official classification is Other.
+    "w9_payee_exemption",      // The IRS exempt payee code, when one applies.
+    "w9_fatca_exemption",      // The IRS reporting exemption code, when one applies.
     // Legal-plan kits (ENG-1271c): one-off narrative about a member's own
     // document or member-directed letter — no glossary noun has this shape.
     "demand",           // What a collection letter or notice demands of the member.
@@ -167,6 +170,20 @@ pub const ALLOWED_CUSTOM_TEXT_ROLES: &[&str] = &[
     // State Bar of Nevada RPC 7.5A registration exhibits: firm-supplied narratives the Bar asks for as prose.
     "attorney_licensure", // Exhibit A: each attorney's licensing jurisdictions and good standing
     "pending_discipline", // Exhibit B: pending discipline or investigation, or a statement that there is none
+    // Printed Washington family-law boxes answered with case-specific words.
+    "item_1_petitioner_county",
+    "item_1_respondent_county",
+    "item_2_hearing_calendar",
+    "item_2_hearing_department",
+    "item_2_hearing_time",
+    "item_2_immediate_harm",
+    "item_2_marriage_location",
+    "item_3_hearing_purpose",
+    "item_3_notice_facts",
+    "item_3_privacy_reason",
+    "item_4_custodian",
+    "item_5_unavailable_explanation",
+    "item_filing_county",
     // Wave-two court blanks: composed caption and address lines, court and
     // collections-agency labels, and narrative detail boxes that the blanks
     // print as single lines but the intake keeps typed in the matter record.

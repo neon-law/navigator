@@ -113,17 +113,20 @@ fn render(
                 at the blank's canonical government page (N109 requires the pair)",
         )?;
 
-    let form = forms::get(&code)
-        .map_err(|e| format!("loading the vendored forms registry: {e}"))?
-        .ok_or_else(|| {
-            format!(
-                "`{code}` is not in the vendored forms registry (`templates/notations/forms/`); \
-             vendor the blank with `hudson forms sync` — the canonical fill is the \
-             server-side `generate_pdf__*` walk (`workflows::document::dispatch_generate_pdf`)"
-            )
-        })?;
+    let form =
+        forms::get(&code).map_err(|e| format!("loading the vendored forms registry: {e}"))?;
+    let blank = match form.as_ref() {
+        Some(form) => resolve_blank(file, form, &origin_url, ci)?,
+        None => project_blank(file, frontmatter, &code, &origin_url)?,
+    };
 
-    let blank = resolve_blank(file, &form, &origin_url, ci)?;
+    if form.is_some() {
+        if let Some(pin) = rules::frontmatter::field(frontmatter, "form_sha256") {
+            forms::verify_sha256(&pin, &blank).map_err(|_| {
+                format!("the notation pins a superseded revision of `{code}`; review the current official blank")
+            })?;
+        }
+    }
 
     // Structural verification: strip a static XFA packet when present
     // (the same preprocessing `forms re-author` applies) and require the
@@ -132,23 +135,19 @@ fn render(
     // never guesses at what a form's fields are.
     let blank =
         pdf::strip_static_xfa(&blank).map_err(|e| format!("verifying the `{code}` blank: {e}"))?;
-    pdf::field_names(&blank).map_err(|e| {
-        format!(
-            "verifying the `{code}` blank: {e} — the bytes are not a readable AcroForm; \
-             the canonical fill is the server-side `generate_pdf__*` walk \
-             (`workflows::document::dispatch_generate_pdf`)"
-        )
-    })?;
+    let names = pdf::field_names(&blank)
+        .map_err(|error| format!("verifying the `{code}` AcroForm: {error}"))?;
 
-    // Answers reach an `AcroForm` verbatim, keyed by question code: the
-    // Markdown-safe `**…**` wrapping the body renderer applies is for
-    // typeset prose, and a form field is not prose.
+    // A form field consumes raw answers, independent of the notation’s
+    // Markdown presentation.
     let answers: BTreeMap<String, String> = answers.iter().cloned().collect();
-    let fields = match forms::fill_values(&code, &answers) {
-        Ok(Some(fields)) => fields,
-        Ok(None) => BTreeMap::new(),
-        Err(e) => return Err(format!("mapping answers onto the `{code}` fields: {e}")),
-    };
+    let fields = if form.is_some() {
+        forms::fill_values(&code, &answers).map(Option::unwrap_or_default)
+    } else {
+        check_project_form_fields(frontmatter, &names)?;
+        forms::resolve_reauthored(&names, &answers)
+    }
+    .map_err(|error| format!("mapping answers onto the `{code}` fields: {error}"))?;
     let filled = fields.len();
 
     let output = pdf::fill_acroform(&blank, &fields)
@@ -158,6 +157,74 @@ fn render(
     // to the walk's post-`lawyer_review` step, not to a local render.
     std::fs::write(out, &output).map_err(|e| format!("write {}: {e}", out.display()))?;
     Ok(filled)
+}
+
+/// Uncatalogued forms are local to the Project that declares their pin.
+fn project_blank(
+    file: &Path,
+    frontmatter: &str,
+    code: &str,
+    origin: &str,
+) -> Result<Vec<u8>, String> {
+    let pin = rules::frontmatter::field(frontmatter, "form_sha256")
+        .filter(|pin| {
+            pin.len() == 64
+                && pin
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        .ok_or_else(|| format!("uncatalogued form `{code}` needs its lowercase form_sha256 pin"))?;
+    let origin = reqwest::Url::parse(origin).map_err(|_| "invalid official form origin")?;
+    if origin.scheme() != "https"
+        || origin.host_str().is_none()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+    {
+        return Err("an uncatalogued form needs an official HTTPS source".into());
+    }
+    if code.is_empty()
+        || !code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return Err("an uncatalogued form needs a lowercase local form code".into());
+    }
+    let manifest = crate::projects::matter::find_manifest(file)
+        .ok_or("an uncatalogued form needs its own Project checkout")?;
+    let root = manifest
+        .parent()
+        .ok_or("the Project manifest has no directory")?;
+    let shelf = root.join("documents").join("forms");
+    let path = shelf.join(format!("{code}.pdf"));
+    let pinned_path = path.canonicalize().map_err(|error| {
+        format!("read ignored Project form documents/forms/{code}.pdf: {error}")
+    })?;
+    if !pinned_path.starts_with(&shelf) {
+        return Err(
+            "the local blank must reside inside the Project's documents/forms directory".into(),
+        );
+    }
+    let blank = std::fs::read(pinned_path)
+        .map_err(|error| format!("read the Project's pinned blank: {error}"))?;
+    forms::verify_sha256(&pin, &blank).map_err(|error| error.to_string())?;
+    Ok(blank)
+}
+
+fn check_project_form_fields(frontmatter: &str, names: &[String]) -> Result<(), String> {
+    let template: serde_yaml::Value =
+        serde_yaml::from_str(frontmatter).map_err(|_| "read the Project form's questionnaire")?;
+    let states = template["questionnaire"]
+        .as_mapping()
+        .ok_or("declare a questionnaire for the Project form's named fields")?;
+    for name in names {
+        let state = name.split('.').next().unwrap_or(name);
+        if !name.starts_with(forms::UNMAPPED_PREFIX) && !states.contains_key(state) {
+            return Err(format!(
+                "form field `{name}` does not match a declared questionnaire state"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Resolve the pinned blank bytes: vendored working copy, then local
@@ -268,20 +335,83 @@ fn cache_put(origin_url: &str, pin: &str, bytes: &[u8]) -> Result<(), String> {
 /// vendors to — and leave verification to the caller.
 fn fetch_from_assets(code: &str) -> Result<Vec<u8>, String> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-    runtime.block_on(async {
-        let (base, token) = crate::remote::resolve(None).map_err(|e| e.to_string())?;
-        let url = format!("{base}/app/api/forms/{code}/blank");
-        reqwest::Client::new()
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?
-            .bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| e.to_string())
-    })
+    let (base, token) = crate::remote::resolve(None).map_err(|error| error.to_string())?;
+    runtime
+        .block_on(fetch_from_site(code, &base, &token))
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn fetch_from_site(
+    code: &str,
+    base: &str,
+    token: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let url = format!("{base}/app/api/forms/{code}/blank");
+    let bytes = crate::remote::authenticated_client_builder(base)?
+        .build()?
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    Ok(bytes.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render;
+
+    #[test]
+    fn uncatalogued_forms_require_a_project_pin_and_declared_fields() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("navigator.yaml"), "code: example").unwrap();
+        let shelf = root.join("documents/forms");
+        std::fs::create_dir_all(&shelf).unwrap();
+        let blank_path = shelf.join("example__local.pdf");
+        let source = root.join("review.md");
+        let output = root.join("review.pdf");
+        let blank = pdf::blank_acroform(&["entity__issuer.name"]);
+        std::fs::write(&blank_path, &blank).unwrap();
+        let template = |pin: &str, state: &str| {
+            format!(
+                "---\nform: example__local\norigin_url: https://example.gov/form.pdf\nform_sha256: {pin}\n\
+                questionnaire:\n  {state}: {{}}\n---\n"
+            )
+        };
+        let pin = forms::sha256_hex(&blank);
+        let contents = template(&pin, "entity__issuer");
+        std::fs::write(&source, &contents).unwrap();
+        let answers = [("entity__issuer.name".into(), "Sample Corporation".into())];
+        assert_eq!(
+            render(&source, &contents, &output, &answers, "pdf", true),
+            Ok(1)
+        );
+        assert_eq!(
+            pdf::acroform::read_field_value(
+                &std::fs::read(&output).unwrap(),
+                "entity__issuer.name"
+            )
+            .as_deref(),
+            Some("Sample Corporation")
+        );
+        let wrong_state = template(&pin, "entity__recipient");
+        assert!(
+            render(&source, &wrong_state, &output, &answers, "pdf", true)
+                .unwrap_err()
+                .contains("declared questionnaire state")
+        );
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(outside.path(), &blank).unwrap();
+        std::fs::remove_file(&blank_path).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &blank_path).unwrap();
+        assert!(render(&source, &contents, &output, &answers, "pdf", true)
+            .unwrap_err()
+            .contains("inside the Project"));
+        std::fs::remove_file(&blank_path).unwrap();
+        std::fs::write(&blank_path, b"edited").unwrap();
+        assert!(render(&source, &contents, &output, &answers, "pdf", true).is_err());
+    }
 }

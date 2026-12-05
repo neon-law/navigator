@@ -513,6 +513,7 @@ pub fn blank_acroform(field_names: &[&str]) -> Vec<u8> {
 fn set_widget_keys(field: &mut Dictionary, page_id: ObjectId) {
     field.set("Type", Object::Name(b"Annot".to_vec()));
     field.set("Subtype", Object::Name(b"Widget".to_vec()));
+    field.set("F", Object::Integer(4));
     field.set("P", Object::Reference(page_id));
     field.set(
         "Rect",
@@ -687,6 +688,176 @@ pub fn blank_acroform_with(specs: &[FieldSpec]) -> Vec<u8> {
     let mut out = Vec::new();
     doc.save_to(&mut out).expect("save synthetic AcroForm");
     out
+}
+
+/// An AcroForm field placed on an official PDF that has no existing field layer.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionedField {
+    pub name: String,
+    /// One-based page in the published blank.
+    pub page: u32,
+    /// Native PDF box from the page's lower-left in points.
+    pub rect: [f32; 4],
+    /// A printed checkbox with `yes` as its checked value.
+    #[serde(default)]
+    pub checkbox: bool,
+}
+
+/// Add a field layer while keeping the official blank's page content and geometry.
+///
+/// # Errors
+/// Refuses an existing field layer, a repeated name, a missing page, or a rectangle outside it.
+pub fn with_positioned_fields(
+    bytes: &[u8],
+    fields: &[PositionedField],
+) -> Result<Vec<u8>, PdfError> {
+    let mut doc = Document::load_mem(bytes).map_err(|error| PdfError::Lopdf(error.to_string()))?;
+    let catalog = doc
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .map_err(|error| PdfError::Lopdf(error.to_string()))?;
+    let existing = doc
+        .get_dictionary(catalog)
+        .map_err(|error| PdfError::Lopdf(error.to_string()))?
+        .get(b"AcroForm")
+        .ok();
+    let empty = existing.is_none()
+        || resolve_dict(&doc, existing)
+            .and_then(|form| form.get(b"Fields").ok())
+            .and_then(|fields| {
+                fields
+                    .as_reference()
+                    .ok()
+                    .map_or(Some(fields), |id| doc.get_object(id).ok())
+            })
+            .and_then(|fields| fields.as_array().ok())
+            .is_some_and(Vec::is_empty);
+    if !empty || fields.is_empty() {
+        return Err(PdfError::Reauthor(
+            "positioned fields need an unfillable PDF and a nonempty layout".into(),
+        ));
+    }
+    let pages = doc.get_pages();
+    let mut names = BTreeSet::new();
+    let mut ids = Vec::with_capacity(fields.len());
+    let mut appearances = None;
+    for field in fields {
+        if field.name.is_empty() || !names.insert(&field.name) {
+            return Err(PdfError::Reauthor(format!(
+                "empty or repeated field name `{}`",
+                field.name
+            )));
+        }
+        let page = *pages.get(&field.page).ok_or_else(|| {
+            PdfError::Reauthor(format!("missing page {} for `{}`", field.page, field.name))
+        })?;
+        let page_dict = doc
+            .get_dictionary(page)
+            .map_err(|error| PdfError::Lopdf(error.to_string()))?;
+        let bounds = crate::passage::inherited(&doc, page_dict, b"CropBox")
+            .or_else(|| crate::passage::inherited(&doc, page_dict, b"MediaBox"));
+        let [left, bottom, right, top] = four_floats(bounds.as_ref())
+            .ok_or_else(|| PdfError::Reauthor("missing official page box".into()))?;
+        let [x0, y0, x1, y1] = field.rect;
+        if !(left <= x0 && bottom <= y0 && x0 < x1 && y0 < y1 && x1 <= right && y1 <= top) {
+            return Err(PdfError::Reauthor(format!(
+                "field `{}` is outside page {}",
+                field.name, field.page
+            )));
+        }
+        let field_id = if field.checkbox {
+            let field_id = add_checkbox_field(&mut doc, page, &field.name, "yes");
+            let ap = appearances.get_or_insert_with(|| pointed_check_appearance(&mut doc));
+            doc.get_dictionary_mut(field_id)
+                .map_err(|error| PdfError::Lopdf(error.to_string()))?
+                .set("AP", ap.clone());
+            field_id
+        } else {
+            add_text_field(&mut doc, page, &field.name)
+        };
+        doc.get_dictionary_mut(field_id)
+            .map_err(|error| PdfError::Lopdf(error.to_string()))?
+            .set("Rect", Object::Array(field.rect.map(Object::Real).to_vec()));
+        append_widget_annotation(&mut doc, page, field_id)?;
+        ids.push(Object::Reference(field_id));
+    }
+    let font = doc.add_object(helvetica_font());
+    let mut marks = Dictionary::new();
+    marks.set("Type", Object::Name(b"Font".to_vec()));
+    marks.set("Subtype", Object::Name(b"Type1".to_vec()));
+    marks.set("BaseFont", Object::Name(b"ZapfDingbats".to_vec()));
+    let marks = doc.add_object(marks);
+    let mut fonts = Dictionary::new();
+    fonts.set("Helv", Object::Reference(font));
+    fonts.set("ZaDb", Object::Reference(marks));
+    let mut resources = Dictionary::new();
+    resources.set("Font", fonts);
+    let mut form = Dictionary::new();
+    form.set("Fields", Object::Array(ids));
+    form.set("DA", Object::string_literal("/Helv 0 Tf 0 g"));
+    form.set("DR", resources);
+    let form = doc.add_object(form);
+    doc.get_dictionary_mut(catalog)
+        .map_err(|error| PdfError::Lopdf(error.to_string()))?
+        .set("AcroForm", Object::Reference(form));
+    let mut out = Vec::new();
+    doc.save_to(&mut out)
+        .map_err(|error| PdfError::Lopdf(error.to_string()))?;
+    Ok(out)
+}
+
+fn append_widget_annotation(
+    doc: &mut Document,
+    page: ObjectId,
+    field_id: ObjectId,
+) -> Result<(), PdfError> {
+    let object = Object::Reference(field_id);
+    match annots_slot(doc, page) {
+        Some(AnnotsSlot::Indirect(id)) => {
+            let annots = doc
+                .objects
+                .get_mut(&id)
+                .and_then(|entry| entry.as_array_mut().ok())
+                .ok_or_else(|| PdfError::Reauthor("malformed indirect page annotations".into()))?;
+            annots.push(object);
+        }
+        slot => {
+            let page = doc
+                .get_dictionary_mut(page)
+                .map_err(|error| PdfError::Lopdf(error.to_string()))?;
+            if slot.is_none() {
+                page.set("Annots", Object::Array(Vec::new()));
+            }
+            page.get_mut(b"Annots")
+                .and_then(Object::as_array_mut)
+                .map_err(|error| PdfError::Lopdf(error.to_string()))?
+                .push(object);
+        }
+    }
+    Ok(())
+}
+
+fn pointed_check_appearance(doc: &mut Document) -> Object {
+    let mut form = Dictionary::new();
+    form.set("Type", Object::Name(b"XObject".to_vec()));
+    form.set("Subtype", Object::Name(b"Form".to_vec()));
+    form.set(
+        "BBox",
+        Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]),
+    );
+    let marked = doc.add_object(Stream::new(
+        form.clone(),
+        b"q 0 G 1 w 1 5 m 4 2 l 9 9 l S Q".to_vec(),
+    ));
+    let empty = doc.add_object(Stream::new(form, Vec::new()));
+    let mut states = Dictionary::new();
+    states.set("yes", Object::Reference(marked));
+    states.set("Off", Object::Reference(empty));
+    let mut appearances = Dictionary::new();
+    appearances.set("N", states);
+    Object::Dictionary(appearances)
 }
 
 /// Read back the `/V` value of a top-level field by `/T` name. A test
@@ -965,6 +1136,38 @@ pub fn flatten(pdf: &[u8]) -> Result<Vec<u8>, PdfError> {
     Ok(out)
 }
 
+/// A printed form excludes hidden widgets and widgets without the Print flag.
+fn prints(widget: &Dictionary) -> bool {
+    widget
+        .get(b"F")
+        .and_then(Object::as_i64)
+        .is_ok_and(|flags| flags & 7 == 4)
+}
+
+/// Find the page that owns each widget, including those without a `/P` back-reference.
+fn widget_pages(doc: &Document) -> BTreeMap<ObjectId, ObjectId> {
+    let mut pages = BTreeMap::new();
+    for page in doc.get_pages().into_values() {
+        let annots = match annots_slot(doc, page) {
+            Some(AnnotsSlot::Inline(id)) => doc
+                .get_dictionary(id)
+                .ok()
+                .and_then(|p| p.get(b"Annots").ok()),
+            Some(AnnotsSlot::Indirect(id)) => doc.objects.get(&id),
+            None => None,
+        }
+        .and_then(|annots| annots.as_array().ok());
+        if let Some(annots) = annots {
+            pages.extend(
+                annots
+                    .iter()
+                    .filter_map(|object| object.as_reference().ok().map(|widget| (widget, page))),
+            );
+        }
+    }
+    pages
+}
+
 /// Read phase: plan every value to paint while the document is borrowed
 /// immutably, and record every widget id so its annotation can be
 /// stripped later. Returns `(text draws, stamp draws, widget ids)`.
@@ -977,33 +1180,7 @@ fn collect_flatten_draws(
     let mut stamps: Vec<StampDraw> = Vec::new();
     let mut widget_ids: BTreeSet<ObjectId> = BTreeSet::new();
 
-    // A widget's page: real forms associate widgets with pages through
-    // the page's `/Annots` array, and not every widget carries an
-    // explicit `/P` back-reference (the UCS name-change blanks rely on
-    // `/Annots` alone). Index the association once so a stamp lands on
-    // the page that annotates it instead of silently on the first page.
-    let mut page_by_widget: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
-    for page_id in doc.get_pages().values().copied() {
-        let annots: Vec<ObjectId> = match annots_slot(doc, page_id) {
-            Some(AnnotsSlot::Inline(pid)) => doc
-                .get_dictionary(pid)
-                .ok()
-                .and_then(|p| p.get(b"Annots").ok())
-                .and_then(|o| o.as_array().ok())
-                .map(|a| a.iter().filter_map(|o| o.as_reference().ok()).collect())
-                .unwrap_or_default(),
-            Some(AnnotsSlot::Indirect(id)) => doc
-                .objects
-                .get(&id)
-                .and_then(|o| o.as_array().ok())
-                .map(|a| a.iter().filter_map(|o| o.as_reference().ok()).collect())
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
-        for wid in annots {
-            page_by_widget.insert(wid, page_id);
-        }
-    }
+    let page_by_widget = widget_pages(doc);
 
     for fid in field_ids {
         let Ok(dict) = doc.get_object(*fid).and_then(Object::as_dict) else {
@@ -1036,6 +1213,9 @@ fn collect_flatten_draws(
                 let Ok(wdict) = doc.get_object(wid).and_then(Object::as_dict) else {
                     continue;
                 };
+                if !prints(wdict) {
+                    continue;
+                }
                 let Ok(state) = wdict.get(b"AS").and_then(Object::as_name) else {
                     continue;
                 };
@@ -1070,6 +1250,9 @@ fn collect_flatten_draws(
                 let Ok(wdict) = doc.get_object(wid).and_then(Object::as_dict) else {
                     continue;
                 };
+                if !prints(wdict) {
+                    continue;
+                }
                 let (Some(rect), Some(page)) = (rect_of(wdict), page_of(&wid, wdict)) else {
                     continue;
                 };
@@ -1104,6 +1287,18 @@ fn paint_overlays(
 
     let mut xobj_counter = 0u32;
     for (page_id, (page_texts, page_stamps)) in per_page {
+        let res_id = ensure_own_resources(doc, page_id)?;
+        let existing = doc
+            .get_dictionary(res_id)
+            .ok()
+            .and_then(|resources| resolve_dict(doc, resources.get(b"XObject").ok()))
+            .map(|objects| {
+                objects
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect::<BTreeSet<_>>()
+            })
+            .unwrap_or_default();
         let mut ops: Vec<Operation> = Vec::new();
         for t in &page_texts {
             ops.extend(text_ops(t.rect, &t.value)?);
@@ -1114,13 +1309,17 @@ fn paint_overlays(
                 ApSource::Existing(id) => id,
                 ApSource::Inline(stream) => doc.add_object(Object::Stream(stream)),
             };
-            let name = format!("NavFlatX{xobj_counter}").into_bytes();
-            xobj_counter += 1;
+            let name = loop {
+                let name = format!("NavFlatX{xobj_counter}").into_bytes();
+                xobj_counter += 1;
+                if !existing.contains(&name) {
+                    break name;
+                }
+            };
             ops.extend(stamp_ops(s.rect, s.bbox, s.matrix, &name));
             xobjects.push((name, ap_id));
         }
 
-        let res_id = ensure_own_resources(doc, page_id)?;
         if !page_texts.is_empty() {
             if let Some(fid) = font_id {
                 add_resource_entry(doc, res_id, b"Font", b"NavFlatHelv".to_vec(), fid)?;
@@ -1342,32 +1541,33 @@ fn six_floats(obj: Option<&Object>) -> Option<[f32; 6]> {
 fn text_ops(rect: [f32; 4], value: &str) -> Result<Vec<Operation>, PdfError> {
     let [x0, y0, _, y1] = rect;
     let height = y1 - y0;
-    let size = (height * 0.62).clamp(6.0, 11.0);
+    let lines: Vec<_> = value.lines().collect();
+    let count = f32::from(u16::try_from(lines.len()).unwrap_or(u16::MAX).max(1));
+    let size = (height * 0.62 / count).clamp(6.0, 11.0);
     let tx = x0 + 2.0;
-    // Baseline roughly vertically centred within the box.
-    let ty = y0 + (height - size) / 2.0 + size * 0.2;
-    Ok(vec![
+    let leading = size * 1.1;
+    let ty = y0 + (height - size) / 2.0 + size * 0.2 + leading * (count - 1.0) / 2.0;
+    let mut ops = vec![
         Operation::new("q", vec![]),
-        Operation::new(
-            "rg",
-            vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)],
-        ),
+        Operation::new("rg", vec![0.into(), 0.into(), 0.into()]),
         Operation::new("BT", vec![]),
         Operation::new(
             "Tf",
             vec![Object::Name(b"NavFlatHelv".to_vec()), Object::Real(size)],
         ),
         Operation::new("Td", vec![Object::Real(tx), Object::Real(ty)]),
-        Operation::new(
+    ];
+    for (index, line) in lines.into_iter().enumerate() {
+        if index > 0 {
+            ops.push(Operation::new("Td", vec![0.into(), Object::Real(-leading)]));
+        }
+        ops.push(Operation::new(
             "Tj",
-            vec![Object::String(
-                winansi_encode(value)?,
-                StringFormat::Literal,
-            )],
-        ),
-        Operation::new("ET", vec![]),
-        Operation::new("Q", vec![]),
-    ])
+            vec![Object::String(winansi_encode(line)?, StringFormat::Literal)],
+        ));
+    }
+    ops.extend([Operation::new("ET", vec![]), Operation::new("Q", vec![])]);
+    Ok(ops)
 }
 
 /// The content-stream operations that stamp the named appearance XObject
@@ -1665,7 +1865,16 @@ pub fn with_signing_lines(bytes: Vec<u8>, lines: &[(&str, i32, i32)]) -> Result<
         .get(&1)
         .ok_or_else(|| PdfError::Reauthor("missing first page".into()))?;
     let resources = ensure_own_resources(&mut doc, page)?;
-    let font = doc.add_object(helvetica_font());
+    // Standard Courier's printable ASCII glyphs are 600 units wide.
+    // Record the advances explicitly so readers can measure these marks.
+    let mut font = Dictionary::new();
+    font.set("Type", Object::Name(b"Font".to_vec()));
+    font.set("Subtype", Object::Name(b"Type1".to_vec()));
+    font.set("BaseFont", Object::Name(b"Courier".to_vec()));
+    font.set("FirstChar", 32);
+    font.set("LastChar", 126);
+    font.set("Widths", Object::Array(vec![600.into(); 95]));
+    let font = doc.add_object(font);
     add_resource_entry(&mut doc, resources, b"Font", b"NavSigner".to_vec(), font)?;
     let mut operations = Vec::new();
     for &(anchor, x, y) in lines {
@@ -1674,7 +1883,14 @@ pub fn with_signing_lines(bytes: Vec<u8>, lines: &[(&str, i32, i32)]) -> Result<
             Operation::new("BT", vec![]),
             Operation::new("Tf", vec![Object::Name(b"NavSigner".to_vec()), 2.into()]),
             Operation::new("g", vec![1.into()]),
-            Operation::new("Td", vec![x.into(), y.into()]),
+            Operation::new("Tc", vec![0.into()]),
+            Operation::new("Tw", vec![0.into()]),
+            Operation::new("Tz", vec![100.into()]),
+            Operation::new("Ts", vec![0.into()]),
+            Operation::new(
+                "Tm",
+                vec![1.into(), 0.into(), 0.into(), 1.into(), x.into(), y.into()],
+            ),
             Operation::new("Tj", vec![Object::string_literal(anchor)]),
             Operation::new("ET", vec![]),
             Operation::new("Q", vec![]),
@@ -1684,6 +1900,37 @@ pub fn with_signing_lines(bytes: Vec<u8>, lines: &[(&str, i32, i32)]) -> Result<
         .encode()
         .map_err(|e| PdfError::Lopdf(e.to_string()))?;
     doc.add_page_contents(page, stream)
+        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let mut out = Vec::new();
+    doc.save_to(&mut out)
+        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    Ok(out)
+}
+
+/// Remove optional first-page signing anchors from a flattened review copy.
+///
+/// # Errors
+/// An unreadable PDF or malformed page content.
+pub fn without_signing_lines(pdf: &[u8], anchors: &[&str]) -> Result<Vec<u8>, PdfError> {
+    let mut doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let page = *doc
+        .get_pages()
+        .get(&1)
+        .ok_or_else(|| PdfError::Reauthor("missing first page".into()))?;
+    let bytes = doc.get_page_content(page);
+    let mut content = Content::decode(&bytes).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    content.operations.retain(|operation| {
+        operation.operator != "Tj"
+            || !operation
+                .operands
+                .first()
+                .and_then(|op| op.as_str().ok())
+                .is_some_and(|text| anchors.iter().any(|anchor| text == anchor.as_bytes()))
+    });
+    let bytes = content
+        .encode()
+        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    doc.change_page_content(page, bytes)
         .map_err(|e| PdfError::Lopdf(e.to_string()))?;
     let mut out = Vec::new();
     doc.save_to(&mut out)
@@ -1799,6 +2046,35 @@ fn remove_from_fields_array(doc: &mut Document, acroform_id: ObjectId, field_ids
     }
 }
 
+/// Move fields out of their original trees before assigning a new parent.
+fn detach_field_groups(doc: &mut Document, acroform_id: ObjectId, field_ids: &[ObjectId]) {
+    for &field_id in field_ids {
+        let mut child = field_id;
+        let mut visited = BTreeSet::new();
+        while visited.insert(child) {
+            let parent = doc
+                .get_dictionary(child)
+                .and_then(|field| field.get(b"Parent"))
+                .and_then(Object::as_reference);
+            let Ok(parent) = parent else {
+                remove_from_fields_array(doc, acroform_id, &[child]);
+                break;
+            };
+            let Ok(Object::Array(kids)) = doc
+                .get_dictionary_mut(parent)
+                .and_then(|field| field.get_mut(b"Kids"))
+            else {
+                break;
+            };
+            kids.retain(|object| object.as_reference().ok() != Some(child));
+            if !kids.is_empty() {
+                break;
+            }
+            child = parent;
+        }
+    }
+}
+
 /// Append `field_id` to the AcroForm `/Fields` array.
 fn push_to_fields_array(doc: &mut Document, acroform_id: ObjectId, field_id: ObjectId) {
     if let Some(Object::Dictionary(af)) = doc.objects.get_mut(&acroform_id) {
@@ -1850,6 +2126,7 @@ fn merge_radio(
         }
     }
 
+    detach_field_groups(doc, acroform_id, &member_ids);
     let parent_id = doc.new_object_id();
     for (member, fid) in merge.members.iter().zip(&member_ids) {
         if let Some(Object::Dictionary(dict)) = doc.objects.get_mut(fid) {
@@ -1877,7 +2154,6 @@ fn merge_radio(
     );
     doc.objects.insert(parent_id, Object::Dictionary(parent));
 
-    remove_from_fields_array(doc, acroform_id, &member_ids);
     push_to_fields_array(doc, acroform_id, parent_id);
     Ok(())
 }
@@ -1952,6 +2228,7 @@ fn merge_text_fields(
             )));
         }
     }
+    detach_field_groups(doc, acroform_id, &old_ids);
     let parent_id = doc.new_object_id();
     for fid in &old_ids {
         if let Some(Object::Dictionary(dict)) = doc.objects.get_mut(fid) {
@@ -1974,7 +2251,6 @@ fn merge_text_fields(
     );
     doc.objects.insert(parent_id, Object::Dictionary(parent));
 
-    remove_from_fields_array(doc, acroform_id, &old_ids);
     push_to_fields_array(doc, acroform_id, parent_id);
     Ok(())
 }
@@ -3024,6 +3300,103 @@ mod tests {
             .as_deref(),
             Some("Off")
         );
+    }
+
+    #[test]
+    fn positioned_fields_replace_empty_forms_and_keep_existing_page_geometry() {
+        let flat = blank_acroform(&[]);
+        let fields = [super::PositionedField {
+            name: "custom_yes_no__item_consent".into(),
+            page: 1,
+            rect: [40.0, 550.0, 49.0, 559.0],
+            checkbox: true,
+        }];
+        let authored = super::with_positioned_fields(&flat, &fields).unwrap();
+        let checked = fill_acroform(
+            &authored,
+            &self::fields(&[("custom_yes_no__item_consent", "yes")]),
+        )
+        .unwrap();
+        let printed = flatten(&checked).unwrap();
+        assert_eq!(widget_annotation_count(&printed).unwrap(), 0);
+        let doc = Document::load_mem(&printed).unwrap();
+        let page = doc.get_pages()[&1];
+        assert!(String::from_utf8_lossy(&doc.get_page_content(page)).contains("NavFlatX0"));
+        assert!(super::with_positioned_fields(&authored, &fields).is_err());
+    }
+
+    #[test]
+    fn flatten_omits_screen_only_widgets_and_prints_multiline_addresses() {
+        let blank = blank_acroform(&["office", "notice"]);
+        let mut doc = Document::load_mem(&blank).unwrap();
+        let (_, found) = locate_acroform(&doc).unwrap();
+        let notice = found.iter().find(|field| field.name == "notice").unwrap();
+        doc.get_dictionary_mut(notice.id).unwrap().set("F", 0);
+        let mut blank = Vec::new();
+        doc.save_to(&mut blank).unwrap();
+        let filled = fill_acroform(
+            &blank,
+            &fields(&[
+                ("notice", "Screen only"),
+                ("office", "Office\nStreet\nCity"),
+            ]),
+        )
+        .unwrap();
+        let flattened = flatten(&filled).unwrap();
+        assert_eq!(widget_annotation_count(&flattened).unwrap(), 0);
+        let text = page_text(&flattened).unwrap();
+        assert!(!text.contains("Screen only"), "{text}");
+        assert!(text.contains("Street") && text.contains("City"), "{text}");
+    }
+
+    #[test]
+    fn reauthor_detaches_widgets_from_their_original_field_group() {
+        let blank = blank_acroform_with(&[
+            FieldSpec::Checkbox {
+                name: "yes".into(),
+                on_state: "1".into(),
+            },
+            FieldSpec::Checkbox {
+                name: "no".into(),
+                on_state: "2".into(),
+            },
+        ]);
+        let mut doc = Document::load_mem(&blank).unwrap();
+        let (acroform, fields) = locate_acroform(&doc).unwrap();
+        let mut group = Dictionary::new();
+        group.set("T", Object::string_literal("source"));
+        group.set(
+            "Kids",
+            Object::Array(fields.iter().map(|f| Object::Reference(f.id)).collect()),
+        );
+        let group_id = doc.add_object(group);
+        for field in fields {
+            doc.get_dictionary_mut(field.id)
+                .unwrap()
+                .set("Parent", Object::Reference(group_id));
+        }
+        doc.get_dictionary_mut(acroform)
+            .unwrap()
+            .set("Fields", Object::Array(vec![Object::Reference(group_id)]));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let result = reauthor(
+            &bytes,
+            &ReauthorSpec {
+                radios: vec![RadioMergeSpec {
+                    name: "custom_yes_no__election".into(),
+                    members: radio_members(&[("source.yes", "1"), ("source.no", "2")]),
+                }],
+                ..ReauthorSpec::default()
+            },
+        )
+        .unwrap();
+        let result = Document::load_mem(&result).unwrap();
+        let (acroform, fields) = locate_acroform(&result).unwrap();
+        let root = result.get_dictionary(acroform).unwrap();
+        assert_eq!(root.get(b"Fields").unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(fields[0].name, "custom_yes_no__election");
     }
 
     #[test]

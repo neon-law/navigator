@@ -1,0 +1,56 @@
+form_code = "wa__fl_all_family_185"
+
+[[field]]
+name = "custom_text__county"
+page = 1
+rect = [361, 574, 527, 588]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [362, 538, 535, 552]
+
+[[field]]
+name = "person__petitioner.name"
+page = 1
+rect = [82, 523, 304, 538]
+
+[[field]]
+name = "person__respondent.name"
+page = 1
+rect = [82, 472, 304, 487]
+
+[[field]]
+name = "custom_datetime__item_2_hearing_date"
+page = 1
+rect = [124, 365, 374, 379]
+
+[[field]]
+name = "custom_text__item_2_hearing_time"
+page = 1
+rect = [403, 365, 535, 379]
+
+[[field]]
+name = "address__item_2_court_address.formatted"
+page = 1
+rect = [124, 332, 440, 346]
+
+[[field]]
+name = "custom_text__item_2_hearing_department"
+page = 1
+rect = [451, 332, 534, 346]
+
+[[field]]
+name = "custom_text__item_2_hearing_calendar"
+page = 1
+rect = [124, 300, 535, 315]
+
+[[field]]
+name = "custom_text__item_3_hearing_purpose"
+page = 1
+rect = [294, 266, 534, 281]
+
+[[field]]
+name = "address__item_service_mailing.formatted"
+page = 1
+rect = [80, 154, 280, 169]

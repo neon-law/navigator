@@ -1,0 +1,38 @@
+form_code = "wa__domestic_case_cover_sheet"
+
+[[field]]
+name = "custom_text__county"
+page = 1
+rect = [136, 537, 302, 553]
+
+[[field]]
+name = "custom_text__case_number"
+page = 1
+rect = [133, 500, 256, 514]
+
+[[field]]
+name = "custom_text__caption"
+page = 1
+rect = [322, 500, 536, 514]
+
+[[field]]
+name = "person__attorney.name"
+page = 1
+rect = [145, 483, 361, 497]
+
+[[field]]
+name = "custom_text__bar_number"
+page = 1
+rect = [482, 483, 535, 497]
+
+[[field]]
+name = "custom_yes_no__index_dissolution_with_children"
+page = 1
+rect = [75.5, 382.0, 84.5, 391.0]
+checkbox = true
+
+[[field]]
+name = "custom_yes_no__index_dissolution_without_children"
+page = 1
+rect = [75.5, 368.0, 84.5, 377.0]
+checkbox = true

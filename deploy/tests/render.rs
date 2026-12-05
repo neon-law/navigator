@@ -1654,7 +1654,7 @@ fn a_plain_document_in_a_project_needs_no_brand() {
 }
 
 #[test]
-fn notation_pdf_refuses_an_unregistered_form_before_writing_a_plain_pdf() {
+fn notation_pdf_refuses_an_unpinned_project_form_before_writing_a_plain_pdf() {
     let dir = TempDir::new().unwrap();
     let source = include_str!(
         "../../templates/notations/forms/united_states/nevada/state/nv__llc_formation.md"
@@ -1673,7 +1673,9 @@ fn notation_pdf_refuses_an_unregistered_form_before_writing_a_plain_pdf() {
     assert!(!result.status.success());
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
-        stderr.contains("not in the vendored forms registry"),
+        stderr.contains(
+            "uncatalogued form `unknown_form_fixture` needs its lowercase form_sha256 pin"
+        ),
         "{stderr}"
     );
     assert!(!output.exists());
