@@ -242,6 +242,15 @@ pub(super) async fn inspect(status: &serde_json::Value) -> serde_json::Value {
             && path.join(".jj").is_dir()
             && manifest::read(path).is_some_and(|manifest| manifest.project.as_deref() == code)
     });
+    let local_candidate = if manifest::read(cwd)
+        .is_some_and(|manifest| manifest.project.as_deref() == code && code.is_some())
+        && cwd.join(".git").exists()
+    {
+        Some(cwd)
+    } else {
+        configured.as_deref()
+    };
+    let forgejo_access = local_forgejo_access(local_candidate, remotes).await;
     let checkout_summary = if let Some(checkout) = configured {
         match watch::checkout_commit(&checkout, "main@origin ~ ::parents(@)").await {
             Ok(revisions) if revisions.is_empty() => {
@@ -259,9 +268,50 @@ pub(super) async fn inspect(status: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "source": source,
         "mirror": mirror,
+        "forgejo_site_identity": remotes["forgejo_status"].as_str().unwrap_or("unverified"),
+        "forgejo_local_access": forgejo_access,
         "branch_protection": "run single-Project setup to verify",
         "checkout": checkout_summary
     })
+}
+
+/// Probe the operator's configured remote separately from the site's verified repository identity.
+async fn local_forgejo_access(
+    checkout: Option<&Path>,
+    remotes: &serde_json::Value,
+) -> &'static str {
+    let Some(expected) = remotes["forgejo"].as_str() else {
+        return "Forgejo repository identity is unavailable";
+    };
+    let Some(checkout) = checkout else {
+        return "Project checkout is missing; run project setup";
+    };
+    let remote = if remotes["origin"].as_str() == Some(expected) {
+        "origin"
+    } else {
+        "forgejo"
+    };
+    // Query the configured name so the checkout selects the applicable Git credential helper.
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        let configured = git(checkout, &["remote", "get-url", remote])
+            .await
+            .map_err(|_| "Forgejo remote is missing; run project setup")?;
+        validate_transport(expected).map_err(|_| "Forgejo repository has an unsupported transport")?;
+        if configured.trim().trim_end_matches(".git") != expected.trim_end_matches(".git") {
+            return Err("Forgejo remote differs from the site's repository; run project setup");
+        }
+        main_ref(checkout, remote).await.map_err(|_| {
+            "Forgejo main could not be read; sign in again with the Git credential helper for this Forgejo host, then retry"
+        })
+    }).await;
+    match result {
+        Ok(Ok(Some(_))) => "ready: configured Git remote advertised main",
+        Ok(Ok(None)) => "Forgejo main is missing; run project setup",
+        Ok(Err(reason)) => reason,
+        Err(_) => {
+            "Forgejo Git check timed out; sign in again with the Git credential helper, then retry"
+        }
+    }
 }
 
 type Observed<'a> = std::result::Result<Option<String>, &'a str>;
@@ -1059,6 +1109,85 @@ mod tests {
             observed_main(dir.path(), &origin).await,
             Err("unverified: repository could not be read")
         );
+    }
+
+    #[tokio::test]
+    async fn local_forgejo_requires_a_configured_remote_and_a_git_read_with_the_valid_grant(
+    ) -> Result<()> {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let root = tempfile::tempdir()?;
+        let server = MockServer::start().await;
+        let remote = format!("{}/forge/project.git", server.uri());
+        let remotes = serde_json::json!({
+            "origin": "https://example.test/project.git",
+            "forgejo": remote,
+            "forgejo_status": "verified",
+        });
+        git(root.path(), &["init", "--quiet"]).await?;
+        assert!(local_forgejo_access(Some(root.path()), &remotes)
+            .await
+            .contains("remote is missing"));
+        assert!(server.received_requests().await.unwrap().is_empty());
+        git(root.path(), &["remote", "add", "forgejo", &remote]).await?;
+        git(root.path(), &["config", "--add", "credential.helper", ""]).await?;
+        let expired = r#"!f() { if [ "$1" = get ]; then printf 'username=synthetic\npassword=expired\n'; fi; }; f"#;
+        git(
+            root.path(),
+            &["config", "--add", "credential.helper", expired],
+        )
+        .await?;
+        Mock::given(method("GET"))
+            .and(path("/forge/project.git/info/refs"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .insert_header("www-authenticate", "Basic realm=\"Forgejo\""),
+            )
+            .mount(&server)
+            .await;
+        let refused = local_forgejo_access(Some(root.path()), &remotes).await;
+        assert!(refused.contains("sign in again"), "{refused}");
+        assert!(!refused.contains("expired"));
+        assert_eq!(remotes["forgejo_status"], "verified");
+
+        git(root.path(), &["config", "--unset-all", "credential.helper"]).await?;
+        git(root.path(), &["config", "--add", "credential.helper", ""]).await?;
+        let valid = r#"!f() { if [ "$1" = get ]; then printf 'username=synthetic\npassword=valid\n'; fi; }; f"#;
+        git(
+            root.path(),
+            &["config", "--add", "credential.helper", valid],
+        )
+        .await?;
+        server.reset().await;
+        let advertise = |refs: &str| {
+            format!(
+                "001e# service=git-upload-pack\n0000{:04x}{refs}0000",
+                refs.len() + 4
+            )
+        };
+        let refs = format!("{} refs/heads/main\n", "a".repeat(40));
+        Mock::given(method("GET"))
+            .and(path("/forge/project.git/info/refs"))
+            .and(header("authorization", "Basic c3ludGhldGljOnZhbGlk"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                advertise(&refs),
+                "application/x-git-upload-pack-advertisement",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/forge/project.git/info/refs"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .insert_header("www-authenticate", "Basic realm=\"Forgejo\""),
+            )
+            .mount(&server)
+            .await;
+        assert_eq!(
+            local_forgejo_access(Some(root.path()), &remotes).await,
+            "ready: configured Git remote advertised main"
+        );
+        Ok(())
     }
 
     #[tokio::test]
