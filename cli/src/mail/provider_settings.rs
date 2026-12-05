@@ -13,16 +13,23 @@ pub(super) struct SiteMail {
 }
 
 pub(super) async fn selected(host: Option<&str>) -> Result<Option<SiteMail>> {
-    let manifest_host = crate::projects::manifest::read(std::path::Path::new("."))
-        .and_then(|manifest| manifest.host);
-    let env_host = std::env::var("NAVIGATOR_MAIL_HOST").ok();
-    let host = host.or(env_host.as_deref()).or(manifest_host.as_deref());
     let credentials = crate::credentials::load(&crate::credentials::default_credentials_path())?;
+    let inferred = selected_host(host);
+    let host = inferred.as_deref();
     if host.is_none() && credentials.hosts.is_empty() {
         return Ok(None);
     }
     let (base, token) = crate::remote::resolve(host)?;
     read(&base, &token).await.map(Some)
+}
+
+pub(super) fn selected_host(explicit: Option<&str>) -> Option<String> {
+    let manifest_host = crate::projects::manifest::read(std::path::Path::new("."))
+        .and_then(|manifest| manifest.host);
+    explicit
+        .map(str::to_owned)
+        .or_else(|| std::env::var("NAVIGATOR_MAIL_HOST").ok())
+        .or(manifest_host)
 }
 
 pub(super) async fn read(base: &str, token: &str) -> Result<SiteMail> {

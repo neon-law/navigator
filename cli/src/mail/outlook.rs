@@ -1,0 +1,734 @@
+//! Outlook mailbox reads over Microsoft Graph's delegated /me endpoints.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+use anyhow::{anyhow, ensure, Context, Result};
+use base64::Engine as _;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use super::outlook_auth::{self, Binding, GRAPH_API};
+use super::{
+    DraftMessage, DraftResponse, InboxPreviewMessage, InboxPreviewThread, MailAction, MailMessage,
+    MailProfile, MailThread, MessageBody, MessageHeader, MessagePart, Provider, ThreadSummary,
+};
+
+const API_PREFIX: &str = "/v1.0/me/";
+const IMMUTABLE: &str = "IdType=\"ImmutableId\"";
+const MAX_MIME_BYTES: usize = 150 * 1024 * 1024;
+const MAX_PAGES: usize = 500;
+
+struct Client {
+    http: reqwest::Client,
+    base: Url,
+    access: String,
+    binding: Binding,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Message {
+    id: String,
+    conversation_id: String,
+    received_date_time: DateTime<Utc>,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    has_attachments: bool,
+    subject: Option<String>,
+    body_preview: Option<String>,
+    body: Option<Body>,
+    from: Option<Recipient>,
+    #[serde(default)]
+    to_recipients: Vec<Recipient>,
+    #[serde(default)]
+    cc_recipients: Vec<Recipient>,
+}
+
+#[derive(Deserialize)]
+struct Body {
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Recipient {
+    email_address: Address,
+}
+
+#[derive(Deserialize)]
+struct Address {
+    address: String,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    value: Vec<Message>,
+    #[serde(rename = "@odata.nextLink")]
+    next: Option<Url>,
+}
+
+impl Message {
+    fn normalized(self) -> MailMessage {
+        let join = |addresses: Vec<Recipient>| {
+            addresses
+                .into_iter()
+                .map(|entry| entry.email_address.address)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let subject = self.subject.unwrap_or_default();
+        let from = self
+            .from
+            .map_or_else(String::new, |entry| entry.email_address.address);
+        let headers = [
+            ("Subject", subject),
+            ("From", from),
+            ("To", join(self.to_recipients)),
+            ("Cc", join(self.cc_recipients)),
+        ]
+        .into_iter()
+        .map(|(name, value)| MessageHeader {
+            name: name.into(),
+            value,
+        })
+        .collect();
+        MailMessage {
+            id: self.id,
+            label_ids: self
+                .is_draft
+                .then(|| "DRAFT".to_string())
+                .into_iter()
+                .collect(),
+            internal_date: Some(self.received_date_time.timestamp_millis().to_string()),
+            payload: Some(MessagePart {
+                mime_type: Some("text/plain".into()),
+                headers: Some(headers),
+                body: self.body.map(|body| MessageBody {
+                    data: Some(
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body.content),
+                    ),
+                }),
+                parts: self.has_attachments.then(|| {
+                    vec![MessagePart {
+                        mime_type: None,
+                        headers: None,
+                        body: None,
+                        parts: None,
+                        filename: Some("see original message for attachments".into()),
+                    }]
+                }),
+                filename: None,
+            }),
+        }
+    }
+}
+
+impl Client {
+    async fn connect(binding: Binding) -> Result<Self> {
+        let http = outlook_auth::http_client()?;
+        let access = binding.access(&http).await?;
+        Ok(Self {
+            http,
+            base: Url::parse(GRAPH_API)?,
+            access,
+            binding,
+        })
+    }
+
+    fn url(&self, segments: &[&str]) -> Result<Url> {
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .map_err(|()| anyhow!("invalid Graph API base"))?
+            .pop_if_empty()
+            .push("me")
+            .extend(segments);
+        Ok(url)
+    }
+
+    fn get(&self, url: Url) -> reqwest::RequestBuilder {
+        self.http.get(url).bearer_auth(&self.access).header(
+            "Prefer",
+            format!("{IMMUTABLE}, outlook.body-content-type=\"text\""),
+        )
+    }
+
+    async fn response(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let response = request
+            .send()
+            .await
+            .map_err(|_| anyhow!("could not reach Microsoft Graph"))?;
+        ensure!(
+            response.status().is_success(),
+            "Microsoft Graph refused the request ({})",
+            response.status()
+        );
+        Ok(response)
+    }
+
+    async fn json<T: serde::de::DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T> {
+        Self::response(request)
+            .await?
+            .json()
+            .await
+            .map_err(|_| anyhow!("Microsoft Graph returned an invalid mailbox response"))
+    }
+
+    async fn messages(&self, mut url: Url, all: bool) -> Result<Vec<Message>> {
+        let mut messages = Vec::new();
+        let mut visited = HashSet::new();
+        let mut ids = HashSet::new();
+        let path = url.path().to_owned();
+        for _ in 0..MAX_PAGES {
+            ensure!(
+                url.origin() == self.base.origin()
+                    && url.path() == path
+                    && path.starts_with(API_PREFIX)
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.fragment().is_none()
+                    && visited.insert(url.clone()),
+                "Microsoft Graph returned an invalid mailbox page link"
+            );
+            let page: Page = Self::json(self.get(url)).await?;
+            messages.extend(
+                page.value
+                    .into_iter()
+                    .filter(|message| ids.insert(message.id.clone())),
+            );
+            match page.next {
+                Some(next) if all => url = next,
+                _ => return Ok(messages),
+            }
+        }
+        Err(anyhow!(
+            "Microsoft Graph mailbox query exceeded the page limit"
+        ))
+    }
+
+    async fn search_messages(&self, query: &str, all: bool) -> Result<Vec<Message>> {
+        ensure!(
+            !query.trim().is_empty() && !query.chars().any(char::is_control),
+            "invalid Outlook search query"
+        );
+        let mut url = self.url(&["messages"])?;
+        url.query_pairs_mut()
+            .append_pair("$search", &format!("\"{query}\""));
+        self.messages(url, all).await
+    }
+
+    async fn folder(&self, folder: &str, all: bool) -> Result<Vec<Message>> {
+        let mut url = self.url(&["mailFolders", folder, "messages"])?;
+        url.query_pairs_mut()
+            .append_pair("$orderby", "receivedDateTime asc")
+            .append_pair("$top", "100");
+        self.messages(url, all).await
+    }
+
+    async fn metadata(&self, reference: &str) -> Result<Message> {
+        let id = message_id(reference)?;
+        Self::json(self.get(self.url(&["messages", &id])?)).await
+    }
+
+    async fn conversation(&self, reference: &str) -> Result<Vec<Message>> {
+        let seed = self.metadata(reference).await?;
+        ensure!(
+            !seed.conversation_id.is_empty(),
+            "Microsoft Graph returned no Outlook conversation reference"
+        );
+        let mut url = self.url(&["messages"])?;
+        url.query_pairs_mut().append_pair(
+            "$filter",
+            &format!(
+                "conversationId eq '{}'",
+                seed.conversation_id.replace('\'', "''")
+            ),
+        );
+        let mut found = self.messages(url, true).await?;
+        ensure!(
+            found
+                .iter()
+                .all(|message| message.conversation_id == seed.conversation_id),
+            "Microsoft Graph returned a message from a different conversation"
+        );
+        ensure!(
+            found.iter().any(|message| message.id == seed.id),
+            "Microsoft Graph did not return the source message in its conversation"
+        );
+        found.sort_by(|left, right| {
+            left.received_date_time
+                .cmp(&right.received_date_time)
+                .then(left.id.cmp(&right.id))
+        });
+        Ok(found)
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 1024
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_+=/".contains(&byte))
+        && id.bytes().any(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn message_id(reference: &str) -> Result<String> {
+    if valid_id(reference) {
+        return Ok(reference.to_owned());
+    }
+    let url = Url::parse(reference)
+        .map_err(|_| anyhow!("use an Outlook message link or a Graph message ID"))?;
+    ensure!(
+        url.scheme() == "https"
+            && matches!(
+                url.host_str(),
+                Some("outlook.office.com" | "outlook.office365.com")
+            )
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none(),
+        "use a Microsoft 365 Outlook message link"
+    );
+    let segments: Vec<_> = url.path_segments().into_iter().flatten().collect();
+    let encoded = match segments.as_slice() {
+        ["mail", "inbox", "id", id]
+        | ["mail", "deeplink", "read", id]
+        | ["mail", "0", "inbox", "id", id] => id,
+        _ => return Err(anyhow!("the Outlook link does not name a message")),
+    };
+    // Outlook encodes padding and other Base64 characters into one path segment.
+    ensure!(!encoded.contains('&'), "invalid Outlook message ID");
+    let encoded = format!("id={}", encoded.replace('+', "%2B"));
+    let decoded = url::form_urlencoded::parse(encoded.as_bytes())
+        .next()
+        .context("invalid Outlook reference encoding")?
+        .1;
+    ensure!(valid_id(&decoded), "invalid Outlook message ID");
+    Ok(decoded.into_owned())
+}
+
+#[async_trait::async_trait]
+impl Provider for Client {
+    async fn search(&self, query: &str, all: bool) -> Result<Vec<ThreadSummary>> {
+        let mut conversations = HashSet::new();
+        Ok(self
+            .search_messages(query, all)
+            .await?
+            .into_iter()
+            .filter(|message| conversations.insert(message.conversation_id.clone()))
+            .map(|message| ThreadSummary {
+                id: message.id,
+                snippet: message.subject.or(message.body_preview),
+            })
+            .collect())
+    }
+
+    async fn inbox_preview(&self, limit: usize) -> Result<Vec<InboxPreviewThread>> {
+        let mut items: BTreeMap<String, Vec<InboxPreviewMessage>> = BTreeMap::new();
+        for message in self
+            .folder("inbox", true)
+            .await?
+            .into_iter()
+            .filter(|message| !message.is_draft)
+        {
+            items
+                .entry(message.conversation_id)
+                .or_default()
+                .push(InboxPreviewMessage {
+                    id: message.id,
+                    received_at: message.received_date_time,
+                });
+        }
+        let mut threads: Vec<_> = items
+            .into_values()
+            .filter_map(|mut messages| {
+                messages.sort_by(|left, right| {
+                    left.received_at
+                        .cmp(&right.received_at)
+                        .then(left.id.cmp(&right.id))
+                });
+                Some(InboxPreviewThread {
+                    id: messages.first()?.id.clone(),
+                    messages,
+                })
+            })
+            .collect();
+        threads.sort_by(|left, right| {
+            left.messages[0]
+                .received_at
+                .cmp(&right.messages[0].received_at)
+                .then(left.id.cmp(&right.id))
+        });
+        threads.truncate(limit);
+        Ok(threads)
+    }
+
+    async fn thread(&self, id: &str) -> Result<MailThread> {
+        Ok(MailThread {
+            id: message_id(id)?,
+            messages: self
+                .conversation(id)
+                .await?
+                .into_iter()
+                .map(Message::normalized)
+                .collect(),
+        })
+    }
+
+    async fn message(&self, id: &str) -> Result<MailMessage> {
+        Ok(self.metadata(id).await?.normalized())
+    }
+
+    async fn raw_message_bytes(&self, id: &str) -> Result<Vec<u8>> {
+        let id = message_id(id)?;
+        let mut response =
+            Self::response(self.get(self.url(&["messages", &id, "$value"])?)).await?;
+        ensure!(
+            response
+                .content_length()
+                .is_none_or(|length| length <= MAX_MIME_BYTES as u64),
+            "Outlook MIME copy exceeds the download limit"
+        );
+        let mut raw = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| anyhow!("could not read the Outlook MIME copy"))?
+        {
+            ensure!(
+                raw.len() + chunk.len() <= MAX_MIME_BYTES,
+                "Outlook MIME copy exceeds the download limit"
+            );
+            raw.extend_from_slice(&chunk);
+        }
+        ensure!(
+            !raw.is_empty(),
+            "Microsoft Graph returned an empty Outlook MIME copy"
+        );
+        Ok(raw)
+    }
+
+    async fn profile(&self) -> Result<MailProfile> {
+        Ok(MailProfile {
+            email_address: self.binding.mailbox.clone(),
+        })
+    }
+
+    async fn save_draft(&self, _: &DraftMessage) -> Result<DraftResponse> {
+        Err(anyhow!("Outlook draft creation is unavailable"))
+    }
+
+    async fn archive_message(&self, _: &str) -> Result<()> {
+        Err(anyhow!("Outlook archiving is unavailable"))
+    }
+}
+
+pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>) -> Result<()> {
+    match action {
+        MailAction::File {
+            thread,
+            project,
+            kind,
+            ..
+        } => {
+            let project = filing_project(project.as_deref(), host, binding.firm_id).await?;
+            let client = Client::connect(binding).await?;
+            let messages = client.conversation(&thread).await?;
+            ensure!(messages.iter().all(|message| message.is_draft || !message.has_attachments),
+                "This Outlook thread contains attachments; use mail parse with a single message reference");
+            let mut prepared = Vec::new();
+            for message in messages.into_iter().filter(|message| !message.is_draft) {
+                let item = prepared_message(&client, &message).await?;
+                ensure!(super::attachments::extract(&item.raw, &super::attachments::Selection { only: None, include_inline: true })?.is_empty(),
+                    "This Outlook thread contains MIME attachments; use mail parse with a single message reference");
+                prepared.push(item);
+            }
+            let doc_client = document_client(&project)?;
+            let length = prepared.len();
+            for item in prepared {
+                file_message(
+                    &client,
+                    &project,
+                    &doc_client,
+                    &item,
+                    kind.as_deref(),
+                    super::receipt_body::Request::Skip,
+                    false,
+                )
+                .await?;
+            }
+            println!("Filed {length} Outlook message(s) as Communications");
+        }
+        MailAction::Parse {
+            reference,
+            project,
+            kind,
+            land,
+            visibility,
+            gmail_thread_id,
+            mailbox,
+            body_as,
+            receipt,
+            ..
+        } => {
+            ensure!(
+                visibility.is_none() && gmail_thread_id.is_none() && mailbox.is_none(),
+                "--visibility, --gmail-thread-id, and --mailbox apply only to a local .eml"
+            );
+            let project = filing_project(project.as_deref(), host, binding.firm_id).await?;
+            if land {
+                ensure!(
+                    checkout(&project).is_some(),
+                    "--land requires this Project's checkout"
+                );
+                crate::projects::pointer_land::require_checkout(Path::new("."))?;
+            }
+            let client = Client::connect(binding).await?;
+            let message = client.metadata(&reference).await?;
+            let item = prepared_message(&client, &message).await?;
+            let body = if body_as.is_some() {
+                super::receipt_body::Request::File(receipt.as_ref())
+            } else {
+                super::receipt_body::Request::Skip
+            };
+            file_message(
+                &client,
+                &project,
+                &document_client(&project)?,
+                &item,
+                kind.as_deref(),
+                body,
+                land,
+            )
+            .await?;
+        }
+        MailAction::Search { query, all, .. } => {
+            let client = Client::connect(binding).await?;
+            for thread in super::provider::search(&client, &query, all).await? {
+                println!("{}\t{}", thread.id, thread.snippet.unwrap_or_default());
+            }
+        }
+        MailAction::InboxPreview { limit } => {
+            let client = Client::connect(binding).await?;
+            for thread in client
+                .inbox_preview(limit.map_or(usize::MAX, std::num::NonZeroUsize::get))
+                .await?
+            {
+                println!("{}", serde_json::to_string(&thread)?);
+            }
+        }
+        MailAction::Read { thread } => {
+            let client = Client::connect(binding).await?;
+            super::print_thread(&client.thread(&thread).await?);
+        }
+        MailAction::Save {
+            reference,
+            dir,
+            name,
+        } => {
+            let client = Client::connect(binding).await?;
+            save(&client, &reference, dir.as_deref(), name.as_deref()).await?;
+        }
+        MailAction::Attachments {
+            reference,
+            dir,
+            only,
+            include_inline,
+        } => {
+            let client = Client::connect(binding).await?;
+            let raw = client.raw_message_bytes(&reference).await?;
+            let found = super::attachments::extract(
+                &raw,
+                &super::attachments::Selection {
+                    only: only.as_deref(),
+                    include_inline,
+                },
+            )?;
+            let reports = super::attachments::write_reports(&dir, &found)?;
+            if reports.is_empty() {
+                println!("No attachments matched; nothing was written");
+            }
+            for report in &reports {
+                println!("{}", super::attachments::format_report(report));
+            }
+        }
+        _ => {
+            return Err(anyhow!(
+                "this mail command is unavailable for the Firm's Outlook provider"
+            ))
+        }
+    }
+    Ok(())
+}
+
+async fn save(
+    client: &Client,
+    reference: &str,
+    dir: Option<&Path>,
+    name: Option<&str>,
+) -> Result<()> {
+    if let Some(name) = name {
+        super::check_mail_save_name(name)?;
+    }
+    let canonical = client.metadata(reference).await?.id;
+    let raw = client.raw_message_bytes(&canonical).await?;
+    let message = mail_parser::MessageParser::default()
+        .parse(&raw)
+        .context("Graph returned invalid MIME")?;
+    let filename = match name {
+        Some(name) => name.to_owned(),
+        None => {
+            let date = message
+                .date()
+                .context("the message has no Date header; pass --name")?;
+            super::conventional_mail_name(
+                &format!("{:04}.{:02}.{:02}", date.year, date.month, date.day),
+                message.subject().unwrap_or(""),
+            )
+        }
+    };
+    let mut path = dir
+        .unwrap_or_else(|| Path::new(super::MAIL_DIRECTORY))
+        .join(&filename);
+    let saved = match super::write_saved_mail(&path, &raw) {
+        Err(error) if name.is_none() && error.is::<super::SavedMailCollision>() => {
+            let source = source_ref(&client.binding, &canonical);
+            let suffix = source
+                .get(source.len() - 16..)
+                .context("invalid Outlook source reference")?;
+            path.set_file_name(format!(
+                "{}_{suffix}.eml",
+                filename.trim_end_matches(".eml")
+            ));
+            super::write_saved_mail(&path, &raw)?
+        }
+        result => result?,
+    };
+    let status = match saved {
+        super::SavedMail::Written => "Saved",
+        super::SavedMail::AlreadySaved => "Already saved",
+    };
+    println!("{status} {}", path.display());
+    Ok(())
+}
+
+async fn filing_project(
+    project: Option<&str>,
+    host: Option<&str>,
+    firm: uuid::Uuid,
+) -> Result<super::FilingProject> {
+    let target = super::FilingProject::resolve((project, host)).await?;
+    let visible =
+        crate::projects::surfaces::list_visible_projects(&target.base, &target.token).await?;
+    ensure!(
+        visible
+            .iter()
+            .any(|row| row.id == target.id && row.firm_id == Some(firm)),
+        "the Project does not belong to the selected Outlook Firm"
+    );
+    if let Some(declared) = target
+        .local
+        .as_ref()
+        .filter(|manifest| manifest.project.as_deref() == Some(target.code.as_str()))
+        .and_then(|manifest| manifest.host.as_deref())
+    {
+        ensure!(
+            crate::credentials::base_url(declared) == target.base,
+            "the selected host differs from the Project checkout"
+        );
+    }
+    Ok(target)
+}
+
+fn checkout(project: &super::FilingProject) -> Option<&Path> {
+    project
+        .local
+        .as_ref()
+        .filter(|manifest| manifest.project.as_deref() == Some(project.code.as_str()))
+        .map(|_| Path::new("."))
+}
+
+fn document_client(project: &super::FilingProject) -> Result<crate::remote::DocumentClient> {
+    crate::remote::DocumentClient::from_project(
+        project.base.clone(),
+        project.token.clone(),
+        project.id,
+        project.code.clone(),
+    )
+}
+
+struct PreparedMessage {
+    raw: Vec<u8>,
+    parsed: super::ParsedEmlFile,
+}
+
+async fn prepared_message(client: &Client, message: &Message) -> Result<PreparedMessage> {
+    ensure!(
+        !message.is_draft,
+        "drafts are not filed; wait until the lawyer sends the message"
+    );
+    let raw = client.raw_message_bytes(&message.id).await?;
+    let mut parsed =
+        super::parse_eml_for_filing(&raw).context("Graph returned an unfileable MIME message")?;
+    parsed.source_ref = source_ref(&client.binding, &message.id);
+    Ok(PreparedMessage { raw, parsed })
+}
+
+fn source_ref(binding: &Binding, canonical: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(binding.firm_id.as_bytes());
+    digest.update(binding.tenant_id.as_bytes());
+    digest.update(binding.mailbox.as_bytes());
+    digest.update(b"\0");
+    digest.update(canonical.as_bytes());
+    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.finalize());
+    format!("eml:outlook:{key}")
+}
+
+async fn file_message(
+    client: &Client,
+    project: &super::FilingProject,
+    document_client: &crate::remote::DocumentClient,
+    item: &PreparedMessage,
+    kind: Option<&str>,
+    body_receipt: super::receipt_body::Request<'_>,
+    land: bool,
+) -> Result<()> {
+    let parsed = &item.parsed;
+    let name = super::conventional_mail_name(
+        &parsed.dated_at.format("%Y.%m.%d").to_string(),
+        parsed.subject.as_deref().unwrap_or(""),
+    );
+    let source = super::source::SourceFile {
+        path: Path::new(&name),
+        saved: false,
+        checkout: checkout(project),
+        visibility: "internal",
+        thread_id: None,
+    };
+    let filed = super::upload_and_file_eml(
+        document_client,
+        &source,
+        parsed,
+        &item.raw,
+        super::EmlFiling {
+            land,
+            kind: kind.unwrap_or(super::DEFAULT_PARSE_UPLOAD_KIND),
+            mailbox: Some(&client.binding.mailbox),
+            gmail_message_id: None,
+            sent: false,
+            body_receipt,
+        },
+    )
+    .await?;
+    super::print_parse_summary(&filed, parsed.attachments.len());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
