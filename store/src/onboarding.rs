@@ -110,7 +110,9 @@ pub async fn evidence(pg: &PostgresDb, project: Uuid) -> Result<OnboardingEviden
     .await?;
     let signed = rows
         .iter()
-        .find(|(name, _, signing)| *signing || name.ends_with("_signed.pdf"))
+        .find(|(name, _, signing)| {
+            !name.ends_with("_certificate.pdf") && (*signing || name.ends_with("_signed.pdf"))
+        })
         .map(|(name, ..)| name.clone());
     let certificate = rows
         .iter()
