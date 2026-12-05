@@ -1,7 +1,8 @@
 head_title: "{site_name} | Divorce services"
 meta_description: >-
-  $500 flat if you agree. $5,000 flat if you do not, with up to 10 remote
-  hearings. Every later stage has a published price. Attorney advertisement.
+  $500 flat if you agree. $10,000 flat if you do not, with up to 10 remote
+  hearings. Every later stage has a published price, with PPP discounts for
+  qualifying incomes. Attorney advertisement.
 title: Divorce services
 tagline: A brighter way through divorce.
 hero_lead: >-
@@ -18,11 +19,15 @@ bands:
     overline: 2027 prices
     heading: Each stage of a divorce, priced
     description: >-
-      You pay for the stages your case reaches. These are our 2027 prices. We publish each
-      year's prices by September 30 of the year before. Court fees and discovery expenses,
-      including expert fees, are separate.
+      You pay for the stages your case reaches. Annulments are priced the same way as a divorce.
+      These are our 2027 prices. We publish each year's prices by September 30 of the year
+      before. If your income qualifies, purchasing power parity (PPP) lowers every price here by
+      50%, 90%, or 100%. Court fees, document production costs, and discovery expenses,
+      including expert fees, are separate. If you qualify, we prepare a court fee-waiver
+      application at no charge.
     items:
       - title: If you agree
+        id: agree
         price: "$500"
         cadence: flat fee
         body:
@@ -30,50 +35,96 @@ bands:
                 We prepare your agreement and court papers and explain the filing steps. Joint
                 representation depends on conflict review and informed written consent.
       - title: If you do not agree
-        price: "$5,000"
+        id: contested
+        after: [agree]
+        price: "$10,000"
         cadence: flat fee
         body:
           - - text: >-
                 One of you retains us for the case through the final judgment. The fee covers
-                motions, the parenting plan, and up to 10 remote hearings. You pay in
-                installments set out in your retainer.
-      - title: More remote hearings
-        price: "$500"
-        cadence: each
-        body:
-          - - text: >-
-                Each remote hearing after the tenth.
-      - title: Written discovery
-        price: "$750"
-        cadence: per set
-        body:
-          - - text: >-
-                One set of written questions or document requests, sent or answered.
-      - title: A deposition
-        price: "$1,500"
-        cadence: each
-        body:
-          - - text: >-
-                Taking or defending one deposition. The court reporter's charge is separate.
+                motions, written discovery, the parenting plan, and up to 10 remote hearings.
+                You pay in installments set out in your retainer.
       - title: Mediation
+        id: mediation
+        after: [contested]
         price: "$1,000"
         cadence: per session
         body:
           - - text: >-
                 Preparing for and attending one mediation session. The mediator's charge is
                 separate.
+      - title: Trial preparation
+        id: trialprep
+        after: [contested]
+        price: "$2,500"
+        cadence: flat fee
+        body:
+          - - text: >-
+                The trial brief, witness and exhibit lists, and the readiness hearing.
       - title: In-person hearings and trial
+        id: trial
+        after: [trialprep]
         price: "$2,500"
         cadence: per day
         body:
           - - text: >-
                 Each day in the courtroom, including preparation.
+      - title: Final judgment
+        id: judgment
+        after: [agree, mediation, trial]
+        body:
+          - - text: >-
+                Every path ends here. The judgment is included in the fee for the stage that
+                reaches it.
+      - title: Dividing a retirement account
+        id: qdro
+        after: [judgment]
+        price: "$1,000"
+        cadence: per plan
+        body:
+          - - text: >-
+                A court order dividing one retirement plan (a QDRO), prepared after the
+                judgment.
       - title: After the judgment
+        id: after
+        after: [judgment]
         price: "$1,500"
         cadence: per motion
         body:
           - - text: >-
                 A later request to change or enforce the judgment is a new engagement.
+      - title: More remote hearings
+        price: "$500"
+        cadence: each
+        body:
+          - - text: >-
+                Each remote hearing after the tenth.
+      - title: A deposition
+        price: "$1,500"
+        cadence: each
+        body:
+          - - text: >-
+                Taking or defending one deposition. The court reporter's charge is separate.
+      - title: An emergency motion
+        price: "$1,000"
+        cadence: each
+        body:
+          - - text: >-
+                Added to a motion or hearing that must be heard the same day or on short notice.
+      - title: A protection order
+        price: "$2,500"
+        cadence: flat fee
+        body:
+          - - text: >-
+                Asking for, or responding to, a restraining or protection order, through one
+                hearing. Its own engagement, or added to a divorce.
+      - title: One motion
+        price: "$2,500"
+        cadence: flat fee
+        body:
+          - - text: >-
+                A limited engagement: we appear in your case, prepare one motion or response,
+                and attend one hearing.
       - title: Your matter workspace
         body:
           - - text: >-
@@ -133,7 +184,7 @@ bands:
       - - text: >-
             Your written retainer defines the work and fees. The contested flat
             fee covers the case through the final judgment, including motions,
-            the parenting plan, and up to 10 remote hearings. Work beyond that
+            written discovery, the parenting plan, and up to 10 remote hearings. Work beyond that
             is charged at the published price for each stage. The fee pays for
             legal work, not a particular result.
   - kind: cards

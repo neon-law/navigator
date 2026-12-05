@@ -17,6 +17,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::components::pricing::{DayRateBadge, PricingCard, PricingSection};
+use crate::components::stage_graph::{StageGraph, StageNode};
 use crate::components::{
     is_external_href, BillMarkGlyph, ExternalLink, PlainCodeBlock, PlatformMark, PlatformMarkGlyph,
     PracticeMark, PracticeMarkGlyph, PublicShell, SocialMeta, StatEntry, StatGrid, TestimonialCard,
@@ -124,6 +125,13 @@ pub struct Step {
     /// What the price buys or how it is charged: "flat fee", "each".
     #[serde(default)]
     pub cadence: Option<String>,
+    /// A short name other steps use in `after`.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The ids of the steps this one can follow. Any step with `after` draws
+    /// the band's stages as a graph above the list.
+    #[serde(default)]
+    pub after: Vec<String>,
 }
 
 /// A step's screenshot.
@@ -1012,6 +1020,23 @@ pub(crate) fn Bands(
                                 heading: heading.clone(),
                                 description: description.clone(),
                             }
+                            if items.iter().any(|step| !step.after.is_empty()) {
+                                StageGraph {
+                                    id_prefix: anchor.clone(),
+                                    nodes: items
+                                        .iter()
+                                        .filter_map(|step| {
+                                            step.id.as_ref().map(|id| StageNode {
+                                                id: id.clone(),
+                                                title: step.title.clone(),
+                                                price: step.price.clone(),
+                                                cadence: step.cadence.clone(),
+                                                after: step.after.clone(),
+                                            })
+                                        })
+                                        .collect::<Vec<_>>(),
+                                }
+                            }
                             ol {
                                 class: if items.iter().any(|step| step.price.is_some()) {
                                     "fm-steps fm-steps--path"
@@ -1802,6 +1827,8 @@ mod tests {
                         image: None,
                         price: None,
                         cadence: None,
+                        id: None,
+                        after: Vec::new(),
                     }],
                 },
                 project_network_band(),
@@ -2300,6 +2327,16 @@ mod tests {
                     image: None,
                     price: Some("$500".to_string()),
                     cadence: Some("flat fee".to_string()),
+                    id: Some("agree".to_string()),
+                    after: Vec::new(),
+                }, Step {
+                    title: "Final judgment".to_string(),
+                    body: Vec::new(),
+                    image: None,
+                    price: None,
+                    cadence: None,
+                    id: Some("judgment".to_string()),
+                    after: vec!["agree".to_string()],
                 }],
             }];
             rsx! {
@@ -2315,6 +2352,8 @@ mod tests {
         assert!(out.contains(r#"<ol class="fm-steps fm-steps--path""#), "{out}");
         assert!(out.contains(r#"<span class="fm-step__amount">$500</span>"#), "{out}");
         assert!(out.contains("flat fee"), "{out}");
+        assert!(out.contains(r#"class="stage-graph""#), "graph: {out}");
+        assert!(out.contains("url(#prices-arrow)"), "edge: {out}");
     }
 
     #[test]

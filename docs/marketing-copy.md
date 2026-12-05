@@ -22,10 +22,15 @@ service details, such as identifying a person who may accept an individual trust
 ## Published prices
 
 Daybridge, Vesta, and Aegis publish their prices as a path of stages: a `kind: steps` band whose items carry `price` and
-`cadence`. Any priced step renders the band as one connected path with a price tag on each stage. Each price band states
-the year it covers. Prices for a year are published by September 30 of the year before. The page publishes list prices
-only; a client's agreed fee is recorded on their matter as a [Matter Flat Fee](glossary/matter-flat-fee.md), and an
-invoice discount carries its reason. A discount is never published.
+`cadence`. Any priced step renders the band as one connected path with a price tag on each stage. A step may also carry
+an `id` and the `after` ids it can follow; then the band draws those stages as a graph above the list, so a reader sees
+the branches a matter can take. Daybridge's graph runs from an agreed or contested divorce through mediation or trial to
+the judgment and the work after it.
+
+Each price band states the year it covers. Prices for a year are published by September 30 of the year before. Each band
+also states that purchasing power parity (PPP) lowers every price by 50%, 90%, or 100% for a client whose income
+qualifies. The page publishes list prices only; a client's agreed fee is recorded on their matter as a [Matter Flat
+Fee](glossary/matter-flat-fee.md), and an invoice discount carries its reason. A discount is never published.
 
 ## Catalog files
 
@@ -74,10 +79,13 @@ Daybridge's homepage and services page invite visitors to contact the firm about
 contact page offers booking, phone, and email. The homepage features published Daybridge testimonials when available and
 links to Vesta Estate Planning for a review after divorce under a separate engagement. The services page explains the
 limits on joint representation and identifies expenses that are separate from the written retainer. It opens with the
-2027 price path: $500 if the spouses agree, $5,000 if they do not (through the final judgment, the parenting plan, and
-up to 10 remote hearings), then a published price for each later stage. Post-judgment work is a new engagement. It also
-describes the client's matter workspace: AI models on Vertex AI, grounded in the client's file, with model charges
-passed through as an itemized cost without markup.
+2027 price graph: $500 if the spouses agree, $10,000 if they do not (through the final judgment, written discovery, the
+parenting plan, and up to 10 remote hearings; document production costs are separate), then mediation, trial
+preparation, trial days, a QDRO for each retirement plan, and post-judgment motions. Remote hearings past ten,
+depositions, emergency motions, protection orders, and one-motion engagements are listed with their prices beneath it.
+Annulments are priced as divorces, and a court fee-waiver application is prepared at no charge. It also describes the
+client's matter workspace: AI models on Vertex AI, grounded in the client's file, with model charges passed through as
+an itemized cost without markup.
 
 [Nevada conflict rules](https://www.leg.state.nv.us/courtrules/rpc.html) restrict claims between clients in the same
 proceeding. The copy preserves that limit.
@@ -194,8 +202,8 @@ The illustration is a tracked static asset.
 Both header and footer Contact links and the home, services, and explainer booking buttons use the firm's existing
 Notion calendar. The local contact page and lead form remain available. Copy invites a matter review and confirms
 jurisdiction, conflicts, scope, and fees before representation. The catalog promises no outcome. The services page
-publishes a $1,500 flat fee for a misdemeanor through resolution before trial; trials and other matters are quoted in
-writing.
+publishes a $1,500 flat fee for a misdemeanor through resolution before trial; a misdemeanor trial is quoted in writing.
+Other criminal matters go to Guieb & Shook P.C. directly.
 
 The three explainer routes are `/explainers/first-steps`, `/explainers/process`, and `/explainers/documents`. Aegis
 covers investigation preparation, federal criminal procedure, and record review. Its catalog and crawler index publish

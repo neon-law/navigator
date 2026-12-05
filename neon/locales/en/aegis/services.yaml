@@ -43,6 +43,7 @@ bands:
     description: >-
       These are our 2027 prices. We publish each year's prices by September 30 of the year
       before. Court fines, fees, and required classes are separate.
+      If your income qualifies, purchasing power parity (PPP) lowers every price here by 50%, 90%, or 100%.
     items:
       - title: A misdemeanor charge
         price: "$1,500"
@@ -58,7 +59,10 @@ bands:
       - title: Felonies, investigations, and record relief
         body:
           - - text: >-
-                We quote a flat fee in writing after a lawyer reviews the matter.
+                Guieb & Shook P.C. handles criminal matters other than
+                misdemeanors directly, under its own written engagement and fee.
+          - - text: Contact Guieb & Shook
+              href: https://www.guiebshook.com/contact
   - kind: cards
     anchor: process
     overline: Getting started

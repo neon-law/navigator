@@ -802,6 +802,56 @@
   font-weight: 600;
 }
 
+/* A stage graph: the same stages as the list beneath it, drawn as the
+   branches a matter can take. Wide graphs scroll sideways on a phone rather
+   than shrinking their text. */
+.stage-graph {
+  max-width: 64rem;
+  margin: 0 auto 2rem;
+  overflow-x: auto;
+}
+
+.stage-graph__svg {
+  display: block;
+  margin-inline: auto;
+}
+
+.stage-graph__node {
+  fill: var(--nav-color-surface);
+  stroke: var(--nav-color-primary);
+  stroke-width: 1.5;
+}
+
+.stage-graph__edge {
+  fill: none;
+  stroke: var(--nav-color-primary);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+.stage-graph__arrow {
+  fill: var(--nav-color-primary);
+}
+
+.stage-graph__title {
+  fill: var(--nav-color-text);
+  font-family: var(--nav-font-family);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.stage-graph__price {
+  fill: var(--nav-color-text);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.stage-graph__cadence {
+  fill: var(--nav-color-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
 /* A path of priced stages: the markers sit on one line that runs from the
    first stage to the last, and each stage carries its price tag. */
 .fm-steps--path {

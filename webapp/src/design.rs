@@ -1272,7 +1272,8 @@ fn BandShowcase() -> Element {
             h3 { "Priced path" }
             p {
                 "A steps band whose items carry a price renders as one path of stages, "
-                "each with its price tag. Daybridge, Vesta, and Aegis publish their prices this way."
+                "each with its price tag. Steps that name the steps they follow also draw "
+                "the stages as a graph. Daybridge, Vesta, and Aegis publish their prices this way."
             }
             Bands {
                 items: vec![Band::Steps {
@@ -1281,9 +1282,10 @@ fn BandShowcase() -> Element {
                     heading: "Each stage, priced".to_string(),
                     description: None,
                     items: vec![
-                        priced_step("If you agree", Some("$500"), "Papers and filing steps."),
-                        priced_step("If you do not agree", Some("$5,000"), "Through the final judgment, with up to 10 remote hearings."),
-                        priced_step("Larger matters", None, "Quoted in writing first."),
+                        priced_step("agree", &[], "If you agree", Some("$500"), "Papers and filing steps."),
+                        priced_step("contested", &["agree"], "If you do not agree", Some("$10,000"), "Through the final judgment."),
+                        priced_step("trial", &["contested"], "Trial", Some("$2,500"), "Each day in the courtroom."),
+                        priced_step("judgment", &["agree", "contested", "trial"], "Final judgment", None, "Where every path ends."),
                     ],
                 }],
             }
@@ -1313,13 +1315,15 @@ fn BandShowcase() -> Element {
 }
 
 /// One sample stage for the priced-path specimen.
-fn priced_step(title: &str, price: Option<&str>, body: &str) -> Step {
+fn priced_step(id: &str, after: &[&str], title: &str, price: Option<&str>, body: &str) -> Step {
     Step {
         title: title.to_string(),
         body: vec![vec![Run::plain(body)]],
         image: None,
         price: price.map(str::to_string),
         cadence: price.map(|_| "flat fee".to_string()),
+        id: Some(id.to_string()),
+        after: after.iter().map(ToString::to_string).collect(),
     }
 }
 

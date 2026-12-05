@@ -83,6 +83,7 @@ bands:
     description: >-
       These are our 2027 prices. We publish each year's prices by September 30 of the year
       before. We confirm the services and fee in writing before you engage us.
+      If your income qualifies, purchasing power parity (PPP) lowers every price here by 50%, 90%, or 100%.
     items:
       - title: A basic estate plan for one person
         price: "From $1,111"

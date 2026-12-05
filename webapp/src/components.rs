@@ -64,6 +64,7 @@ pub mod person_picker;
 pub mod platform_mark;
 pub mod practice_card;
 pub mod pricing;
+pub(crate) mod stage_graph;
 pub mod progress;
 pub mod public_shell;
 pub mod question_stage;
