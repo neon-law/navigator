@@ -1010,6 +1010,70 @@ async fn lawyer_logs_in_and_reaches_the_signed_in_chrome() {
 }
 
 #[tokio::test]
+async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&c).await;
+    c.goto(&format!("{}/app/chat", base_url())).await.unwrap();
+    let retention = "Every chat is permanently deleted 30 days after it starts.";
+    let empty = c
+        .find(Locator::Css("#assistant-chat .assistant-chat__retention"))
+        .await
+        .unwrap();
+    assert!(empty.is_displayed().await.unwrap());
+    assert_eq!(empty.text().await.unwrap(), retention);
+    scroll_and_js_click(&c, "form[action='/app/chat'] button").await;
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css("#assistant-chat-prompt"))
+        .await
+        .unwrap();
+    let chat_path = c.current_url().await.unwrap().path().to_owned();
+    assert!(chat_path.starts_with("/app/chat/"));
+    let info = c
+        .find(Locator::Css(
+            ".assistant-chat__composer .assistant-chat__retention",
+        ))
+        .await
+        .unwrap();
+    assert!(info.is_displayed().await.unwrap());
+    assert_eq!(info.text().await.unwrap(), retention);
+    for selector in [
+        ".assistant-chat__sidebar time",
+        ".assistant-chat__conversation time",
+    ] {
+        assert!(c
+            .find(Locator::Css(selector))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .starts_with("Deletes on "));
+    }
+    fill_text_field(&c, "#assistant-chat-prompt", "What is a Matter?").await;
+    let document = c
+        .execute("return performance.timeOrigin;", vec![])
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    scroll_and_js_click(&c, ".assistant-chat__composer button").await;
+    wait_for_form_navigation(&c, &document, &chat_path, started, Duration::from_secs(10)).await;
+    assert_eq!(c.current_url().await.unwrap().path(), chat_path);
+    let transcript = c
+        .find(Locator::Css(".assistant-chat__transcript"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(transcript.contains("What is a Matter?"));
+    assert!(transcript.contains("Assistant is not configured in this environment"));
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn matter_timeline_switches_order_without_resetting_filters_or_row_ids() {
     let Some(c) = new_client_or_skip().await else {
         return;

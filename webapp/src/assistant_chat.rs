@@ -7,6 +7,8 @@ pub const PATH: &str = "/app/chat";
 pub struct ChatLabel {
     pub href: String,
     pub title: String,
+    pub expires_at: String,
+    pub deletion_label: String,
 }
 
 #[derive(Clone, PartialEq)]
@@ -24,6 +26,7 @@ pub struct ChatView {
     pub csrf: String,
     pub invalid_prompt: bool,
     pub disclaimer: String,
+    pub retention: String,
 }
 
 #[component]
@@ -46,6 +49,7 @@ pub fn AssistantChatPage(view: ChatView) -> Element {
                                 aria_current: view.active.as_ref().is_some_and(|active| active.href == chat.href).then_some("page"),
                                 "{chat.title}"
                             }
+                            time { datetime: "{chat.expires_at}", "{chat.deletion_label}" }
                         }
                     }
                 }
@@ -55,7 +59,8 @@ pub fn AssistantChatPage(view: ChatView) -> Element {
                     ChatConversation { view: view.clone(), active: active.clone() }
                 } else {
                     p { "Start a new chat or open one from your list." }
-                    p { class: "assistant-chat__note", "{view.disclaimer}" }
+                    p { class: "assistant-chat__note assistant-chat__retention", "{view.retention}" }
+                p { class: "assistant-chat__note", "{view.disclaimer}" }
                 }
             }
         }
@@ -67,6 +72,7 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
     let action = format!("{}/turns", active.href);
     rsx! {
         h2 { "{active.title}" }
+        time { datetime: "{active.expires_at}", "{active.deletion_label}" }
         ol { class: "assistant-chat__transcript", aria_label: "Chat transcript",
             for turn in &view.turns {
                 match turn {
@@ -96,7 +102,8 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
                 aria_describedby: view.invalid_prompt.then_some("assistant-chat-prompt-error"),
             }
             button { class: "nav-btn nav-btn--primary", r#type: "submit", "Send" }
-            p { class: "assistant-chat__note", "{view.disclaimer}" }
+            p { class: "assistant-chat__note assistant-chat__retention", "{view.retention}" }
+                p { class: "assistant-chat__note", "{view.disclaimer}" }
         }
     }
 }
