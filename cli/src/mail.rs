@@ -148,8 +148,11 @@ pub enum MailAction {
         #[arg(long)]
         limit: Option<NonZeroUsize>,
     },
-    /// Read a Gmail thread as plain text.
-    Read { thread: String },
+    /// Read a Gmail thread as plain text using its API ID or Gmail web URL.
+    Read {
+        /// Gmail thread ID or conversation URL copied from Gmail.
+        thread: String,
+    },
     /// List unsent Gmail drafts with their recipients and attachments.
     Drafts {
         /// Filter drafts by the matched Project.
@@ -661,6 +664,28 @@ impl GmailClient {
     async fn thread(&self, id: &str) -> Result<GmailThread> {
         self.call(Operation::ReadThread, Some(id), &[("format", "full")], None)
             .await
+    }
+
+    async fn message_thread_id(&self, id: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct MessageThread {
+            thread_id: String,
+        }
+        let message: MessageThread = self
+            .call(
+                Operation::ReadMessage,
+                Some(id),
+                &[("fields", "threadId")],
+                None,
+            )
+            .await
+            .context("resolve the Gmail message's thread")?;
+        anyhow::ensure!(
+            is_gmail_id(&message.thread_id),
+            "Gmail did not return a valid thread ID"
+        );
+        Ok(message.thread_id)
     }
 
     /// One message in `format=full`, the shape `mail file` and `mail parse`
@@ -1453,6 +1478,25 @@ fn gmail_message_id(reference: &str) -> Option<String> {
     Some(candidate).filter(|id| is_gmail_id(id))
 }
 
+enum GmailThreadReference {
+    Thread(String),
+    Message(String),
+}
+
+fn gmail_thread_reference(reference: &str) -> Result<GmailThreadReference> {
+    const EXPECTED: &str = "pass a Gmail API thread ID or a Gmail conversation URL";
+    let segment = reference_id_segment(reference).context(EXPECTED)?;
+    anyhow::ensure!(
+        gmail_web_id(&segment) != Some(GmailWebId::Opaque),
+        "the Gmail web token contains no API thread ID; {EXPECTED}. Use navigator mail search to find the thread"
+    );
+    let id = gmail_message_id(reference).context(EXPECTED)?;
+    if web_id_kind(&segment).is_some_and(|kind| kind.starts_with("msg-")) {
+        return Ok(GmailThreadReference::Message(id));
+    }
+    Ok(GmailThreadReference::Thread(id))
+}
+
 /// The id-shaped segment of a reference: the `th` query value or last
 /// fragment segment of a Gmail web URL, or the reference itself. None for
 /// a URL on another host or with no id segment.
@@ -1460,7 +1504,7 @@ fn reference_id_segment(reference: &str) -> Option<String> {
     let Ok(url) = Url::parse(reference) else {
         return Some(reference.to_string());
     };
-    if !url.host_str()?.ends_with("mail.google.com") {
+    if url.host_str() != Some("mail.google.com") {
         return None;
     }
     if let Some((_, id)) = url.query_pairs().find(|(name, _)| name == "th") {
@@ -2261,14 +2305,15 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             Ok(())
         }
         MailAction::Read { thread } => {
+            let reference = gmail_thread_reference(&thread)?;
+            let gmail = connect().await?;
+            let id = match reference {
+                GmailThreadReference::Thread(id) => id,
+                GmailThreadReference::Message(id) => gmail.message_thread_id(&id).await?,
+            };
             let (project, contact) = current_project_context();
-            let thread = read_project_thread(
-                &connect().await?,
-                &thread,
-                project.as_deref(),
-                contact.as_deref(),
-            )
-            .await?;
+            let thread =
+                read_project_thread(&gmail, &id, project.as_deref(), contact.as_deref()).await?;
             print_thread(&thread);
             Ok(())
         }
@@ -7907,6 +7952,55 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             assert_eq!(queries, ["from:client", "in:inbox"]);
             let reads = desk.sent("GET", "/users/me/threads/thread-01").await;
             assert_eq!(reads.len(), 2, "one preview read and one thread read");
+        }
+
+        #[tokio::test]
+        async fn reads_the_api_thread_behind_a_gmail_conversation_or_message_url() {
+            let desk = Desk::open().await;
+            let thread_id = "112210f47de98115";
+            let from_message =
+                "https://mail.google.com/mail/u/0/#inbox/CXKnWZngLGgrlKSJsQCLdJqbQBNrBFBFHmpvwkg";
+            let from_thread = "https://mail.google.com/mail/u/0/#inbox/NHgvNZFVxQXXXjLLNMnkPsxfnNsvVMQRDgQWNfRSckg";
+            let thread_path = format!("/users/me/threads/{thread_id}");
+            let message_path = format!("/users/me/messages/{thread_id}");
+            desk.answer(
+                "GET",
+                &thread_path,
+                json!({
+                    "id": thread_id, "messages": [text_message("message-01", &["INBOX"])]
+                }),
+            )
+            .await;
+            desk.answer("GET", &message_path, json!({"threadId": thread_id}))
+                .await;
+            for input in [thread_id, from_thread, from_message] {
+                desk.run(&["read", input]).await.unwrap();
+            }
+            assert_eq!(desk.sent("GET", &thread_path).await.len(), 3);
+            let lookups = desk.sent("GET", &message_path).await;
+            assert_eq!(lookups.len(), 1);
+            assert_eq!(query_value(&lookups[0], "fields"), "threadId");
+        }
+
+        #[tokio::test]
+        async fn malformed_gmail_read_links_are_rejected_before_connecting() {
+            for input in [
+                "https://notmail.google.com/#inbox/112210f47de98115",
+                "https://mail.google.com/mail/u/0/#inbox",
+                "https://mail.google.com/mail/u/0/#inbox/NHgvNZFVxQXTwNcHKSTjlpstqzPvZvPhZjWmZXZGZnq",
+                "not-a-thread",
+            ] {
+                let error = run_inner(
+                    MailAction::Read {
+                        thread: input.into(),
+                    },
+                    &|| panic!("invalid thread reference must not connect to Gmail"),
+                )
+                .await
+                .unwrap_err();
+                assert!(error.to_string().contains("Gmail API thread ID"));
+                assert!(error.to_string().contains("Gmail conversation URL"));
+            }
         }
 
         #[tokio::test]
