@@ -22,6 +22,7 @@ pub mod attachments;
 mod drafts;
 mod email_attachment;
 mod login;
+mod outlook_auth;
 mod packet;
 mod provider;
 mod provider_settings;
@@ -253,9 +254,11 @@ pub enum MailAction {
         #[command(flatten)]
         signature: DraftSignatureOptions,
     },
-    /// Authorize Gmail in the browser and store the refresh token in the
-    /// macOS Keychain. Requests gmail.readonly and gmail.compose only.
+    /// Authorize the Firm Mail Provider and store its refresh token in the macOS Keychain.
     Login {
+        /// Navigator deployment whose Firm settings apply.
+        #[arg(long)]
+        host: Option<String>,
         /// Read the client secret from Google's Desktop-app client JSON.
         ///
         /// Takes `installed.client_secret` from a `client_secret_*.json`,
@@ -2522,32 +2525,35 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             secret,
         } => {
             let settings = provider_settings::selected(host.as_deref()).await?;
-            if let Some(provider_settings::SiteMail {
-                mail:
-                    model::mail_provider::MailProvider::Outlook {
-                        tenant_id,
-                        client_id: outlook_client,
-                    },
-                ..
-            }) = settings
-            {
+            if let Some(outlook) = outlook_auth::Binding::from_site(settings.as_ref())? {
                 provider_settings::check_outlook_setup_inputs(
                     account.as_deref(),
                     client_id.as_deref(),
                     project.as_deref(),
                     secret.as_deref(),
                 )?;
-                println!("Outlook draft-only setup for navigator mail\n  Tenant: {tenant_id}\n  Public client: {outlook_client}");
-                return Ok(());
+                return outlook.setup();
             }
             setup_command(account, client_id, project.as_deref(), secret.as_deref())
         }
         MailAction::Login {
+            host,
             client_secret_file,
             client_secret_from_gcp,
             project,
             secret,
         } => {
+            let settings = provider_settings::selected(host.as_deref()).await?;
+            if let Some(outlook) = outlook_auth::Binding::from_site(settings.as_ref())? {
+                anyhow::ensure!(
+                    !client_secret_from_gcp
+                        && client_secret_file.is_none()
+                        && project.is_none()
+                        && secret.is_none(),
+                    "Outlook login uses the Firm's public client configuration"
+                );
+                return outlook.login().await;
+            }
             if client_secret_from_gcp || project.is_some() || secret.is_some() {
                 return Err(anyhow!("Cloud provisioning belongs in hudson ops gmail-client; navigator mail login uses the existing Keychain or --client-secret-file."));
             }
