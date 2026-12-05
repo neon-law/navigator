@@ -2315,6 +2315,17 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# Retiring an early Notation requires a Lawyer and firm-side Project participation.
+route_allow if {
+    count(input.path) == 5
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "notations"
+    input.path[4] == "retirement"
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
 # Approve a notation parked at lawyer_review: POST /app/api/notations/{id}/approval
 # re-assembles the reviewed document and fires the `approved` transition so
 # the worker renders the PDF. A binding attorney action (the reviewed paper

@@ -106,6 +106,44 @@ pub(crate) async fn delete_draft(pg: &PostgresDb, id: Uuid) -> Result<ResetOutco
     Ok(ResetOutcome::Deleted)
 }
 
+/// Under the Notation lane, save retirement and preserve the entire draft graph.
+pub(crate) async fn retire_draft(pg: &PostgresDb, id: Uuid) -> Result<(), NotationError> {
+    use crate::notations::RETIRED;
+
+    let mut tx = pg.pool().begin().await?;
+    let state: String = sqlx::query_scalar("SELECT state FROM notation WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(NotationError::NotFound(id))?;
+    if state == RETIRED {
+        return Ok(());
+    }
+    let (document, signature) = sqlx::query_as(DRAFT_FACTS_SQL)
+        .bind(id)
+        .bind(format!("notations/{id}/"))
+        .fetch_one(&mut *tx)
+        .await?;
+    let in_progress: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notation_transition WHERE notation_id=$1 AND result IS NULL)
+             OR EXISTS(SELECT 1 FROM notation_machine_state WHERE notation_id=$1
+                       AND machine_kind='workflow' AND current_state <> 'BEGIN')",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if in_progress || !is_draft(&state, document, signature) {
+        return Err(NotationError::RetirementRefused);
+    }
+    sqlx::query("UPDATE notation SET state=$2, updated_at=now() WHERE id=$1")
+        .bind(id)
+        .bind(RETIRED)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// The document and signature half of the draft predicate for discovery.
 pub(crate) async fn draft_facts(pg: &PostgresDb, id: Uuid) -> Result<(bool, bool), sqlx::Error> {
     sqlx::query_as(DRAFT_FACTS_SQL)

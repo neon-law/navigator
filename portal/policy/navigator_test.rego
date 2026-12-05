@@ -2458,6 +2458,13 @@ test_anonymous_denied_send_notation_intake if {
 	not authz.allow with input as {"path": ["app", "api", "notations", "n1", "intake"], "method": "POST", "session": null}
 }
 
+test_only_lawyer_tier_can_retire_a_notation if {
+	authz.allow with input as {"path": ["app", "api", "notations", "n1", "retirement"], "method": "POST", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "api", "notations", "n1", "retirement"], "method": "POST", "session": client_session}
+	not authz.allow with input as {"path": ["app", "api", "notations", "n1", "retirement"], "method": "POST", "session": clerk_session}
+	not authz.allow with input as {"path": ["app", "api", "notations", "n1", "retirement"], "method": "POST", "session": null}
+}
+
 # ---------- POST /app/api/notations/{id}/approval approve-notation command (lawyer tier only) ----------
 
 test_lawyer_can_approve_notation if {

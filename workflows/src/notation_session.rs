@@ -516,7 +516,7 @@ pub async fn enforce_engagement_first(
     project_id: Uuid,
     template_code: &str,
 ) -> Result<(), NotationSessionError> {
-    if store::notations::exists_for_project(application_store, project_id).await? {
+    if store::notations::has_unretired_run(application_store, project_id).await? {
         return Ok(());
     }
     let Some(template) =
@@ -1698,6 +1698,7 @@ async fn load_notation_and_spec(
 ) -> Result<(store::notations::Notation, QuestionnaireDefinition), NotationSessionError> {
     let notation_row = store::notations::find_by_id(application_store, notation_id)
         .await?
+        .filter(|row| row.state != store::notations::RETIRED)
         .ok_or(NotationSessionError::NotationNotFound(notation_id))?;
 
     // Resolve against the frozen snapshot, immune to later template/binary

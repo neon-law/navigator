@@ -1375,6 +1375,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/notations/{id}/retirement",
+            post(retire_notation),
+        ),
+        (
+            "POST",
             "/app/api/notations/{id}/approval",
             post(approve_notation),
         ),
@@ -6294,6 +6299,7 @@ struct CreateNotationRequest {
 #[derive(Serialize)]
 struct CreateNotationResponse {
     notation_id: Uuid,
+    created: bool,
 }
 
 /// `POST /app/api/projects/{id}/notations` — open a notation on a matter. Lawyer-tier
@@ -6322,10 +6328,20 @@ async fn create_notation(
         None,
     )
     .await?;
+    let (notation_id, created) = match outcome {
+        crate::project_notation::ProjectNotationStart::Created(id) => (id, true),
+        crate::project_notation::ProjectNotationStart::Existing(id) => (id, false),
+    };
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
     Ok((
-        StatusCode::CREATED,
+        status,
         Json(CreateNotationResponse {
-            notation_id: outcome.notation_id,
+            notation_id,
+            created,
         }),
     )
         .into_response())
@@ -7174,6 +7190,32 @@ async fn send_notation_intake(
         }),
     )
         .into_response())
+}
+
+/// Retire an early draft, preserving the Notation and its existing history.
+async fn retire_notation(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let notation = store::notations::find_by_id(&state.application_store, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !participates_as_firm(&state, &lawyer, notation.project_id).await {
+        return Err(ApiError::NotFound);
+    }
+    match store::notations::retire_draft(&state.application_store, id).await {
+        Ok(()) => Ok(Json(NotationLifecycleResponse {
+            notation_id: id,
+            state: store::notations::RETIRED.into(),
+        }).into_response()),
+        Err(store::notations::NotationError::RetirementRefused) => Ok(conflict(
+            "notation_not_retirable",
+            "Only an unrendered intake draft with no pending operation or signature can be retired.",
+        )),
+        Err(store::notations::NotationError::NotFound(_)) => Err(ApiError::NotFound),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Success body for a notation lifecycle transition — the notation and its

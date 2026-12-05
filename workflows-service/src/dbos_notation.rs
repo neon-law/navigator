@@ -300,6 +300,18 @@ async fn transition(
             other => dbos::Error::Application(NotationTransitionError::Store(other.to_string())),
         })?;
 
+    let retired = store::notations::find_by_id(&context.application_store, notation_id)
+        .await
+        .map_err(|error| {
+            dbos::Error::Application(NotationTransitionError::Store(error.to_string()))
+        })?
+        .is_some_and(|row| row.state == store::notations::RETIRED);
+    if retired {
+        return Err(dbos::Error::Application(NotationTransitionError::Terminal(
+            "This Notation was retired".to_owned(),
+        )));
+    }
+
     // A checkpointed UUID survives resume/relaunch and repair forks.
     // It commits before admission, so a lost identity checkpoint cannot own work.
     let operation_id = dbos::step("notation-operation-id", || async {

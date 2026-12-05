@@ -5238,6 +5238,9 @@ fn canonical_document(base: &str) -> Value {
               } }
             },
             "responses": {
+              "200": { "description": "The unfinished Notation's id; no changes applied", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/CreateNotationResponse" }
+              } } },
               "201": { "description": "The opened notation's id", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/CreateNotationResponse" }
               } } },
@@ -5647,6 +5650,23 @@ fn canonical_document(base: &str) -> Value {
               "500": { "description": "The intake could not be dispatched (database error)", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } }
+            }
+          }
+        },
+        "/app/api/notations/{id}/retirement": {
+          "post": {
+            "summary": "Retire an unrendered Notation draft and preserve its history",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": {
+              "200": { "description": "The retired Notation and its state", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/NotationLifecycleResponse" }
+              } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "No such Notation or no firm-side Project participation" },
+              "409": { "description": "The Notation is past intake, has a document or signature, or has an unfinished operation" }
             }
           }
         },
@@ -7905,10 +7925,10 @@ fn canonical_document(base: &str) -> Value {
           },
           "CreateNotationResponse": {
             "type": "object",
-            "required": ["notation_id"],
+            "required": ["notation_id", "created"],
             "properties": {
-              "notation_id": { "type": "string", "format": "uuid",
-                               "description": "The opened notation. Drive its questionnaire next." }
+              "notation_id": { "type": "string", "format": "uuid" },
+              "created": { "type": "boolean", "description": "False when the unsigned run already exists and the requested email was not applied." }
             }
           },
           "AnswerStepRequest": {
