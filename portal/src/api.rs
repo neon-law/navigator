@@ -8,6 +8,8 @@ mod firm_assumptions_api;
 mod firm_envelope_api;
 #[path = "firm_journal_api.rs"]
 mod firm_journal_api;
+#[path = "legal_plan_claim_forms_api.rs"]
+mod legal_plan_claim_forms_api;
 #[path = "legal_plans_api.rs"]
 mod legal_plans_api;
 #[path = "plan_claims_api.rs"]
@@ -232,6 +234,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("GET", "/app/api/firms/{id}/calendar-owner", get(crate::firm_admin_api::calendar_owner)),
         ("PUT", "/app/api/firms/{id}/calendar-owner", put(crate::firm_admin_api::set_calendar_owner)),
         ("GET", "/app/api/firms/{id}/secrets", get(crate::firm_secret_api::list)),
+        ("GET", "/app/api/firms/{id}/stripe/customers/reconcile", get(crate::stripe_customers_api::reconcile)),
         ("PUT", "/app/api/firms/{id}/secrets/stripe/{account}/{kind}/{mode}", put(crate::firm_secret_api::set).layer(DefaultBodyLimit::max(4096))),
         ("DELETE", "/app/api/firms/{id}/secrets/stripe/{account}/{kind}/{mode}", delete(crate::firm_secret_api::delete)),
         ("GET", "/app/api/firms", get(list_firms)),
@@ -339,6 +342,21 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "PUT",
             "/app/api/firms/{id}/legal-plans/{plan_id}/claim-filing",
             put(legal_plans_api::set_claim_filing),
+        ),
+        (
+            "GET",
+            "/app/api/firms/{id}/legal-plans/{plan_id}/claim-forms",
+            get(legal_plan_claim_forms_api::list),
+        ),
+        (
+            "POST",
+            "/app/api/firms/{id}/legal-plans/{plan_id}/claim-forms",
+            post(legal_plan_claim_forms_api::create),
+        ),
+        (
+            "GET",
+            "/app/api/firms/{id}/legal-plans/{plan_id}/claim-forms/{version}",
+            get(legal_plan_claim_forms_api::download),
         ),
         (
             "GET",

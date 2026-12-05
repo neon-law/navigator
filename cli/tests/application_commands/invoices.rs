@@ -18,6 +18,7 @@ use crate::live::{LiveSite, LIVE_KMS};
 #[derive(Default)]
 struct Ledger {
     customers: usize,
+    customer_rows: HashMap<String, Value>,
     /// Invoice id by idempotency key, so a replayed create converges.
     invoices: HashMap<String, String>,
     totals: HashMap<String, i64>,
@@ -33,6 +34,17 @@ fn field<'a>(body: &'a str, name: &str) -> Option<&'a str> {
         .filter_map(|pair| pair.split_once('='))
         .find(|(key, _)| *key == name)
         .map(|(_, value)| value)
+}
+
+fn customer_response(id: &str, body: &str) -> Value {
+    let fields: HashMap<_, _> = url::form_urlencoded::parse(body.as_bytes()).collect();
+    json!({
+        "id": id,
+        "livemode": false,
+        "name": fields["name"],
+        "email": fields["email"],
+        "metadata": {"navigator_person_id": fields["metadata[navigator_person_id]"]},
+    })
 }
 
 impl FakeStripe {
@@ -66,9 +78,27 @@ impl Respond for FakeStripe {
             ("POST", ["customers"]) => {
                 let mut ledger = self.0.lock().unwrap();
                 ledger.customers += 1;
-                ok(json!({"id": format!("cus_{}", ledger.customers), "livemode": false}))
+                let id = format!("cus_{}", ledger.customers);
+                let customer = customer_response(&id, &body);
+                ledger.customer_rows.insert(id, customer.clone());
+                ok(customer)
             }
-            ("GET", ["customers", id]) => ok(json!({"id": id, "livemode": false})),
+            ("GET", ["customers", id]) => self
+                .0
+                .lock()
+                .unwrap()
+                .customer_rows
+                .get(*id)
+                .cloned()
+                .map_or_else(|| ResponseTemplate::new(404), ok),
+            ("POST", ["customers", id]) => {
+                let mut ledger = self.0.lock().unwrap();
+                let Some(saved) = ledger.customer_rows.get_mut(*id) else {
+                    return ResponseTemplate::new(404);
+                };
+                *saved = customer_response(id, &body);
+                ok(saved.clone())
+            }
             ("GET", ["promotion_codes"]) => {
                 ok(json!({"data": [{"id": "promo_spring", "livemode": false}]}))
             }
@@ -249,6 +279,13 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
         let payment_id = payments[0]["id"].as_str().unwrap();
         assert_eq!(receipt["payment"]["id"], payment_id);
 
+        // The next draft refreshes stale Stripe identity on the existing Customer.
+        let expected_email = {
+            let mut ledger = stripe.0.lock().unwrap();
+            let customer = ledger.customer_rows.get_mut("cus_1").unwrap();
+            std::mem::replace(&mut customer["email"], json!("stale@example.test"))
+        };
+
         // A credited invoice: the write-off and discounts show as reasoned
         // lines, and the client's Stripe Customer is reused.
         let credited = site.json(&[
@@ -266,6 +303,10 @@ async fn invoices_are_drafted_into_trust_sent_on_review_and_closed_with_reasons(
         assert!(lines.contains(&"Write-off: Prep — Courtesy".to_owned()), "{lines:?}");
         assert!(lines.contains(&"Credit already received — Deposit received".to_owned()));
         assert_eq!(stripe.0.lock().unwrap().customers, 1, "the client's Customer is reused");
+        let refreshes = writes(&server, "customers/cus_1").await;
+        assert_eq!(refreshes.len(), 1);
+        assert_eq!(refreshes[0].0.as_deref(), Some("acct_Trust"));
+        assert_eq!(stripe.0.lock().unwrap().customer_rows["cus_1"]["email"], expected_email);
 
         // A zero-balance invoice finalizes as a record and is never sent.
         let zero = site.json(&[

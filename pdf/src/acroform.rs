@@ -750,6 +750,90 @@ pub fn field_names(pdf: &[u8]) -> Result<Vec<String>, PdfError> {
     Ok(fields.into_iter().map(|field| field.name).collect())
 }
 
+/// The field types supported by a Legal Plan Claim Form mapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    Text,
+    Button,
+    Choice,
+}
+
+/// A fillable field's type and the exact selectable values in the PDF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldDescription {
+    pub kind: FieldKind,
+    pub values: BTreeSet<String>,
+}
+
+/// Inspect the fillable field layer without interpreting form actions.
+///
+/// # Errors
+/// Returns a PDF parse failure, an unsupported form, or a duplicate supported field name.
+pub fn field_descriptions(pdf: &[u8]) -> Result<BTreeMap<String, FieldDescription>, PdfError> {
+    let doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let (_, fields) = locate_acroform(&doc)?;
+    let mut output = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for field in fields {
+        let dict = doc
+            .get_object(field.id)
+            .and_then(Object::as_dict)
+            .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+        if !seen.insert(field.name.clone()) {
+            return Err(PdfError::Lopdf("duplicate AcroForm field name".into()));
+        }
+        let kids = if dict.has(b"Kids") {
+            dict.get(b"Kids")
+                .and_then(Object::as_array)
+                .and_then(|kids| {
+                    kids.iter()
+                        .map(|kid| kid.as_reference().and_then(|id| doc.get_dictionary(id)))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .map_err(|e| PdfError::Lopdf(e.to_string()))?
+        } else {
+            Vec::new()
+        };
+        // The filler expects terminal field dictionaries with their own type.
+        // A typed parent with named children uses inherited attributes.
+        if kids.iter().any(|kid| kid.has(b"T")) {
+            continue;
+        }
+        let (kind, values) = match dict.get(b"FT").and_then(Object::as_name) {
+            Ok(b"Tx") => (FieldKind::Text, BTreeSet::new()),
+            Ok(b"Btn") => {
+                let mut states: BTreeSet<_> = appearance_states(&doc, dict).into_iter().collect();
+                for widget in &kids {
+                    states.extend(appearance_states(&doc, widget));
+                }
+                if !states.iter().any(|value| value != "Off") {
+                    continue;
+                }
+                (FieldKind::Button, states)
+            }
+            Ok(b"Ch") => {
+                let values = dict
+                    .get(b"Opt")
+                    .and_then(Object::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|option| {
+                        let value = match option {
+                            Object::Array(values) => values.first()?,
+                            _ => option,
+                        };
+                        value.as_str().ok().map(pdf_string)
+                    })
+                    .collect();
+                (FieldKind::Choice, values)
+            }
+            _ => continue,
+        };
+        output.insert(field.name, FieldDescription { kind, values });
+    }
+    Ok(output)
+}
+
 /// Count the widget annotations reachable from the pages' `/Annots`
 /// arrays (dereferenced when indirect). This is the interactive layer a
 /// viewer can rebuild form fields from even when the AcroForm `/Fields`
@@ -1897,6 +1981,46 @@ fn merge_text_fields(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn inspection_refuses_fields_that_require_inherited_types() {
+        use lopdf::dictionary;
+        let blank = super::blank_acroform(&["billing_name", "plain_text"]);
+        let mut doc = lopdf::Document::load_mem(&blank).unwrap();
+        let (acroform, fields) = super::locate_acroform(&doc).unwrap();
+        let child = fields
+            .iter()
+            .find(|field| field.name == "billing_name")
+            .unwrap()
+            .id;
+        let plain = fields
+            .iter()
+            .find(|field| field.name == "plain_text")
+            .unwrap()
+            .id;
+        let parent = doc.add_object(lopdf::dictionary! {
+            "T" => lopdf::Object::string_literal("identity"),
+            "FT" => lopdf::Object::Name(b"Tx".to_vec()),
+            "Kids" => vec![lopdf::Object::Reference(child)],
+        });
+        let widget = doc.get_dictionary_mut(child).unwrap();
+        widget.remove(b"FT");
+        widget.set("Parent", lopdf::Object::Reference(parent));
+        doc.get_dictionary_mut(acroform).unwrap().set(
+            "Fields",
+            vec![
+                lopdf::Object::Reference(parent),
+                lopdf::Object::Reference(plain),
+            ],
+        );
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let fields = super::field_descriptions(&bytes).unwrap();
+        assert_eq!(
+            fields.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["plain_text"]
+        );
+    }
+
     use super::{
         appearance_states, blank_acroform, blank_acroform_with, field_names, fill_acroform,
         flatten, locate_acroform, page_text, read_field_value, read_widget_appearance_state,

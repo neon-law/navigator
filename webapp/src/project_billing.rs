@@ -285,6 +285,14 @@ pub struct PreviewLine {
     pub amount: String,
 }
 
+/// A governed state trust account available for a separately reviewed advance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdvanceDepositView {
+    pub request_id: uuid::Uuid,
+    pub account: String,
+    pub state: String,
+}
+
 /// The generate-invoice action's state, composed server-side as a preview of
 /// the very composition the command runs — the same lines, in the same
 /// order, priced by the same snapshot rules.
@@ -320,6 +328,8 @@ pub struct GenerateInvoiceView {
     pub stripe_iolta: Option<bool>,
     #[serde(default)]
     pub trust_state: Option<String>,
+    #[serde(default)]
+    pub advance: Option<AdvanceDepositView>,
 }
 
 /// The human word and chip tone for an entry's billing status. `Reserved`
@@ -1113,6 +1123,10 @@ pub fn BillingTab(
                 }
             }
 
+            if let Some(advance) = generate.advance.as_ref().filter(|_| !confirming && !generate.resuming) {
+                {advance_deposit_form(&code, &csrf, advance)}
+            }
+
             section { class: "lawyer-detail__subsection matter-billing-invoices",
                 h3 { "Invoices" }
                 if invoices.is_empty() {
@@ -1333,6 +1347,34 @@ pub fn BillingTab(
                     }
                 }
             }
+            }
+        }
+    }
+}
+
+fn advance_deposit_form(code: &str, csrf: &str, advance: &AdvanceDepositView) -> Element {
+    let state = &advance.state;
+    let request = advance.request_id.to_string();
+    let account = &advance.account;
+    rsx! {
+        section { class: "lawyer-detail__subsection",
+            h3 { "Advance deposit" }
+            p { class: "nav-muted", "An unsent Stripe draft for unearned funds, payable to the {state} trust account." }
+            form { class: "lawyer-detail__inline-form", method: "post", action: "/app/projects/{code}/invoices",
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                input { r#type: "hidden", name: "advance_request", value: "{request}" }
+                input { r#type: "hidden", name: "advance_account", value: "{account}" }
+                label { class: "nav-label", "Amount (USD)"
+                    input { class: "nav-input", name: "advance_amount", inputmode: "decimal", required: true }
+                }
+                label { class: "nav-label", "Description"
+                    input { class: "nav-input", name: "advance_description", maxlength: "500", required: true }
+                }
+                label {
+                    input { class: "nav-checkbox", r#type: "checkbox", name: "confirm", value: "on", required: true }
+                    " I reviewed the amount, description, and {state} trust destination."
+                }
+                button { class: "nav-btn", r#type: "submit", "Create advance draft" }
             }
         }
     }
@@ -1799,9 +1841,31 @@ pub(crate) async fn read_generate(
             digest: String::new(),
             stripe_iolta,
             trust_state: batch.trust_state,
+            advance: None,
         });
     }
 
+    let state_route = firm_secrets::stripe_state_route(application_store, project)
+        .await
+        .map_err(server_error)?;
+    let advance = match state_route {
+        Some(route)
+            if firm_secrets::stripe_credential_configured(
+                application_store,
+                firm,
+                route.credential_kind(),
+            )
+            .await
+            .map_err(server_error)? =>
+        {
+            Some(AdvanceDepositView {
+                request_id: uuid::Uuid::new_v4(),
+                account: route.account,
+                state: route.state,
+            })
+        }
+        _ => None,
+    };
     let costs_only =
         store::billing_batches::costs_only(pg, project_id, chrono::Utc::now().date_naive())
             .await
@@ -1848,6 +1912,7 @@ pub(crate) async fn read_generate(
                  independently of it."
                     .to_string(),
             ),
+            advance,
             ..GenerateInvoiceView::default()
         });
     }
@@ -1858,6 +1923,7 @@ pub(crate) async fn read_generate(
                 "The {} expense from {} is dated after today — resolve its date before invoicing.",
                 cost.description, cost.occurred_on
             )),
+            advance,
             ..GenerateInvoiceView::default()
         });
     }
@@ -1879,6 +1945,7 @@ pub(crate) async fn read_generate(
                     "An unbilled expense is in {}; matter invoices are raised in USD.",
                     cost.currency
                 )),
+                advance,
                 ..GenerateInvoiceView::default()
             });
         }
@@ -1930,6 +1997,7 @@ pub(crate) async fn read_generate(
         digest,
         stripe_iolta,
         trust_state: route.map(|route| route.state),
+        advance,
     })
 }
 
@@ -2646,6 +2714,26 @@ mod tests {
     }
 
     #[test]
+    fn a_matter_without_work_can_review_an_advance_for_its_state_account() {
+        let html = ssr_billing_with(
+            Vec::new(),
+            Vec::new(),
+            GenerateInvoiceView {
+                advance: Some(AdvanceDepositView {
+                    request_id: uuid::Uuid::nil(),
+                    account: "acct_State".into(),
+                    state: "CA".into(),
+                }),
+                ..GenerateInvoiceView::default()
+            },
+            false,
+        );
+        assert!(html.contains("Create advance draft"));
+        assert!(html.contains("reviewed the amount, description, and CA trust destination"));
+        assert!(html.contains("name=\"advance_account\" value=\"acct_State\""));
+    }
+
+    #[test]
     fn nothing_to_invoice_is_a_disabled_action_with_an_explanation() {
         let html = ssr_billing_with(
             Vec::new(),
@@ -2712,6 +2800,7 @@ mod tests {
                 digest: "digest-of-the-reviewed-compose".to_string(),
                 stripe_iolta: None,
                 trust_state: None,
+                advance: None,
             },
             true,
         );

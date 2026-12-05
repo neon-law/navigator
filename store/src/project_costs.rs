@@ -747,14 +747,19 @@ pub async fn link_invoice(
     let mut tx = pg.0.begin().await?;
     let before = sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await?.as_ref().map(from_row).transpose()?.ok_or(ProjectCostError::NotFound)?;
-    let (currency, status, issued_on): (String, String, Option<NaiveDate>) = sqlx::query_as(
-        "SELECT currency,status,issued_on FROM matter_invoice WHERE id=$1 AND project_id=$2 FOR SHARE",
+    let (currency, status, issued_on, advance): (String, String, Option<NaiveDate>, bool) = sqlx::query_as(
+        "SELECT currency,status,issued_on,COALESCE(composition->'advance' = 'true'::jsonb,false) FROM matter_invoice WHERE id=$1 AND project_id=$2 FOR SHARE",
     )
     .bind(invoice_id)
     .bind(before.project_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(ProjectCostError::Invalid("no such Matter Invoice on this Project"))?;
+    if advance {
+        return Err(ProjectCostError::Invalid(
+            "an advance deposit cannot invoice a Project Cost",
+        ));
+    }
     if currency != before.currency {
         return Err(ProjectCostError::Invalid(
             "invoice currency does not match the cost currency",

@@ -60,6 +60,25 @@ sources, and incomplete statement coverage prevent reconciliation. Provider requ
 `--refresh-project` re-fetches only the source references declared in a reconciliation file. Add `--interval-seconds`
 with at least 60 seconds to poll those records. The Project must belong to the Firm.
 
+## Mercury receipt evidence
+
+Sign in to Navigator and separately run `mercury login` for the owning Firm. Use the official Mercury CLI on the same
+device. Run `navigator journal receipts missing --since YYYY-MM-DD` to list card charges awaiting required evidence. The
+routine threshold starts at $75. An explicit Mercury receipt request stays visible below that amount.
+
+Use the transaction UUID or the Mercury dashboard link, the original PDF, its reviewed amount, currency, merchant and
+category in private receipt metadata YAML, and the date the charge occurred.
+
+```bash
+navigator journal receipt attach --transaction "$TRANSACTION" --project "$PROJECT" \
+  --file "$PRIVATE_PDF" --receipt "$PRIVATE_YAML" --date "$CHARGE_DATE"
+```
+
+Use the Project that incurred the disbursement or the Firm's Project for Firm overhead. After reviewing the match, add
+`--confirm` to file the private Receipt Document in the Project's Costs folder and attach the exact PDF to the verified
+transaction. The command reads back both copies. If the upload outcome is uncertain, check the same transaction before
+retrying. Post or reconcile any Project Cost separately after settlement.
+
 ## Journal store
 
 The PostgreSQL store checks balance, ownership, evidence, repayment, history, and idempotent command keys under the Firm

@@ -2692,6 +2692,27 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# The handler verifies membership, capability, and the exact Firm and Plan.
+claim_form_path if {
+    array.slice(input.path, 0, 3) == ["app", "api", "firms"]
+    input.path[4] == "legal-plans"
+    input.path[6] == "claim-forms"
+    is_lawyer(input.session)
+    object.get(input.session, "source", "") != "ci"
+}
+
+route_allow if {
+    claim_form_path
+    count(input.path) == 7
+    input.method in {"GET", "POST"}
+}
+
+route_allow if {
+    claim_form_path
+    count(input.path) == 8
+    input.method == "GET"
+}
+
 firm_collections_path if {
     count(input.path) == 5
     array.slice(input.path, 0, 3) == ["app", "api", "firms"]
@@ -2775,4 +2796,19 @@ route_allow if {
 ci_matter_content_denied if {
     firm_docusign_path
     input.session.source == "ci"
+}
+
+
+# Read-only Stripe Customer reconciliation for an administering Firm.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "firms"
+    input.path[4] == "stripe"
+    input.path[5] == "customers"
+    input.path[6] == "reconcile"
+    count(input.path) == 7
+    input.method == "GET"
+    is_admin(input.session)
+    object.get(input.session, "source", "") != "ci"
 }

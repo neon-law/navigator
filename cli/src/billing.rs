@@ -360,3 +360,53 @@ fn write_contingency(text: &mut String, matter: &ContingencyBilling) -> std::fmt
         )
     }
 }
+#[derive(clap::Subcommand)]
+pub enum StripeCustomers {
+    /// Report unlinked Customers, drift, and duplicate email groups without writing.
+    Reconcile {
+        #[arg(long)]
+        firm: uuid::Uuid,
+    },
+}
+
+/// Read the authorized Firm's private Stripe Customer report.
+pub async fn stripe_customers(
+    host: Option<&str>,
+    action: StripeCustomers,
+) -> std::process::ExitCode {
+    let StripeCustomers::Reconcile { firm } = action;
+    let result = async {
+        let (base, token) = crate::remote::resolve(host)?;
+        let response = crate::remote::authenticated_client_builder(&base)?
+            .build()?
+            .get(format!(
+                "{base}/app/api/firms/{firm}/stripe/customers/reconcile"
+            ))
+            .timeout(std::time::Duration::from_secs(120))
+            .bearer_auth(token)
+            .send()
+            .await?;
+        let status = response.status();
+        let body = response.text().await?;
+        anyhow::ensure!(
+            status.is_success(),
+            "{}",
+            crate::remote::server_error(status, &body)
+        );
+        let report: serde_json::Value = serde_json::from_str(&body)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        anyhow::ensure!(
+            report["unavailable_accounts"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+            "some configured Stripe accounts were unavailable"
+        );
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = result {
+        eprintln!("navigator firm stripe-customers: {error:#}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}

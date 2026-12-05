@@ -66,6 +66,7 @@ fn the_lean_navigator_names_only_its_own_verbs() {
             "glossary",
             "inbox",
             "jj",
+            "journal",
             "mail",
             "notation",
             "project",

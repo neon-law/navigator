@@ -22,6 +22,9 @@ use crate::{
     remote,
 };
 
+#[path = "legal_plan_claim_forms.rs"]
+mod claim_forms;
+
 #[derive(Subcommand)]
 pub enum LegalPlansCmd {
     /// The Firm's plans: portal, contact, and service levels.
@@ -46,6 +49,14 @@ pub enum LegalPlansCmd {
         /// Verify the policy against the Firm without saving it.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Manage the Firm's approved blank ARAG claim form versions.
+    ClaimForms {
+        /// Legal Plan UUID in this Firm.
+        #[arg(long)]
+        plan: Uuid,
+        #[command(subcommand)]
+        action: claim_forms::Action,
     },
     /// Record where and how a plan takes its claims, for the claim packet.
     ClaimFiling {
@@ -331,6 +342,9 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
                 return Err(anyhow!("Legal Plan configuration refused ({status})"));
             }
             Ok(json!({ "configuration": if dry_run { "validated" } else { "saved" } }))
+        }
+        LegalPlansCmd::ClaimForms { plan, action } => {
+            claim_forms::run(base, token, &route, plan, action).await
         }
         LegalPlansCmd::ClaimFiling {
             plan,

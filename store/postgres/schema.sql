@@ -7529,3 +7529,19 @@ ALTER TABLE project_deadlines ADD CONSTRAINT deadline_task_disposition_cancelled
 -- Migration: 20261204235930_firm_hearing_policy.sql
 ALTER TABLE firm_calendar_settings ADD COLUMN hearing_policy JSONB NOT NULL DEFAULT '{"remote_buffer_minutes":30,"in_person_buffer_minutes":60,"daily_cap":3}';
 ALTER TABLE firm_calendar_settings ADD CONSTRAINT firm_calendar_hearing_policy_object CHECK (jsonb_typeof(hearing_policy) = 'object');
+
+-- Migration: 20261205082000_create_legal_plan_claim_form.sql
+-- Firm-private, immutable blank and mapping versions. An older version remains readable by ID.
+CREATE TABLE legal_plan_claim_form (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    legal_plan_id UUID NOT NULL REFERENCES legal_plan(id) ON DELETE CASCADE,
+    provider_version TEXT NOT NULL CHECK (length(provider_version) BETWEEN 1 AND 120),
+    sha256 TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    blank_pdf BYTEA NOT NULL CHECK (octet_length(blank_pdf) BETWEEN 1 AND 1048576),
+    field_mapping JSONB NOT NULL CHECK (jsonb_typeof(field_mapping) = 'array'),
+    active BOOLEAN NOT NULL,
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (legal_plan_id, provider_version)
+);
+
+CREATE UNIQUE INDEX legal_plan_claim_form_active ON legal_plan_claim_form (legal_plan_id) WHERE active;

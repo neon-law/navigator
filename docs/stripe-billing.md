@@ -44,8 +44,24 @@ navigator project invoice send <id>
 navigator project invoice record --method check --external-id 1001 --amount 250 --issued-on 2026-11-27 --paid
 ```
 
+Use **Advance deposit** on the matter's Billing tab to draft a reviewed amount for unearned funds. Set the USD amount
+and description and confirm the matter's state trust destination. The resulting Matter Billing Batch has one advance
+deposit line and consumes no time or expenses. The draft stays unsent, and any eventual deposit remains trust money
+until properly earned and withdrawn.
+
 Recurring Offerings use a separate hosted Checkout path with renewal consent and online cancellation. Its activation,
 fee-handling prerequisites, and verification are in [privacy and recurring purchases](privacy-and-purchases.md).
+
+## Customer identity and drift
+
+Navigator keeps one Stripe Customer for each billed Person in each of the Firm's Stripe accounts. It copies the Person's
+name and email to their linked Customers and sets only the Navigator Person ID in Customer metadata. A Person edit
+refreshes existing Customers across accounts. If Stripe is unavailable, the Person record remains authoritative and a
+new edit or the next invoice for that account retries the synchronization.
+
+A Firm administrator can run `navigator firm stripe-customers reconcile --firm "$FIRM_ID"` to review missing Persons,
+identity drift, and duplicate email groups separately for each Stripe account. The report makes no provider writes. It
+lists Customer and Person IDs so the administrator can review the records in their original account.
 
 ## Money collected outside Stripe
 
@@ -98,20 +114,16 @@ Register a hand-issued invoice with `navigator project invoice import-stripe`. U
 
 ## Staging time from Jujutsu
 
-In a private Project checkout, add a final trailer to the change description. Give each block of actual work its own
-UUID. This example records twelve minutes. Anyone who can read the repository can read the trailer.
+When you choose to record actual work, run `navigator jj stage-time --hours 0.2 --date 2026-11-20` in the Project
+checkout. This example stages twelve minutes for lawyer review. Use `--revision` to select another change. Navigator
+writes a Billing-Time trailer in the change description, which is visible to anyone who can read the repository.
 
-```text
-Update the template
+Your Jujutsu author email must match your Navigator sign-in email. The checkout's `navigator.yaml` identifies the
+Project and site. Each work block retains its original change ID and UUID through a rebase. A retry with changed hours,
+date, timekeeper, or change identity requires review. `navigator jj stage-time` also accepts an existing trailer.
 
-Billing-Time: 0.2 2026-11-20 00000000-0000-4000-8000-000000000001
-```
-
-`navigator jj push` reads the outgoing Jujutsu changes and stages the signed-in author's annotated time for review. To
-stage your time before pushing, run `navigator jj stage-time`, optionally with `--revision`. Your Jujutsu author email
-must match your Navigator sign-in email. The checkout's `navigator.yaml` identifies the Project and site. Each work
-block retains its original change ID and UUID through a rebase. A retry with changed hours, date, timekeeper, or change
-identity requires review.
+`navigator jj push` stages the signed-in author's outgoing Billing Annotations for review. Changes with no annotation,
+including routine filing on a flat-fee matter, create no Time Entry.
 
 On the Project's Finances tab, review the time against the engagement and check for overlap with manual or timer
 entries. Enter the client-facing description and approve the time, record it at no charge, or deny it with an internal

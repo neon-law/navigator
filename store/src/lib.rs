@@ -101,6 +101,7 @@ pub mod iolta_accounts;
 pub mod iolta_withdrawals;
 pub mod jurisdictions;
 pub mod leads;
+pub mod legal_plan_claim_forms;
 pub mod legal_plans;
 pub mod letters;
 pub mod listing;

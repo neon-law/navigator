@@ -84,6 +84,32 @@ milestones. Omit `filing_window_days` if the agreement supplies no verified cale
 the filer, destination and any due date for unfiled claims. The claim packet uses the same recorded rule. Store member
 identifiers, claim evidence and credentials in approved matter and provider systems. Keep negotiated terms private.
 
+## Version an ARAG claim blank
+
+A Firm administrator can register an approved AcroForm blank and private JSON field map. Use the provider's revision
+identifier. Navigator checks each named field, type, and selection against the exact PDF. Registration records its
+SHA-256 checksum and activates the version. A repeated registration retains its ID and current active status.
+
+```bash
+navigator legal-plans --firm "$firm" claim-forms --plan "$plan_id" register \
+  --version "$provider_version" --pdf "$blank" --mapping "$field_map"
+navigator legal-plans --firm "$firm" claim-forms --plan "$plan_id" list
+navigator legal-plans --firm "$firm" claim-forms --plan "$plan_id" download \
+  --version "$version_id" --out "$private_blank_path"
+```
+
+The map is a JSON array. Each item names a source key, the exact PDF field, and the field type. For a button or choice,
+supply the PDF's exact selectable values.
+
+```json
+[
+  {"source":"lawyer_name","field":"LawyerName","kind":"text"},
+  {"source":"service_type","field":"Service","kind":"button","values":["Review","Advice"]}
+]
+```
+
+Use the registered version UUID to retrieve a blank for an existing draft. Keep filled copies with their Project.
+
 ## A plan matter, from referral to payment
 
 1. **Case request.** The plan emails a case request that names its Plan Case Number. ARAG asks the Firm to answer

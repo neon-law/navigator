@@ -1,5 +1,10 @@
 //! Stage a single timekeeper's explicit billing trailer from a Project checkout.
-use std::{path::Path, process::Command, time::Duration};
+use std::{
+    io::Write as _,
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
 
 use anyhow::{ensure, Context, Result};
 use chrono::NaiveDate;
@@ -23,7 +28,9 @@ fn trailer(description: &str) -> Result<(i32, NaiveDate, Uuid)> {
     let mut lines = trailer_lines(description);
     let fields: Vec<_> = lines
         .next()
-        .context("missing Billing-Time trailer; ask the author for actual hours and the work date, then add a signed change trailer: Billing-Time: <hours in tenths> <YYYY-MM-DD> <entry UUID>")?
+        .context(
+            "missing Billing-Time trailer; supply --hours and --date to navigator jj stage-time",
+        )?
         .strip_prefix(' ')
         .context("leave a space after Billing-Time:")?
         .split_whitespace()
@@ -32,7 +39,15 @@ fn trailer(description: &str) -> Result<(i32, NaiveDate, Uuid)> {
         lines.next().is_none() && fields.len() == 3,
         "expected one Billing-Time trailer with hours, date, and UUID"
     );
-    let (whole, fraction) = fields[0]
+    Ok((
+        parse_tenths(fields[0])?,
+        fields[1].parse()?,
+        fields[2].parse()?,
+    ))
+}
+
+fn parse_tenths(hours: &str) -> Result<i32> {
+    let (whole, fraction) = hours
         .split_once('.')
         .context("use hours in exact tenths, such as 0.2")?;
     ensure!(
@@ -51,7 +66,7 @@ fn trailer(description: &str) -> Result<(i32, NaiveDate, Uuid)> {
         (1..=240).contains(&tenths),
         "hours must be between 0.1 and 24.0"
     );
-    Ok((tenths, fields[1].parse()?, fields[2].parse()?))
+    Ok(tenths)
 }
 
 /// Snapshot change metadata without passing description text through a shell.
@@ -144,17 +159,111 @@ fn annotations<'a>(
     Ok(annotations)
 }
 
-pub async fn stage_in(dir: &Path, revision: &str) -> Result<()> {
+fn description_for_time(description: &str, tenths: i32, date: NaiveDate) -> Result<Option<String>> {
+    if trailer_lines(description).next().is_some() {
+        let (saved_hours, saved_date, _) = trailer(description)?;
+        ensure!(
+            (saved_hours, saved_date) == (tenths, date),
+            "the change already has different hours or a different work date"
+        );
+        return Ok(None);
+    }
+
+    let trailer = format!(
+        "Billing-Time: {}.{} {date} {}",
+        tenths / 10,
+        tenths % 10,
+        Uuid::new_v4()
+    );
+    let description = description.trim_end_matches(['\r', '\n']);
+    Ok(Some(if description.is_empty() {
+        trailer
+    } else {
+        format!("{description}\n\n{trailer}")
+    }))
+}
+
+fn annotate(
+    dir: &Path,
+    selected: &JujutsuChange,
+    hours: &str,
+    date: NaiveDate,
+) -> Result<JujutsuChange> {
+    ensure!(
+        !selected.conflict && !selected.divergent,
+        "resolve the change before staging time"
+    );
+    ensure!(
+        date <= chrono::Utc::now().date_naive(),
+        "the work date cannot be in the future"
+    );
+    let tenths = parse_tenths(hours)?;
+    let current = change(dir, &selected.change_id)?;
+    ensure!(
+        current.commit_id == selected.commit_id,
+        "the change moved while preparing the annotation; retry"
+    );
+    let expected =
+        if let Some(description) = description_for_time(&current.description, tenths, date)? {
+            let expected = trailer(&description)?;
+            let mut process = Command::new("jj")
+                .current_dir(dir)
+                .args(["describe", "--stdin", "--revision", &current.commit_id])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .context("start Jujutsu description update")?;
+            let written = process
+                .stdin
+                .take()
+                .context("open Jujutsu's input")
+                .and_then(|mut stdin| {
+                    stdin
+                        .write_all(description.as_bytes())
+                        .context("write the Billing Annotation")
+                });
+            let status = process
+                .wait()
+                .context("wait for the Jujutsu description update")?;
+            written?;
+            ensure!(
+                status.success(),
+                "Jujutsu could not update the selected change description"
+            );
+            expected
+        } else {
+            trailer(&current.description)?
+        };
+
+    let annotated = change(dir, &selected.change_id)?;
+    ensure!(
+        trailer(&annotated.description)? == expected,
+        "the change's Billing Annotation differs from the requested time"
+    );
+    ensure!(
+        annotated.signed,
+        "sign the annotated change before staging time"
+    );
+    Ok(annotated)
+}
+
+pub async fn stage_in(dir: &Path, revision: &str, time: Option<(&str, NaiveDate)>) -> Result<()> {
     let change = change(dir, revision)?;
-    stage_changes(dir, &[change], true).await
+    stage_changes(dir, vec![change], true, time).await
 }
 
 pub(super) async fn stage_outgoing(dir: &Path, mut changes: Vec<JujutsuChange>) -> Result<()> {
     changes.retain(|change| trailer_lines(&change.description).next().is_some());
-    stage_changes(dir, &changes, false).await
+    stage_changes(dir, changes, false, None).await
 }
 
-async fn stage_changes(dir: &Path, changes: &[JujutsuChange], explicit: bool) -> Result<()> {
+async fn stage_changes(
+    dir: &Path,
+    mut changes: Vec<JujutsuChange>,
+    explicit: bool,
+    time: Option<(&str, NaiveDate)>,
+) -> Result<()> {
     if changes.is_empty() {
         return Ok(());
     }
@@ -170,7 +279,17 @@ async fn stage_changes(dir: &Path, changes: &[JujutsuChange], explicit: bool) ->
         .await?
         .email
         .context("the signed-in timekeeper needs a session email")?;
-    let annotations = annotations(changes, &email, explicit)?;
+    if let Some((hours, date)) = time {
+        let [selected] = changes.as_mut_slice() else {
+            anyhow::bail!("select exactly one Jujutsu change");
+        };
+        ensure!(
+            selected.author.eq_ignore_ascii_case(&email),
+            "the signed-in timekeeper must match the change author"
+        );
+        *selected = annotate(dir, selected, hours, date)?;
+    }
+    let annotations = annotations(&changes, &email, explicit)?;
     if annotations.is_empty() {
         return Ok(());
     }
@@ -217,6 +336,21 @@ mod tests {
             conflict: false,
             divergent: false,
         }
+    }
+
+    #[test]
+    fn explicit_time_preserves_the_description_and_the_retry_identity() {
+        let date = "2026-11-20".parse().unwrap();
+        let source = "Subject\n\n  Private note with formatting.\n";
+        let described = description_for_time(source, 2, date).unwrap().unwrap();
+        assert!(described
+            .starts_with("Subject\n\n  Private note with formatting.\n\nBilling-Time: 0.2 "));
+        let (tenths, saved_date, id) = trailer(&described).unwrap();
+        assert_eq!((tenths, saved_date), (2, date));
+        assert!(!id.is_nil());
+        assert!(description_for_time(&described, 2, date).unwrap().is_none());
+        assert!(description_for_time(&described, 3, date).is_err());
+        assert!(description_for_time(&format!("{described}\n{ROW}"), 2, date).is_err());
     }
 
     #[tokio::test]
@@ -304,7 +438,7 @@ mod tests {
     async fn changes_are_read_only_from_a_jujutsu_checkout_root() {
         let _jj = crate::projects::test_login::jj_stand_in();
         let dir = tempfile::tempdir().unwrap();
-        let error = stage_in(dir.path(), "@").await.unwrap_err();
+        let error = stage_in(dir.path(), "@", None).await.unwrap_err();
         assert_eq!(error.to_string(), "run from a Jujutsu checkout root");
 
         let store = dir.path().join(".jj");

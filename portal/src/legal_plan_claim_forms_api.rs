@@ -1,0 +1,213 @@
+//! Firm-scoped registration and pinned readback of blank Legal Plan Claim Forms.
+use std::collections::BTreeSet;
+
+use axum::{
+    extract::{Path, State},
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use base64::Engine as _;
+use pdf::acroform::{field_descriptions, FieldKind};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use store::{firm_capability::FirmCapability, legal_plan_claim_forms as forms};
+use uuid::Uuid;
+
+use super::{legal_plans_api, ApiError, ApiState, LawyerSession};
+
+const MAX_BLANK_BYTES: usize = 1_048_576;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MappingKind {
+    Text,
+    Button,
+    Choice,
+}
+
+impl From<&MappingKind> for FieldKind {
+    fn from(kind: &MappingKind) -> Self {
+        match kind {
+            MappingKind::Text => Self::Text,
+            MappingKind::Button => Self::Button,
+            MappingKind::Choice => Self::Choice,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Mapping {
+    source: String,
+    field: String,
+    kind: MappingKind,
+    #[serde(default)]
+    values: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Registration {
+    provider_version: String,
+    pdf_base64: String,
+    fields: Vec<Mapping>,
+}
+
+fn validate_fields(pdf: &[u8], mapping: &[Mapping]) -> Result<(), &'static str> {
+    if mapping.is_empty() || mapping.len() > 200 {
+        return Err("field_mapping");
+    }
+    let catalog = field_descriptions(pdf).map_err(|_| "blank_pdf")?;
+    let mut seen = BTreeSet::new();
+    for binding in mapping {
+        if binding.source.trim().is_empty()
+            || binding.source.len() > 120
+            || binding.source.chars().any(char::is_control)
+            || !seen.insert(&binding.field)
+        {
+            return Err("field_mapping");
+        }
+        let field = catalog.get(&binding.field).ok_or("field_name")?;
+        if field.kind != FieldKind::from(&binding.kind) {
+            return Err("field_type");
+        }
+        let valid = match field.kind {
+            FieldKind::Text => binding.values.is_empty(),
+            FieldKind::Button | FieldKind::Choice => {
+                !binding.values.is_empty()
+                    && binding
+                        .values
+                        .iter()
+                        .all(|value| field.values.contains(value))
+            }
+        };
+        if !valid {
+            return Err("field_selection");
+        }
+    }
+    Ok(())
+}
+
+fn invalid(field: &'static str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(serde_json::json!({ "error": "claim_form_invalid", "field": field })),
+    )
+        .into_response()
+}
+
+fn error(error: &forms::Error) -> Response {
+    let (status, code) = match error {
+        forms::Error::NotFound => (StatusCode::NOT_FOUND, "claim_form_not_found"),
+        forms::Error::Conflict => (StatusCode::CONFLICT, "claim_form_version_conflict"),
+        forms::Error::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "claim_form_unavailable"),
+    };
+    (status, Json(serde_json::json!({ "error": code }))).into_response()
+}
+
+async fn authorize(
+    state: &ApiState,
+    session: &crate::SessionData,
+    firm: Uuid,
+    capability: FirmCapability,
+) -> Result<(), ApiError> {
+    if session.scope.is_some() {
+        return Err(ApiError::NotFound);
+    }
+    legal_plans_api::authorize(state, session, firm, capability).await
+}
+
+pub(super) async fn create(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((firm, plan)): Path<(Uuid, Uuid)>,
+    Json(input): Json<Registration>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &session, firm, FirmCapability::ManageLegalPlans).await?;
+    let provider_version = input.provider_version.trim();
+    if provider_version.is_empty()
+        || provider_version.len() > 120
+        || provider_version.chars().any(char::is_control)
+    {
+        return Ok(invalid("provider_version"));
+    }
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(input.pdf_base64) {
+        Ok(bytes) if !bytes.is_empty() && bytes.len() <= MAX_BLANK_BYTES => bytes,
+        _ => return Ok(invalid("blank_pdf")),
+    };
+    let bytes = match tokio::task::spawn_blocking(move || {
+        validate_fields(&bytes, &input.fields)?;
+        let fields = serde_json::to_value(input.fields).map_err(|_| "field_mapping")?;
+        Ok::<_, &'static str>((bytes, fields))
+    })
+    .await
+    {
+        Ok(Ok(validated)) => validated,
+        Ok(Err(field)) => return Ok(invalid(field)),
+        Err(_) => return Ok(invalid("blank_pdf")),
+    };
+    let pg = match legal_plans_api::plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    let digest = hex::encode(Sha256::digest(&bytes.0));
+    let blank = forms::ApprovedBlank {
+        provider_version,
+        sha256: &digest,
+        pdf: &bytes.0,
+        field_mapping: &bytes.1,
+    };
+    Ok(match forms::register(&pg, firm, plan, &blank).await {
+        Ok((row, created)) => (
+            if created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            },
+            Json(row),
+        )
+            .into_response(),
+        Err(failure) => error(&failure),
+    })
+}
+
+pub(super) async fn list(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((firm, plan)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &session, firm, FirmCapability::ViewDirectory).await?;
+    let pg = match legal_plans_api::plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    Ok(match forms::list(&pg, firm, plan).await {
+        Ok(rows) => Json(rows).into_response(),
+        Err(failure) => error(&failure),
+    })
+}
+
+pub(super) async fn download(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((firm, plan, version)): Path<(Uuid, Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &session, firm, FirmCapability::ViewDirectory).await?;
+    let pg = match legal_plans_api::plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    Ok(match forms::blank(&pg, firm, plan, version).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, "application/pdf"),
+                (header::CONTENT_DISPOSITION, "attachment"),
+                (header::CACHE_CONTROL, "private, no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(failure) => error(&failure),
+    })
+}

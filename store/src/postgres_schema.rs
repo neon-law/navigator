@@ -1581,6 +1581,7 @@ mod tests {
             ("20261204171000_brand_social_publication_defaults.sql", include_str!("../postgres/migrations/20261204171000_brand_social_publication_defaults.sql")),
             ("20261204235900_deadline_task_disposition.sql", include_str!("../postgres/migrations/20261204235900_deadline_task_disposition.sql")),
             ("20261204235930_firm_hearing_policy.sql", include_str!("../postgres/migrations/20261204235930_firm_hearing_policy.sql")),
+            ("20261205082000_create_legal_plan_claim_form.sql", include_str!("../postgres/migrations/20261205082000_create_legal_plan_claim_form.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());
