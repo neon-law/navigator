@@ -881,6 +881,32 @@ pub async fn demote_admin(
     .await
 }
 
+/// Give an existing Person a membership at a Firm: the membership their role
+/// names, never the Admin DRI. Owner, or that Firm's own Admin membership,
+/// only; an Admin membership is the Owner's to grant. Refused with
+/// [`FirmError::DuplicateMembership`] when the Person already belongs.
+pub async fn grant_membership(
+    application_store: &ApplicationStore,
+    actor_role: Role,
+    actor_person_id: Option<Uuid>,
+    person_id: Uuid,
+    firm_id: Uuid,
+) -> Result<PersonFirmRole, FirmError> {
+    let granted = Box::pin(crate::postgres::tenancy::grant_membership(
+        actor_role,
+        actor_person_id,
+        person_id,
+        firm_id,
+    ))
+    .await?;
+    Box::pin(crate::ssh_public_keys::after_membership_changed(
+        application_store,
+        person_id,
+    ))
+    .await;
+    Ok(granted)
+}
+
 /// Remove a person's membership at a Firm entirely. Owner, or that Firm's
 /// own Admin membership, only (`authorize_manage_firm`). Refused with
 /// [`FirmError::WouldLeaveFirmWithoutAdminDri`] when the person is the
@@ -904,7 +930,7 @@ pub async fn remove_membership(
     .await?;
     // A Person who no longer belongs to a Firm wants no SSH keys on the
     // forge (ENG-1219). Best-effort: the operator sweep retries a failure.
-    Box::pin(crate::ssh_public_keys::after_membership_removed(
+    Box::pin(crate::ssh_public_keys::after_membership_changed(
         application_store,
         person_id,
     ))

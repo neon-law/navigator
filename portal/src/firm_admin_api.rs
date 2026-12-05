@@ -34,14 +34,17 @@ fn firm_refusal(error: &FirmError) -> Response {
         FirmError::NotAuthorized
         | FirmError::NoSuchFirm(_)
         | FirmError::UnknownBrand(_)
-        | FirmError::BrandHasNoFirm(_) => ApiError::NotFound.into_response(),
+        | FirmError::BrandHasNoFirm(_)
+        | FirmError::NoSuchPerson(_) => ApiError::NotFound.into_response(),
         FirmError::InvalidCalendarOwner | FirmError::GmailCalendarOwner => {
             ApiError::MalformedBody(error.user_message()).into_response()
         }
         FirmError::BrandHasProjects
         | FirmError::FirmOwnsProjects(_)
         | FirmError::FirmOwnsBrands(_)
-        | FirmError::ThemeBrandNotOwned(_, _) => conflict(&error.user_message()),
+        | FirmError::ThemeBrandNotOwned(_, _)
+        | FirmError::DuplicateMembership
+        | FirmError::ClientCannotJoinFirm(_) => conflict(&error.user_message()),
         _ => {
             tracing::error!(%error, "api: firm administration failed");
             ApiError::Db(error.to_string()).into_response()
@@ -278,6 +281,51 @@ pub(crate) async fn delete(
     .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => firm_refusal(&error),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AddMember {
+    email: String,
+}
+
+/// `POST /app/api/firms/{id}/members` — give the existing Person who answers
+/// to `email` the membership their role names. A Person the caller may not
+/// reach is the same `404` as an unknown address.
+pub(crate) async fn add_member(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(firm_id): Path<Uuid>,
+    Json(body): Json<AddMember>,
+) -> Response {
+    if session.scope.is_some() || session.viewing_as_dri.is_some() {
+        return ApiError::Forbidden.into_response();
+    }
+    let person =
+        match store::persons::find_by_any_email(&state.application_store, &body.email).await {
+            Ok(Some(person)) => person,
+            Ok(None) => return ApiError::NotFound.into_response(),
+            Err(error) => return ApiError::Db(error.to_string()).into_response(),
+        };
+    match store::firms::grant_membership(
+        &state.application_store,
+        session.role,
+        session.person_id,
+        person.id,
+        firm_id,
+    )
+    .await
+    {
+        Ok(granted) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "person_id": granted.person_id,
+                "firm_id": granted.firm_id,
+                "membership": granted.membership.as_str(),
+            })),
+        )
+            .into_response(),
         Err(error) => firm_refusal(&error),
     }
 }
