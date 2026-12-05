@@ -106,6 +106,10 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/los-angeles-superior-efiling/SKILL.md"),
     ),
     (
+        "mercury-receipt-matching",
+        include_str!("../../.agents/skills/mercury-receipt-matching/SKILL.md"),
+    ),
+    (
         "message-processing",
         include_str!("../../.agents/skills/message-processing/SKILL.md"),
     ),
