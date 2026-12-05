@@ -437,26 +437,72 @@ fn missing_engagement_arbitration(markdown: &str, engagement_executed: bool) -> 
         return None;
     }
     let current = current_source(ENGAGEMENT_ARBITRATION).ok()?;
-    let sources = |key: &str| {
-        doc.get(key)
-            .and_then(|value| {
-                serde_yaml::from_value::<BTreeMap<String, Reference>>(value.clone()).ok()
-            })
-            .unwrap_or_default()
-    };
-    let compiled = sources("clause_sources")
-        .values()
-        .any(|reference| reference.source == current);
-    let referenced = sources("clauses")
-        .into_iter()
-        .filter(|(_, reference)| reference.source == current)
-        .any(|(alias, _)| body.contains(&format!("{{{{> {alias}}}}}")));
-    (!compiled && !referenced).then(|| {
+    (!includes_clause(&doc, body, &current)).then(|| {
         format!(
             "an onboarding template must declare `{current}` under `clauses:` and reference it in \
              the body with `{{{{> name}}}}`"
         )
     })
+}
+
+fn includes_clause(doc: &Value, body: &str, source: &str) -> bool {
+    let snapshots = doc.get("clause_sources").and_then(|value| {
+        serde_yaml::from_value::<BTreeMap<String, Reference>>(value.clone()).ok()
+    });
+    snapshots.is_some_and(|sources| sources.values().any(|reference| reference.source == source))
+        || references(doc).is_ok_and(|sources| {
+            sources.into_iter().any(|(alias, reference)| {
+                reference.source == source && body.contains(&format!("{{{{> {alias}}}}}"))
+            })
+        })
+}
+
+/// Missing library Clauses for subjects an unsigned onboarding covers.
+/// The Project gate reports these findings as N132 advisories.
+#[must_use]
+pub fn onboarding_clause_advisories(markdown: &str, legal_plan: Option<&str>) -> Vec<String> {
+    let Some((yaml, body)) = crate::frontmatter::split(markdown) else {
+        return Vec::new();
+    };
+    let Ok(doc) = serde_yaml::from_str::<Value>(yaml) else {
+        return Vec::new();
+    };
+    if doc.get("kind").and_then(Value::as_str) != Some("onboarding") {
+        return Vec::new();
+    }
+
+    let body_mentions = |word: &str| mentions_word(body, word);
+    let plan_named =
+        |word| legal_plan.is_some_and(|plan| mentions_word(plan, word)) || body_mentions(word);
+    let technology = body_mentions("AI")
+        || body_mentions("technology")
+        || words(body).collect::<Vec<_>>().windows(2).any(|pair| {
+            matches!(pair, [first, second]
+                if first.eq_ignore_ascii_case("artificial")
+                    && second.eq_ignore_ascii_case("intelligence"))
+        });
+    [
+        (plan_named("ARAG"), "legal_plan_arag"),
+        (plan_named("LegalEASE"), "legal_plan_legalease"),
+        (technology, "engagement_technology"),
+    ]
+    .into_iter()
+    .filter(|(applies, _)| *applies)
+    .filter_map(|(_, code)| current_source(code).ok())
+    .filter(|source| !includes_clause(&doc, body, source))
+    .map(|source| {
+        format!("include the library Clause `{source}` in this unsigned onboarding template")
+    })
+    .collect()
+}
+
+fn mentions_word(text: &str, word: &str) -> bool {
+    words(text).any(|token| token.eq_ignore_ascii_case(word))
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|token| !token.is_empty())
 }
 
 /// Normalize a heading caption for reserved-heading matching: strip a
@@ -673,6 +719,32 @@ impl crate::Rule for ClauseReferences {
 mod tests {
     use super::compile;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn onboarding_advisories_match_plan_and_technology_without_matching_word_fragments() {
+        let prose = "---\nkind: onboarding\n---\nARAG and LegalEASE coverage. We use artificial intelligence.";
+        let warnings = super::onboarding_clause_advisories(prose, None);
+        assert_eq!(warnings.len(), 3);
+        for source in [
+            "legal_plan_arag@1",
+            "legal_plan_legalease@1",
+            "engagement_technology@1",
+        ] {
+            assert!(warnings.iter().any(|warning| warning.contains(source)));
+        }
+        let mixed_case = "---\nkind: onboarding\n---\nWe use AI-assisted tools.";
+        assert_eq!(
+            super::onboarding_clause_advisories(mixed_case, Some("legalease")).len(),
+            2
+        );
+        let unrelated = "---\nkind: onboarding\n---\nA claim and a paragraph.";
+        assert!(super::onboarding_clause_advisories(unrelated, None).is_empty());
+        assert!(super::onboarding_clause_advisories(
+            &prose.replace("kind: onboarding", "kind: letter"),
+            Some("ARAG")
+        )
+        .is_empty());
+    }
 
     #[test]
     fn library_clauses_split_every_source_into_code_and_version() {

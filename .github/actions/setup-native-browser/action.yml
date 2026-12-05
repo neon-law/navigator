@@ -1,0 +1,46 @@
+name: Set up the native Navigator browser
+description: Install the pinned tools shared by the PR and release browser gates.
+runs:
+  using: composite
+  steps:
+    - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5
+      with:
+        version: v1.37.0
+    - name: install pinned KIND
+      shell: bash
+      run: |
+        curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o /tmp/kind
+        echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  /tmp/kind' | sha256sum -c -
+        chmod +x /tmp/kind
+        sudo mv /tmp/kind /usr/local/bin/kind
+    - name: install pinned Nextest
+      uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      with:
+        tool: cargo-nextest@0.9.140
+    - name: Install pinned Dioxus CLI
+      shell: bash
+      run: |
+        tools="$(mktemp -d "$RUNNER_TEMP/navigator-dx-0.7.10.XXXXXX")"
+        trap 'rm -f "$tools/dx.tar.gz"' EXIT
+        curl --fail --show-error --silent --location --retry 5 --retry-delay 2 --retry-all-errors \
+          https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-x86_64-unknown-linux-gnu.tar.gz \
+          --output "$tools/dx.tar.gz"
+        echo '4363e4ed2a3f1eb7f4d38d2d59aed59ce43271c44c16b425e92c89a64761fbe7'"  $tools/dx.tar.gz" | sha256sum --check --strict
+        python3 - "$tools" <<'PYTHON'
+        import pathlib, sys, tarfile
+        tools = pathlib.Path(sys.argv[1])
+        with tarfile.open(tools / 'dx.tar.gz', 'r:gz') as archive:
+            members = archive.getmembers()
+            if len(members) != 1 or members[0].name != 'dx' or not members[0].isfile():
+                raise SystemExit('unexpected Dioxus CLI archive layout')
+            with (tools / 'dx').open('xb') as binary:
+                binary.write(archive.extractfile(members[0]).read())
+        (tools / 'dx').chmod(0o700)
+        PYTHON
+        version="$("$tools/dx" --version)"
+        test "${version%% (*}" = 'dioxus 0.7.10'
+        "$tools/dx" build --help > "$tools/build-help.txt"
+        grep -Fq -- '--force-sequential' "$tools/build-help.txt"
+        echo "$version"
+        sha256sum "$tools/dx"
+        echo "$tools" >> "$GITHUB_PATH"

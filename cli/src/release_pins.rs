@@ -783,23 +783,19 @@ mod tests {
         );
     }
 
-    /// The pull request is the last place a stale pin is still free to fix, so
-    /// the same command is a required check there — and it has to sit in a job
-    /// that ACTUALLY RUNS on the pull requests that can break it.
-    ///
-    /// Presence in the file is not enough. `rust` is scheduled by a path
-    /// classifier that names no scanned root, and the merge aggregate accepts a
-    /// skipped `rust`, so the check would be bypassable by exactly the PR that
-    /// edits a composite action. It belongs in `gate`, which carries no `if:`.
+    /// The required CI job runs on every non-canceled pull request. The pin
+    /// command runs after the browser prerequisite passes and stays independent
+    /// of the Rust scope, including when a PR edits only a composite action.
     #[test]
     fn the_always_run_ci_gate_runs_the_same_command() {
         let workflow: serde_yaml::Value =
             serde_yaml::from_str(&read(".github/workflows/ci.yml")).expect("ci.yml parses as YAML");
         let gate = &workflow["jobs"]["ci"];
 
-        assert!(
-            gate.get("if").is_none(),
-            "the `gate` job has grown an `if:`; the pin check is no longer unconditional"
+        assert_eq!(
+            gate["if"].as_str(),
+            Some("${{ !cancelled() }}"),
+            "the required CI job must run on every non-canceled pull request"
         );
 
         let runs_it = gate["steps"]
@@ -815,8 +811,7 @@ mod tests {
             });
         assert!(
             runs_it,
-            "the always-run `gate` job must run `{COMMAND}`: a PR touching only a scanned root \
-             does not schedule `rust`, and the merge aggregate accepts a skipped `rust`"
+            "the required CI job must run `{COMMAND}` even if no Rust step is in scope"
         );
     }
 }

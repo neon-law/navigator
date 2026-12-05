@@ -3898,23 +3898,41 @@ mod tests {
         );
     }
 
-    /// A copy-only PR still has to gate YAML and Markdown, and must not spend
-    /// the workspace test runner. The required `ci` job stays posted either
-    /// way: it treats a skipped rust job as success.
+    /// A copy-only PR still runs the required content gate. Only a change
+    /// in Rust scope enables Clippy and the workspace test suite.
     #[test]
     fn this_repository_skips_the_rust_suite_when_the_pr_touches_no_rust() {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(workflow).expect("ci.yml parses as YAML");
-        let jobs = parsed["jobs"].as_mapping().expect("ci.yml declares jobs");
-
-        let keys: Vec<&str> = jobs.keys().filter_map(serde_yaml::Value::as_str).collect();
-        assert_eq!(
-            keys,
-            ["codeql", "ci"],
-            "`ci` reports the required check; `codeql` runs beside it on a free runner"
+        let steps = parsed["jobs"][REQUIRED_CHECK]["steps"]
+            .as_sequence()
+            .unwrap();
+        let scope = steps
+            .iter()
+            .find(|step| step["id"] == "scope")
+            .and_then(|step| step["run"].as_str())
+            .expect("the required CI job classifies the Rust scope");
+        let probe = format!(
+            r#"git() {{ printf '%s\n' "$CHANGED_FILE"; }}
+{scope}"#
         );
-        let steps = parsed["jobs"]["ci"]["steps"].as_sequence().unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let output_path = fixture.path().join("github-output");
+        for (path, expected) in [("docs/example.md", false), ("cli/src/example.rs", true)] {
+            let result = std::process::Command::new("bash")
+                .args(["-c", &probe])
+                .env("CHANGED_FILE", path)
+                .env("GITHUB_OUTPUT", &output_path)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(
+                std::fs::read_to_string(&output_path).unwrap(),
+                format!("rust={expected}\n")
+            );
+            std::fs::remove_file(&output_path).unwrap();
+        }
         for name in ["cargo clippy", "cargo test with coverage"] {
             let step = steps.iter().find(|s| s["name"] == name).unwrap();
             assert_eq!(

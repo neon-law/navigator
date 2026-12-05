@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::process::Command;
 
 fn deploy_workflow() -> String {
     repo_file(".github/workflows/deploy.yml")
@@ -83,8 +84,7 @@ fn deploy_workflow_has_no_pull_request_trigger() {
 
     assert!(
         !workflow.contains("\n  pull_request:\n"),
-        "deploy.yml must not trigger on pull_request — UI/browser proof runs on the \
-         release train and locally, never on a PR"
+        "deploy.yml must not trigger on pull_request; ci.yml owns the PR browser gate"
     );
 }
 
@@ -1802,6 +1802,246 @@ fn the_release_browser_gate_reports_every_failure_in_one_run() {
         assert!(
             cli.contains(&format!("\"{suite}\"")),
             "missing browser target {suite}"
+        );
+    }
+}
+
+#[test]
+fn pull_request_ci_requires_the_scoped_browser_gate_and_retains_its_report() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&repo_file(".github/workflows/ci.yml"))
+        .expect("ci.yml parses as YAML");
+    let jobs = &workflow["jobs"];
+    assert_eq!(jobs["ci"]["needs"].as_str(), Some("browser-gate"));
+    let required_step = &jobs["ci"]["steps"][0];
+    assert_eq!(
+        required_step["env"]["BROWSER_GATE_RESULT"].as_str(),
+        Some("${{ needs.browser-gate.result }}")
+    );
+    let required_script = required_step["run"].as_str().unwrap();
+    for result in ["success", "failure", "cancelled", "skipped"] {
+        let output = Command::new("bash")
+            .args(["-c", required_script])
+            .env("BROWSER_GATE_RESULT", result)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), result == "success", "{result}");
+    }
+
+    let gate = &jobs["browser-gate"];
+    let steps = gate["steps"].as_sequence().unwrap();
+    assert_eq!(steps[0]["with"]["fetch-depth"].as_i64(), Some(2));
+    assert_eq!(
+        steps[0]["with"]["persist-credentials"].as_bool(),
+        Some(false)
+    );
+    assert!(steps
+        .iter()
+        .any(|step| step["uses"].as_str() == Some("./.github/actions/setup-native-browser")));
+    assert!(steps.iter().any(|step| step["run"]
+        .as_str()
+        .is_some_and(|run| run.contains("native-browser-integration.sh pull-request"))));
+    let artifact = steps.last().unwrap();
+    assert!(artifact["if"].as_str().unwrap().contains("always()"));
+    let paths = artifact["with"]["path"].as_str().unwrap();
+    assert!(paths.contains("target/nextest/ci/junit.xml"));
+    assert!(paths.contains("/tmp/navigator-native-browser/*.log"));
+
+    let scope = steps
+        .iter()
+        .find(|step| step["id"].as_str() == Some("scope"))
+        .unwrap();
+    let scope_script = scope["run"].as_str().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = directory.path();
+    let output_path = fixture.join("output");
+    for (path, browser) in [
+        ("portal/src/example.rs", true),
+        ("views/i18n/en.toml", true),
+        ("server/tests/browser_e2e.rs", true),
+        ("store/seeds/sample/Project.yaml", true),
+        ("store/postgres/schema.sql", true),
+        ("docs/example.md", false),
+        ("", true),
+    ] {
+        let probe =
+            format!("git() {{ printf '%s\\n' \"$SYNTHETIC_CHANGED_PATH\"; }}\n{scope_script}");
+        let output = Command::new("bash")
+            .args(["-c", &probe])
+            .env("SYNTHETIC_CHANGED_PATH", path)
+            .env("GITHUB_OUTPUT", &output_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{path}: {:?}", output.stderr);
+        assert_eq!(
+            std::fs::read_to_string(&output_path).unwrap(),
+            format!("run={browser}\n"),
+            "{path}"
+        );
+        std::fs::remove_file(&output_path).unwrap();
+    }
+}
+
+#[test]
+fn the_browser_gate_refuses_a_failed_control_and_missing_sample_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = directory.path();
+    let report = fixture.join("junit.xml");
+    let log = fixture.join("browser.log");
+    std::fs::write(&log, "").unwrap();
+
+    for control_missing in [false, true] {
+        let failure = if control_missing {
+            "<failure>Closed control missing</failure>"
+        } else {
+            ""
+        };
+        std::fs::write(
+            &report,
+            format!(
+                r#"<testsuites>
+                    <testsuite name="server::browser_e2e" tests="1">
+                        <testcase name="project_views_fit_and_switch_to_closed">{failure}</testcase>
+                    </testsuite>
+                    <testsuite name="server::accessibility_e2e" tests="1"><testcase/></testsuite>
+                    <testsuite name="server::notation_preview_layout" tests="1"><testcase/></testsuite>
+                </testsuites>"#
+            ),
+        )
+        .unwrap();
+        let output = Command::new("python3")
+            .arg(repo_file_path("scripts/check-browser-results.py"))
+            .arg(&report)
+            .arg(&log)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), !control_missing, "{output:?}");
+    }
+
+    let helper = repo_file(".github/scripts/native-browser-integration.sh");
+    let function = helper
+        .split_once("require_sample_projects()")
+        .unwrap()
+        .1
+        .split_once("\nstartup_alive()")
+        .unwrap()
+        .0;
+    let probe = format!("require_sample_projects(){function}\nrequire_sample_projects");
+    for code in ["sample-litigation", "sample-transactional", "sample-estate"] {
+        let sample = fixture.join(".devx/sample-projects").join(code);
+        std::fs::create_dir_all(&sample).unwrap();
+        std::fs::write(sample.join("navigator.yaml"), "project: synthetic\n").unwrap();
+    }
+    let check = || {
+        Command::new("bash")
+            .args(["-c", &probe])
+            .current_dir(fixture)
+            .output()
+            .unwrap()
+    };
+    assert!(check().status.success());
+    std::fs::remove_file(fixture.join(".devx/sample-projects/sample-estate/navigator.yaml"))
+        .unwrap();
+    let output = check();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("sample-estate"));
+}
+
+#[test]
+fn browser_launch_provisions_the_fixture_and_selects_host_or_exact_image() {
+    let helper = repo_file(".github/scripts/native-browser-integration.sh");
+    let shared = helper
+        .split_once("# Same pinned digest and readiness boundary")
+        .unwrap()
+        .1
+        .split_once("# This is the same persisted operation")
+        .unwrap()
+        .0;
+    let trace = r#"
+set -Eeuo pipefail
+private="$PWD/private"
+public="$PWD/public"
+base=http://localhost:2000
+fixture=synthetic-fixture
+cleanup_failed=false
+if [ "$mode" = release ]; then
+    image_container_id="$(printf '%064d' 1)"
+    server_image=neon-server:ci-synthetic
+fi
+docker() {
+    case "$1 $2" in
+        'run -d'|'exec synthetic-fixture') return 0 ;;
+        'exec -i') grep -qx 'SELECT 1;' ;;
+        'port synthetic-fixture') printf '127.0.0.1:25432\n' ;;
+        'image inspect')
+            test "$3" = "$server_image"
+            printf 'sha256:%064d\n' 2
+            ;;
+        *) return 22 ;;
+    esac
+}
+setsid() { printf 'browser argument: %s\n' "$@"; return "$launch_status"; }
+stop_browser() { :; }
+redact() { cp "$private/browser.log" "$public/browser.log"; }
+python3() { printf 'checked browser report\n'; }
+resources() { :; }
+"#;
+    let probe = format!("{trace}\n# Same pinned digest and readiness boundary{shared}\nprintf 'reached release continuation\\n'");
+    for (mode, launch_status) in [("pull-request", 0), ("release", 0), ("pull-request", 42)] {
+        let temp = tempfile::tempdir().unwrap();
+        for folder in ["private", "public", "k8s/postgres", "store/postgres"] {
+            std::fs::create_dir_all(temp.path().join(folder)).unwrap();
+        }
+        std::fs::write(
+            temp.path().join("k8s/postgres/kustomization.yaml"),
+            "newName: example/postgres\ndigest: sha256:fixture\n",
+        )
+        .unwrap();
+        std::fs::write(temp.path().join("store/postgres/schema.sql"), "SELECT 1;\n").unwrap();
+        let output = Command::new("bash")
+            .args(["-c", &probe])
+            .env("mode", mode)
+            .env("launch_status", launch_status.to_string())
+            .current_dir(temp.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(launch_status),
+            "{mode}: {output:?}"
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains("NAVIGATOR_TEST_POSTGRES_PORT=25432"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("browser argument: browser-e2e"), "{stdout}");
+        assert!(
+            stdout.contains("browser argument: http://localhost:2000"),
+            "{stdout}"
+        );
+        assert_eq!(
+            stdout.contains("checked browser report"),
+            launch_status == 0,
+            "{stdout}"
+        );
+        for (name, value) in [
+            ("NAV_BROWSER_IMAGE_CONTAINER", format!("{:064}", 1)),
+            ("NAV_BROWSER_IMAGE_ID", format!("sha256:{:064}", 2)),
+            (
+                "NAV_BROWSER_IMAGE_REPO_ROOT",
+                "/tmp/navigator-image-repos".to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                stdout.contains(&format!("browser argument: {name}={value}")),
+                mode == "release",
+                "{stdout}"
+            );
+        }
+        assert_eq!(
+            stdout.contains("reached release continuation"),
+            mode == "release",
+            "{stdout}"
         );
     }
 }

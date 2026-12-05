@@ -64,13 +64,15 @@ The full native development harness uses existing capturing providers only under
 simulated-matter configuration. Those captures neither send external effects nor certify live-provider behavior. A
 successful fixture or local startup is not retained-work handover or recovery acceptance.
 
-## Native deploy browser gate
+## Native browser gates
 
-The `.github/workflows/deploy.yml` integration job provisions its native tier through the ordinary quickstart CLI, then
-verifies the exact built application image as nonroot. It requires native admission, persisted DBOS workflow replay
-across host/image restart, and all three hydrated browser suites. Its independent practice previews use owned PostgreSQL
-fixtures. Use the PostgreSQL fixture for focused tests. The KIND gate covers the exact application image, browser
-checks, and durable checkpoints through restart.
+Pull requests that change rendered surfaces or their fixtures run the browser suites against the PR merge commit in an
+owned quickstart tier. The required CI result includes the browser result. The JUnit report and retry log are available
+as PR artifacts.
+
+Release integration uses the same suites against the exact built application image as nonroot. It also requires native
+admission and persisted DBOS workflow replay across host and image restart. Both gates use owned PostgreSQL fixtures for
+their independent practice previews.
 
 ## Run tests
 

@@ -2,6 +2,11 @@
 # The CLI owns native provisioning. This runner owns only its children and fixture server.
 set -Eeuo pipefail
 umask 077
+mode=${1:-release}
+case "$mode" in
+  release | pull-request) ;;
+  *) echo 'Expected release or pull-request browser mode' >&2; exit 2 ;;
+esac
 # Every child in this native lane must refuse an embedded Source engine.
 export NAVIGATOR_FORBID_SURREAL=1
 root="$PWD"
@@ -184,6 +189,16 @@ stop_host() {
   fi
 }
 
+require_sample_projects() {
+  local code
+  for code in sample-litigation sample-transactional sample-estate; do
+    if [ ! -s ".devx/sample-projects/$code/navigator.yaml" ]; then
+      printf 'Required synthetic sample Project is missing or empty: %s\n' "$code" >&2
+      return 1
+    fi
+  done
+}
+
 startup_alive() {
   if kill -0 "$supervisor" 2>/dev/null; then return 0; fi
   local startup_status=0
@@ -330,18 +345,23 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-resources before-image-load
-# Artifact identity is separate from host-server execution.
-for image in navigator-web neon-server; do
-  docker load -i "/tmp/ci-images/$image.tar" > "$private/load-$image.log"
-  rm -- "/tmp/ci-images/$image.tar"
-done
-resources after-image-load
-server_image="neon-server:ci-${GITHUB_SHA:?}"
-test "$(docker image inspect "$server_image" --format '{{.Id}}')" = \
-     "$(docker image inspect "navigator-web:ci-$GITHUB_SHA" --format '{{.Id}}')"
-test "$(docker image inspect "$server_image" --format '{{.Config.User}}')" = 'nonroot:nonroot'
-docker image inspect "$server_image" --format '{{.Id}}' > "$public/image-id.txt"
+if [ "$mode" = release ]; then
+  resources before-image-load
+  # Artifact identity is separate from host-server execution.
+  for image in navigator-web neon-server; do
+    docker load -i "/tmp/ci-images/$image.tar" > "$private/load-$image.log"
+    rm -- "/tmp/ci-images/$image.tar"
+  done
+  resources after-image-load
+  server_image="neon-server:ci-${GITHUB_SHA:?}"
+  test "$(docker image inspect "$server_image" --format '{{.Id}}')" = \
+       "$(docker image inspect "navigator-web:ci-$GITHUB_SHA" --format '{{.Id}}')"
+  test "$(docker image inspect "$server_image" --format '{{.Config.User}}')" = 'nonroot:nonroot'
+  docker image inspect "$server_image" --format '{{.Id}}' > "$public/image-id.txt"
+else
+  test "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}"
+  export NAVIGATOR_DBOS_INBOX_ATTACHMENT_FILING_ENABLED=true
+fi
 mkdir -p "$private/poison"
 for engine in restate surreal surrealdb; do
   printf '#!/usr/bin/env bash\ntouch /tmp/navigator-browser-legacy-engine-invoked\nexit 99\n' > "$private/poison/$engine"
@@ -367,14 +387,13 @@ curl -fsS "$base/app/readyz" >/dev/null
 target/debug/hudson ops postgres ready --json > "$private/admission.log" 2>&1
 target/debug/hudson dev e2e > "$private/native-smoke.log" 2>&1
 curl -fsS "http://localhost:${NAVIGATOR_KIND_FORGEJO_PORT:?}/api/healthz" >/dev/null
-for code in sample-litigation sample-transactional sample-estate; do
-  test -s ".devx/sample-projects/$code/navigator.yaml"
-done
+require_sample_projects
 
 kubectl -n navigator exec navigator-postgres-0 -c postgres -- \
   psql -X -qAt -U postgres -d "$NAVIGATOR_POSTGRES_DATABASE" -v ON_ERROR_STOP=1 -c \
   "SELECT count(DISTINCT p.code) = 3 FROM project p JOIN matter_page m ON m.project_id = p.id WHERE p.code IN ('sample-litigation','sample-transactional','sample-estate') AND p.firm_id IS NOT NULL" | grep -qx t
 
+if [ "$mode" = release ]; then
 # Match the signed quickstart's actual operation/checkpoint binding before restart.
 python3 - "$private/machine" <<'PY'
 import json, os, pathlib, sys, urllib.request, uuid
@@ -484,6 +503,8 @@ assert version['commit_full'] == os.environ['GITHUB_SHA']
 pathlib.Path(sys.argv[2]).write_text(json.dumps(version, sort_keys=True))
 PY
 target/debug/hudson ops assets verify --base-url "$base/public" > "$private/image-assets.log" 2>&1
+fi
+
 # Same pinned digest and readiness boundary as the covered native fixture lane.
 pg_image="$(awk '/newName:/ {name=$2} /digest: sha256:/ {print name "@" $2; exit}' k8s/postgres/kustomization.yaml)"
 test -n "$pg_image"
@@ -501,14 +522,25 @@ done
 $ready
 fixture_port="$(docker port "$fixture" 5432/tcp | sed -n 's/^127\.0\.0\.1://p')"
 [[ "$fixture_port" =~ ^[0-9]+$ ]]
-image_id="$(docker image inspect "$server_image" --format '{{.Id}}')"
-container_id="$image_container_id"
+printf 'Browser fixture mode: %s\n' "$mode" > "$private/browser.log"
+browser_env=(
+  "NAVIGATOR_TEST_POSTGRES_PORT=$fixture_port"
+  NAVIGATOR_TEST_POSTGRES_DATABASE=smoke
+  NAVIGATOR_FORBID_SURREAL=1
+)
+if [ "$mode" = release ]; then
+  browser_image_id="$(docker image inspect "$server_image" --format '{{.Id}}' 2>> "$private/browser.log")"
+  [[ "$image_container_id" =~ ^[a-f0-9]{64}$ && "$browser_image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+  browser_env+=(
+    "NAV_BROWSER_IMAGE_CONTAINER=$image_container_id"
+    "NAV_BROWSER_IMAGE_ID=$browser_image_id"
+    NAV_BROWSER_IMAGE_REPO_ROOT=/tmp/navigator-image-repos
+  )
+fi
 # An owned process group also contains Nextest/driver descendants on cancellation.
-setsid env NAVIGATOR_TEST_POSTGRES_PORT="$fixture_port" NAVIGATOR_TEST_POSTGRES_DATABASE=smoke \
-    NAVIGATOR_FORBID_SURREAL=1 \
-    NAV_BROWSER_IMAGE_CONTAINER="$container_id" NAV_BROWSER_IMAGE_ID="$image_id" \
-    NAV_BROWSER_IMAGE_REPO_ROOT=/tmp/navigator-image-repos \
-    target/debug/hudson dev browser-e2e --base-url "$base" > "$private/browser.log" 2>&1 &
+setsid env -u NAV_BROWSER_IMAGE_CONTAINER -u NAV_BROWSER_IMAGE_ID -u NAV_BROWSER_IMAGE_REPO_ROOT \
+    "${browser_env[@]}" \
+    target/debug/hudson dev browser-e2e --base-url "$base" >> "$private/browser.log" 2>&1 &
 browser_supervisor=$!
 if wait "$browser_supervisor"; then
   stop_browser
@@ -523,6 +555,7 @@ python3 scripts/check-browser-results.py target/nextest/ci/junit.xml "$public/br
 
 
 resources after-browser-suites
+if [ "$mode" = pull-request ]; then exit 0; fi
 # This is the same persisted operation across host shutdown and exact image boot.
 python3 - "$private/machine" <<'PY'
 import json, os, pathlib, sys, urllib.request

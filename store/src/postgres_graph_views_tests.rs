@@ -343,6 +343,86 @@ async fn conflict_walk_admits_only_relationships_attributed_to_the_screening_fir
 }
 
 #[tokio::test]
+async fn historical_relationship_provenance_is_visible_only_after_firm_attribution() {
+    use crate::conflicts::NodeRef;
+    use crate::postgres_graph::{firm_conflict_traversal, project_graph};
+
+    let (options, database) = fresh_schema().await.expect("require real AGE fixture");
+    let pg = connect(&options, &database).await;
+    let f = seed(&pg).await;
+    let source = uuid::Uuid::now_v7();
+    let name = "Synthetic Lead's $name";
+
+    sqlx::query("UPDATE person SET name = $1 WHERE id = $2")
+        .bind(name)
+        .bind(f.lead)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE relationship SET source_id = $1 WHERE kind = 'related_party'")
+        .bind(serde_json::json!({"tb": "relationship_log", "id": {"Uuid": source}}))
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    project_graph(&pg).await.unwrap();
+
+    let anchors = [NodeRef::person(f.lead)];
+    let hidden = firm_conflict_traversal(&pg, f.firm_b, &anchors)
+        .await
+        .unwrap();
+    assert!(hidden.is_empty());
+
+    sqlx::query(
+        "UPDATE relationship SET project_id = $1, firm_id = $2 WHERE kind = 'related_party'",
+    )
+    .bind(f.matter_two)
+    .bind(f.firm_b)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+
+    let own = firm_conflict_traversal(&pg, f.firm_b, &anchors)
+        .await
+        .unwrap();
+    let [edge] = own.as_slice() else {
+        panic!("the reviewed attribution admits exactly one relationship");
+    };
+    assert_eq!(edge.from_id, f.lead.to_string());
+    assert_eq!(edge.to_id, f.opposing.to_string());
+    assert_eq!(edge.from_name.as_deref(), Some(name));
+    assert_eq!(edge.kind, "related_party");
+    assert_eq!(edge.confidence_pct, 60);
+
+    let view = project_view(&pg, f.matter_two, 2).await.unwrap();
+    let edge = view
+        .edges
+        .iter()
+        .find(|edge| edge.kind.as_deref() == Some("related_party"))
+        .unwrap();
+    assert_eq!(edge.source_kind.as_deref(), Some("disclosure"));
+    assert_eq!(edge.confidence_pct, Some(60));
+    let projected_source: String = sqlx::query_scalar(
+        "SELECT properties::text::jsonb->>'source_id' FROM navigator_graph.\"RELATIONSHIP\" WHERE properties::text::jsonb->>'kind' = $1",
+    )
+    .bind("related_party")
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(projected_source, source.to_string());
+
+    let foreign = firm_conflict_traversal(&pg, f.firm_a, &anchors)
+        .await
+        .unwrap();
+    assert_eq!(foreign.len(), 1);
+    assert_eq!(foreign[0].kind, "adverse_to");
+    let missing = [NodeRef::person(uuid::Uuid::now_v7())];
+    assert!(firm_conflict_traversal(&pg, f.firm_b, &missing)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
 async fn intake_blocks_on_unattributed_evidence_without_disclosing_it() {
     let Some((options, database)) = fresh_schema().await else {
         return;
@@ -864,4 +944,93 @@ async fn project_rows_derive_the_lawyer_and_firm_graphs() {
         }
     );
     assert!(derived_rows(&pg).await.is_empty());
+}
+
+/// The replay arrives through the same checked loader as an ordinary write.
+async fn replay_relationship(
+    pg: &PostgresDb,
+    payload: serde_json::Value,
+) -> Result<(), crate::postgres_graph::GraphError> {
+    let mut connection = pg.pool().acquire().await.unwrap();
+    crate::postgres_graph::load_edge(&mut connection, "relationship", payload).await
+}
+
+#[tokio::test]
+async fn age_rebuild_converges_after_duplicate_and_stale_relationship_replays() {
+    use crate::conflicts::NodeRef;
+    use crate::postgres_graph::{
+        firm_conflict_traversal, project_graph, validate_graph, GraphError,
+    };
+    use serde_json::json;
+
+    let (options, database) = fresh_schema().await.expect("require real AGE fixture");
+    let pg = connect(&options, &database).await;
+    let f = seed(&pg).await;
+    let source_id: String =
+        sqlx::query_scalar("SELECT source_id #>> '{}' FROM relationship WHERE kind = 'adverse_to'")
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    let payload = |kind, target, confidence, source_kind, source_id| {
+        json!({
+            "from_id": f.lead, "from_kind": "person", "to_id": target, "to_kind": "person",
+            "kind": kind, "confidence_pct": confidence, "source_kind": source_kind,
+            "source_id": source_id, "detail": null,
+        })
+    };
+    let retained = payload(
+        "adverse_to",
+        f.client,
+        80,
+        "manual",
+        Some(source_id.as_str()),
+    );
+    let deleted = payload("related_party", f.opposing, 60, "disclosure", None);
+    assert!(validate_graph(&pg).await.unwrap().is_clean());
+
+    // Simulate redelivery in reverse source order, including a duplicate.
+    for replay in [&deleted, &retained, &retained] {
+        replay_relationship(&pg, replay.clone()).await.unwrap();
+    }
+    assert!(!validate_graph(&pg).await.unwrap().is_clean());
+
+    sqlx::query("DELETE FROM relationship WHERE kind = 'related_party'")
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let stale = replay_relationship(&pg, deleted).await.unwrap_err();
+    let GraphError::Store(sqlx::Error::Database(stale)) = stale else {
+        panic!("deleted source must be rejected by the checked AGE loader");
+    };
+    assert_eq!(stale.code().as_deref(), Some("23514"));
+
+    for _ in 0..2 {
+        let projection = project_graph(&pg).await.unwrap();
+        assert_eq!(projection.edges.get("RELATIONSHIP"), Some(&1));
+        let validation = validate_graph(&pg).await.unwrap();
+        assert!(validation.is_clean(), "{validation:?}");
+
+        let anchors = [NodeRef::person(f.lead)];
+        let own = firm_conflict_traversal(&pg, f.firm_a, &anchors)
+            .await
+            .unwrap();
+        let [edge] = own.as_slice() else {
+            panic!("the rebuild retains one attributed relationship");
+        };
+        assert_eq!(edge.kind, "adverse_to");
+        assert_eq!(edge.confidence_pct, 80);
+        assert_eq!(edge.to_id, f.client.to_string());
+        assert!(firm_conflict_traversal(&pg, f.firm_b, &anchors)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let projected_sources: Vec<String> = sqlx::query_scalar(
+            "SELECT properties::text::jsonb->>'source_id' FROM navigator_graph.\"RELATIONSHIP\"",
+        )
+        .fetch_all(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(projected_sources, [source_id.as_str()]);
+    }
 }
