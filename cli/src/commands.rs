@@ -18,6 +18,9 @@ use crate::{
     closing_trailer, document_layout, document_sync, legal_plans, login, palette, projects, remote,
 };
 
+#[path = "mercury_receipts.rs"]
+mod mercury_receipts;
+
 #[path = "relationship_log.rs"]
 mod relationship_log;
 
@@ -69,6 +72,11 @@ enum Command {
     Downloads {
         #[command(subcommand)]
         action: crate::downloads::DownloadsCmd,
+    },
+    /// Review and file evidence for the Firm Journal.
+    Journal {
+        #[command(subcommand)]
+        action: mercury_receipts::Command,
     },
     /// Manage the Firm's Legal Plans through the site API.
     #[command(hide = true)]
@@ -697,6 +705,7 @@ fn run() -> ExitCode {
         Command::Inbox { action } => runtime().block_on(crate::inbox::run(action)),
         Command::Conflict { action } => runtime().block_on(crate::conflict_check::run(action)),
         Command::Downloads { action } => runtime().block_on(crate::downloads::run(action)),
+        Command::Journal { action } => runtime().block_on(mercury_receipts::run(action)),
         Command::Counsel { action } => runtime().block_on(crate::counsel::run(action)),
         Command::LegalPlans { firm, host, action } => {
             runtime().block_on(crate::legal_plans::run(firm, host, action))

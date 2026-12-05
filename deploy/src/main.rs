@@ -3623,7 +3623,6 @@ mod command_boundary_tests {
         "dev",
         "forms",
         "help",
-        "journal",
         "lsp",
         "ops",
         "person",
@@ -3631,6 +3630,22 @@ mod command_boundary_tests {
         "quickstart",
         "same-day",
         "scraper",
+    ];
+
+    /// The journal namespace contains distinct commands in each binary.
+    const HUDSON_JOURNAL_VERBS: &[&str] = &[
+        "audits",
+        "help",
+        "import",
+        "list",
+        "mercury",
+        "migrate",
+        "migration-triage",
+        "post",
+        "preview",
+        "reconcile",
+        "statement",
+        "status",
     ];
 
     /// Hidden site spellings awaiting their application API boundary.
@@ -3682,6 +3697,13 @@ mod command_boundary_tests {
             PENDING_SITE_VERBS,
             &[],
             "site ",
+        );
+        assert_classified(
+            hudson.find_subcommand("journal").expect("hudson journal"),
+            navigator.find_subcommand("journal"),
+            HUDSON_JOURNAL_VERBS,
+            &[],
+            "journal ",
         );
         let hudson_notation = hudson.find_subcommand("notation").expect("hudson notation");
         assert_classified(

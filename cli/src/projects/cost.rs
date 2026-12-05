@@ -198,22 +198,51 @@ struct MercuryCandidate {
     payee: String,
 }
 
+#[derive(serde::Deserialize)]
+struct Review {
+    receipt: model::documents::ReceiptMetadata,
+    source_reference: Option<String>,
+    mercury_available: bool,
+    candidates: Vec<MercuryCandidate>,
+}
+
+async fn receipt_review(
+    host: Option<&str>,
+    project: Option<&str>,
+    receipt_document_id: Uuid,
+    occurred_on: NaiveDate,
+) -> Result<Review> {
+    let (body, _) =
+        receipt_command(host, project, receipt_document_id, occurred_on, true, None).await?;
+    serde_json::from_str(&body).context("parse receipt review response")
+}
+
+pub(crate) async fn verify_mercury_receipt_match(
+    host: Option<&str>,
+    project: &str,
+    receipt_document_id: Uuid,
+    occurred_on: NaiveDate,
+    transaction_id: Uuid,
+) -> Result<()> {
+    let review = receipt_review(host, Some(project), receipt_document_id, occurred_on).await?;
+    anyhow::ensure!(
+        review.mercury_available
+            && review.source_reference.is_none()
+            && review.candidates.iter().any(|candidate| {
+                candidate.id == transaction_id && candidate.occurred_on == occurred_on
+            }),
+        "the selected transaction was not verified in the Project's Firm Mercury account"
+    );
+    Ok(())
+}
+
 async fn preview(
     host: Option<&str>,
     project: Option<&str>,
     receipt_document_id: Uuid,
     occurred_on: NaiveDate,
 ) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    struct Review {
-        receipt: model::documents::ReceiptMetadata,
-        source_reference: Option<String>,
-        mercury_available: bool,
-        candidates: Vec<MercuryCandidate>,
-    }
-    let (body, _) =
-        receipt_command(host, project, receipt_document_id, occurred_on, true, None).await?;
-    let review: Review = serde_json::from_str(&body).context("parse receipt review response")?;
+    let review = receipt_review(host, project, receipt_document_id, occurred_on).await?;
     let receipt = review.receipt;
     println!(
         "{} {}.{:02} · {} · {} · {}",
