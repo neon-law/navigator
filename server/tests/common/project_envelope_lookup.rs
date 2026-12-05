@@ -502,6 +502,116 @@ async fn a_signature_packet_draft_is_created_unsent_at_its_reported_positions() 
     assert_eq!(sends, 0, "a draft is never dispatched");
 }
 
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Each response belongs to one retainer and provider fixture.
+async fn a_filed_retainer_can_be_audited_and_adopted_without_sending_or_new_revisions() {
+    use base64::Engine as _;
+    let http = MockServer::start().await;
+    let account = Uuid::now_v7();
+    let envelope = Uuid::now_v7();
+    let provider = DocuSignSignatureProvider::new(
+        http.uri(),
+        account.to_string(),
+        "local-test",
+        "firm@example.test",
+        "Test Firm",
+    );
+    let Some(fx) = Fixture::new(Some(Arc::new(FixtureConnection(provider)))).await else {
+        return;
+    };
+    fx.participate().await;
+    let firm = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO firm(id,name,slug,status) VALUES($1,'Test Firm','test-firm','active')",
+    )
+    .bind(firm)
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+    fx.assign_project_firm(firm).await;
+    sqlx::query("INSERT INTO person_project_role(person_id,project_id,participation,is_client_dri) VALUES($1,$2,'client',true)")
+        .bind(fx.client).bind(fx.project).execute(fx.pg.pool()).await.unwrap();
+    let signed = pdf::render("Synthetic executed engagement").unwrap();
+    let cert = pdf::render("Synthetic completion certificate").unwrap();
+    let filename = "2026.11.02_engagement-letter_signed.pdf";
+    let upload = fx.upload(json!({
+        "filename":filename, "kind":"onboarding", "content_type":"application/pdf",
+        "visibility":"internal", "slug":filename, "content_base64":base64::engine::general_purpose::STANDARD.encode(&signed),
+    })).await;
+    let status = upload.status();
+    let upload = json(upload).await;
+    assert_eq!(status, StatusCode::CREATED, "{upload}");
+    let asset = upload["current_version"]["asset_id"].as_str().unwrap();
+    let endpoint = format!(
+        "/app/api/projects/{}/documents/{asset}/reconcile-retainer",
+        fx.project
+    );
+    let prefix = format!("/v2.1/accounts/{account}/envelopes/{envelope}");
+    let documents = json!([{"name":"Engagement Agreement.pdf"}]);
+    for (suffix, response) in [
+        (
+            "",
+            json!({"envelopeId":envelope,"status":"completed",
+            "completedDateTime":"2026-11-02T18:00:00-07:00","envelopeDocuments":documents}),
+        ),
+        (
+            "/recipients",
+            json!({"signers":[{"name":"Synthetic Client", "email":"fixture-client@example.test",
+            "status":"completed", "signedDateTime":"2026-11-02T18:00:00-07:00"}]}),
+        ),
+        (
+            "/custom_fields",
+            json!({"textCustomFields":[{"name":"project_code","value":"synthetic-onboarding"}]}),
+        ),
+        ("/documents", json!({"envelopeDocuments":documents})),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("{prefix}{suffix}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .mount(&http)
+            .await;
+    }
+    let digest = store::assets::sha256_hex(&signed);
+    for (suffix, bytes) in [("combined", signed), ("certificate", cert)] {
+        Mock::given(method("GET"))
+            .and(path(format!("{prefix}/documents/{suffix}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+            .mount(&http)
+            .await;
+    }
+    for apply in [false, true, true] {
+        let response = fx
+            .post(
+                &endpoint,
+                fx.lawyer,
+                json!({
+                    "slug":filename,"sha256":digest,"envelope_id":envelope,"apply":apply,
+                }),
+            )
+            .await;
+        let status = response.status();
+        let response = json(response).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["execution_verified"], apply);
+        assert_eq!(response["status"], if apply { "active" } else { "pitch" });
+        assert_eq!(response["asset_id"], asset);
+    }
+    assert_eq!(fx.status().await["status"], "active");
+    assert_eq!(
+        store::onboarding::revisions(&fx.pg, fx.project, filename)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(http
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+}
+
 async fn post_json(
     fx: &Fixture,
     route: String,

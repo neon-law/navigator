@@ -6744,6 +6744,30 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/documents/{asset_id}/reconcile-retainer": {
+          "post": {
+            "summary": "Verify previously filed DocuSign onboarding evidence",
+            "description": "Verify the current Project revision, Project client, owning Firm account, complete signer records, and exact completed PDF. With apply, record the provider timestamp on the existing revision.",
+            "parameters": [
+              {"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},
+              {"name":"asset_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}
+            ],
+            "requestBody":{"required":true,"content":{"application/json":{"schema":{
+              "type":"object","required":["slug","sha256","envelope_id"],
+              "properties":{
+                "slug":{"type":"string"},"sha256":{"type":"string"},"envelope_id":{"type":"string","format":"uuid"},
+                "apply":{"type":"boolean","default":false}
+              }
+            }}}},
+            "responses":{
+              "200":{"description":"Completion evidence verified"},
+              "401":{"description":"No authenticated session"},
+              "403":{"description":"Lawyer tier required"},
+              "404":{"description":"Project unavailable or outside the caller's scope"},
+              "422":{"description":"The signed retainer could not be verified"}
+            }
+          }
+        },
         "/app/api/projects/{id}/documents/{asset_id}/verify-dropbox-sign": {
           "post": {
             "summary": "Record lawyer verification of an exported Dropbox Sign retainer",

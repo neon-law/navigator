@@ -47,6 +47,8 @@ pub const SECTION_DATA_CODE: &str = "Y023";
 /// `Y024` — the `scrapers:` section is not shaped as the scraper commands
 /// parse it.
 pub const SCRAPERS_CODE: &str = "Y024";
+/// `Y029` — a historical `DocuSign` retainer must name a provider, envelope and existing signed PDF slug.
+pub const ESIGNATURE_RETAINER_CODE: &str = "Y029";
 
 /// Every top-level key `navigator.yaml` may carry.
 ///
@@ -74,6 +76,7 @@ const PROJECT_KEYS: &[&str] = &[
     "calendar_id",
     "client_dri",
     "drive_folder_id",
+    "esignature_retainer",
     "jurisdiction",
     "host",
     "lawyer_dri",
@@ -144,6 +147,42 @@ pub struct SkillPin {
     pub version: String,
 }
 
+/// A `DocuSign` retainer declaration is a pointer to evidence for verification.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EsignatureRetainer {
+    pub provider: RetainerProvider,
+    pub envelope_id: uuid::Uuid,
+    pub signed_document: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetainerProvider {
+    Docusign,
+}
+
+fn parse_esignature_retainer(value: &serde_yaml::Value) -> Result<EsignatureRetainer, String> {
+    const CONTRACT: &str = "project.esignature_retainer requires provider: docusign, a non-nil envelope_id, and the signed PDF slug";
+    let declaration: EsignatureRetainer =
+        serde_yaml::from_value(value.clone()).map_err(|_| CONTRACT.to_owned())?;
+    let slug = &declaration.signed_document;
+    if declaration.envelope_id.is_nil()
+        || !slug.ends_with("_signed.pdf")
+        || slug.contains(['\\', ':'])
+        || slug.split('/').any(|part| {
+            part.trim().is_empty()
+                || matches!(part, "." | "..")
+                || part.chars().any(char::is_control)
+        })
+        || slug.starts_with("blobs/")
+        || slug.starts_with("documents/")
+    {
+        return Err(CONTRACT.into());
+    }
+    Ok(declaration)
+}
+
 /// A Project repository's root manifest.
 ///
 /// Unknown keys are not stored: [`lint`] refuses them before a caller reads
@@ -170,6 +209,8 @@ pub struct Manifest {
     /// setup` creates or adopts the folder and `navigator project set
     /// --drive-folder` records it here.
     pub drive_folder_id: Option<String>,
+    /// Signed retainer to verify against the owning Firm's provider.
+    pub esignature_retainer: Option<EsignatureRetainer>,
     /// The Project’s governing jurisdiction code.
     pub jurisdiction: Option<String>,
     pub no_live_row: Option<serde_yaml::Value>,
@@ -966,6 +1007,17 @@ fn lint_nested_project(path: &Path, project: &serde_yaml::Mapping) -> Vec<Manife
         }
     }
 
+    if let Some(value) = project.get("esignature_retainer") {
+        if let Err(message) = parse_esignature_retainer(value) {
+            findings.push(ManifestFinding::at(
+                path,
+                1,
+                ESIGNATURE_RETAINER_CODE,
+                message,
+            ));
+        }
+    }
+
     let Some(host) = project.get("host").and_then(scalar_string) else {
         findings.push(ManifestFinding::at(
             path,
@@ -1195,6 +1247,10 @@ pub fn parse(contents: &str) -> Result<Manifest, String> {
             })
             .transpose()?,
         drive_folder_id: values("drive_folder_id")?,
+        esignature_retainer: project_map
+            .and_then(|project| project.get("esignature_retainer"))
+            .map(parse_esignature_retainer)
+            .transpose()?,
         jurisdiction: values("jurisdiction")?,
         no_live_row: mapping.get("no_live_row").cloned(),
         allowed_hosts: parse_reason_map(mapping, "allowed_hosts")?,
@@ -1432,6 +1488,36 @@ fn is_dns_label(label: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn esignature_retainer_requires_an_exact_docusign_envelope_and_safe_slug() {
+        let valid = "project:\n  host: example.test\n  name: example-project\n  esignature_retainer:\n    provider: docusign\n    envelope_id: 04546078-2964-4ceb-bc04-58cb6dfba2a3\n    signed_document: onboarding/engagement-letter_signed.pdf\n";
+        assert_eq!(
+            parse(valid)
+                .unwrap()
+                .esignature_retainer
+                .unwrap()
+                .signed_document,
+            "onboarding/engagement-letter_signed.pdf"
+        );
+        for invalid in [
+            valid.replace("provider: docusign", "provider: other"),
+            valid.replace(
+                "04546078-2964-4ceb-bc04-58cb6dfba2a3",
+                "00000000-0000-0000-0000-000000000000",
+            ),
+            valid.replace("onboarding/engagement-letter", "../engagement-letter"),
+            valid.replace("_signed.pdf", "_certificate.pdf"),
+            valid.replace("signed_document:", "unexpected:"),
+        ] {
+            assert!(parse(&invalid).is_err());
+            assert!(
+                lint_contents(std::path::Path::new("navigator.yaml"), &invalid)
+                    .iter()
+                    .any(|finding| finding.code == ESIGNATURE_RETAINER_CODE)
+            );
+        }
+    }
+
     use super::*;
     use std::collections::BTreeSet;
 
