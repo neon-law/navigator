@@ -38,8 +38,62 @@ jobs:
       - name: Analyze source
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
 
+  browser-gate:
+    name: browser-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+      RUST_MIN_STACK: "33554432"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: check browser scope
+        id: scope
+        if: github.event.pull_request.draft == false
+        run: |
+          run=true
+          if changed="$(git diff --no-renames --name-only HEAD^1 HEAD)" && [ -n "$changed" ]; then
+            if ! grep -qE '^(neon/|portal/|views/|webapp/|server/|features/|store/(src/|seeds/|postgres/)|k8s/|images/postgres/|deploy/src/devx/|\.github/(actions/setup-native-browser/|scripts/native-browser-integration\.sh$|workflows/ci\.yml$)|scripts/check-browser-results\.py$|\.config/nextest\.toml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<< "$changed"; then
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        if: steps.scope.outputs.run == 'true'
+        with:
+          toolchain: 1.98.0
+          targets: wasm32-unknown-unknown
+      - uses: ./.github/actions/setup-native-browser
+        if: steps.scope.outputs.run == 'true'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.scope.outputs.run == 'true'
+        with:
+          shared-key: gate-cli
+          save-if: false
+      - name: build and run the synthetic browser gate
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          cargo build --locked -p hudson --bin hudson --quiet
+          bash .github/scripts/native-browser-integration.sh pull-request
+      - name: retain JUnit and retry outcomes
+        if: always() && steps.scope.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-browser-diagnostics
+          path: |
+            target/nextest/ci/junit.xml
+            /tmp/navigator-native-browser/*.log
+
   ci:
     name: ci
+    needs: browser-gate
+    if: ${{ !cancelled() }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 180
     env:
@@ -48,6 +102,14 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C strip=symbols"
     steps:
+      - name: require the browser gate result
+        env:
+          BROWSER_GATE_RESULT: ${{ needs.browser-gate.result }}
+        run: |
+          if [ "$BROWSER_GATE_RESULT" != success ]; then
+            echo "::error::Browser gate ended with $BROWSER_GATE_RESULT"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2

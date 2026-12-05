@@ -39,7 +39,17 @@ fn native_browser_delegates_lifecycle_and_preserves_the_required_image_gate() {
         .flat_map(|job| job["steps"].as_sequence().unwrap())
         .find(|step| step["name"] == "Install pinned Dioxus CLI")
         .unwrap();
-    let dx = job["steps"]
+    let setup_path = ".github/actions/setup-native-browser";
+    assert!(job["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|step| step["uses"].as_str() == Some("./.github/actions/setup-native-browser")));
+    let setup: Value = serde_yaml::from_str(
+        &fs::read_to_string(root().join(setup_path).join("action.yml")).unwrap(),
+    )
+    .unwrap();
+    let dx = setup["runs"]["steps"]
         .as_sequence()
         .unwrap()
         .iter()
