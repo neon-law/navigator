@@ -123,6 +123,14 @@ fn sample_answers(form_code: &str) -> BTreeMap<String, String> {
             ),
             ("people__trustees", two_people()),
         ],
+        "us__form_w9" => vec![
+            ("entity__taxpayer.name", "Example Manufacturing".to_string()),
+            (
+                "entity__taxpayer.tax_classification",
+                "c_corporation".to_string(),
+            ),
+            ("entity__taxpayer.ein", format!("{}-{}", "00", "0000000")),
+        ],
         "us__naturalization" => vec![
             ("custom_datetime__date_of_birth", "1990-04-12".to_string()),
             ("country__of_birth.name", "Mexico".to_string()),
@@ -1469,6 +1477,7 @@ fn flattened_text_smoke_values(form_code: &str) -> &'static [&'static str] {
         "nv__llc_formation" | "nv__profit_corp_formation" | "nv__business_trust_formation" => {
             &["Neon Law Services", "Aries Client"]
         }
+        "us__form_w9" => &["Example Manufacturing"],
         "us__naturalization" => &["1990-04-12", "maria@example.com", "Santos Gómez", "María"],
         "ca__name_change_petition"
         | "ca__name_change_order_to_show_cause"

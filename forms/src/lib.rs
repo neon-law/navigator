@@ -14,6 +14,7 @@
 //! never a fallback.
 
 pub mod fieldmap;
+mod irs;
 pub mod notation;
 pub mod reauthor;
 
@@ -33,6 +34,8 @@ pub fn fill_values(
 ) -> Result<Option<std::collections::BTreeMap<String, String>>, FieldMapError> {
     match reauthor::manifest(form_code) {
         Some(names) => {
+            let normalized = irs::form_answers(form_code, answers)?;
+            let answers = normalized.as_ref().unwrap_or(answers);
             let names: Vec<String> = names.into_iter().map(ToString::to_string).collect();
             Ok(Some(reauthor::resolve_reauthored_with_title_defaults(
                 &names,
@@ -167,6 +170,18 @@ const NV_SOS_FORMS_URL: &str =
 const USCIS_N400_URL: &str = "https://www.uscis.gov/n-400";
 
 const BUNDLED: &[FormMeta] = &[
+    FormMeta {
+        code: "us__form_w9",
+        jurisdiction: "US",
+        title: "Request for Taxpayer Identification Number and Certification (Form W-9)",
+        origin_url: "https://www.irs.gov/pub/irs-pdf/fw9.pdf",
+        object_path: "forms/united_states/federal/irs/us__form_w9.pdf",
+        sha256_pin: include_str!(
+            "../../templates/notations/forms/united_states/federal/irs/us__form_w9.sha256"
+        ),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
     FormMeta {
         code: "us__naturalization",
         jurisdiction: "US",

@@ -1,0 +1,17 @@
+address__taxpayer.city_state_zip
+address__taxpayer.street
+custom_single_choice__llc_classification
+custom_single_choice__tax_classification
+custom_text__w9_fatca_exemption
+custom_text__w9_other_classification
+custom_text__w9_payee_exemption
+custom_yes_no__foreign_owners
+entity__taxpayer.business_name
+entity__taxpayer.ein_prefix
+entity__taxpayer.ein_suffix
+entity__taxpayer.name
+person__certifying_taxpayer.ssn_first
+person__certifying_taxpayer.ssn_last
+person__certifying_taxpayer.ssn_middle
+unmapped__topmostSubform[0].Page1[0].f1_09[0]
+unmapped__topmostSubform[0].Page1[0].f1_10[0]

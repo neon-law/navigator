@@ -1715,6 +1715,35 @@ fn remove_from_fields_array(doc: &mut Document, acroform_id: ObjectId, field_ids
     }
 }
 
+/// Move fields out of their original trees before assigning a new parent.
+fn detach_field_groups(doc: &mut Document, acroform_id: ObjectId, field_ids: &[ObjectId]) {
+    for &field_id in field_ids {
+        let mut child = field_id;
+        let mut visited = BTreeSet::new();
+        while visited.insert(child) {
+            let parent = doc
+                .get_dictionary(child)
+                .and_then(|field| field.get(b"Parent"))
+                .and_then(Object::as_reference);
+            let Ok(parent) = parent else {
+                remove_from_fields_array(doc, acroform_id, &[child]);
+                break;
+            };
+            let Ok(Object::Array(kids)) = doc
+                .get_dictionary_mut(parent)
+                .and_then(|field| field.get_mut(b"Kids"))
+            else {
+                break;
+            };
+            kids.retain(|object| object.as_reference().ok() != Some(child));
+            if !kids.is_empty() {
+                break;
+            }
+            child = parent;
+        }
+    }
+}
+
 /// Append `field_id` to the AcroForm `/Fields` array.
 fn push_to_fields_array(doc: &mut Document, acroform_id: ObjectId, field_id: ObjectId) {
     if let Some(Object::Dictionary(af)) = doc.objects.get_mut(&acroform_id) {
@@ -1766,6 +1795,7 @@ fn merge_radio(
         }
     }
 
+    detach_field_groups(doc, acroform_id, &member_ids);
     let parent_id = doc.new_object_id();
     for (member, fid) in merge.members.iter().zip(&member_ids) {
         if let Some(Object::Dictionary(dict)) = doc.objects.get_mut(fid) {
@@ -1793,7 +1823,6 @@ fn merge_radio(
     );
     doc.objects.insert(parent_id, Object::Dictionary(parent));
 
-    remove_from_fields_array(doc, acroform_id, &member_ids);
     push_to_fields_array(doc, acroform_id, parent_id);
     Ok(())
 }
@@ -1868,6 +1897,7 @@ fn merge_text_fields(
             )));
         }
     }
+    detach_field_groups(doc, acroform_id, &old_ids);
     let parent_id = doc.new_object_id();
     for fid in &old_ids {
         if let Some(Object::Dictionary(dict)) = doc.objects.get_mut(fid) {
@@ -1890,7 +1920,6 @@ fn merge_text_fields(
     );
     doc.objects.insert(parent_id, Object::Dictionary(parent));
 
-    remove_from_fields_array(doc, acroform_id, &old_ids);
     push_to_fields_array(doc, acroform_id, parent_id);
     Ok(())
 }
@@ -2900,6 +2929,56 @@ mod tests {
             .as_deref(),
             Some("Off")
         );
+    }
+
+    #[test]
+    fn reauthor_detaches_widgets_from_their_original_field_group() {
+        let blank = blank_acroform_with(&[
+            FieldSpec::Checkbox {
+                name: "yes".into(),
+                on_state: "1".into(),
+            },
+            FieldSpec::Checkbox {
+                name: "no".into(),
+                on_state: "2".into(),
+            },
+        ]);
+        let mut doc = Document::load_mem(&blank).unwrap();
+        let (acroform, fields) = locate_acroform(&doc).unwrap();
+        let mut group = Dictionary::new();
+        group.set("T", Object::string_literal("source"));
+        group.set(
+            "Kids",
+            Object::Array(fields.iter().map(|f| Object::Reference(f.id)).collect()),
+        );
+        let group_id = doc.add_object(group);
+        for field in fields {
+            doc.get_dictionary_mut(field.id)
+                .unwrap()
+                .set("Parent", Object::Reference(group_id));
+        }
+        doc.get_dictionary_mut(acroform)
+            .unwrap()
+            .set("Fields", Object::Array(vec![Object::Reference(group_id)]));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let result = reauthor(
+            &bytes,
+            &ReauthorSpec {
+                radios: vec![RadioMergeSpec {
+                    name: "custom_yes_no__election".into(),
+                    members: radio_members(&[("source.yes", "1"), ("source.no", "2")]),
+                }],
+                ..ReauthorSpec::default()
+            },
+        )
+        .unwrap();
+        let result = Document::load_mem(&result).unwrap();
+        let (acroform, fields) = locate_acroform(&result).unwrap();
+        let root = result.get_dictionary(acroform).unwrap();
+        assert_eq!(root.get(b"Fields").unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(fields[0].name, "custom_yes_no__election");
     }
 
     #[test]

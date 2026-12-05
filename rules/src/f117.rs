@@ -49,6 +49,9 @@ struct FrontmatterShape {
 /// role whose value is genuinely one-off narrative or a primitive the
 /// registry has no better shape for — never a glossary noun.
 pub const ALLOWED_CUSTOM_TEXT_ROLES: &[&str] = &[
+    "w9_other_classification", // The taxpayer’s explanation when the official classification is Other.
+    "w9_payee_exemption",      // The IRS exempt payee code, when one applies.
+    "w9_fatca_exemption",      // The IRS reporting exemption code, when one applies.
     // Legal-plan kits (ENG-1271c): one-off narrative about a member's own
     // document or member-directed letter — no glossary noun has this shape.
     "demand",           // What a collection letter or notice demands of the member.

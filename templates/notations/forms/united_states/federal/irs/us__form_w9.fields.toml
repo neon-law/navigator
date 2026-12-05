@@ -1,0 +1,99 @@
+form_code = "us__form_w9"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_01[0]"
+question = "entity__taxpayer.name"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_02[0]"
+question = "entity__taxpayer.business_name"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].f1_03[0]"
+question = "custom_single_choice__llc_classification"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].f1_04[0]"
+question = "custom_text__w9_other_classification"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].c1_2[0]"
+question = "custom_yes_no__foreign_owners"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_05[0]"
+question = "custom_text__w9_payee_exemption"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_06[0]"
+question = "custom_text__w9_fatca_exemption"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Address_ReadOrder[0].f1_07[0]"
+question = "address__taxpayer.street"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Address_ReadOrder[0].f1_08[0]"
+question = "address__taxpayer.city_state_zip"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_11[0]"
+question = "person__certifying_taxpayer.ssn_first"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_12[0]"
+question = "person__certifying_taxpayer.ssn_middle"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_13[0]"
+question = "person__certifying_taxpayer.ssn_last"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_14[0]"
+question = "entity__taxpayer.ein_prefix"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].f1_15[0]"
+question = "entity__taxpayer.ein_suffix"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].c1_1[0]"
+question = "custom_single_choice__tax_classification"
+checked_when = "individual"
+on_state = "1"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].c1_1[1]"
+question = "custom_single_choice__tax_classification"
+checked_when = "c_corporation"
+on_state = "2"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].c1_1[2]"
+question = "custom_single_choice__tax_classification"
+checked_when = "s_corporation"
+on_state = "3"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].c1_1[3]"
+question = "custom_single_choice__tax_classification"
+checked_when = "partnership"
+on_state = "4"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].c1_1[4]"
+question = "custom_single_choice__tax_classification"
+checked_when = "trust_estate"
+on_state = "5"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].c1_1[5]"
+question = "custom_single_choice__tax_classification"
+checked_when = "llc"
+on_state = "6"
+
+[[field]]
+name = "topmostSubform[0].Page1[0].Boxes3a-b_ReadOrder[0].c1_1[6]"
+question = "custom_single_choice__tax_classification"
+checked_when = "other"
+on_state = "7"
