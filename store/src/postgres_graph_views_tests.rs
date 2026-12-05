@@ -343,6 +343,86 @@ async fn conflict_walk_admits_only_relationships_attributed_to_the_screening_fir
 }
 
 #[tokio::test]
+async fn historical_relationship_provenance_is_visible_only_after_firm_attribution() {
+    use crate::conflicts::NodeRef;
+    use crate::postgres_graph::{firm_conflict_traversal, project_graph};
+
+    let (options, database) = fresh_schema().await.expect("require real AGE fixture");
+    let pg = connect(&options, &database).await;
+    let f = seed(&pg).await;
+    let source = uuid::Uuid::now_v7();
+    let name = "Synthetic Lead's $name";
+
+    sqlx::query("UPDATE person SET name = $1 WHERE id = $2")
+        .bind(name)
+        .bind(f.lead)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE relationship SET source_id = $1 WHERE kind = 'related_party'")
+        .bind(serde_json::json!({"tb": "relationship_log", "id": {"Uuid": source}}))
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    project_graph(&pg).await.unwrap();
+
+    let anchors = [NodeRef::person(f.lead)];
+    let hidden = firm_conflict_traversal(&pg, f.firm_b, &anchors)
+        .await
+        .unwrap();
+    assert!(hidden.is_empty());
+
+    sqlx::query(
+        "UPDATE relationship SET project_id = $1, firm_id = $2 WHERE kind = 'related_party'",
+    )
+    .bind(f.matter_two)
+    .bind(f.firm_b)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+
+    let own = firm_conflict_traversal(&pg, f.firm_b, &anchors)
+        .await
+        .unwrap();
+    let [edge] = own.as_slice() else {
+        panic!("the reviewed attribution admits exactly one relationship");
+    };
+    assert_eq!(edge.from_id, f.lead.to_string());
+    assert_eq!(edge.to_id, f.opposing.to_string());
+    assert_eq!(edge.from_name.as_deref(), Some(name));
+    assert_eq!(edge.kind, "related_party");
+    assert_eq!(edge.confidence_pct, 60);
+
+    let view = project_view(&pg, f.matter_two, 2).await.unwrap();
+    let edge = view
+        .edges
+        .iter()
+        .find(|edge| edge.kind.as_deref() == Some("related_party"))
+        .unwrap();
+    assert_eq!(edge.source_kind.as_deref(), Some("disclosure"));
+    assert_eq!(edge.confidence_pct, Some(60));
+    let projected_source: String = sqlx::query_scalar(
+        "SELECT properties::text::jsonb->>'source_id' FROM navigator_graph.\"RELATIONSHIP\" WHERE properties::text::jsonb->>'kind' = $1",
+    )
+    .bind("related_party")
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(projected_source, source.to_string());
+
+    let foreign = firm_conflict_traversal(&pg, f.firm_a, &anchors)
+        .await
+        .unwrap();
+    assert_eq!(foreign.len(), 1);
+    assert_eq!(foreign[0].kind, "adverse_to");
+    let missing = [NodeRef::person(uuid::Uuid::now_v7())];
+    assert!(firm_conflict_traversal(&pg, f.firm_b, &missing)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
 async fn intake_blocks_on_unattributed_evidence_without_disclosing_it() {
     let Some((options, database)) = fresh_schema().await else {
         return;
