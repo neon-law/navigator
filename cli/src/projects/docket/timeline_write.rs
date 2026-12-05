@@ -1,16 +1,9 @@
 //! Writing a Docket Entry row's [Case Timeline](crate::projects::docket::case_timeline)
 //! record into the checkout, and reconciling the folder it holds.
 //!
-//! The docket verbs (`add`, `ingest`, `link-document`, `supersede`) call
-//! [`write_after`] with the row the store read back, so every write leaves
-//! the checkout's `documents/Case Timeline/` holding the record the row
-//! renders. `navigator project sync` calls [`plan`] for the same
-//! reconciliation across every entry at once: a missing or stale record is
-//! rewritten from its row, and a record no row names any more is removed.
-//! The records are renderings the store owns — the canonical `case-timeline`
-//! skill keeps the docket in Navigator, never a hand-edited memo — so the
-//! gate ([`super::super::document_check::check_timeline_records`]) refuses a
-//! record that disagrees with its row.
+//! Docket entries live in Navigator. Existing checkouts that have a Case
+//! Timeline folder can continue to reconcile their local renderings with live
+//! entries, and the gate checks those renderings for drift.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -23,6 +16,14 @@ use crate::document_sync;
 
 /// The folder below `documents/` the records render into.
 pub const FOLDER: &str = "Case Timeline";
+
+/// Whether a checkout has opted to retain the legacy timeline rendering.
+#[must_use]
+pub fn has_folder(root: &Path) -> bool {
+    root.join(document_sync::DOCUMENT_DIRECTORY)
+        .join(FOLDER)
+        .is_dir()
+}
 
 /// The checkout-relative path of one record file.
 #[must_use]
@@ -73,7 +74,7 @@ pub fn write_after(root: &Path, project_code: &str, row: &Value) -> Result<()> {
     let matching = crate::projects::manifest::read(root)
         .and_then(|manifest| manifest.project)
         .is_some_and(|project| project == project_code);
-    if !matching {
+    if !matching || !has_folder(root) {
         return Ok(());
     }
     // The store write already succeeded; the record is a rendering of it
@@ -122,6 +123,9 @@ pub struct Plan {
 /// planned as a removal. Files that are not records (a lawyer's own note)
 /// are left where they are.
 pub fn plan(root: &Path, rows: &[Value]) -> Result<Plan> {
+    if !has_folder(root) {
+        return Ok(Plan::default());
+    }
     let mut desired: BTreeMap<String, String> = BTreeMap::new();
     for row in rows {
         let record = render(row).map_err(anyhow::Error::msg)?;
@@ -129,33 +133,29 @@ pub fn plan(root: &Path, rows: &[Value]) -> Result<Plan> {
     }
     let mut plan = Plan::default();
     let folder = root.join(document_sync::DOCUMENT_DIRECTORY).join(FOLDER);
-    if folder.is_dir() {
-        document_sync::ensure_documents_tree_is_safe(
-            &root.join(document_sync::DOCUMENT_DIRECTORY),
-        )?;
-        for entry in walkdir::WalkDir::new(&folder).follow_links(false) {
-            let entry = entry.with_context(|| format!("walk {}", folder.display()))?;
-            let name = entry.file_name().to_string_lossy();
-            if !entry.file_type().is_file() || name.starts_with('.') || !name.ends_with(".yaml") {
-                continue;
-            }
-            let relative = entry
-                .path()
-                .strip_prefix(&folder)
-                .context("record path below the folder")?
-                .to_string_lossy()
-                .to_string();
-            let contents = std::fs::read_to_string(entry.path())
-                .with_context(|| format!("read {}", entry.path().display()))?;
-            match desired.remove(relative.as_str()) {
-                Some(yaml) if yaml == contents => {}
-                Some(yaml) => plan.writes.push(Write {
-                    relative: record_relative(&relative),
-                    yaml,
-                    stale: true,
-                }),
-                None => plan.removals.push(record_relative(&relative)),
-            }
+    document_sync::ensure_documents_tree_is_safe(&root.join(document_sync::DOCUMENT_DIRECTORY))?;
+    for entry in walkdir::WalkDir::new(&folder).follow_links(false) {
+        let entry = entry.with_context(|| format!("walk {}", folder.display()))?;
+        let name = entry.file_name().to_string_lossy();
+        if !entry.file_type().is_file() || name.starts_with('.') || !name.ends_with(".yaml") {
+            continue;
+        }
+        let relative = entry
+            .path()
+            .strip_prefix(&folder)
+            .context("record path below the folder")?
+            .to_string_lossy()
+            .to_string();
+        let contents = std::fs::read_to_string(entry.path())
+            .with_context(|| format!("read {}", entry.path().display()))?;
+        match desired.remove(relative.as_str()) {
+            Some(yaml) if yaml == contents => {}
+            Some(yaml) => plan.writes.push(Write {
+                relative: record_relative(&relative),
+                yaml,
+                stale: true,
+            }),
+            None => plan.removals.push(record_relative(&relative)),
         }
     }
     for (file_name, yaml) in desired {
@@ -217,6 +217,7 @@ mod tests {
     fn checkout(manifest: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+        std::fs::create_dir_all(dir.path().join("documents").join(FOLDER)).unwrap();
         dir
     }
 
@@ -257,7 +258,12 @@ mod tests {
     fn a_checkout_for_another_project_is_left_alone() {
         let dir = checkout("host: h.example.com\nproject: other\n");
         write_after(dir.path(), "acme", &row()).unwrap();
-        assert!(!dir.path().join("documents/Case Timeline").exists());
+        assert!(
+            std::fs::read_dir(dir.path().join("documents/Case Timeline"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
@@ -307,6 +313,15 @@ mod tests {
         );
         assert_eq!(planned.writes.len(), 1);
         assert!(!planned.writes[0].stale, "{:?}", planned.writes);
+    }
+
+    #[test]
+    fn a_fresh_checkout_never_creates_a_case_timeline() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("navigator.yaml"), "project: acme\n").unwrap();
+        write_after(dir.path(), "acme", &row()).unwrap();
+        assert_eq!(plan(dir.path(), &[row()]).unwrap(), Plan::default());
+        assert!(!dir.path().join("documents").join(FOLDER).exists());
     }
 
     #[test]

@@ -6295,7 +6295,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
         use wiremock::{Mock, ResponseTemplate};
 
         let raw = SIGNING_QUESTION;
-        let attachment_slug = "mail/signing-1-example.test/2025.10.09_sample-notebook.docx";
+        let attachment_slug = "Emails/signing-1-example.test/2025.10.09_sample-notebook.docx";
         let attachment_id = Uuid::now_v7();
         let parsed = parse_eml_for_filing(raw).expect("the synthetic message parses");
         let attachment_bytes = &parsed.attachments[0].bytes;
@@ -6371,7 +6371,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
         let raw = SIGNING_QUESTION;
         let parsed = parse_eml_for_filing(raw).expect("the message parses");
         assert_eq!(parsed.attachments.len(), 1);
-        let attachment_slug = "mail/signing-1-example.test/2025.10.09_sample-notebook.docx";
+        let attachment_slug = "Emails/signing-1-example.test/2025.10.09_sample-notebook.docx";
         let attachment_id = mock_signing_documents(&server, &documents_door).await;
         let attachment_bytes = &parsed.attachments[0].bytes;
         Mock::given(method("POST"))
@@ -6447,14 +6447,14 @@ SYNTHETIC-DOCX-BYTES\r\n\
         );
         let blob = root
             .path()
-            .join("blobs/mail/signing-1-example.test/2025.10.09_signing-question.eml.yaml");
+            .join("blobs/Emails/signing-1-example.test/2025.10.09_signing-question.eml.yaml");
         let pointer = crate::document_sync::read_pointer(&blob).unwrap().unwrap();
         assert_eq!(
             pointer.current_version.asset_id.to_string(),
             filing_body["source_document"]
         );
         assert_mail_pointer_evidence(&pointer);
-        assert_eq!(pointer.folder.unwrap().as_str(), "Mail (Correspondence)");
+        assert_eq!(pointer.folder.unwrap().as_str(), "Emails");
     }
 
     fn assert_filed_eml_documents(
@@ -6466,7 +6466,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
         let source = bodies
             .iter()
             .find(|body| {
-                body["slug"] == "mail/signing-1-example.test/2025.10.09_signing-question.eml"
+                body["slug"] == "Emails/signing-1-example.test/2025.10.09_signing-question.eml"
             })
             .expect("the raw message files as the source document");
         assert_eq!(source["content_type"], "message/rfc822");
@@ -6481,7 +6481,7 @@ SYNTHETIC-DOCX-BYTES\r\n\
         let attachment = bodies
             .iter()
             .find(|body| {
-                body["slug"] == "mail/signing-1-example.test/2025.10.09_sample-notebook.docx"
+                body["slug"] == "Emails/signing-1-example.test/2025.10.09_sample-notebook.docx"
             })
             .expect("the attachment files under its normalized name");
         assert_eq!(attachment["filename"], "2025.10.09_sample-notebook.docx");

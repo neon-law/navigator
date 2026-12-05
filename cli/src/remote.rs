@@ -3582,6 +3582,56 @@ fn laid_out_bytes_relative(dir: &Path, key: &str, pointer: &str) -> String {
     }
 }
 
+/// A case-insensitive checkout can resolve the new spelling to the source entry.
+fn is_case_alias(source: &Path, target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    if source == target || !source.as_os_str().eq_ignore_ascii_case(target.as_os_str()) {
+        return false;
+    }
+    let (Ok(source), Ok(target)) = (
+        std::fs::symlink_metadata(source),
+        std::fs::symlink_metadata(target),
+    ) else {
+        return false;
+    };
+    source.is_file()
+        && target.is_file()
+        && source.ino() == target.ino()
+        && source.dev() == target.dev()
+        && source.nlink() == 1
+}
+
+fn occupied_move_target(source: &Path, target: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => Ok(!is_case_alias(source, target)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("inspect {}", target.display())),
+    }
+}
+
+fn rename_local_file(source: &Path, target: &Path) -> Result<()> {
+    if !is_case_alias(source, target) {
+        std::fs::rename(source, target)?;
+        return Ok(());
+    }
+    // POSIX rename can treat two spellings of the same directory entry as a no-op.
+    let scratch = tempfile::tempdir_in(source.parent().context("source has no parent")?)?;
+    let staged = scratch.path().join("move");
+    std::fs::rename(source, &staged)?;
+    if let Err(error) = std::fs::rename(&staged, target) {
+        if let Err(restore) = std::fs::rename(&staged, source) {
+            let retained = scratch.keep().join("move");
+            return Err(anyhow!(
+                "{error}; could not restore the source: {restore}; retained {}",
+                retained.display()
+            ));
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 /// Refuse local destinations before the live Document Identity changes.
 fn validate_local_pointer_move(dir: &Path, previous: &str, new_slug: &str) -> Result<()> {
     let Some(source) = pointer_candidates(previous, new_slug)
@@ -3592,16 +3642,12 @@ fn validate_local_pointer_move(dir: &Path, previous: &str, new_slug: &str) -> Re
     };
     let target_bytes = laid_out_bytes_relative(dir, new_slug, &blob_relative(&source));
     let source_bytes = laid_out_bytes_relative(dir, &source, &blob_relative(&source));
-    for relative in [
-        Some(blob_relative(new_slug)),
-        (target_bytes != source_bytes).then_some(target_bytes),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if dir.join(&relative).exists() {
+    let source_blob = blob_relative(&source);
+    let target_blob = blob_relative(new_slug);
+    for (from, to) in [(source_blob, target_blob), (source_bytes, target_bytes)] {
+        if from != to && occupied_move_target(&dir.join(from), &dir.join(&to))? {
             return Err(anyhow!(
-                "{relative} already exists in the checkout; no live or local move was made"
+                "{to} already exists in the checkout; no live or local move was made"
             ));
         }
     }
@@ -3614,6 +3660,9 @@ fn validate_local_pointer_move(dir: &Path, previous: &str, new_slug: &str) -> Re
 /// to overwrite an existing pointer or existing bytes, and rolls a bytes
 /// rename back if the pointer cannot follow it.
 fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Option<CheckoutMove>> {
+    if previous == new_slug {
+        return Ok(None);
+    }
     let Some(source_key) = pointer_candidates(previous, new_slug)
         .into_iter()
         .find(|key| dir.join(blob_relative(key)).is_file())
@@ -3623,7 +3672,7 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     let source = blob_relative(&source_key);
     let target_relative = blob_relative(new_slug);
     let target = dir.join(&target_relative);
-    if target.exists() {
+    if occupied_move_target(&dir.join(&source), &target)? {
         return Err(anyhow!(
             "the document moved, but {target_relative} already exists in the checkout; \
              leave {source} in place and run `navigator project gate --check`"
@@ -3632,15 +3681,16 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     // The bytes sit in their matter folder, or at the key itself before
     // `project sync` moved them there; they move into the folder.
     let laid_out = laid_out_bytes_relative(dir, &source_key, &source);
-    let source_bytes_relative = Some(if dir.join(&laid_out).is_file() {
+    let source_bytes_relative = if dir.join(&laid_out).is_file() {
         laid_out
     } else {
         bytes_relative(&source_key)
-    });
+    };
     let target_bytes_relative = laid_out_bytes_relative(dir, new_slug, &source);
     let target_bytes = dir.join(&target_bytes_relative);
-    let same_placement = source_bytes_relative.as_deref() == Some(target_bytes_relative.as_str());
-    if target_bytes.exists() && !same_placement {
+    let source_bytes = dir.join(&source_bytes_relative);
+    let same_placement = source_bytes_relative == target_bytes_relative;
+    if !same_placement && occupied_move_target(&source_bytes, &target_bytes)? {
         return Err(anyhow!(
             "the document moved, but {target_bytes_relative} already exists in the checkout; \
              leave {source} in place and run `navigator project gate --check`"
@@ -3649,29 +3699,20 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let moved_bytes = match source_bytes_relative {
-        Some(ref source_bytes_relative) => {
-            let source_bytes = dir.join(source_bytes_relative);
-            if source_bytes.is_file() && !same_placement {
-                if let Some(parent) = target_bytes.parent() {
-                    std::fs::create_dir_all(parent)
-                        .with_context(|| format!("create {}", parent.display()))?;
-                }
-                std::fs::rename(&source_bytes, &target_bytes).with_context(|| {
-                    format!("move {source_bytes_relative} to {target_bytes_relative}")
-                })?;
-                Some(source_bytes)
-            } else {
-                None
-            }
+    let moved_bytes = source_bytes.is_file() && !same_placement;
+    if moved_bytes {
+        if let Some(parent) = target_bytes.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create {}", parent.display()))?;
         }
-        None => None,
-    };
-    if let Err(error) = std::fs::rename(dir.join(&source), &target)
+        rename_local_file(&source_bytes, &target_bytes)
+            .with_context(|| format!("move {source_bytes_relative} to {target_bytes_relative}"))?;
+    }
+    if let Err(error) = rename_local_file(&dir.join(&source), &target)
         .with_context(|| format!("move {source} to {target_relative}"))
     {
-        if let Some(source_bytes) = moved_bytes {
-            std::fs::rename(&target_bytes, &source_bytes).with_context(|| {
+        if moved_bytes {
+            rename_local_file(&target_bytes, &source_bytes).with_context(|| {
                 format!(
                     "restore {} after the pointer could not move: {error:#}",
                     source_bytes.display()
@@ -3682,7 +3723,7 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     }
     Ok(Some(CheckoutMove {
         pointer: target_relative,
-        bytes: moved_bytes.map(|_| target_bytes_relative),
+        bytes: moved_bytes.then_some(target_bytes_relative),
     }))
 }
 
@@ -11483,6 +11524,48 @@ mod tests {
     }
 
     #[test]
+    fn a_case_only_rooted_rename_changes_the_directory_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = "Docket Filings/DKT 0004 - Notice.pdf";
+        let target = "Docket Filings/DKT 0004 - NOTICE.pdf";
+        let pointer = serde_json::json!({
+            "kind": "pleading", "visibility": "internal",
+            "current_version": {
+                "version": 1, "asset_id": uuid::Uuid::max(), "created_at": "2026-01-01T00:00:00Z",
+                "sha256": "a".repeat(64), "size_bytes": 15,
+            },
+        });
+        let yaml = serde_yaml::to_string(&pointer).unwrap();
+        for (relative, bytes) in [
+            (format!("blobs/{source}.yaml"), yaml.as_str()),
+            (format!("documents/{source}"), "synthetic bytes"),
+        ] {
+            let path = dir.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        super::validate_local_pointer_move(dir.path(), source, target).unwrap();
+        let moved = move_local_pointer(dir.path(), source, target)
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.pointer, format!("blobs/{target}.yaml"));
+        assert_eq!(
+            moved.bytes.as_deref(),
+            Some(format!("documents/{target}").as_str())
+        );
+        for (parent, name) in [
+            ("blobs/Docket Filings", "DKT 0004 - NOTICE.pdf.yaml"),
+            ("documents/Docket Filings", "DKT 0004 - NOTICE.pdf"),
+        ] {
+            let entries: Vec<_> = std::fs::read_dir(dir.path().join(parent))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(entries, [std::ffi::OsString::from(name)]);
+        }
+    }
+
+    #[test]
     fn a_local_pointer_follows_a_moved_slug_and_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("blobs/notes/a.pdf.yaml");
@@ -11841,13 +11924,8 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("blobs/notes")).unwrap();
         std::fs::write(dir.path().join("blobs/notes/a.pdf.yaml"), "pointer").unwrap();
         std::fs::write(dir.path().join("documents/notes/a.pdf"), "bytes").unwrap();
-        std::fs::create_dir_all(dir.path().join("documents")).unwrap();
-        std::fs::create_dir_all(dir.path().join("blobs")).unwrap();
-        std::fs::write(
-            dir.path().join("documents/filed"),
-            "blocks target directory",
-        )
-        .unwrap();
+        let blocker = dir.path().join("documents/filed");
+        let arriving_blocker = blocker.clone();
         let endpoint = format!("/app/api/projects/{project_id}/documents/{asset_id}");
         Mock::given(method("PATCH"))
             .and(path(endpoint.clone()))
@@ -11865,9 +11943,13 @@ mod tests {
             .and(body_json(serde_json::json!({
                 "slug": "filed/forms/a.pdf", "reslug": true, "dry_run": false
             })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "slug": "filed/forms/a.pdf", "previous_slug": "notes/a.pdf", "dry_run": false
-            })))
+            .respond_with(move |_: &wiremock::Request| {
+                // The obstruction arrives after local preflight, as the live move succeeds.
+                std::fs::write(&arriving_blocker, "blocks target directory").unwrap();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "slug": "filed/forms/a.pdf", "previous_slug": "notes/a.pdf", "dry_run": false
+                }))
+            })
             .expect(1)
             .mount(&server)
             .await;
@@ -11898,10 +11980,8 @@ mod tests {
             std::fs::read(dir.path().join("documents/notes/a.pdf")).unwrap(),
             b"bytes"
         );
-        assert_eq!(
-            std::fs::read(dir.path().join("documents/filed")).unwrap(),
-            b"blocks target directory"
-        );
+        assert_eq!(std::fs::read(blocker).unwrap(), b"blocks target directory");
+        assert!(!dir.path().join("blobs/filed/forms/a.pdf.yaml").exists());
     }
 
     #[tokio::test]

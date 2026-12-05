@@ -131,7 +131,11 @@ impl SourceFile<'_> {
             ),
             "the source slug does not resolve to the filed message; retry filing"
         );
-        let folder = MatterFolder::MailCorrespondence;
+        let folder = if Path::new(&target).starts_with(MatterFolder::Emails.as_str()) {
+            MatterFolder::Emails
+        } else {
+            pointer.folder.unwrap_or(MatterFolder::MailCorrespondence)
+        };
         if pointer.folder != Some(folder) {
             client
                 .set_folder(pointer.current_version.asset_id, Some(folder.as_str()))
@@ -149,14 +153,15 @@ impl SourceFile<'_> {
         stored_name: &str,
         digest: &str,
     ) -> Result<String> {
-        let prefix = format!("mail/{slug_ref}/");
-        let slug = format!("{prefix}{dated}");
+        let legacy = format!("mail/{slug_ref}/");
+        let emails = format!("{}/{slug_ref}/", MatterFolder::Emails.as_str());
+        let in_message = |slug: &str| slug.starts_with(&emails) || slug.starts_with(&legacy);
         // Reuse the filed asset so a Communication created on an earlier
         // filing continues to resolve to the same original bytes.
         let documents = client.list_documents().await?;
         ensure!(!documents.iter().any(|row| {
             row.filename.as_deref() == Some(stored_name)
-                && row.slug.as_deref().is_some_and(|held| held.starts_with(&prefix))
+                && row.slug.as_deref().is_some_and(in_message)
                 && row.sha256_hex != digest
         }), "this message reference already has different original bytes; review the existing filing");
         let existing = documents
@@ -168,19 +173,20 @@ impl SourceFile<'_> {
                 .slug
                 .as_deref()
                 .context("filed message has no document slug")?;
-            ensure!(held.starts_with(&prefix), "the same bytes and filename are already filed under a different document identity; review the existing filing");
+            ensure!(in_message(held), "the same bytes and filename are already filed under a different document identity; review the existing filing");
             ensure!(row.visibility == self.visibility, "the filed message has different visibility; review the existing document before filing");
-            if held == format!("{prefix}source.eml") || held == format!("{prefix}source") {
+            if matches!(held.strip_prefix(&legacy), Some("source.eml" | "source")) {
+                let slug = format!("{legacy}{dated}");
                 if let Some(root) = self.checkout {
                     crate::remote::reslug_with_local(client, row.id, &slug, root, false).await?;
                 } else {
                     client.reslug(row.id, &slug, false).await?;
                 }
-            } else {
-                return Ok(held.to_owned());
+                return Ok(slug);
             }
+            return Ok(held.to_owned());
         }
-        Ok(slug)
+        Ok(format!("{emails}{dated}"))
     }
 }
 

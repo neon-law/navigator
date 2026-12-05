@@ -133,52 +133,41 @@ nothing below `documents/` is ever committed. Neither folder is a second documen
 
 ### Matter folders
 
-`project sync` organises `documents/` the way a case-management system organises a matter (LAW-189), and creates every
-folder even when it is empty:
+On a fresh checkout, `project sync` creates five top-level [Matter Folders](glossary/matter-folder.md):
 
 | Folder | Holds | `kind` that maps there |
 | --- | --- | --- |
 | `documents/Client Production/` | What the client supplied | `exhibit` |
-| `documents/Client Production/Agreements/` | The client's executed private agreements | `agreement` |
-| `documents/Client Production/Screenshots/` | Screenshots the client supplied | none |
-| `documents/Correspondence (Served)/` | Letters served or received | `letter` |
-| `documents/Mail (Correspondence)/` | Original filed email messages | explicit folder set by `mail parse` |
-| `documents/Discovery (Served)/` | Discovery served or received | none; a pointer names it with `folder:` |
-| `documents/Docket Filings/` | Court paper and docket ingest | `pleading`, `filing` |
-| `documents/Court Rules/` | Local rules and standing orders | none |
-| `documents/Engagement/` | The letters that open and close the engagement | `onboarding` |
-| `documents/Work Product/` | Drafts, research, everything else | every other kind |
+| `documents/Correspondence (Served)/` | Letters served or received, including paper mail | `letter` |
+| `documents/Docket Filings/` | Court papers and docket ingest | `pleading`, `filing`, `order` |
+| `documents/Engagement/` | Engagement letters | `onboarding` |
+| `documents/Work Product/` | Drafts, research, and other work | default |
 
-`Work Product/` holds the same seven fixed subfolders in every checkout, each suffixed so it reads unambiguously out of
-context and never collides with a served twin (LAW-215): `Client Calls (Work Product)/` (`transcript`), `Correspondence
-(Work Product)/` (letters drafted, not served), `Discovery (Work Product)/` (discovery in preparation), `Motions (Work
-Product)/` (one folder per motion), `Pleadings (Work Product)/`, `Research (Work Product)/` (`memo`), and `Stipulations
-(Work Product)/`. `Client Production/` holds two fixed subfolders the same way (LAW-215): `Agreements/` (`agreement`)
-and `Screenshots/`. A subfolder's name is its whole path below `documents/`, so a pointer's `folder:` can name it:
-`folder: "Work Product/Research (Work Product)"`.
+The seven default subfolders of `Work Product` have the `(Work Product)` suffix. Established checkouts keep their local
+folder choices. `mail parse` files new original email in the optional `Emails` folder. Existing pointers keep their
+recorded folder and Document Identity.
 
-The slug is the path below the matter folder: `blobs/pleadings/motion.pdf.yaml` names `documents/Docket
-Filings/pleadings/motion.pdf`, and the pointer keeps the document's extension before `.yaml`. A pointer's optional
-`folder:` names the [Matter Folder](glossary/matter-folder.md) when its `kind` does not, so a fresh clone downloads each
-document to the same place. Older slugs that already start with a Matter Folder or `mail/` keep their path at
-`documents/<slug>`. `onboarding/`, `offboarding/`, `invoices/`, `cases/`, and `rules/` stay siblings of the matter
-folders for this release, with their bytes at `documents/<slug>`; their folder rules below are keyed to that path. Bytes
-a checkout pulled down before the matter folders move into their folder on the next `project sync`, or with the offline
-`navigator project repository migrate-documents`; no pointer is rewritten, so every `sha256` and asset id is unchanged.
-A checkout still holding the bare `Discovery/` folder of the five-folder tree refiles with the offline `navigator
-project repository migrate-folders` (LAW-215): its `Discovery` pointers are rewritten onto `Discovery (Served)`, their
-bytes move beside them, and every asset id and checksum is unchanged. Drop a local file into a matter folder and run:
+New slugs keep the path below `documents/`. For example, `documents/Docket Filings/DKT 0004 - Notice.pdf` gets
+`blobs/Docket Filings/DKT 0004 - Notice.pdf.yaml`. A Pointer's optional `folder:` can name a Matter Folder, including a
+complete nested folder path, when the `kind` does not. Existing pointers with rootless slugs still map to their recorded
+folder. The sibling folders `onboarding/`, `offboarding/`, `invoices/`, `cases/`, and `rules/` retain their path and
+naming rules. Bytes a checkout pulled down before the matter folders move into their folder on the next `project sync`,
+or with the offline `navigator project repository migrate-documents`; no pointer is rewritten, so every `sha256` and
+asset id is unchanged. A checkout still holding the bare `Discovery/` folder of the five-folder tree refiles with the
+offline `navigator project repository migrate-folders` (LAW-215): its `Discovery` pointers are rewritten onto `Discovery
+(Served)`, their bytes move beside them, and every asset id and checksum is unchanged. Drop a local file into a matter
+folder and run:
 
 ```bash
 navigator project sync
 ```
 
-`project sync` derives the document slug from its path below the matter folder, uploads the bytes with that folder's
-kind through Navigator's authenticated API, validates the upload receipt, and writes `blobs/<slug>.yaml` only after the
-upload succeeds. The local copy stays in its matter folder. Object storage and the `assets` revision chain remain
-authoritative. Bytes whose `sha256` already matches the committed pointer are skipped, and a retry of identical bytes is
-a no-op at the API, so an interrupted run can safely continue. `--dry-run` names every action and question without
-writing or uploading.
+`project sync` uses the file's path below `documents/` as the slug for a new document, uploads the bytes with that
+folder's kind through Navigator's authenticated API, validates the upload receipt, and writes `blobs/<slug>.yaml` only
+after the upload succeeds. The local copy stays in its matter folder. Object storage and the `assets` revision chain
+remain authoritative. Bytes whose `sha256` already matches the committed pointer are skipped, and a retry of identical
+bytes is a no-op at the API, so an interrupted run can safely continue. `--dry-run` names every action and question
+without writing or uploading.
 
 The pointer records `kind`, desired `visibility`, current revision metadata, and the previous asset id when the chain
 has one. It never contains an object-storage coordinate or legal-document bytes. Folder conventions infer `filing` for

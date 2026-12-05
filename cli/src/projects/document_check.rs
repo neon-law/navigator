@@ -1578,6 +1578,7 @@ mod tests {
             "host: h.example.com\nproject: acme\n",
         )
         .unwrap();
+        std::fs::create_dir_all(dir.path().join("documents/Case Timeline")).unwrap();
         dir
     }
 

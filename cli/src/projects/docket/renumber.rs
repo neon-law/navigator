@@ -54,6 +54,19 @@ fn extension(slug: &str) -> &str {
         .unwrap_or("pdf")
 }
 
+fn filing_slug(
+    slug: &str,
+    number: &str,
+    title: &str,
+) -> Result<String, model::cases::FilingNameError> {
+    let name = case_timeline::filing_name(number, title, extension(slug))?;
+    let path = Path::new(slug);
+    if path.starts_with(MatterFolder::DocketFilings.as_str()) {
+        return Ok(path.with_file_name(name).to_string_lossy().into_owned());
+    }
+    Ok(name)
+}
+
 fn number_pending(entry: &Value) -> bool {
     entry.get("entry_number").is_some_and(Value::is_null)
 }
@@ -85,7 +98,7 @@ pub fn manifest(filings: &[Filing], entries: &[Value]) -> Vec<Row> {
                 .and_then(|entry| {
                     let number = entry.get("entry_number")?.as_str()?;
                     let title = entry.get("title")?.as_str()?;
-                    case_timeline::filing_name(number, title, extension(&filing.slug)).ok()
+                    filing_slug(&filing.slug, number, title).ok()
                 });
             match named {
                 Some(new_name) => Row {
@@ -202,16 +215,22 @@ pub fn validate_checkout(root: &Path, entries: &[Value]) -> Result<()> {
             if !file.file_type().is_file() || file.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            let relative = file.path().strip_prefix(&folder)?;
-            let slug = crate::document_sync::slash_path(relative)?;
-            let matches = entries
-                .iter()
-                .filter(|entry| name_check_accepts(entry, slug.as_str()))
-                .count();
-            anyhow::ensure!(
-                matches == 1,
-                "{slug}: filename must match exactly one Docket Entry"
-            );
+            let relative = file.path().strip_prefix(root.join("documents"))?;
+            // The Pointer pass checks the same path's exact asset and slug.
+            if crate::document_sync::committed_slug_of_document_bytes(root, relative)?.is_none() {
+                let rooted = crate::document_sync::slash_path(relative)?;
+                let legacy = crate::document_sync::slash_path(file.path().strip_prefix(&folder)?)?;
+                let matches = entries
+                    .iter()
+                    .filter(|entry| {
+                        name_check_accepts(entry, &rooted) || name_check_accepts(entry, &legacy)
+                    })
+                    .count();
+                anyhow::ensure!(
+                    matches == 1,
+                    "{legacy}: filename must match exactly one Docket Entry"
+                );
+            }
         }
     }
     for path in crate::document_read::discover_pointers(root)? {
@@ -219,21 +238,24 @@ pub fn validate_checkout(root: &Path, entries: &[Value]) -> Result<()> {
             continue;
         };
         let id = pointer.current_version.asset_id.to_string();
+        let slash = crate::document_sync::slash_path(&path)?;
+        let slug = slash
+            .strip_prefix("blobs/")
+            .and_then(crate::document_sync::strip_pointer_extension)
+            .context("invalid Pointer path")?;
         let local_is_filing = pointer.matter_folder() == MatterFolder::DocketFilings;
+        let in_docket_folder =
+            crate::document_layout::document_path(root, Path::new(slug), &pointer)
+                .starts_with(&folder);
         let live_is_filing = entries.iter().any(|row| {
             row["asset_id"]
                 .as_str()
                 .is_some_and(|asset| asset.eq_ignore_ascii_case(&id))
                 && row["matter_folder"].as_str() == Some(MatterFolder::DocketFilings.as_str())
         });
-        if !local_is_filing && !live_is_filing {
+        if !local_is_filing && !live_is_filing && !in_docket_folder {
             continue;
         }
-        let slash = crate::document_sync::slash_path(&path)?;
-        let slug = slash
-            .strip_prefix("blobs/")
-            .and_then(crate::document_sync::strip_pointer_extension)
-            .context("invalid Pointer path")?;
         anyhow::ensure!(
             local_is_filing,
             "{slug}: the live document is in Docket Filings; reconcile its Matter Folder with project sync"
@@ -277,14 +299,13 @@ pub async fn name_linked_document(
         .slug
         .as_deref()
         .context("linked document has no Document Identity")?;
-    let target = case_timeline::filing_name(
+    let target = filing_slug(
+        slug,
         row["entry_number"]
             .as_str()
             .context("Docket Entry has no number")?,
         row["title"].as_str().context("Docket Entry has no title")?,
-        extension(slug),
-    )
-    .map_err(anyhow::Error::msg)?;
+    )?;
     let matching_checkout = crate::projects::manifest::read(root)
         .and_then(|manifest| manifest.project)
         .is_some_and(|project| project == c.project_code);
@@ -308,13 +329,16 @@ pub async fn name_linked_document(
     }
     let path = root.join(format!("blobs/{target}.yaml"));
     if let Some(mut pointer) = crate::document_sync::read_pointer(&path)? {
-        let source = root
-            .join("documents")
-            .join(crate::document_layout::bytes_relative(
-                Path::new(&target),
-                pointer.matter_folder(),
-            ));
-        let destination = root.join("documents/Docket Filings").join(&target);
+        let source = crate::document_layout::document_path(root, Path::new(&target), &pointer);
+        let destination = if pointer.checkout_path.is_some() {
+            source.clone()
+        } else {
+            root.join("documents")
+                .join(crate::document_layout::bytes_relative(
+                    Path::new(&target),
+                    MatterFolder::DocketFilings,
+                ))
+        };
         if source != destination {
             crate::document_sync::ensure_documents_tree_is_safe(&root.join("documents"))?;
             std::fs::create_dir_all(destination.parent().context("filing has no parent")?)?;
@@ -324,15 +348,16 @@ pub async fn name_linked_document(
                 "Docket Filings destination already exists"
             );
             if source.exists() {
-                std::fs::create_dir_all(destination.parent().context("filing has no parent")?)?;
                 std::fs::rename(&source, &destination)?;
             }
+        }
+        if pointer.matter_folder() != MatterFolder::DocketFilings || source != destination {
             pointer.folder =
                 crate::document_layout::recorded_folder(&pointer.kind, MatterFolder::DocketFilings);
             if let Err(error) =
                 crate::document_sync::write_pointer_atomically(&path, &pointer.to_yaml()?)
             {
-                if destination.exists() {
+                if source != destination && destination.exists() {
                     std::fs::rename(&destination, &source)
                         .context("restore filing after Pointer write failure")?;
                 }
@@ -575,7 +600,7 @@ mod tests {
             .and(path(format!("/app/api/projects/{project}/documents")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
                 "id":asset, "byte_size":4, "sha256_hex":"a".repeat(64), "filename":"motion.pdf",
-                "kind":"pleading", "visibility":"internal", "slug":"pleadings/motion.pdf",
+                "kind":"pleading", "visibility":"internal", "slug":"Docket Filings/motion.pdf",
                 "inserted_at":"2026-01-01T00:00:00Z"
             }])))
             .expect(1)
@@ -586,11 +611,11 @@ mod tests {
                 "/app/api/projects/{project}/documents/{asset}"
             )))
             .and(body_json(
-                json!({"slug":"DKT 0029-1 - Motion re- Stay.pdf", "reslug":true, "dry_run":false}),
+                json!({"slug":"Docket Filings/DKT 0029-1 - Motion re- Stay.pdf", "reslug":true, "dry_run":false}),
             ))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_body_json(json!({"slug":"DKT 0029-1 - Motion re- Stay.pdf"})),
+                    .set_body_json(json!({"slug":"Docket Filings/DKT 0029-1 - Motion re- Stay.pdf"})),
             )
             .expect(1)
             .mount(&server)
@@ -776,6 +801,43 @@ mod tests {
         rows[0]["matter_folder"] = json!("Docket Filings");
         let error = validate_checkout(dir.path(), &rows).unwrap_err();
         assert!(error.to_string().contains("reconcile its Matter Folder"));
+    }
+
+    #[test]
+    fn a_rooted_filing_requires_the_integrity_row_for_its_linked_asset() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = uuid::Uuid::now_v7();
+        let slug = "Docket Filings/DKT 0004 - Notice.pdf";
+        let blob = root.join(format!("blobs/{slug}.yaml"));
+        let bytes = root.join("documents").join(slug);
+        for path in [&blob, &bytes] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&bytes, "synthetic").unwrap();
+        let pointer = json!({
+            "kind": "pleading",
+            "visibility": "internal",
+            "current_version": {
+                "version": 1, "asset_id": id, "created_at": "2026-01-01T00:00:00Z",
+                "sha256": "a".repeat(64), "size_bytes": 9
+            }
+        });
+        std::fs::write(&blob, serde_yaml::to_string(&pointer).unwrap()).unwrap();
+        let live = json!({
+            "asset_id": id, "slug": slug, "matter_folder": "Docket Filings",
+            "docket_name_matches": true, "docket_link": "verified"
+        });
+        assert!(validate_checkout(root, std::slice::from_ref(&live)).is_ok());
+
+        let mut wrong = live.clone();
+        wrong["asset_id"] = json!(uuid::Uuid::now_v7());
+        assert!(validate_checkout(root, &[wrong]).is_err());
+        assert!(validate_checkout(root, &[live.clone(), live]).is_err());
+        assert_eq!(
+            super::filing_slug("Docket Filings/old.pdf", "4", "Notice").unwrap(),
+            slug
+        );
     }
 
     #[test]

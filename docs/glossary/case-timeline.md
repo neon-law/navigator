@@ -12,12 +12,10 @@ The timeline reads the Project's docket and Deadlines. The `navigator project do
 `case-timeline` Agent Skill maintain its Docket Entries; [Docket Filings](docket-filings.md) holds the local document
 bytes.
 
-Every Docket Entry also renders a **Case Timeline record** in the checkout: the file `documents/Case Timeline/DKT NNNN -
-TITLE.yaml`, named the way [Docket Filings](docket-filings.md) names its filings. The record is a rendering the store
-owns — every docket write (`add`, `ingest`, `link-document`, `supersede`) regenerates it from the row the store read
-back, and `navigator project sync` re-renders the whole folder from the live docket, removing a record whose entry is
-gone only with `--yes-delete`. A record is never hand-edited: the Project gate refuses one that disagrees with its
-Docket Entry, and the repair is `navigator project sync`, not an edit.
+Checkouts with a local `documents/Case Timeline/` folder can retain their Docket Entry renderings. Docket writes
+regenerate an entry's `DKT NNNN - TITLE.yaml` record there, and `navigator project sync` compares local records with the
+live docket. Removing local records requires `--yes-delete`. If the gate reports drift, reconcile with sync. The local
+folder is optional. [Docket Filings](docket-filings.md) holds the local document bytes.
 
 - Section: [`webapp::sections::timeline`](../../webapp/src/sections/timeline.rs) · Contract:
   [Docket Entry](docket-entry.md)

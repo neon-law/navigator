@@ -1,37 +1,9 @@
-//! Where a Project document's bytes live in a checkout (LAW-189, LAW-215).
+//! Document placement in a Project checkout.
 //!
-//! ```text
-//! blobs/<slug>.yaml               the committed pointer (a Blob)
-//! documents/                      Git-ignored, organised for a lawyer
-//!   Client Production/<slug>
-//!     Agreements/<slug>
-//!     Screenshots/<slug>
-//!   Correspondence (Served)/<slug>
-//!   Discovery (Served)/<slug>
-//!   Docket Filings/<slug>
-//!   Court Rules/<slug>
-//!   Engagement/<slug>
-//!   Work Product/<slug>
-//!     Client Calls (Work Product)/<slug>
-//!     Correspondence (Work Product)/<slug>
-//!     Discovery (Work Product)/<slug>
-//!       Evidence Summaries/
-//!     Motions (Work Product)/<motion>/<slug>
-//!     Pleadings (Work Product)/<slug>
-//!       Answer/
-//!     Research (Work Product)/<slug>
-//!     Stipulations (Work Product)/<slug>
-//!   onboarding/ offboarding/ invoices/ cases/ rules/
-//! ```
-//!
-//! The slug is unchanged by the folders: a pointer's bytes sit in the
-//! [`MatterFolder`] its `folder:` names, else the one its `kind` maps to — a
-//! `Work Product` subfolder's name is its whole path below `documents/`, so
-//! its bytes nest under `Work Product/`. The sibling folders keep their
-//! bytes at `documents/<slug>` for this release, because their own rules
-//! (signed engagement letters, invoices, Authority captures) are keyed to
-//! that path. The bare `Discovery` folder a pre-LAW-215 checkout holds is
-//! refiled by `project repository migrate-folders`, never created here.
+//! Fresh checkouts get five top-level matter folders and the seven Work Product
+//! subfolders. Existing pointers keep their identities and placement, including
+//! optional and legacy folders. New documents placed in a Matter Folder keep the
+//! folder in their slug; sibling folders such as `invoices/` keep their own naming rules.
 
 use std::path::{Path, PathBuf};
 
@@ -133,21 +105,28 @@ pub fn recorded_folder(kind: &str, folder: MatterFolder) -> Option<MatterFolder>
     (MatterFolder::for_kind(kind) != folder).then_some(folder)
 }
 
-/// Create every matter folder of a fresh checkout's tree below `documents/`,
-/// and `blobs/`, so incoming documents always have a home. The bare
-/// `Discovery` folder a pre-LAW-215 checkout holds is created by no fresh
-/// checkout (LAW-215). Git tracks none of them while empty.
+/// Give a fresh checkout the default document tree and a Blob directory.
+/// Once `documents/` exists, leave its folder choices to the owner.
 pub fn ensure_tree(root: &Path) -> Result<()> {
     let documents = root.join(DOCUMENT_DIRECTORY);
-    let folders = MatterFolder::TREE
-        .iter()
-        .map(|folder| documents.join(folder.as_str()))
-        .chain(
-            MatterFolder::SEEDED_SUBFOLDERS
-                .iter()
-                .map(|subfolder| documents.join(subfolder)),
-        )
-        .chain([root.join(POINTER_DIRECTORY)]);
+    let mut folders = vec![root.join(POINTER_DIRECTORY)];
+    if !documents.exists() {
+        folders.extend(
+            MatterFolder::TREE
+                .into_iter()
+                .filter(|folder| {
+                    matches!(
+                        folder,
+                        MatterFolder::ClientProduction
+                            | MatterFolder::CorrespondenceServed
+                            | MatterFolder::DocketFilings
+                            | MatterFolder::Engagement
+                            | MatterFolder::WorkProduct
+                    ) || folder.is_work_product_subfolder()
+                })
+                .map(|folder| documents.join(folder.as_str())),
+        );
+    }
     for path in folders {
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_dir() => {}
@@ -618,27 +597,12 @@ mod tests {
         );
     }
 
-    /// LAW-215: `ensure_tree` creates the nested second level fresh, and the
-    /// folder migration moves a pointer's bytes into the nested folder its
-    /// `folder:` names without renaming them.
+    /// A legacy nested folder is created only when a pointer puts its bytes there.
     #[test]
-    fn ensure_tree_creates_the_second_level_and_migration_files_pointers_one_level_down() {
+    fn migration_can_file_legacy_pointers_in_an_optional_folder() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("navigator.yaml"), "project: synthetic\n").unwrap();
         ensure_tree(root.path()).unwrap();
-        for nested in [
-            "Client Production/Agreements",
-            "Client Production/Screenshots",
-            "Work Product/Discovery (Work Product)/Evidence Summaries",
-            "Work Product/Pleadings (Work Product)/Answer",
-            "Work Product/Stipulations (Work Product)",
-        ] {
-            assert!(
-                root.path().join("documents").join(nested).is_dir(),
-                "{nested}"
-            );
-        }
-
         let documents = root.path().join("documents");
         std::fs::create_dir_all(documents.join("Work Product")).unwrap();
         let bytes = documents.join("Work Product/nda.pdf");
