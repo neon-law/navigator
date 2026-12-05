@@ -803,21 +803,43 @@ async fn retired_notation_keeps_history_and_releases_its_template_for_replacemen
     let db = crate::application_store::ApplicationStore::uninitialized();
     with_test_db(pg.clone(), async {
         let first = notations::find_by_id(&db, id).await.unwrap().unwrap();
-        let code: String = sqlx::query_scalar("SELECT code FROM template WHERE id=$1")
-            .bind(first.template_id)
-            .fetch_one(pg.pool())
-            .await
-            .unwrap();
+
         let project = first.project_id;
         let account = NewAnswer::new(question, person, serde_json::json!("synthetic"))
             .in_notation(id, "person__client");
         answers::record(&db, &account).await.unwrap();
         assert_eq!(
-            notations::unfinished_run(&db, project, &code, None)
+            notations::unfinished_run(&db, project, first.template_id, None)
                 .await
                 .unwrap(),
             Some(id)
         );
+
+        let next_version: Uuid = sqlx::query_scalar(
+            "INSERT INTO template (id,code,title,respondent_type,is_current,inserted_at,updated_at)
+             SELECT $2,code,title || ' revised',respondent_type,false,now(),now() FROM template WHERE id=$1
+             RETURNING id",
+        )
+        .bind(first.template_id)
+        .bind(Uuid::now_v7())
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        for (candidate_project, candidate_version, candidate_person) in [
+            (project, next_version, Some(person)),
+            (project, first.template_id, Some(Uuid::new_v4())),
+            (Uuid::new_v4(), first.template_id, Some(person)),
+        ] {
+            assert!(notations::unfinished_run(
+                &db,
+                candidate_project,
+                candidate_version,
+                candidate_person,
+            )
+            .await
+            .unwrap()
+            .is_none());
+        }
 
         let operation = Uuid::new_v4();
         operations::admit(&pg, operation, id, &"a".repeat(64))
@@ -838,10 +860,12 @@ async fn retired_notation_keeps_history_and_releases_its_template_for_replacemen
         assert_eq!(answers::for_notation(&db, id).await.unwrap().len(), 1);
         assert!(notations::exists_for_project(&db, project).await.unwrap());
         assert!(!notations::has_unretired_run(&db, project).await.unwrap());
-        assert!(notations::unfinished_run(&db, project, &code, Some(person))
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            notations::unfinished_run(&db, project, first.template_id, Some(person))
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         let replacement = notations::create(
             &db,
@@ -851,7 +875,7 @@ async fn retired_notation_keeps_history_and_releases_its_template_for_replacemen
         .unwrap();
         assert_ne!(replacement.id, id);
         assert_eq!(
-            notations::unfinished_run(&db, project, &code, Some(person))
+            notations::unfinished_run(&db, project, first.template_id, Some(person))
                 .await
                 .unwrap(),
             Some(replacement.id)

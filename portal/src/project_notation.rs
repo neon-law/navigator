@@ -5,7 +5,7 @@
 //! This is the project-scoped half of the one `notation create` front door
 //! (issue #252, slice 2). It is a thin adapter: it resolves the project and
 //! the client Person, then hands off to
-//! [`workflows::create_notation_from_repo`], which runs the shared
+//! [`workflows::prepare_notation_from_repo`], which runs the shared
 //! `read-repo → validate → persist` engine ([`store::template_source`]) and
 //! opens the notation pinned to the just-saved immutable version — the same
 //! function the CLI's `notation create --project` drives over HTTP, so both
@@ -70,7 +70,7 @@ pub enum ProjectNotationStart {
 /// ([`project_notation_new_post`]) and the REST door
 /// (`POST /app/api/projects/{id}/notations`). It resolves the matter and the
 /// client Person, enforces matter scope, then hands off to the shared
-/// `read-repo → validate → persist` engine ([`workflows::create_notation_from_repo`]).
+/// `read-repo → validate → persist` engine ([`workflows::prepare_notation_from_repo`]).
 /// Both doors converge here so the matter-scope rule and the client-resolution
 /// behavior can never drift between the browser and the API — the convergence
 /// issue #355 applies to every write.
@@ -116,18 +116,6 @@ pub async fn create_project_notation(
     let _lane = store::notation_machine_state::acquire_lane(&database, project_id)
         .await
         .map_err(|error| CreateProjectNotationError::Db(error.to_string()))?;
-    if let Some(id) = unfinished_run(
-        application_store,
-        project_id,
-        code,
-        email,
-        checkout.as_ref(),
-    )
-    .await?
-    {
-        return Ok(ProjectNotationStart::Existing(id));
-    }
-    let person_id = find_or_create_client(application_store, email, project_id).await?;
     let pleading = checkout
         .as_ref()
         .and_then(|draft| rules::frontmatter::extract(&draft.contents))
@@ -135,44 +123,49 @@ pub async fn create_project_notation(
         .as_deref()
         == Some("pleading");
     let started_at = chrono::Utc::now();
-    let outcome = async {
+    let prepared = async {
         if let Some(draft) = checkout {
-            return workflows::create_notation_from_checkout(
+            return workflows::prepare_notation_from_checkout(
                 application_store,
-                runtime,
                 storage,
                 draft,
                 code,
-                person_id,
                 project_id,
-                Some(project.entity_id),
-                delivery,
             )
             .await
             .map_err(CreateProjectNotationError::Session);
         }
-        // The repo layer is env-selected, exactly like the documents export path
-        // (`project_export.rs`); a process with no repo root cannot read a repo.
-        let repo = repos::RepoStore::from_env().map_err(|e| {
-            tracing::error!(error = %e, "create_project_notation: git repo storage not configured");
+        let repo = repos::RepoStore::from_env().map_err(|error| {
+            tracing::error!(%error, "create_project_notation: git repo storage not configured");
             CreateProjectNotationError::RepoUnconfigured
         })?;
-
-        workflows::create_notation_from_repo(
-            application_store,
-            runtime,
-            storage,
-            &repo,
-            code,
-            person_id,
-            project_id,
-            Some(project.entity_id),
-            delivery,
-        )
-        .await
-        .map_err(CreateProjectNotationError::Session)
+        workflows::prepare_notation_from_repo(application_store, storage, &repo, code, project_id)
+            .await
+            .map_err(CreateProjectNotationError::Session)
     }
     .await;
+    if let Ok(prepared) = &prepared {
+        if let Some(id) =
+            unfinished_run(application_store, project_id, prepared.template(), email).await?
+        {
+            return Ok(ProjectNotationStart::Existing(id));
+        }
+    }
+    let person_id = find_or_create_client(application_store, email, project_id).await?;
+    let outcome = match prepared {
+        Ok(prepared) => prepared
+            .start(
+                application_store,
+                runtime,
+                storage,
+                person_id,
+                Some(project.entity_id),
+                delivery,
+            )
+            .await
+            .map_err(CreateProjectNotationError::Session),
+        Err(error) => Err(error),
+    };
     let recorded = match &outcome {
         Ok(opened) => {
             attempts::link_retry(
@@ -233,18 +226,10 @@ async fn scoped_project(
 async fn unfinished_run(
     application_store: &store::application_store::ApplicationStore,
     project_id: Uuid,
-    code: &str,
+    template: &store::templates::Template,
     email: &str,
-    checkout: Option<&workflows::CheckoutDraft>,
 ) -> Result<Option<Uuid>, CreateProjectNotationError> {
-    let template = store::templates::resolve(application_store, Some(project_id), code)
-        .await
-        .map_err(|error| CreateProjectNotationError::Db(error.to_string()))?;
-    let kind = checkout
-        .and_then(|draft| rules::frontmatter::extract(&draft.contents))
-        .and_then(|frontmatter| rules::frontmatter::field(frontmatter, "kind"))
-        .or_else(|| template.as_ref().and_then(|row| row.kind.clone()));
-    let person = if store::projects::template_opens_a_matter(kind.as_deref()) {
+    let person = if store::projects::template_opens_a_matter(template.kind.as_deref()) {
         None
     } else {
         let Some(person) = store::persons::find_by_email_ci(application_store, email)
@@ -255,7 +240,7 @@ async fn unfinished_run(
         };
         Some(person.id)
     };
-    store::notations::unfinished_run(application_store, project_id, code, person)
+    store::notations::unfinished_run(application_store, project_id, template.id, person)
         .await
         .map_err(|error| CreateProjectNotationError::Db(error.to_string()))
 }

@@ -446,7 +446,7 @@ pub async fn find_by_project_template_person(
     sqlx::query("SELECT to_jsonb(n) - CASE WHEN n.questionnaire_snapshot IS NULL THEN ARRAY['questionnaire_snapshot'] ELSE ARRAY[]::text[] END AS row FROM notation n WHERE project_id=$1 AND template_id=$2 AND person_id=$3 ORDER BY inserted_at DESC LIMIT 1").bind(project_id).bind(template_id).bind(person_id).fetch_optional(pg.pool()).await?.as_ref().map(postgres_notation).transpose()
 }
 
-/// An unfinished run for this template code, including a pinned older version.
+/// An unfinished run for the exact immutable Template version.
 /// A respondent filter is omitted only for a Project's engagement.
 ///
 /// # Errors
@@ -454,18 +454,18 @@ pub async fn find_by_project_template_person(
 pub async fn unfinished_run(
     _db: &ApplicationStore,
     project: Uuid,
-    code: &str,
+    template_id: Uuid,
     person: Option<Uuid>,
 ) -> Result<Option<Uuid>, NotationError> {
     let pg = matter::authority_for(TABLE).await?;
     Ok(sqlx::query_scalar(
-        "SELECT n.id FROM notation n JOIN template t ON t.id=n.template_id
-         WHERE n.project_id=$1 AND t.code=$2 AND n.state NOT IN ('END', $4)
+        "SELECT n.id FROM notation n
+         WHERE n.project_id=$1 AND n.template_id=$2 AND n.state NOT IN ('END', $4)
            AND ($3::uuid IS NULL OR n.person_id=$3)
          ORDER BY n.inserted_at DESC, n.id DESC LIMIT 1",
     )
     .bind(project)
-    .bind(code)
+    .bind(template_id)
     .bind(person)
     .bind(RETIRED)
     .fetch_optional(pg.pool())
