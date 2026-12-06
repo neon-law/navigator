@@ -291,6 +291,8 @@ async fn authorize_project(
 pub(crate) struct QuarantineProjectResource {
     project_code: String,
     provider: store::project_collaboration::Provider,
+    #[serde(default)]
+    private_only: bool,
 }
 
 /// Detach stale coordinates without calling Slack or Notion.
@@ -305,10 +307,15 @@ pub(crate) async fn quarantine_project_resources_door(
     let actor = authed.0.person_id.ok_or(ApiError::NotFound)?;
     let project = one_target(&state, &authed, &request.project_code).await?;
     let firm = project.firm_id.ok_or(ApiError::NotFound)?;
-    let quarantined =
-        store::project_collaboration::quarantine(project.id, firm, actor, request.provider)
-            .await
-            .map_err(|error| ApiError::Db(error.to_string()))?;
+    let quarantined = store::project_collaboration::quarantine(
+        project.id,
+        firm,
+        actor,
+        request.provider,
+        request.private_only,
+    )
+    .await
+    .map_err(|error| ApiError::Db(error.to_string()))?;
     Ok(report_one(ProjectOutcome::plain(
         project.code,
         if quarantined {
