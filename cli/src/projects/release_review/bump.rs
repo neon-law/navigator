@@ -319,27 +319,50 @@ async fn bump(
 ) -> Result<bool> {
     crate::release::parse(tag)?;
     let fleet = Fleet::read(&workspace_root::selected(dir)?, excluded, staging_project)?;
+    use std::io::IsTerminal;
+    if !dry_run && std::io::stdin().is_terminal() {
+        crate::projects::workspace_sessions::renew(
+            fleet.site_sessions.keys().map(String::as_str),
+            login_needed,
+        )
+        .await?;
+    }
     let credentials = credentials::load(&credentials::default_credentials_path())?;
     let now = chrono::Utc::now().timestamp();
     let sessions = sessions(&fleet.site_sessions, &credentials, now);
-    let forgejo = forgejo_sessions(
-        &fleet.forgejo_sessions,
-        |host| crate::forgejo_release::git_credential_expiry(host).ok(),
-        now,
-    );
-    let sign_in = sessions
-        .values()
-        .chain(forgejo.values())
-        .any(|row| row.get("login").is_some());
-    if dry_run || sign_in {
+    let sites_ready = sessions.values().all(|row| row.get("login").is_none());
+    // A Git OAuth helper can open a browser even with terminal prompting disabled.
+    // Leave that check for the live run, after every Navigator session is ready.
+    let check_forges = sites_ready && !dry_run;
+    let forgejo = if check_forges {
+        forgejo_sessions(
+            &fleet.forgejo_sessions,
+            |host| crate::forgejo_release::git_credential_expiry(host).ok(),
+            now,
+        )
+    } else {
+        fleet
+            .forgejo_sessions
+            .iter()
+            .map(|(host, codes)| {
+                (
+                    host.as_str(),
+                    json!({"status":"not_checked","projects":codes.len()}),
+                )
+            })
+            .collect()
+    };
+    let ready = sites_ready && forgejo.values().all(|row| row.get("login").is_none());
+    if dry_run || !ready {
+        let verified = (!dry_run || !sites_ready || forgejo.is_empty()).then_some(ready);
         println!(
             "{}",
             json!({
-                "release":tag,"sessions":sessions,"forgejo_sessions":forgejo,"ready":!sign_in,
+                "release":tag,"sessions":sessions,"forgejo_sessions":forgejo,"ready":verified,
                 "projects":fleet.projects.keys().collect::<Vec<_>>(),"excluded":excluded,
             })
         );
-        return Ok(!sign_in);
+        return Ok(ready);
     }
     ensure!(
         tag == crate::cli_version(),

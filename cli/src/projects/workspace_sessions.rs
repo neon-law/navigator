@@ -44,9 +44,26 @@ pub(super) async fn check(root: &Path, extra_host: Option<&str>, dry_run: bool) 
         bail!("Navigator sessions need attention:\n{missing}");
     }
     eprintln!("Renewing Navigator sessions. Run these commands if interrupted:\n{missing}");
-    for host in &hosts {
+    renew(hosts.iter().map(String::as_str), |session, now| {
+        session_issue(session, now).is_some()
+    })
+    .await?;
+    let unresolved = needs_attention(&hosts)?;
+    ensure!(
+        unresolved.is_empty(),
+        "Navigator sessions still need attention:\n{unresolved}"
+    );
+    Ok(())
+}
+
+/// Check fresh session state before each browser sign-in and wait for its callback.
+pub(super) async fn renew<'a>(
+    hosts: impl Iterator<Item = &'a str>,
+    needs_login: impl Fn(Option<&credentials::HostCredential>, i64) -> bool,
+) -> Result<()> {
+    for host in hosts {
         let sessions = credentials::load(&credentials::default_credentials_path())?;
-        if session_issue(&sessions, host, chrono::Utc::now().timestamp()).is_none() {
+        if !needs_login(sessions.get(host), chrono::Utc::now().timestamp()) {
             continue;
         }
         match login::login_inner(host, false, &mut io::stderr()).await {
@@ -59,11 +76,6 @@ pub(super) async fn check(root: &Path, extra_host: Option<&str>, dry_run: bool) 
             }
         }
     }
-    let unresolved = needs_attention(&hosts)?;
-    ensure!(
-        unresolved.is_empty(),
-        "Navigator sessions still need attention:\n{unresolved}"
-    );
     Ok(())
 }
 
@@ -73,7 +85,7 @@ fn needs_attention(hosts: &BTreeSet<String>) -> Result<String> {
     let problems = hosts
         .iter()
         .filter_map(|host| {
-            let reason = session_issue(&sessions, host, now)?;
+            let reason = session_issue(sessions.get(host), now)?;
             let argument = if host.contains('[') {
                 format!("'{host}'")
             } else {
@@ -87,15 +99,8 @@ fn needs_attention(hosts: &BTreeSet<String>) -> Result<String> {
     Ok(problems.join("\n"))
 }
 
-fn session_issue(
-    sessions: &credentials::Credentials,
-    host: &str,
-    now: i64,
-) -> Option<&'static str> {
-    let Some(session) = sessions
-        .get(host)
-        .filter(|session| !session.token.is_empty())
-    else {
+fn session_issue(session: Option<&credentials::HostCredential>, now: i64) -> Option<&'static str> {
+    let Some(session) = session.filter(|session| !session.token.is_empty()) else {
         return Some("no stored session");
     };
     match session.seconds_remaining(now) {

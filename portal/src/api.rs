@@ -3015,33 +3015,33 @@ async fn connect_project_mirror(
     state: &ApiState,
     firm_id: Uuid,
 ) -> Result<cloud::ForgejoForge, MirrorIssue> {
+    project_mirror_client(&state.application_store, firm_id, |key| {
+        std::env::var(key).ok()
+    })
+    .await
+}
+
+async fn project_mirror_client(
+    store: &store::application_store::ApplicationStore,
+    firm_id: Uuid,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<cloud::ForgejoForge, MirrorIssue> {
     use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
     use store::project_surfaces::SurfaceError;
 
-    let root = std::env::var(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
-        .ok()
+    lookup(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
         .filter(|root| !root.trim().is_empty())
         .ok_or_else(MirrorIssue::root_configuration)?;
-    let kms = crate::integrations::runtime_kms_from_env().await;
-    store::project_surfaces::forgejo_for_firm(&state.application_store, Some(firm_id), kms.as_ref(), |key| {
-        (key == NAVIGATOR_FORGEJO_ROOT_URL_ENV).then(|| root.clone())
-    })
+    store::project_surfaces::forgejo_for_firm_from_projection(store, Some(firm_id), lookup)
     .await
     .map_err(|error| match error {
         SurfaceError::ForgejoUnavailable(_) => MirrorIssue::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "unavailable",
             "credential_missing",
-            "No owning Firm or active Forgejo access token could be resolved for this Project.",
-            "Check the owning Firm and save its Forgejo access token in Integration secrets.",
+            "The owning Firm’s projected Forgejo identity is unavailable.",
+            "Check NAVIGATOR_FORGEJO_IDENTITY_DIR and the owning Firm’s mounted repository identity.",
         ),
-        SurfaceError::ForgejoCredential(store::firm_secrets::SecretStoreError::Kms(_)) => {
-            MirrorIssue::upstream(
-                "credential_decryption_failed",
-                "The deployment could not decrypt the Firm's Forgejo access token.",
-                "Check the deployment's runtime KMS configuration and workload permissions, then retry.",
-            )
-        }
         SurfaceError::Forge(cloud::forge::ForgeError::InvalidConfig(
             NAVIGATOR_FORGEJO_ROOT_URL_ENV,
         )) => MirrorIssue::root_configuration(),
@@ -3049,7 +3049,7 @@ async fn connect_project_mirror(
         _ => MirrorIssue::upstream(
             "configuration_unavailable",
             "The deployment could not load the Project's Forgejo configuration.",
-            "Check the Firm and integration credential store, then retry.",
+            "Check the owning Firm and the deployment’s Forgejo configuration, then retry.",
         ),
     })
 }
@@ -3209,15 +3209,15 @@ impl MirrorIssue {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "unavailable",
                 "credential_rejected",
-                "Forgejo rejected the Firm's stored access token. It may be invalid, expired, or revoked.",
-                "Rotate the Forgejo access token in the Firm's Integration secrets and retry.",
+                "Forgejo rejected the owning Firm’s projected identity.",
+                "Check the projected identity’s binding, expiry and Forgejo grant, then retry.",
             ),
             ForgeError::Api { action: "creating repository", status: 403 } => Self::organization_permission(),
             ForgeError::Api { status: 403, .. } => Self::new(
                 StatusCode::FORBIDDEN,
                 "unavailable",
                 "access_denied",
-                "Forgejo denied the requested operation with the Firm's stored access token.",
+                "Forgejo denied the requested operation for the Firm’s projected identity.",
                 "Check the token scopes and its account's permissions in the configured Forgejo organization, then retry.",
             ),
             ForgeError::NotPrivate { .. } => Self::identity(
@@ -13481,6 +13481,45 @@ mod tests {
         let empty = DeadlineProjectQuery::parse("").unwrap();
         assert!(empty.status.is_empty());
         assert!(!empty.include_pitch);
+    }
+
+    #[tokio::test]
+    async fn project_mirror_reads_only_the_owning_firms_projected_identity() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
+        use cloud::forgejo_organization::FORGEJO_IDENTITY_DIR;
+        use store::test_support::{seed_firm_with_new_brand, with_native_application_fixture};
+
+        with_native_application_fixture(|db, _| async move {
+            let (owner, _) = seed_firm_with_new_brand(&db, "mirror-owner").await;
+            let (other, _) = seed_firm_with_new_brand(&db, "mirror-other").await;
+            let origin = "https://forge.example.test";
+            let mount = tempfile::tempdir().unwrap();
+            let dir = mount.path().join(owner.to_string());
+            std::fs::create_dir(&dir).unwrap();
+            let now = chrono::Utc::now().timestamp();
+            let claims = serde_json::json!({
+                "iss": "fixture", "sub": "fixture-workload", "aud": "forge-test",
+                "iat": now, "exp": now + 600
+            });
+            let token = format!("fixture.{}.fixture", URL_SAFE_NO_PAD.encode(claims.to_string()));
+            let binding = serde_json::json!({
+                "origin": origin, "issuer": "fixture", "subject": "fixture-workload",
+                "audience": "forge-test"
+            });
+            std::fs::write(dir.join("token"), token).unwrap();
+            std::fs::write(dir.join("binding.json"), binding.to_string()).unwrap();
+            let settings = |key: &str| match key {
+                NAVIGATOR_FORGEJO_ROOT_URL_ENV => Some(origin.to_string()),
+                FORGEJO_IDENTITY_DIR => Some(mount.path().display().to_string()),
+                _ => None,
+            };
+            let client = super::project_mirror_client(&db, owner, settings).await.unwrap();
+            let firm = store::firms::find_by_id(&db, owner).await.unwrap().unwrap();
+            assert_eq!(client.owner(), firm.slug);
+            let error = super::project_mirror_client(&db, other, settings).await.err().unwrap();
+            assert_eq!(error.code, "credential_missing");
+        }).await;
     }
 
     #[tokio::test]
