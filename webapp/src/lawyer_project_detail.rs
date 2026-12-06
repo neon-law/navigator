@@ -303,12 +303,6 @@ pub struct LawyerDetailView {
     /// The upload form's file and byte limits and the copy stating them.
     #[serde(default)]
     pub upload_limits: crate::lawyer_project_documents::UploadFormLimits,
-    #[serde(default)]
-    pub client_preview_new_tab: bool,
-    /// The brand whose portal holds this matter's client preview when that
-    /// portal can't be reached from here; View as client is then disabled.
-    #[serde(default)]
-    pub client_preview_unavailable: Option<String>,
     pub csrf_token: String,
     #[serde(default)]
     pub deadline_view: DeadlineTabView,
@@ -1128,9 +1122,6 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             crate::project_calendar::MATTER_COLUMNS,
         ),
         record_dir: crate::project_calendar::sort_dir(calendar_query.dir.as_deref()),
-        client_preview_new_tab: crate::brand_website::client_preview_elsewhere(&project).await,
-        client_preview_unavailable: crate::brand_website::client_preview_unavailable(&project)
-            .await,
         page_tabs,
         onboarding,
         id: project.id.to_string(),

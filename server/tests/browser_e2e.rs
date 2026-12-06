@@ -1323,26 +1323,18 @@ async fn project_show_opens_and_exits_the_client_preview() {
         let links = browser.find_all(Locator::Css(&css)).await.unwrap();
         assert_eq!(links.len(), 1, "{section} has one destination");
     }
-    // The matter's page head carries a View as client button (the old icon toolbar and its tooltip are gone).
-    let preview =
-        "form[action='/app/projects/sample-litigation/view-as-client'] button[type='submit']";
-    assert_eq!(
-        browser
-            .find(Locator::Css(preview))
-            .await
-            .expect("the matter offers View as client")
-            .text()
-            .await
-            .unwrap()
-            .trim(),
-        "View as client"
-    );
+    // The matter's page head toggles the client page in place, and back.
+    let preview = ".matter-head nav.client-preview-toggle a[href='/app/projects/sample-litigation?as=client']";
     scroll_and_js_click(&browser, preview).await;
-    wait_for_text(&browser, "Stop viewing as client", Duration::from_secs(20)).await;
-    assert!(browser.find(Locator::Css("#portal-project")).await.is_ok());
+    browser
+        .wait()
+        .at_most(Duration::from_secs(20))
+        .for_element(Locator::Css("#portal-project nav.client-preview-toggle"))
+        .await
+        .expect("the client page renders with the toggle");
     click_and_reach(
         &browser,
-        "button[aria-label='Stop viewing as client']",
+        "#portal-project nav.client-preview-toggle a[href='/app/projects/sample-litigation']",
         "/app/projects/sample-litigation",
         Duration::from_secs(20),
     )

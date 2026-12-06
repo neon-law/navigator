@@ -55,16 +55,12 @@ fn refusal(error: &ProposalError, operation: &'static str, project: Uuid) -> Res
     (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
-/// The matter's firm-side lawyer, never an impersonated view for a write.
+/// The matter's firm-side lawyer.
 async fn authorize(
     state: &ApiState,
     session: &SessionData,
     project: Uuid,
-    write: bool,
 ) -> Result<Uuid, ApiError> {
-    if write && session.viewing_as_dri.is_some() {
-        return Err(ApiError::Forbidden);
-    }
     let actor = session.person_id.ok_or(ApiError::Forbidden)?;
     let viewer =
         store::access::matter_viewer(&state.application_store, Some(actor), session.role, project)
@@ -109,7 +105,7 @@ pub(crate) async fn list(
     Path(project): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, project, false).await?;
+    authorize(&state, &session, project).await?;
     let pg = match store("list_time", project).await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),
@@ -165,7 +161,7 @@ pub(crate) async fn add(
     Path(project): Path<Uuid>,
     Json(input): Json<AddInput>,
 ) -> Result<Response, ApiError> {
-    let actor = authorize(&state, &session, project, true).await?;
+    let actor = authorize(&state, &session, project).await?;
     let timekeeper_id = match timekeeper(&state, actor, input.timekeeper.as_deref()).await? {
         Ok(id) => id,
         Err(response) => return Ok(response),
@@ -198,7 +194,7 @@ pub(crate) async fn edit(
     Path((project, id)): Path<(Uuid, Uuid)>,
     Json(change): Json<ProposalEdit>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, project, true).await?;
+    authorize(&state, &session, project).await?;
     let pg = match store("edit_time", project).await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),
@@ -219,7 +215,7 @@ pub(crate) async fn approve(
     Path((project, id)): Path<(Uuid, Uuid)>,
     Json(approval): Json<Approval>,
 ) -> Result<Response, ApiError> {
-    let actor = authorize(&state, &session, project, true).await?;
+    let actor = authorize(&state, &session, project).await?;
     let pg = match store("approve_time", project).await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),
@@ -247,7 +243,7 @@ pub(crate) async fn discard(
     Path((project, id)): Path<(Uuid, Uuid)>,
     Json(input): Json<DiscardInput>,
 ) -> Result<Response, ApiError> {
-    let actor = authorize(&state, &session, project, true).await?;
+    let actor = authorize(&state, &session, project).await?;
     let pg = match store("discard_time", project).await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),
@@ -277,7 +273,7 @@ pub(crate) async fn backfill(
     Path(project): Path<Uuid>,
     Json(input): Json<BackfillInput>,
 ) -> Result<Response, ApiError> {
-    let actor = authorize(&state, &session, project, !input.dry_run).await?;
+    let actor = authorize(&state, &session, project).await?;
     let pg = match store("backfill_time", project).await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),

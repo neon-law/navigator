@@ -337,7 +337,7 @@ struct RowActionGate {
 }
 
 /// The admission every matter form door shares: a signed-in, lawyer-tier, firm-side viewer of the matter named by
-/// `code`, not viewing as a client DRI. Every refusal is the same non-disclosing 404 an off-matter lawyer gets.
+/// `code`. Every refusal is the same non-disclosing 404 an off-matter lawyer gets.
 pub(crate) async fn firm_side_matter(
     application_store: &store::application_store::ApplicationStore,
     session: Option<&Extension<SessionData>>,
@@ -346,9 +346,6 @@ pub(crate) async fn firm_side_matter(
     let Some(Extension(session)) = session else {
         return Err(not_found_response());
     };
-    if session.viewing_as_dri.is_some() {
-        return Err(not_found_response());
-    }
     let Some(person_id) = session.person_id else {
         return Err(not_found_response());
     };

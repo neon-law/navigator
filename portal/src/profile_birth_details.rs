@@ -18,7 +18,6 @@ use crate::session::{SessionData, SessionSource};
 
 pub(crate) fn profile_person(session: &SessionData) -> Option<Uuid> {
     if brand_key() != BrandKey::Vesta
-        || session.viewing_as_dri.is_some()
         || session.scope.is_some()
         || session.source != SessionSource::Browser
     {

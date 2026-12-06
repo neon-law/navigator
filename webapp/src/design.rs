@@ -37,19 +37,19 @@ use crate::components::{
     wire_runs, Accordion, ActionItem, ActionList, AppLogo, AppNavbar, AppProfileMenu, Avatar,
     BackBreadcrumb, Badge, BadgeTone, Callout, CalloutTone, Card, CatalogHero, Choice, ChoiceGroup,
     ChoiceGroupOption, CitationHighlight, CitationRect, CiteCheckCitation, CiteCheckPane,
-    CiteCheckSide, CiteCheckStatus, CiteCheckView, ClientDriView, ClientDriViewBanner, CodeBlock,
-    Column, ConfirmDelete, CopyRun, DataTable, Empty, ExternalLink, FactCard, FactGrid, Feed,
-    FeedAccent, FeedPost, FeedSource, Field, FooterAttorney, FooterBarLicense, FooterMembership,
-    FooterNavLink, FooterOffice, FooterSocialLink, FormCard, GitHubStars, Hero, HeroAlign,
-    HeroLevel, Honeypot, Icon, IconName, LawyerPortalBreadcrumb, LegalBlueprintDisclaimer,
-    NavigatorDestination, NavigatorFooter, NavigatorFooterLink, NavigatorNavbar, NavigatorShell,
-    NotationDocument, NotationDocumentData, OpenTermLink, Pagination, Panel, PeopleListInputs,
-    PersonChoice, PersonPicker, PricingCard, PricingSection, Progress, PublicShell, QuestionStage,
-    RowActions, RunParagraph, SampleMattersBanner, SealRole, SealSigner, SealState, Separator,
-    SeparatorOrientation, SignatureSeal, SignatureSealData, SiteFooterLegal, SiteHeader,
-    SiteNavLink, SocialMeta, SortState, Stage, StageWidth, StarRepoButton, StatEntry, StatGrid,
-    StatusCell, StatusStrip, StepMeta, Stepper, StepperPanel, Tab, Tabs, TestimonialCard,
-    TestimonialCards, TestimonialSection, Toast, ToastTone, ToggleGroup, ToggleOption, UtcTime,
+    CiteCheckSide, CiteCheckStatus, CiteCheckView, CodeBlock, Column, ConfirmDelete, CopyRun,
+    DataTable, Empty, ExternalLink, FactCard, FactGrid, Feed, FeedAccent, FeedPost, FeedSource,
+    Field, FooterAttorney, FooterBarLicense, FooterMembership, FooterNavLink, FooterOffice,
+    FooterSocialLink, FormCard, GitHubStars, Hero, HeroAlign, HeroLevel, Honeypot, Icon, IconName,
+    LawyerPortalBreadcrumb, LegalBlueprintDisclaimer, NavigatorDestination, NavigatorFooter,
+    NavigatorFooterLink, NavigatorNavbar, NavigatorShell, NotationDocument, NotationDocumentData,
+    OpenTermLink, Pagination, Panel, PeopleListInputs, PersonChoice, PersonPicker, PricingCard,
+    PricingSection, Progress, PublicShell, QuestionStage, RowActions, RunParagraph,
+    SampleMattersBanner, SealRole, SealSigner, SealState, Separator, SeparatorOrientation,
+    SignatureSeal, SignatureSealData, SiteFooterLegal, SiteHeader, SiteNavLink, SocialMeta,
+    SortState, Stage, StageWidth, StarRepoButton, StatEntry, StatGrid, StatusCell, StatusStrip,
+    StepMeta, Stepper, StepperPanel, Tab, Tabs, TestimonialCard, TestimonialCards,
+    TestimonialSection, Toast, ToastTone, ToggleGroup, ToggleOption, UtcTime,
     THEME_STYLESHEET_HREF,
 };
 // The vendor marks come from their own module rather than the theme root: they
@@ -796,7 +796,7 @@ fn DesignGalleryContent(chrome: PublicChrome) -> Element {
             BandShowcase {}
             IdentityShowcase {}
             DisclaimerShowcase {}
-            ClientDriViewShowcase {}
+            ClientPreviewShowcase {}
             SampleMattersShowcase {}
             CopyRunsShowcase {}
             ResourceMarkShowcase {}
@@ -1433,38 +1433,20 @@ fn PublicShellShowcase(chrome: PublicChrome) -> Element {
     }
 }
 
-/// The read-only client-DRI-view banner a firm member sees on every page while
-/// viewing a matter as its client DRI. Shown with a live view because the
-/// component renders nothing at all for `None`, and a component that renders
-/// nothing is a component the accessibility gate cannot audit.
-///
-/// The stop control is a real `POST` form. The demo carries no CSRF token, so
-/// the hidden field is absent exactly as it is on a middleware-free path.
+/// The toggle a firm-side reader uses to read a matter as its client sees it.
 #[component]
-fn ClientDriViewShowcase() -> Element {
+fn ClientPreviewShowcase() -> Element {
     rsx! {
         section {
             id: "client-preview",
-            h2 { "Client DRI preview" }
+            h2 { "Client preview" }
             p {
-                "When a firm member views a matter as its client DRI, every page says so \
-                 and offers the way out. The view is strictly read-only — every mutation \
-                 is refused while it is active. It is a "
-                code { "role=\"status\"" }
-                " region — ambient state, announced without interrupting."
+                "A lawyer on a matter switches between the workbench and the two client \
+                 renderings in place. Nobody's session changes; the page only picks a lens."
             }
-            crate::components::dri_view::ViewAsClient {
-                code: "sample-transactional",
-                csrf: "",
-                new_tab: true,
-                icon: true,
-            }
-            ClientDriViewBanner {
-                view: ClientDriView {
-                    target_name: "Virgo Ramirez".to_string(),
-                    target_email: "virgo@example.com".to_string(),
-                    csrf_token: String::new(),
-                },
+            crate::client_preview::ClientPreviewToggle {
+                path: "/app/projects/sample-transactional".to_string(),
+                current: Some(crate::client_preview::ClientPreview::ClientDri),
             }
         }
     }

@@ -19,9 +19,7 @@ pub(crate) async fn search(
     session: Option<Extension<crate::session::SessionData>>,
     Query(filter): Query<Filter>,
 ) -> Response {
-    let Some(Extension(session)) =
-        session.filter(|s| s.role.is_lawyer_tier() && s.viewing_as_dri.is_none())
-    else {
+    let Some(Extension(session)) = session.filter(|s| s.role.is_lawyer_tier()) else {
         return crate::admin::not_found_response();
     };
     let term = filter.term.trim();

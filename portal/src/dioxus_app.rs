@@ -1070,34 +1070,6 @@ async fn inject_pending_client_intake(
     next.run(req).await
 }
 
-/// Inject the session's read-only client-DRI-view state as the wasm-safe
-/// [`webapp::components::ClientDriView`] request extension, so a Dioxus page
-/// can render the banner that says who the viewer is viewing the app as and
-/// offer the way out. `SessionData` lives in `portal` and `webapp` cannot see
-/// it, so the already-decided values cross as their own type — a component
-/// never infers that a session is in this view.
-///
-/// The extension is always inserted; `None` is the ordinary case and renders no
-/// banner.
-async fn inject_dri_view(mut req: Request, next: Next) -> Response {
-    let view = req
-        .extensions()
-        .get::<crate::session::SessionData>()
-        .and_then(|session| {
-            session
-                .viewing_as_dri
-                .as_ref()
-                .map(|i| webapp::components::ClientDriView {
-                    target_name: i.target_name.clone(),
-                    target_email: i.target_email.clone(),
-                    csrf_token: session.csrf_token.clone(),
-                })
-        });
-    req.extensions_mut()
-        .insert(webapp::components::ViewingAsDri(view));
-    next.run(req).await
-}
-
 /// Inject the session's CSRF token as the wasm-safe [`webapp::csrf::CsrfToken`]
 /// request extension, so a Dioxus CRUD page's `#[server]` function can thread it
 /// into its native `POST` action forms — the token itself lives on `portal`'s
@@ -1331,8 +1303,8 @@ async fn reject_unadvertised_projects_sort(request: Request, next: Next) -> Resp
 ///
 /// It carries the union of what the two former mounts needed: the sort
 /// pre-handler (the `400` contract the sortable firm directory advertises), the
-/// injected `person_id` (to scope the visible matters), and the client-DRI-view
-/// banner, on top of the auth + embedded Rego policy gate and nonce CSP.
+/// injected `person_id` (to scope the visible matters), on top of the auth +
+/// embedded Rego policy gate and nonce CSP.
 ///
 /// The render adapts to the caller's tier (a client sees their own matters, a
 /// firm tier the workbench), so the retired `/portal` client landing folded into
@@ -1356,7 +1328,6 @@ pub fn projects_router(
             .layer(from_fn(inject_viewer_role))
             .layer(from_fn(inject_app_brand_mark))
             .layer(from_fn(inject_person_id))
-            .layer(from_fn(inject_dri_view))
             // The firm list posts stars and the top bar starts timers, both CSRF-guarded.
             .layer(from_fn(inject_csrf_token))
             .layer(from_fn(dioxus_document_head))
@@ -1411,7 +1382,6 @@ pub fn lawyer_dashboard_router(
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_person_id))
-                .layer(from_fn(inject_dri_view))
                 .layer(from_fn(dioxus_document_head)),
         )
         .with_state(fullstack_state(
@@ -1553,7 +1523,6 @@ pub fn app_forms_router(
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_app_brand_mark))
-                .layer(from_fn(inject_dri_view))
                 .layer(from_fn(dioxus_document_head)),
         )
         .with_state(fullstack_state(cfg, webapp::gov_forms::GovForms))
@@ -1606,7 +1575,6 @@ pub fn project_detail_router(
             .layer(from_fn(inject_app_brand_mark))
             .layer(from_fn(inject_person_id))
             .layer(from_fn(inject_csrf_token))
-            .layer(from_fn(inject_dri_view))
             .layer(from_fn_with_state(
                 pending_intake_state.clone(),
                 inject_pending_client_intake,
@@ -1898,7 +1866,6 @@ pub fn matter_page_router(
             MATTER_PAGE_PATH,
             get(render_handler)
                 .layer(from_fn(inject_csrf_token))
-                .layer(from_fn(inject_dri_view))
                 .layer(from_fn(inject_viewer_role))
                 .layer(from_fn(inject_app_brand_mark))
                 .layer(from_fn(inject_person_id))

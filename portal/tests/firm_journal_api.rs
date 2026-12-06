@@ -60,7 +60,6 @@ async fn journal_routes_refuse_an_unrelated_administrator_and_forged_actor() {
             source: SessionSource::Cli,
             provider: None,
             authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
-            viewing_as_dri: None,
             email_verified: false,
             scope: None,
         })
@@ -179,7 +178,6 @@ async fn journal_routes_preview_post_deduplicate_and_report_balances() {
             source: SessionSource::Cli,
             provider: None,
             authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
-            viewing_as_dri: None,
             email_verified: false,
             scope: None,
         });

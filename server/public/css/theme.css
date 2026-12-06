@@ -2507,38 +2507,12 @@ main#letter-detail {
   color: var(--nav-color-text);
 }
 
-/* Client-DRI-view banner. Sits above the nav on every page a firm member sees
- * while viewing a matter as its client DRI, so "you are viewing as someone
- * else, read-only" is never off-screen. Amber rather than the danger red:
- * this is a persistent state, not an error, and it must stay legible for the
- * whole session without reading as a failure. */
-.dri-view-banner {
-  display: flex;
+/* Client preview toggle: the workbench and the two client renderings, side
+ * by side, so the lens a lawyer is reading through is always named. */
+.client-preview-toggle {
+  display: inline-flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.625rem 1.25rem;
-  border-bottom: 1px solid #d97706;
-  background: #fef3c7;
-  color: #78350f;
-}
-
-.dri-view-banner__email {
-  color: #92400e;
-}
-
-.dri-view-banner__readonly {
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  font-size: 0.75rem;
-}
-
-/* Pushes the stop control to the trailing edge, so the way out is always in
- * the same place regardless of how long the name and email are. */
-.dri-view-banner__stop {
-  margin-left: auto;
-  margin-bottom: 0;
+  gap: 0.25rem;
 }
 
 /* Top navigation bar (every migrated page). Horizontal, spaced, with a divider

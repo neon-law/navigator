@@ -45,7 +45,6 @@ pub mod confirm_delete;
 pub mod copy_runs;
 pub mod data_table;
 pub mod disclaimer;
-pub mod dri_view;
 pub mod empty;
 pub mod fact_grid;
 pub mod feed;
@@ -106,7 +105,6 @@ pub use confirm_delete::ConfirmDelete;
 pub use copy_runs::{wire_runs, CopyRun, RunParagraph};
 pub use data_table::{Column, DataTable, Direction, SortState};
 pub use disclaimer::LegalBlueprintDisclaimer;
-pub use dri_view::{ClientDriView, ClientDriViewBanner, ViewingAsDri, VIEW_AS_CLIENT_STOP_ACTION};
 pub use empty::Empty;
 pub use fact_grid::{FactCard, FactGrid};
 pub use feed::{Feed, FeedAccent, FeedPost, FeedSource};
@@ -534,7 +532,7 @@ mod control_contract {
         ("billing_expenses.rs", 11),
         ("billing_pages.rs", 13),
         ("lawyer_dashboard/billing.rs", 10),
-        ("matter_redesign.rs", 9),
+        ("matter_redesign.rs", 8),
     ];
 
     /// Read a page module as code: line comments are removed while line

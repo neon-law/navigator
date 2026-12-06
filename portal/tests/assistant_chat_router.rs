@@ -105,17 +105,6 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
         )
         .await;
         assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
-        let mut preview = owner.clone();
-        preview.viewing_as_dri = Some(portal::session::DriView {
-            actor_sub: outsider.sub.clone(),
-            actor_email: None,
-            actor_person_id: outsider.person_id,
-            target_name: "Synthetic Person".into(),
-            target_email: "preview@example.com".into(),
-            project_code: None,
-        });
-        let delegated = send(&router, &sessions, &preview, &href, None).await;
-        assert_eq!(delegated.status(), StatusCode::FORBIDDEN);
         assert_transcript(&pg, &owner, &href).await;
     })
     .await;

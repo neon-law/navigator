@@ -282,9 +282,6 @@ pub(super) async fn packet(
     Path((project, claim)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, ApiError> {
     use base64::Engine as _;
-    if lawyer.0.viewing_as_dri.is_some() {
-        return Err(ApiError::Forbidden);
-    }
     let (matter, firm) = scope(&state, &lawyer, project).await?;
     let actor = lawyer.0.person_id.ok_or(ApiError::Forbidden)?;
     let timezone = store::projects::calendar_timezone(&state.application_store, &matter)

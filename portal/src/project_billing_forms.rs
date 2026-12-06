@@ -118,8 +118,7 @@ pub(crate) async fn review_annotation_group(
     Path(code): Path<String>,
     RawForm(body): RawForm,
 ) -> Response {
-    let Some(session) = session.filter(|s| s.viewing_as_dri.is_none() && s.role.is_lawyer_tier())
-    else {
+    let Some(session) = session.filter(|s| s.role.is_lawyer_tier()) else {
         return not_found_response();
     };
     let Some(actor) = session.person_id else {
@@ -195,7 +194,7 @@ pub(crate) async fn review_annotation(
 ) -> Response {
     use store::time_entries::TimeEntryError;
 
-    let Some(session) = session.filter(|s| s.viewing_as_dri.is_none()) else {
+    let Some(session) = session else {
         return not_found_response();
     };
     let Some(actor) = session.person_id else {
@@ -343,9 +342,6 @@ pub(crate) async fn set_matter_rate(
     let Some(session) = session else {
         return not_found_response();
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
     let Some(person_id) = session.person_id else {
         return not_found_response();
     };
@@ -447,9 +443,7 @@ pub(crate) async fn set_rate_from_settings(
         ))
         .into_response()
     };
-    let Some(Extension(session)) =
-        session.filter(|s| s.role.is_lawyer_tier() && s.viewing_as_dri.is_none())
-    else {
+    let Some(Extension(session)) = session.filter(|s| s.role.is_lawyer_tier()) else {
         return not_found_response();
     };
     let Some(actor) = session.person_id else {
@@ -684,9 +678,7 @@ pub(crate) async fn save_for_review(
     brand: Option<Extension<views::brand::BrandKey>>,
     RawForm(body): RawForm,
 ) -> Response {
-    let Some(Extension(session)) =
-        session.filter(|s| s.role.is_lawyer_tier() && s.viewing_as_dri.is_none())
-    else {
+    let Some(Extension(session)) = session.filter(|s| s.role.is_lawyer_tier()) else {
         return not_found_response();
     };
     let Some(actor) = session.person_id else {
@@ -1064,7 +1056,7 @@ pub(crate) async fn daily_billing(
     brand: Option<Extension<views::brand::BrandKey>>,
     Form(form): Form<DailyBillingForm>,
 ) -> Response {
-    let Some(Extension(actor)) = session.filter(|s| s.viewing_as_dri.is_none()) else {
+    let Some(Extension(actor)) = session else {
         return not_found_response();
     };
     let brand = brand.map(|Extension(b)| b).unwrap_or_default();
@@ -1130,9 +1122,6 @@ pub(crate) async fn log_time(
     let Some(session) = session else {
         return not_found_response();
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
     let Some(person_id) = session.person_id else {
         return not_found_response();
     };
@@ -1311,9 +1300,7 @@ pub(crate) async fn edit_time_entry(
     Path(entry_id): Path<Uuid>,
     Form(input): Form<TimeEntryEditForm>,
 ) -> Response {
-    let Some(Extension(session)) =
-        session.filter(|s| s.role.is_lawyer_tier() && s.viewing_as_dri.is_none())
-    else {
+    let Some(Extension(session)) = session.filter(|s| s.role.is_lawyer_tier()) else {
         return not_found_response();
     };
     let Some(actor) = session.person_id else {
@@ -1433,9 +1420,6 @@ pub(crate) async fn start_timer(
     let Some(session) = session else {
         return not_found_response();
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
     let Some(person_id) = session.person_id else {
         return not_found_response();
     };
@@ -1505,9 +1489,6 @@ pub(crate) async fn stop_timer(
     let Some(session) = session else {
         return not_found_response();
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
     let Some(person_id) = session.person_id else {
         return not_found_response();
     };
@@ -1600,9 +1581,6 @@ pub(crate) async fn discard_timer(
     let Some(session) = session else {
         return not_found_response();
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
     let Some(person_id) = session.person_id else {
         return not_found_response();
     };
@@ -1685,7 +1663,7 @@ pub(crate) async fn reconcile_invoice(
     Form(input): Form<InvoiceSelection>,
 ) -> Response {
     let db = &admin.application_store;
-    let Some(session) = session.filter(|s| s.viewing_as_dri.is_none()) else {
+    let Some(session) = session else {
         return not_found_response();
     };
     let Some(project) = store::projects::find_by_code(db, &code)
@@ -1721,7 +1699,7 @@ pub(crate) async fn send_reviewed_invoice(
     Form(input): Form<InvoiceSelection>,
 ) -> Response {
     let db = &admin.application_store;
-    let Some(session) = session.filter(|s| s.viewing_as_dri.is_none()) else {
+    let Some(session) = session else {
         return not_found_response();
     };
     let Some(project) = store::projects::find_by_code(db, &code)
@@ -1781,7 +1759,7 @@ async fn link_billed_item(
     item: BilledItem,
     invoice_id: Uuid,
 ) -> Response {
-    let Some(session) = session.filter(|s| s.viewing_as_dri.is_none()) else {
+    let Some(session) = session else {
         return not_found_response();
     };
     let Some(actor) = session.person_id else {
@@ -1880,9 +1858,6 @@ pub(crate) async fn generate_invoice(
     let Some(session) = session else {
         return not_found_response();
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
     let Some(person_id) = session.person_id else {
         return not_found_response();
     };
@@ -2154,7 +2129,7 @@ mod tests {
         generate_invoice, hourly_rate_cents, log_time, raise_confirmation, start_timer, stop_timer,
         GenerateInvoiceForm, LogTimeForm, TimerStartForm, TimerStopForm,
     };
-    use crate::session::{DriView, SessionData};
+    use crate::session::SessionData;
     use axum::extract::{Form, Path, State};
     use axum::http::StatusCode;
     use chrono::NaiveDate;
@@ -2183,29 +2158,13 @@ mod tests {
     }
 
     /// A lawyer-tier session the way an authenticated attorney arrives: a
-    /// person row, no DRI view. `person_id` is a random UUID — the doors
+    /// person row. `person_id` is a random UUID — the doors
     /// resolve the matter from the path code, never from the session, so a
     /// session that names nobody the store knows still reaches the
     /// not-found exits these tests assert.
     fn attorney_session() -> SessionData {
         let mut session = SessionData::fresh("attorney-sub", Role::Lawyer);
         session.person_id = Some(Uuid::now_v7());
-        session
-    }
-
-    /// The read-only client-DRI view: a lawyer session switched into a
-    /// client's eyes, which every mutating door here must refuse.
-    fn dri_view_session() -> SessionData {
-        let mut session = SessionData::fresh("attorney-sub", Role::Lawyer);
-        session.person_id = Some(Uuid::now_v7());
-        session.viewing_as_dri = Some(DriView {
-            actor_sub: "attorney-sub".to_string(),
-            actor_email: Some("attorney@example.com".to_string()),
-            actor_person_id: Some(Uuid::now_v7()),
-            target_name: "Client DRI".to_string(),
-            target_email: "dri@example.com".to_string(),
-            project_code: None,
-        });
         session
     }
 
@@ -2551,26 +2510,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_time_entry_door_refuses_a_client_dri_view() {
-        let session = dri_view_session();
-        let response = log_time(
-            State(outage_store()),
-            Some(axum::Extension(session)),
-            Path("ACME".to_string()),
-            Form(LogTimeForm {
-                description: String::new(),
-                performed_on: String::new(),
-                minutes: String::new(),
-                request_id: None,
-                billable_switch: None,
-                billable: None,
-            }),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
     async fn the_time_entry_door_refuses_a_session_without_a_person_row() {
         let response = log_time(
             State(outage_store()),
@@ -2635,37 +2574,6 @@ mod tests {
         .await;
         assert_eq!(stopped.status(), StatusCode::NOT_FOUND);
         let discarded = discard_timer(State(store), None, Path("ACME".to_string())).await;
-        assert_eq!(discarded.status(), StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn the_timer_doors_refuse_a_client_dri_view() {
-        let store = outage_store();
-        let session = axum::Extension(dri_view_session());
-        let started = start_timer(
-            State(store.clone()),
-            Some(session.clone()),
-            Path("ACME".to_string()),
-            Form(TimerStartForm {
-                note: String::new(),
-                return_to: String::new(),
-            }),
-        )
-        .await;
-        assert_eq!(started.status(), StatusCode::NOT_FOUND);
-        let stopped = stop_timer(
-            State(store.clone()),
-            Some(session.clone()),
-            Path("ACME".to_string()),
-            Form(TimerStopForm {
-                description: String::new(),
-                billable: None,
-                return_to: String::new(),
-            }),
-        )
-        .await;
-        assert_eq!(stopped.status(), StatusCode::NOT_FOUND);
-        let discarded = discard_timer(State(store), Some(session), Path("ACME".to_string())).await;
         assert_eq!(discarded.status(), StatusCode::NOT_FOUND);
     }
 
@@ -2757,27 +2665,6 @@ mod tests {
         let response = generate_invoice(
             State(billing_admin_state(outage_store()).await),
             None,
-            Path("ACME".to_string()),
-            Form(GenerateInvoiceForm {
-                through: None,
-                confirm: None,
-                digest: None,
-                operating_reason: None,
-                advance_request: None,
-                advance_account: None,
-                advance_amount: None,
-                advance_description: None,
-            }),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn the_invoice_door_refuses_a_client_dri_view() {
-        let response = generate_invoice(
-            State(billing_admin_state(outage_store()).await),
-            Some(axum::Extension(dri_view_session())),
             Path("ACME".to_string()),
             Form(GenerateInvoiceForm {
                 through: None,

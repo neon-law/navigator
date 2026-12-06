@@ -194,7 +194,7 @@ pub fn palette_destinations(role: ViewerRole) -> Vec<AppNavLink> {
 ///
 /// `portal` injects this on the request task, where the brand `task_local` is
 /// live, and a page's `#[server]` loader reads it back — the same seam
-/// [`crate::components::ViewingAsDri`] and [`crate::csrf::CsrfToken`] use. A
+/// [`crate::csrf::CsrfToken`] uses. A
 /// distinct type rather than a bare `Option<AppLogo>` so no other injector
 /// can collide with it.
 ///
@@ -398,17 +398,7 @@ pub async fn get_palette_destinations() -> Result<Vec<AppNavLink>, ServerFnError
         .await
         .map(|axum::Extension(role)| role)
         .unwrap_or_default();
-    let mut destinations = palette_destinations(role);
-    if dioxus_fullstack_core::FullstackContext::extract::<
-        axum::Extension<crate::components::ViewingAsDri>,
-        _,
-    >()
-    .await
-    .is_ok_and(|axum::Extension(view)| view.0.is_some())
-    {
-        destinations.retain(|link| link.href != crate::assistant_chat::PATH);
-    }
-    Ok(destinations)
+    Ok(palette_destinations(role))
 }
 
 #[cfg(feature = "server")]

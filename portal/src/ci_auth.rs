@@ -267,7 +267,6 @@ async fn mint_inner(
         source: SessionSource::Ci,
         provider: None,
         authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
-        viewing_as_dri: None,
         email_verified: false,
         scope: Some(match kind {
             CiSessionKind::Seed => SessionScope::Seed(SeedScope {
@@ -344,7 +343,6 @@ async fn mint_forgejo_inner(
         source: SessionSource::Ci,
         provider: None,
         authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
-        viewing_as_dri: None,
         email_verified: false,
         scope: Some(match kind {
             CiSessionKind::Seed => SessionScope::Seed(SeedScope {

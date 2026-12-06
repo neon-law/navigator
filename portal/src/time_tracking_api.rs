@@ -161,7 +161,7 @@ async fn ensure_firm_side(
 }
 
 async fn ensure_firm_rate_admin(state: &ApiState, session: &SessionData) -> Result<(), ApiError> {
-    if !session.role.is_admin_tier() || session.viewing_as_dri.is_some() {
+    if !session.role.is_admin_tier() {
         return Err(ApiError::Forbidden);
     }
     let firm_id = store::firms::firm_id_for_brand_key(
@@ -263,9 +263,6 @@ pub(crate) async fn stage_annotation(
     Path(project_id): Path<Uuid>,
     Json(input): Json<store::billing_annotations::Annotation>,
 ) -> Result<Response, ApiError> {
-    if session.viewing_as_dri.is_some() {
-        return Err(ApiError::Forbidden);
-    }
     let actor = session.person_id.ok_or(ApiError::Forbidden)?;
     ensure_firm_side(&state, Some(actor), session.role, project_id).await?;
     let pg = match prepared_store(&state.application_store, "stage_annotation", project_id).await {
@@ -560,9 +557,6 @@ pub(crate) async fn list_rates(
     LawyerSession(session): LawyerSession,
     Query(query): Query<RatesQuery>,
 ) -> Result<Response, ApiError> {
-    if session.viewing_as_dri.is_some() {
-        return Err(ApiError::Forbidden);
-    }
     if let Some(project_id) = query.project_id {
         ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
     } else {
@@ -605,9 +599,6 @@ pub(crate) async fn create_rate(
     LawyerSession(session): LawyerSession,
     Json(input): Json<NewRateInput>,
 ) -> Result<Response, ApiError> {
-    if session.viewing_as_dri.is_some() {
-        return Err(ApiError::Forbidden);
-    }
     // The rate rows carry foreign keys into the mirrored identity and
     // project tables; mirror what the row names first, and refuse an
     // unknown attorney or matter with the non-disclosing 404 rather than a

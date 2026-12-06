@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 
-use crate::session::{DriView, SessionData};
+use crate::session::SessionData;
 // Every Entity write — create, update, delete — belongs to
 // `store::entity_commands`, including the firm-anchor rules and the advisory
 // locks that make check-then-write atomic. This module only authorizes and
@@ -694,7 +694,6 @@ fn register_firm_matter_routes(r: Router<AdminState>, prefix: &str) -> Router<Ad
             &format!("{prefix}/expunge-requests/{{id}}/deny"),
             post(crate::expunge_request_route::admin_deny),
         )
-        .route("/app/view-as-client/stop", post(stop_viewing_as_dri))
         // Attorney review screen for an inbound contract review: act on
         // each finding, edit the risk summary, then approve (assemble +
         // deliver the memo) or reject. Row-scoped to the matter in the
@@ -830,14 +829,6 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         .route(
             &format!("{prefix}/{{project_code}}/brand"),
             post(projects_update_brand),
-        )
-        // A firm participant can open the same matter through its client's
-        // lens without first leaving the matter workbench. The handler resolves
-        // both the participant and the accountable client server-side; neither
-        // identity comes from the form.
-        .route(
-            &format!("{prefix}/{{project_code}}/view-as-client"),
-            get(project_view_as_client).post(project_view_as_client),
         )
         .route(
             &format!("{prefix}/{{project_code}}/testimonial"),
@@ -1115,9 +1106,6 @@ async fn project_testimonial_save(
     let Some(session) = session else {
         return not_found_response();
     };
-    if session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
     let Some(person_id) = session.person_id else {
         return not_found_response();
     };
@@ -1369,9 +1357,6 @@ async fn admin_matter_project(
     session: &SessionData,
     code: &str,
 ) -> Option<store::projects::Project> {
-    if session.viewing_as_dri.is_some() {
-        return None;
-    }
     let person_id = session.person_id?;
     let project = store::projects::administrative_project(
         session.role,
@@ -1476,8 +1461,7 @@ fn can_submit_testimonial(
     session: &SessionData,
     participation: &store::projects::PersonProjectRole,
 ) -> bool {
-    session.viewing_as_dri.is_none()
-        && session.person_id == Some(participation.person_id)
+    session.person_id == Some(participation.person_id)
         && participation.is_client_dri
         && store::projects::PARTICIPATION_CLIENT_SIDE
             .contains(&participation.participation.as_str())
@@ -1491,21 +1475,19 @@ pub(crate) fn is_lawyer_tier(session: Option<&SessionData>) -> bool {
 }
 
 fn can_change_roles(session: Option<&SessionData>) -> bool {
-    session.is_none_or(|s| s.role.is_admin_tier() && s.viewing_as_dri.is_none())
+    session.is_none_or(|s| s.role.is_admin_tier())
 }
 
 fn can_assign_role(session: Option<&SessionData>, requested: store::persons::Role) -> bool {
     session.is_none_or(|s| {
-        s.viewing_as_dri.is_none()
-            && s.role.is_admin_tier()
-            && crate::api::may_create_person_role(s.role, requested)
+        s.role.is_admin_tier() && crate::api::may_create_person_role(s.role, requested)
     })
 }
 
 /// Project participation controls the next caller's project scope, so it is
 /// privileged membership administration rather than an ordinary lawyer write.
 fn can_manage_project_participation(session: Option<&SessionData>) -> bool {
-    session.is_some_and(|s| s.role.is_admin_tier() && s.viewing_as_dri.is_none())
+    session.is_some_and(|s| s.role.is_admin_tier())
 }
 
 /// Returns `true` for Owner and Admin. These tiers see internal DB-error
@@ -1590,9 +1572,6 @@ async fn person_set_active(
     let Some((actor, role)) = session.and_then(|s| s.person_id.map(|actor| (actor, s.role))) else {
         return not_found_response();
     };
-    if session.is_some_and(|s| s.viewing_as_dri.is_some()) {
-        return not_found_response();
-    }
     let page = format!("/app/admin/people/{id}");
     match store::people_commands::set_person_active(
         &s.application_store,
@@ -2484,293 +2463,6 @@ async fn admin_person_welcome(
         Err(_) => "welcome_failed",
     };
     Redirect::to(&format!("/app/admin/people/{id}?notice={notice}")).into_response()
-}
-
-/// How long a cross-Brand preview handover stays redeemable.
-const PREVIEW_HANDOVER_TTL_SECS: i64 = 60;
-
-/// The signed note one Brand host gives the Project's own host after checking
-/// the reviewer's form. It names no client; the receiving host resolves that.
-#[derive(serde::Serialize, Deserialize)]
-struct PreviewHandover {
-    person_id: Uuid,
-    code: String,
-    exp: i64,
-}
-
-/// POST lets a firm member who can already open this matter inspect its
-/// read-only client rendering. From another Brand's host the POST hands the
-/// reviewer to the Project's host with a short-lived signed note, and that
-/// host starts the preview when its own session is the same person. A GET
-/// without a valid note shows the form instead of changing the session. The
-/// target is the matter's first client DRI in stable participation order,
-/// never a person id supplied by the browser. Matters open with that DRI, and
-/// if a later edit has left none, the preview is unavailable rather than
-/// guessing a client.
-///
-/// The resulting session carries `viewing_as_dri`, which [`crate::policy`]'s
-/// `require_policy` middleware uses to refuse every mutating request outright
-/// (except the exit action) — the DRI view is read-only regardless of what
-/// the underlying client role would otherwise be allowed to write.
-#[allow(clippy::too_many_lines)]
-async fn project_view_as_client(
-    State(state): State<AdminState>,
-    session: Option<Extension<SessionData>>,
-    method: axum::http::Method,
-    headers: HeaderMap,
-    cookies: tower_cookies::Cookies,
-    Path(project_code): Path<String>,
-    Query(handover): Query<PreviewHandoverQuery>,
-) -> Response {
-    let Some(Extension(session)) = session else {
-        return not_found_response();
-    };
-    // The client tier has no separate preview to enter, and a DRI-view
-    // session must never nest or choose another client.
-    if session.role == store::persons::Role::Client || session.viewing_as_dri.is_some() {
-        return not_found_response();
-    }
-    let Some(project) = (match store::projects::find_by_code(
-        &state.application_store,
-        &project_code,
-    )
-    .await
-    {
-        Ok(project) => project,
-        Err(error) => {
-            tracing::error!(error = %error, project_code, "client preview: matter lookup failed");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                webapp::error_pages::server_error(),
-            )
-                .into_response();
-        }
-    }) else {
-        return not_found_response();
-    };
-    let viewer = match store::access::matter_viewer(
-        &state.application_store,
-        session.person_id,
-        session.role,
-        project.id,
-    )
-    .await
-    {
-        Ok(viewer) => viewer,
-        Err(error) => {
-            tracing::error!(
-                error,
-                project_code,
-                "client preview: matter access check failed"
-            );
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                webapp::error_pages::server_error(),
-            )
-                .into_response();
-        }
-    };
-    // A caller whose sole row is client-side is already in the client
-    // rendering. Only the supervised Clerk or firm workbench variants may
-    // enter a client preview from this control.
-    if !matches!(
-        viewer,
-        Some(
-            store::access::MatterViewer::Clerk
-                | store::access::MatterViewer::Lawyer
-                | store::access::MatterViewer::LawyerDri,
-        )
-    ) {
-        return not_found_response();
-    }
-    // Host-only cookies cannot start a preview on another Brand. Send the reviewer
-    // to the matter there while they still have their own session.
-    if !crate::client_portal::access().contains(&project) {
-        let authority = headers
-            .get(header::HOST)
-            .and_then(|host| host.to_str().ok());
-        let Some(origin) = views::brand::project_origin_for_request(&project.brand, authority)
-        else {
-            return (
-                StatusCode::CONFLICT,
-                webapp::error_pages::client_preview_unavailable(
-                    &webapp::brand_website::brand_label(&project.brand),
-                    &format!("/app/projects/{}", project.code),
-                ),
-            )
-                .into_response();
-        };
-        // Only a POST has passed this host's CSRF check, so only a POST
-        // vouches for the reviewer on the Project's host.
-        let note = (method == axum::http::Method::POST)
-            .then_some(session.person_id)
-            .flatten()
-            .map(|person_id| {
-                let note = PreviewHandover {
-                    person_id,
-                    code: project.code.clone(),
-                    exp: crate::session::now_unix_secs() + PREVIEW_HANDOVER_TTL_SECS,
-                };
-                let note = serde_json::to_vec(&note).expect("preview handover serializes");
-                format!("?t={}", state.sessions.encode_signed_bytes(&note))
-            })
-            .unwrap_or_default();
-        return Redirect::to(&format!(
-            "{origin}/app/projects/{}/view-as-client{note}",
-            project.code
-        ))
-        .into_response();
-    }
-    let client_id = match store::projects::participations_for_project(
-        &state.application_store,
-        project.id,
-    )
-    .await
-    {
-        Ok(rows) => rows
-            .into_iter()
-            .find(|row| row.is_client_dri)
-            .map(|row| row.person_id),
-        Err(error) => {
-            tracing::error!(error = %error, project_code, "client preview: client DRI lookup failed");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                webapp::error_pages::server_error(),
-            )
-                .into_response();
-        }
-    };
-    let Some(client_id) = client_id else {
-        return (
-            StatusCode::CONFLICT,
-            "This Project needs a client DRI before its client view can be previewed.",
-        )
-            .into_response();
-    };
-    let target = match store::persons::find_by_id(&state.application_store, client_id).await {
-        Ok(Some(person)) if person.role == store::persons::Role::Client => person,
-        Ok(_) => return not_found_response(),
-        Err(error) => {
-            tracing::error!(error = %error, project_code, client_id = %client_id, "client preview: target lookup failed");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                webapp::error_pages::server_error(),
-            )
-                .into_response();
-        }
-    };
-
-    let handed_over = state
-        .sessions
-        .decode_signed_bytes(&handover.t)
-        .and_then(|bytes| serde_json::from_slice::<PreviewHandover>(&bytes).ok())
-        .is_some_and(|note| {
-            note.exp > crate::session::now_unix_secs()
-                && note.code == project.code
-                && Some(note.person_id) == session.person_id
-        });
-    if method != axum::http::Method::POST && !handed_over {
-        return (
-            [(header::CACHE_CONTROL, "private, no-store")],
-            webapp::portal_project_detail::confirm_client_preview(
-                &project.code,
-                &project.name,
-                &target.name,
-                &session.csrf_token,
-            ),
-        )
-            .into_response();
-    }
-
-    let mut effective = SessionData::fresh(
-        target
-            .oidc_subject
-            .clone()
-            .unwrap_or_else(|| format!("person:{}", target.id)),
-        store::persons::Role::Client,
-    );
-    effective.authenticated_at_micros = session.authenticated_at_micros;
-    effective.email = Some(target.email.clone());
-    effective.person_id = Some(target.id);
-    effective.source = session.source;
-    effective.viewing_as_dri = Some(DriView {
-        actor_sub: session.sub,
-        actor_email: session.email,
-        actor_person_id: session.person_id,
-        target_name: target.name,
-        target_email: target.email,
-        project_code: Some(project.code.clone()),
-    });
-    cookies.add(crate::oauth::session_cookie(
-        state.sessions.encode(&effective),
-        state.secure_cookies,
-    ));
-    (
-        [(header::REFERRER_POLICY, "no-referrer")],
-        Redirect::to(&format!("/app/projects/{}", project.code)),
-    )
-        .into_response()
-}
-
-#[derive(Deserialize, Default)]
-struct PreviewHandoverQuery {
-    #[serde(default)]
-    t: String,
-}
-
-async fn stop_viewing_as_dri(
-    State(state): State<AdminState>,
-    session: Option<Extension<SessionData>>,
-    cookies: tower_cookies::Cookies,
-) -> Response {
-    let Some(Extension(session)) = session else {
-        return (
-            StatusCode::FORBIDDEN,
-            webapp::error_pages::forbidden(webapp::error_pages::Viewer::Anonymous),
-        )
-            .into_response();
-    };
-    let Some(viewing_as_dri) = session.viewing_as_dri.clone() else {
-        // Nothing to stop: bounce the firm person back to their own home.
-        return Redirect::to("/app/team").into_response();
-    };
-    let back = viewing_as_dri.return_to();
-    let (person_id, email, role) = match viewing_as_dri.actor_person_id {
-        Some(id) => match store::persons::find_by_id(&state.application_store, id).await {
-            Ok(Some(actor)) => (Some(actor.id), Some(actor.email), actor.role),
-            Ok(None) => (
-                None,
-                viewing_as_dri.actor_email,
-                store::persons::Role::Client,
-            ),
-            Err(e) => {
-                tracing::error!(error = %e, person_id = %id, "admin: load DRI-view actor failed");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    webapp::error_pages::server_error(),
-                )
-                    .into_response();
-            }
-        },
-        None => (
-            None,
-            viewing_as_dri.actor_email,
-            store::persons::Role::Client,
-        ),
-    };
-    let mut restored = SessionData::fresh(viewing_as_dri.actor_sub, role);
-    restored.email = email;
-    restored.authenticated_at_micros = session.authenticated_at_micros;
-    restored.person_id = person_id;
-    restored.source = session.source;
-    cookies.add(crate::oauth::session_cookie(
-        state.sessions.encode(&restored),
-        state.secure_cookies,
-    ));
-    // Back to the matter the preview started from: the firm tier that started
-    // it was admitted to that matter's workbench. A view that predates the
-    // field lands on the shared team home, as every firm tier's sign-in does.
-    Redirect::to(&back).into_response()
 }
 
 // ---- Entities ----
@@ -5208,7 +4900,7 @@ async fn projects_update_brand(
     use crate::api::ApiError;
 
     let session = session.ok_or(ApiError::Unauthenticated)?;
-    if !session.role.is_admin_tier() || session.viewing_as_dri.is_some() {
+    if !session.role.is_admin_tier() {
         return Err(ApiError::Forbidden);
     }
     let project = store::projects::administrative_project(

@@ -831,7 +831,7 @@ pub async fn is_admitted(_db: &ApplicationStore, id: Uuid) -> Result<bool, Perso
     Box::pin(crate::postgres::people::is_admitted(&pg, id)).await
 }
 
-/// Check the current Person and, for a delegated view, the original actor.
+/// Check that the session's Person is still current.
 ///
 /// # Errors
 /// Returns an error when PostgreSQL cannot establish current authority.
@@ -840,7 +840,6 @@ pub async fn session_is_current(
     person: Uuid,
     role: Role,
     authenticated_at_micros: i64,
-    actor: Option<Uuid>,
 ) -> Result<bool, PersonError> {
     let pg = db
         .postgres()
@@ -849,10 +848,8 @@ pub async fn session_is_current(
     let issued = chrono::DateTime::from_timestamp_micros(authenticated_at_micros)
         .ok_or_else(|| PersonError::Postgres("invalid session time".into()))?;
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM person WHERE id=$1 AND role=$2 AND is_admitted AND deactivated_at IS NULL
-        AND (sessions_revoked_at IS NULL OR sessions_revoked_at < $3))
-        AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM person WHERE id=$4 AND role <> 'client' AND is_admitted AND deactivated_at IS NULL
-        AND (sessions_revoked_at IS NULL OR sessions_revoked_at < $3)))")
-        .bind(person).bind(role.as_str()).bind(issued).bind(actor)
+        AND (sessions_revoked_at IS NULL OR sessions_revoked_at < $3))")
+        .bind(person).bind(role.as_str()).bind(issued)
         .fetch_one(pg.pool()).await.map_err(|_| PersonError::Postgres("session authority unavailable".into()))
 }
 

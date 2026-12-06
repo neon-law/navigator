@@ -102,26 +102,12 @@ pub fn AppNavbar(
         None::<AppLogo>
     });
     let logo = logo.or(inherited);
-    let preview = use_server_cached(|| {
-        #[cfg(feature = "server")]
-        if let Some(context) = dioxus_fullstack_core::FullstackContext::current() {
-            return context
-                .parts_mut()
-                .extensions
-                .get::<crate::components::ViewingAsDri>()
-                .is_some_and(|view| view.0.is_some());
-        }
-        false
+    let (account, workspace): (Vec<_>, Vec<_>) = destinations.into_iter().partition(|link| {
+        matches!(
+            link.href.as_str(),
+            crate::app_chrome::APP_PROFILE_HREF | crate::app_chrome::APP_SIGN_OUT_HREF
+        )
     });
-    let (account, workspace): (Vec<_>, Vec<_>) = destinations
-        .into_iter()
-        .filter(|link| !(preview && link.href == crate::assistant_chat::PATH))
-        .partition(|link| {
-            matches!(
-                link.href.as_str(),
-                crate::app_chrome::APP_PROFILE_HREF | crate::app_chrome::APP_SIGN_OUT_HREF
-            )
-        });
     let (mobile, more): (Vec<_>, Vec<_>) = workspace.iter().partition(|link| {
         matches!(
             link.href.split('?').next().unwrap_or_default(),

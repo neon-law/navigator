@@ -109,9 +109,6 @@ async fn disposition_actor(
     project_id: Uuid,
 ) -> Result<Uuid, ApiError> {
     let actor = session.person_id.ok_or(ApiError::NotFound)?;
-    if session.viewing_as_dri.is_some() {
-        return Err(ApiError::NotFound);
-    }
     let viewer = store::access::matter_viewer(
         &state.application_store,
         Some(actor),
@@ -423,9 +420,6 @@ pub(crate) async fn complete_deadline(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let from_form = crate::csrf::content_type(&headers) == "application/x-www-form-urlencoded";
-    if from_form && session.viewing_as_dri.is_some() {
-        return Err(ApiError::Forbidden);
-    }
     require_participant(&state, session.person_id, session.role, id).await?;
     let policy = policy(&state, id).await?;
     let row = store::project_deadlines::complete(&state.application_store, id, deadline_id)
@@ -471,9 +465,6 @@ pub(crate) async fn undo_complete_deadline(
     LawyerSession(session): LawyerSession,
     Path((id, deadline_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, ApiError> {
-    if session.viewing_as_dri.is_some() {
-        return Err(ApiError::Forbidden);
-    }
     require_participant(&state, session.person_id, session.role, id).await?;
     let policy = policy(&state, id).await?;
     let row = store::project_deadlines::undo_complete(&state.application_store, id, deadline_id)

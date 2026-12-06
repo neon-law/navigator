@@ -787,7 +787,7 @@ async fn page(
         role: role_for(lens),
         logo: None,
         tokens_href: String::new(),
-        viewing_as_dri: None,
+        preview: None,
         shell_person: None,
         pinned_tabs: Vec::new(),
     };
@@ -1517,7 +1517,7 @@ mod tests {
                 role: webapp::people::ViewerRole::Lawyer,
                 logo: None,
                 tokens_href: String::new(),
-                viewing_as_dri: None,
+                preview: None,
                 shell_person: None,
                 pinned_tabs: Vec::new(),
             },

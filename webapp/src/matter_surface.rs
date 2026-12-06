@@ -130,6 +130,10 @@ pub async fn matter_viewer_kind() -> Result<MatterViewerKind, ServerFnError> {
         store::access::matter_viewer(&application_store, person_id, store_role, project.id)
             .await
             .map_err(|e| ServerFnError::new(e.clone()))?;
+    // A firm-side reader may ask for a client rendering instead of the workbench.
+    let viewer =
+        crate::client_preview::preview_for(viewer, crate::client_preview::requested().await)
+            .map_or(viewer, |preview| Some(preview.viewer()));
     let kind = match viewer {
         // `matter_viewer` itself carries no privileged short-circuit (ENG-81)
         // — this branch is the dispatcher's own, on top of that unchanged

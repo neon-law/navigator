@@ -166,7 +166,6 @@ mod tests {
                 source: SessionSource::Cli,
                 provider: None,
                 authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
-                viewing_as_dri: None,
                 email_verified: false,
                 scope: None,
             });

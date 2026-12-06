@@ -864,9 +864,6 @@ pub(crate) async fn generate(
     Path(project_id): Path<Uuid>,
     input: Option<Json<GenerateInput>>,
 ) -> Result<Response, ApiError> {
-    if session.viewing_as_dri.is_some() {
-        return Err(ApiError::Forbidden);
-    }
     let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
     let viewer = store::access::matter_viewer(
         &state.application_store,

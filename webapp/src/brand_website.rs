@@ -120,49 +120,6 @@ impl BrandWebsite {
     }
 }
 
-/// Whether the Project's portal is on another Brand's host, so its client
-/// preview opens there in a new tab.
-#[cfg(feature = "server")]
-pub(crate) async fn client_preview_elsewhere(project: &store::projects::Project) -> bool {
-    crate::app_chrome::request_brand().await.as_str() != project.brand
-}
-
-/// A brand key as people read it: `daybridge` is "Daybridge", `delete-your-data` is "Delete Your Data".
-#[must_use]
-pub fn brand_label(key: &str) -> String {
-    key.split('-')
-        .filter(|word| !word.is_empty())
-        .map(|word| {
-            let mut chars = word.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().collect::<String>() + chars.as_str()
-            })
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The brand to name when the Project's client preview lives on another
-/// brand's portal that this request cannot reach, so View as client is
-/// offered disabled rather than as a dead end. `None` when the preview opens.
-#[cfg(feature = "server")]
-pub(crate) async fn client_preview_unavailable(
-    project: &store::projects::Project,
-) -> Option<String> {
-    if !client_preview_elsewhere(project).await {
-        return None;
-    }
-    let headers = dioxus_fullstack_core::FullstackContext::extract::<axum::http::HeaderMap, _>()
-        .await
-        .unwrap_or_default();
-    let authority = headers
-        .get(axum::http::header::HOST)
-        .and_then(|host| host.to_str().ok());
-    views::brand::project_origin_for_request(&project.brand, authority)
-        .is_none()
-        .then(|| brand_label(&project.brand))
-}
-
 /// Join attached lines for a Firm's brand keys.
 #[must_use]
 pub fn attached_lines(keys: &[String]) -> String {
@@ -178,13 +135,7 @@ pub fn attached_lines(keys: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{attached_lines, brand_label, BrandWebsite, COMPILED_SITES};
-
-    #[test]
-    fn a_brand_key_reads_as_words() {
-        assert_eq!(brand_label("daybridge"), "Daybridge");
-        assert_eq!(brand_label("delete-your-data"), "Delete Your Data");
-    }
+    use super::{attached_lines, BrandWebsite, COMPILED_SITES};
 
     #[test]
     fn a_live_compiled_key_names_its_www_host() {

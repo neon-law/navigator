@@ -367,11 +367,10 @@ pub struct ProjectDetailView {
     pub past_deadlines: Vec<crate::project_deadlines::DeadlineRow>,
     pub csrf_token: String,
     pub role: ViewerRole,
-    /// The original firm actor when this client lens is a matter preview. The
-    /// page renders its exit banner from this server-injected state rather than
-    /// inferring anything from the effective client session.
+    /// Set when a firm-side reader previews this client page; the page then
+    /// carries the toggle back to the workbench.
     #[serde(default)]
-    pub viewing_as_dri: Option<crate::components::ClientDriView>,
+    pub preview: Option<crate::client_preview::ClientPreview>,
     /// The Project Brand’s mark for the navbar. `None` when the Brand
     /// configures none.
     #[serde(default)]
@@ -525,14 +524,6 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
     .await
     .map(|axum::Extension(token)| token.0)
     .unwrap_or_default();
-    let crate::components::ViewingAsDri(viewing_as_dri) =
-        dioxus_fullstack_core::FullstackContext::extract::<
-            axum::Extension<crate::components::ViewingAsDri>,
-            _,
-        >()
-        .await
-        .map(|axum::Extension(viewing_as_dri)| viewing_as_dri)
-        .unwrap_or_default();
     let pending_intake = dioxus_fullstack_core::FullstackContext::extract::<
         axum::Extension<PendingClientIntake>,
         _,
@@ -551,22 +542,50 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         return Ok(not_found(uuid::Uuid::nil(), role, logo, csrf_token));
     };
     let id = project.id;
-
+    let store_role = match role {
+        ViewerRole::Owner => store::persons::Role::Owner,
+        ViewerRole::Admin => store::persons::Role::Admin,
+        ViewerRole::Lawyer => store::persons::Role::Lawyer,
+        ViewerRole::Clerk => store::persons::Role::Clerk,
+        ViewerRole::Client => store::persons::Role::Client,
+    };
+    // A firm-side reader previewing the client page reads it on this host as
+    // the matter's client DRI, or as a client with no person-specific rows.
+    let preview = crate::client_preview::preview_for(
+        store::access::matter_viewer(&application_store, person_id, store_role, id)
+            .await
+            .map_err(server_error)?,
+        crate::client_preview::requested().await,
+    );
+    let client_person = match preview {
+        None => person_id,
+        Some(crate::client_preview::ClientPreview::Client) => None,
+        Some(crate::client_preview::ClientPreview::ClientDri) => {
+            store::projects::participations_for_project(&application_store, id)
+                .await
+                .map_err(server_error)?
+                .into_iter()
+                .find(|row| row.is_client_dri)
+                .map(|row| row.person_id)
+        }
+    };
     // Row-visibility runs before the row load, so an unauthorised caller never
     // even pulls the matter name into the response — the same 404 a missing id
     // would produce (never 403). A read error is a 500.
-    let visible = store::projects::can_access_as_client(&application_store, person_id, id)
-        .await
-        .map_err(server_error)?;
-    if !visible || crate::app_chrome::request_brand().await.as_str() != project.brand {
-        return Ok(not_found(id, role, logo, csrf_token));
+    if preview.is_none() {
+        let visible = store::projects::can_access_as_client(&application_store, person_id, id)
+            .await
+            .map_err(server_error)?;
+        if !visible || crate::app_chrome::request_brand().await.as_str() != project.brand {
+            return Ok(not_found(id, role, logo, csrf_token));
+        }
     }
     let tokens_href = crate::brand_style::brand_tokens_href(&project.brand);
     let (logo, brand_name, legal_entity) =
         project_brand_chrome(&application_store, &project.brand).await;
     let client_dri = store::projects::participation_for_person(
         &application_store,
-        person_id.unwrap_or_default(),
+        client_person.unwrap_or_default(),
         id,
     )
     .await
@@ -591,7 +610,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
     let testimonial = if can_edit_testimonial {
         store::testimonials::for_person_project(
             &application_store,
-            person_id.unwrap_or_default(),
+            client_person.unwrap_or_default(),
             id,
         )
         .await
@@ -604,12 +623,11 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
     } else {
         None
     };
-    // Queue only for a real client session. A firm member's read-only
-    // client-DRI view renders the same page but must not look like client
-    // activity in the firm's channel. The one-way Restate call is best-effort
-    // for the page: a Slack outage must not turn an authorized portal read into
-    // a failed client request.
-    if role == ViewerRole::Client && viewing_as_dri.is_none() {
+    // Queue only for a real client session: a firm member's preview must not
+    // look like client activity in the firm's channel. The one-way Restate call
+    // is best-effort for the page: a Slack outage must not turn an authorized
+    // portal read into a failed client request.
+    if role == ViewerRole::Client {
         tokio::spawn(queue_client_project_view(id));
     }
     // Notations, each with which of its three PDFs exist in storage.
@@ -623,22 +641,27 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
                 .to_string()
         },
     );
-    let store_role = match role {
-        ViewerRole::Owner => store::persons::Role::Owner,
-        ViewerRole::Admin => store::persons::Role::Admin,
-        ViewerRole::Lawyer => store::persons::Role::Lawyer,
-        ViewerRole::Clerk => store::persons::Role::Clerk,
-        ViewerRole::Client => store::persons::Role::Client,
+    let notation_rows = if preview.is_some() {
+        notation_rows_for_lens(
+            &application_store,
+            storage.as_ref(),
+            id,
+            client_person,
+            &contact_email,
+            false,
+        )
+        .await?
+    } else {
+        notation_rows_for_viewer(
+            &application_store,
+            storage.as_ref(),
+            id,
+            person_id,
+            store_role,
+            &contact_email,
+        )
+        .await?
     };
-    let notation_rows = notation_rows_for_viewer(
-        &application_store,
-        storage.as_ref(),
-        id,
-        person_id,
-        store_role,
-        &contact_email,
-    )
-    .await?;
 
     // Client-readable drafts (only those an attorney has advanced past `draft`).
     let review_docs = store::review_documents::client_visible_for_project(&application_store, id)
@@ -731,14 +754,21 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         chrono::Utc::now(),
         true,
     );
-    let viewer = if can_edit_testimonial {
-        store::access::MatterViewer::ClientDri
-    } else {
-        store::access::MatterViewer::Client
-    };
-    let page_tabs =
+    let viewer = preview.map_or_else(
+        || {
+            if can_edit_testimonial {
+                store::access::MatterViewer::ClientDri
+            } else {
+                store::access::MatterViewer::Client
+            }
+        },
+        crate::client_preview::ClientPreview::viewer,
+    );
+    let page_tabs = crate::sections::page::previewed(
         crate::sections::page::stored_page_tabs(&application_store, id, &project.code, viewer)
-            .await;
+            .await,
+        preview,
+    );
     let lawyers = store::projects::lawyer_dri_people(&application_store, project.id)
         .await
         .unwrap_or_default()
@@ -765,7 +795,7 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         past_deadlines: deadline_groups.past,
         csrf_token,
         role,
-        viewing_as_dri,
+        preview,
         logo,
         brand_name,
         legal_entity,
@@ -778,29 +808,6 @@ pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
         document_folder: query.folder,
         error: query.error,
     })
-}
-
-/// Finish a cross-Brand preview using a native form on the Project's host.
-#[cfg(feature = "server")]
-pub fn confirm_client_preview(
-    code: &str,
-    project: &str,
-    client: &str,
-    csrf: &str,
-) -> axum::response::Html<String> {
-    let body = dioxus_ssr::render_element(rsx! {
-        main { class: "nav-theme portal-detail",
-            h1 { "View as Client" }
-            p { "Open {project} as {client} in read-only mode." }
-            crate::components::dri_view::ViewAsClient { code: code.to_string(), csrf: csrf.to_string() }
-            a { href: "/app/projects/{code}", "Back to Project" }
-        }
-    });
-    axum::response::Html(crate::error_pages::standalone_document(
-        "View as Client",
-        views::brand::FIRM_BRAND.site_name,
-        &body,
-    ))
 }
 
 /// Resolve the Project's brand after the client-scope gate succeeds. The
@@ -1288,12 +1295,14 @@ pub fn ClientProjectDetailPage(view: ProjectDetailView) -> Element {
         document::Title { "{view.brand_name} | {view.name}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        crate::components::ClientDriViewBanner { view: view.viewing_as_dri.clone() }
         crate::redesign::AppShell { active: "Projects", path: "/app/projects/{view.code}",
         div { id: "portal-project", class: "nav-theme portal-detail",
             nav { class: "crumb", a { href: "/app/projects", "Your matters" } " / {view.name}" }
             {portal_head(&view)}
-            {crate::sections::page::tab_strip(&view.page_tabs, &view.selected_tab.href(&view.code))}
+            if view.preview.is_some() {
+                crate::client_preview::ClientPreviewToggle { path: view.selected_tab.href(&view.code), current: view.preview }
+            }
+            {crate::sections::page::tab_strip(&view.page_tabs, &view.preview.map_or_else(|| view.selected_tab.href(&view.code), |preview| preview.href(&view.selected_tab.href(&view.code))))}
             if view.selected_tab == MatterTab::Billing {
                 crate::sections::InvoiceSection { rows: view.invoices.clone() }
                 crate::sections::ProjectCostsSection { view: view.project_costs.clone() }

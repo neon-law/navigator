@@ -19,9 +19,6 @@ async fn firm_for_project(
     session: &SessionData,
     project_id: Uuid,
 ) -> Result<Uuid, ApiError> {
-    if session.viewing_as_dri.is_some() {
-        return Err(ApiError::NotFound);
-    }
     let viewer = store::access::matter_viewer(
         &state.application_store,
         session.person_id,

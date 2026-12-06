@@ -60,11 +60,6 @@ private_chat_session_denied if {
     input.session.source == "ci"
 }
 
-private_chat_session_denied if {
-    private_chat_path
-    input.session.viewing_as_dri != null
-}
-
 route_allow if {
     input.path == ["app", "chat"]
     input.method in {"GET", "POST"}
