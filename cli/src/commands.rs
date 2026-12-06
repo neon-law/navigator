@@ -2305,6 +2305,27 @@ pub enum CommunicationCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Link a filed certified-mail receipt or return to the sent packet.
+    MailingProof {
+        packet: uuid::Uuid,
+        #[arg(long)]
+        receipt_message: uuid::Uuid,
+        #[arg(long)]
+        document: uuid::Uuid,
+        #[arg(long)]
+        article_number: String,
+        #[arg(long)]
+        mailed_on: chrono::NaiveDate,
+        #[arg(long, value_parser = ["mailing_receipt", "return_receipt", "unclaimed"])]
+        kind: String,
+        /// When to check delivery after the first mailing receipt.
+        #[arg(long)]
+        check_on: Option<chrono::NaiveDate>,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Import the Project's private Notion meeting records.
     ImportMeetings {
         #[arg(long)]
@@ -3466,6 +3487,32 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     project.as_deref(),
                     id,
                     &reason,
+                )
+                .await
+            }
+            CommunicationCmd::MailingProof {
+                packet,
+                receipt_message,
+                document,
+                article_number,
+                mailed_on,
+                kind,
+                check_on,
+                project,
+                host,
+            } => {
+                projects::communication::record_mailing_proof(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    packet,
+                    projects::communication::MailingProof {
+                        article_number,
+                        mailed_on,
+                        check_on,
+                        kind,
+                        receipt_message,
+                        document,
+                    },
                 )
                 .await
             }

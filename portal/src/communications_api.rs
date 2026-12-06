@@ -334,6 +334,21 @@ fn attachment_views(
     attachments
 }
 
+/// Record a filed certified-mail receipt against a sent packet.
+pub(crate) async fn record_mailing_proof(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project, packet)): Path<(Uuid, Uuid)>,
+    Json(proof): Json<store::communications::mailing_proof::Proof>,
+) -> Result<Response, ApiError> {
+    require_participant(&state, session.person_id, session.role, project).await?;
+    let actor = session.person_id.ok_or(ApiError::NotFound)?;
+    let result = store::communications::mailing_proof::record(project, packet, actor, &proof)
+        .await
+        .map_err(map_communication)?;
+    Ok(Json(result).into_response())
+}
+
 /// `GET /app/api/projects/{id}/communications`
 pub(crate) async fn list_communications(
     State(state): State<ApiState>,
