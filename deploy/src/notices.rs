@@ -369,7 +369,6 @@ fn firm_paragraphs() -> Vec<String> {
             | BrandKey::Abhaya
             | BrandKey::Summons
             | BrandKey::Daybridge
-            | BrandKey::Aegis
             | BrandKey::LexTecnica
             | BrandKey::IepDefenders
             | BrandKey::SameDayLegal => views::brand::LEX_TECNICA_LEGAL_ENTITY,

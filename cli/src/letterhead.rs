@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn the_general_host_uses_the_project_brand_but_a_practice_host_requires_agreement() {
-        let declared = BrandKey::Aegis;
+        let declared = BrandKey::Daybridge;
         for host in BrandKey::Neon
             .hosts()
             .iter()

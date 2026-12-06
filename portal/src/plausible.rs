@@ -58,7 +58,6 @@ pub const MARKUP_GOALS: [&str; 3] = [
     webapp::notation_preview::EDIT_CLICKED_GOAL,
     webapp::notation_preview::RUN_CLICKED_GOAL,
 ];
-const UNCONFIGURED_AEGIS_ID: &str = "pa-unconfigured-aegis";
 const UNCONFIGURED_LEX_TECNICA_ID: &str = "pa-unconfigured-lex-tecnica";
 const UNCONFIGURED_IEP_DEFENDERS_ID: &str = "pa-unconfigured-iep-defenders";
 const UNCONFIGURED_SAME_DAY_LEGAL_ID: &str = "pa-unconfigured-same-day-legal";
@@ -70,7 +69,6 @@ const UNCONFIGURED_SAME_DAY_LEGAL_ID: &str = "pa-unconfigured-same-day-legal";
 #[must_use]
 pub const fn script_id(key: BrandKey) -> Option<&'static str> {
     match key {
-        BrandKey::Aegis => Some(UNCONFIGURED_AEGIS_ID),
         BrandKey::LexTecnica => Some(UNCONFIGURED_LEX_TECNICA_ID),
         BrandKey::GuiebShook => Some("pa-CjqS6UQxwrqmMRdiG44m3"),
         BrandKey::Neon => Some("pa-dktgfAn-5R5ufpXARu6zb"),
@@ -135,13 +133,7 @@ impl PlausibleSite {
         let Some(script_id) = self.script_id else {
             return String::new();
         };
-        if [
-            UNCONFIGURED_AEGIS_ID,
-            UNCONFIGURED_LEX_TECNICA_ID,
-            UNCONFIGURED_IEP_DEFENDERS_ID,
-        ]
-        .contains(&script_id)
-        {
+        if [UNCONFIGURED_LEX_TECNICA_ID, UNCONFIGURED_IEP_DEFENDERS_ID].contains(&script_id) {
             return String::new();
         }
         format!(
@@ -356,7 +348,7 @@ mod tests {
 
     #[test]
     fn an_unconfigured_campaign_has_no_analytics() {
-        assert!(PlausibleSite::for_brand(BrandKey::Aegis)
+        assert!(PlausibleSite::for_brand(BrandKey::LexTecnica)
             .script_tags()
             .is_empty());
         assert!(BrandKey::LIVE.iter().all(|key| script_id(*key).is_some()));
@@ -528,7 +520,7 @@ mod tests {
         let reporter = ConversionReporter::new(server.uri(), true);
         reporter
             .record(
-                BrandKey::Aegis,
+                BrandKey::LexTecnica,
                 ConversionGoal::ContactSubmitted,
                 "/contact",
                 "203.0.113.9".parse().unwrap(),

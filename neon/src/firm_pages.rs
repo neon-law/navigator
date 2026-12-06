@@ -2003,7 +2003,6 @@ fn resolve_firm_contact_content(
         | BrandKey::Abhaya
         | BrandKey::Summons
         | BrandKey::Daybridge
-        | BrandKey::Aegis
         | BrandKey::IepDefenders => format!(
             "Reach {firm_name}, a practice of {legal_entity}, about legal services. \
              Attorney advertisement. Nothing here is legal advice without a signed retainer for \
@@ -2127,8 +2126,7 @@ pub(crate) fn resolve_firm_home_content(
         | BrandKey::Abhaya
         | BrandKey::DeleteYourDebt
         | BrandKey::Daybridge
-        | BrandKey::Summons
-        | BrandKey::Aegis => locales::home_for_host(branding, deployment_host),
+        | BrandKey::Summons => locales::home_for_host(branding, deployment_host),
     }
 }
 

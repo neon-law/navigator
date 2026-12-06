@@ -1,40 +1,5 @@
 /* Home layouts. Brand-specific sections are scoped to their page variant. */
 
-/* Original house graphics: a poster-like shield and a French red doorway. */
-.home-statement.home-statement--aegis {
-  max-width: none;
-  border-bottom: 2px solid #f4cf24;
-  background: url("/public/brand/aegis/mark.svg") right center / 30% auto no-repeat;
-}
-
-.home-statement--aegis .home-statement__heading {
-  max-width: 70%;
-  font-family: var(--brand-font-display, "Barlow Condensed", Impact, sans-serif);
-  font-weight: 800;
-  text-transform: uppercase;
-  line-height: 0.95;
-  letter-spacing: -0.02em;
-}
-
-.home-statement--aegis .home-statement__lead {
-  max-width: 62%;
-}
-
-.home-statement--aegis .nav-btn {
-  border-radius: 0;
-}
-
-@media (max-width: 48rem) {
-  .home-statement.home-statement--aegis {
-    background: none;
-  }
-
-  .home-statement--aegis .home-statement__heading,
-  .home-statement--aegis .home-statement__lead {
-    max-width: 100%;
-  }
-}
-
 .home-lead {
   box-sizing: border-box;
   width: 100%;

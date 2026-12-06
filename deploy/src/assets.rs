@@ -51,13 +51,10 @@ pub struct FontFamily {
     dir: &'static str,
     /// Filename stem the faces share (e.g. `EBGaramond`).
     stem: &'static str,
-    /// Additional static weights beyond Regular and Bold.
-    extra_weights: &'static [&'static str],
 }
 
 impl FontFamily {
-    /// The base weights every family provides. Some families additionally
-    /// publish static weights; `upload_font_family` requires every listed face.
+    /// The weights every family provides; `upload_font_family` requires both.
     const WEIGHTS: [&'static str; 2] = ["Regular", "Bold"];
 
     /// The bucket prefix this family's objects publish under.
@@ -70,7 +67,6 @@ impl FontFamily {
     fn files(&self) -> impl Iterator<Item = String> + '_ {
         Self::WEIGHTS
             .iter()
-            .chain(self.extra_weights)
             .map(|weight| format!("{}-{weight}.woff2", self.stem))
     }
 }
@@ -84,7 +80,6 @@ pub const GORP_SERIF: FontFamily = FontFamily {
     label: "GORP",
     dir: "gorp-serif",
     stem: "GORPSerif",
-    extra_weights: &[],
 };
 
 /// DeleteYourData.com's Plus Jakarta Sans faces. Unlike GORP, the font itself
@@ -97,7 +92,6 @@ pub const PLUS_JAKARTA_SANS: FontFamily = FontFamily {
     label: "Plus Jakarta Sans",
     dir: "plus-jakarta-sans",
     stem: "PlusJakartaSans",
-    extra_weights: &[],
 };
 
 /// Vesta Estate Planning's single face for headings and body copy.
@@ -105,7 +99,6 @@ pub const EB_GARAMOND: FontFamily = FontFamily {
     label: "EB Garamond",
     dir: "eb-garamond",
     stem: "EBGaramond",
-    extra_weights: &[],
 };
 
 /// IEP Defenders' body face.
@@ -113,7 +106,6 @@ pub const SOURCE_SANS_3: FontFamily = FontFamily {
     label: "Source Sans 3",
     dir: "source-sans-3",
     stem: "SourceSans3",
-    extra_weights: &[],
 };
 
 /// IEP Defenders' display face; also Daybridge's single face.
@@ -121,7 +113,6 @@ pub const SOURCE_SERIF_4: FontFamily = FontFamily {
     label: "Source Serif 4",
     dir: "source-serif-4",
     stem: "SourceSerif4",
-    extra_weights: &[],
 };
 
 /// Abhaya Immigration's single face. The bucket holds latin instances while
@@ -132,7 +123,6 @@ pub const MUKTA: FontFamily = FontFamily {
     label: "Mukta",
     dir: "mukta",
     stem: "Mukta",
-    extra_weights: &[],
 };
 
 /// DeleteYourDebt.com's single face.
@@ -140,7 +130,6 @@ pub const PUBLIC_SANS: FontFamily = FontFamily {
     label: "Public Sans",
     dir: "public-sans",
     stem: "PublicSans",
-    extra_weights: &[],
 };
 
 /// The NYC summons practice's single face.
@@ -148,23 +137,6 @@ pub const LIBRE_FRANKLIN: FontFamily = FontFamily {
     label: "Libre Franklin",
     dir: "libre-franklin",
     stem: "LibreFranklin",
-    extra_weights: &[],
-};
-
-/// Aegis Criminal Defense's condensed display face, including its actual 800 weight.
-pub const BARLOW_CONDENSED: FontFamily = FontFamily {
-    label: "Barlow Condensed",
-    dir: "barlow-condensed",
-    stem: "BarlowCondensed",
-    extra_weights: &["ExtraBold"],
-};
-
-/// Aegis Criminal Defense's variable sans-serif body face.
-pub const DM_SANS: FontFamily = FontFamily {
-    label: "DM Sans",
-    dir: "dm-sans",
-    stem: "DMSans",
-    extra_weights: &[],
 };
 
 /// The Lex Tecnica brand kit's small-capital display face, worn by Lex
@@ -173,7 +145,6 @@ pub const CORMORANT_SC: FontFamily = FontFamily {
     label: "Cormorant SC",
     dir: "cormorant-sc",
     stem: "CormorantSC",
-    extra_weights: &[],
 };
 
 /// Same Day Legal's body face, the OFL stand-in for the brand kit's Avenir.
@@ -181,7 +152,6 @@ pub const NUNITO_SANS: FontFamily = FontFamily {
     label: "Nunito Sans",
     dir: "nunito-sans",
     stem: "NunitoSans",
-    extra_weights: &[],
 };
 
 /// Every family this binary publishes and verifies — the one list both halves
@@ -202,8 +172,6 @@ pub const BUCKET_FONT_FAMILIES: &[&FontFamily] = &[
     &MUKTA,
     &PUBLIC_SANS,
     &LIBRE_FRANKLIN,
-    &BARLOW_CONDENSED,
-    &DM_SANS,
     &CORMORANT_SC,
     &NUNITO_SANS,
 ];
@@ -3774,28 +3742,6 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         assert!(err.to_string().contains("GORPSerif-Bold.woff2"));
         assert!(storage
             .get("fonts/gorp-serif/GORPSerif-Regular.woff2")
-            .await
-            .is_err());
-    }
-
-    #[tokio::test]
-    async fn upload_font_family_requires_extra_bold_before_writing_any_barlow_face() {
-        let source = TempDir::new().unwrap();
-        for face in ["Regular", "Bold"] {
-            fs::write(
-                source.path().join(format!("BarlowCondensed-{face}.woff2")),
-                b"fixture",
-            )
-            .unwrap();
-        }
-        let bucket = TempDir::new().unwrap();
-        let storage = FsStorage::new(bucket.path().to_path_buf()).await.unwrap();
-        let err = upload_font_family(&storage, source.path(), &super::BARLOW_CONDENSED)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("BarlowCondensed-ExtraBold.woff2"));
-        assert!(storage
-            .get("fonts/barlow-condensed/BarlowCondensed-Regular.woff2")
             .await
             .is_err());
     }

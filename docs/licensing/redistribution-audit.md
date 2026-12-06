@@ -197,8 +197,6 @@ release-maintainer checks for every row, even where the family has a declared li
 
 | Item | Evidence | Redistribution status | Notice | Unresolved owner or counsel review |
 | --- | --- | --- | --- | --- |
-| barlow-condensed web | [F1][F1] | OFL 1.1 declared | F | Release: verify bytes and full notice |
-| dm-sans web | [F2][F2] | OFL 1.1 declared | F | Release: verify bytes and full notice |
 | eb-garamond web | [F3][F3] | OFL 1.1 declared | F | Release: verify bytes and full notice |
 | libre-franklin web | [F4][F4] | OFL 1.1 declared | F | Release: verify bytes and full notice |
 | mukta web | [F5][F5] | OFL 1.1 declared | F | Release: verify bytes and full notice |
@@ -211,8 +209,6 @@ release-maintainer checks for every row, even where the family has a declared li
 | Tinos web Regular/Bold | E32 | Grant-to-bytes unverified | F | Release: link WOFF2 to source and OFL |
 | GORP Serif web | E33 | Proprietary; no binary tracked | U | Operator/counsel: license or replace |
 
-[F1]: ../../server/public/fonts/barlow-condensed/OFL.txt
-[F2]: ../../server/public/fonts/dm-sans/OFL.txt
 [F3]: ../../server/public/fonts/eb-garamond/OFL.txt
 [F4]: ../../server/public/fonts/libre-franklin/OFL.txt
 [F5]: ../../server/public/fonts/mukta/OFL.txt
@@ -1602,7 +1598,6 @@ assets retain their upstream notice review separately; the synthetic PDF needs e
 | --- | --- | --- | --- | --- |
 | logo-neon-law.png | B1 | Unverified | R; U | Owner/release/counsel |
 | logo.svg | B2 | Unverified | R; U | Owner/release/counsel |
-| mark.svg | B3 | Unverified | R; U | Owner/release/counsel |
 | logo.svg | B10 | Unverified | R; U | Owner/release/counsel |
 | logo.png | B12 | Unverified | R; U | Owner/release/counsel |
 | logo.svg | B13 | Unverified | R; U | Owner/release/counsel |
@@ -1629,8 +1624,6 @@ assets retain their upstream notice review separately; the synthetic PDF needs e
 B1: [logo-neon-law.png](../../pdf/assets/brand/logo-neon-law.png)
 
 B2: [logo.svg](../../server/public/brand/abhaya/logo.svg)
-
-B3: [mark.svg](../../server/public/brand/aegis/mark.svg)
 
 B10: [logo.svg](../../server/public/brand/daybridge/logo.svg)
 

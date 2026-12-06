@@ -695,11 +695,7 @@ fn HomePageBody(
             // glow behind it: the question is the page, so it is the first
             // thing under the header and set large enough to read as such.
             section {
-                class: if chrome.tokens_href == crate::brand_style::brand_tokens_href("aegis") {
-                    "home-statement home-statement--aegis"
-                } else {
-                    "home-statement"
-                },
+                class: "home-statement",
                 h1 { class: "home-statement__heading", "{content.heading}" }
                 if !content.tagline.is_empty() {
                     p { class: "home-statement__tagline", "{content.tagline}" }

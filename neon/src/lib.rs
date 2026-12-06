@@ -56,9 +56,6 @@ pub const PUBLIC_PATHS: &[&str] = &[
     // `/personal` above.
     "/probate",
     "/ppp",
-    "/explainers/first-steps",
-    "/explainers/process",
-    "/explainers/documents",
     "/start/{service_id}",
     "/disputes",
     // Answers a 301 to `/`, like `/personal` above: the business counsel
@@ -191,13 +188,11 @@ pub fn sitemap_for(
             .iter()
             .map(|path| (*path).to_string())
             .collect(),
-        BrandKey::Aegis | BrandKey::Vesta | BrandKey::Daybridge => {
-            ["/", "/services", "/contact", "/testimonials"]
-                .into_iter()
-                .chain(key.explainer_pages().iter().map(|(path, _)| *path))
-                .map(str::to_string)
-                .collect()
-        }
+        BrandKey::Vesta | BrandKey::Daybridge => ["/", "/services", "/contact", "/testimonials"]
+            .into_iter()
+            .chain(key.explainer_pages().iter().map(|(path, _)| *path))
+            .map(str::to_string)
+            .collect(),
         BrandKey::SameDayLegal => ["/", views::brand::SAME_DAY_LEGAL_APP_PATH]
             .into_iter()
             .map(str::to_string)
@@ -336,7 +331,6 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
         | BrandKey::DeleteYourDebt
         | BrandKey::Summons
         | BrandKey::Daybridge
-        | BrandKey::Aegis
         | BrandKey::LexTecnica
         | BrandKey::IepDefenders) => practice_brand_llms_txt(key),
         BrandKey::SameDayLegal => {

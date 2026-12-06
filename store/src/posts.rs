@@ -1781,16 +1781,17 @@ mod tests {
             let vesta = import_source(&db, &source("vesta", "hello", "Vesta hello"), now)
                 .await
                 .unwrap();
-            let aegis = import_source(&db, &source("aegis", "hello", "Aegis hello"), now)
-                .await
-                .unwrap();
-            assert_ne!(vesta.post_id, aegis.post_id);
+            let daybridge =
+                import_source(&db, &source("daybridge", "hello", "Daybridge hello"), now)
+                    .await
+                    .unwrap();
+            assert_ne!(vesta.post_id, daybridge.post_id);
             import_source(&db, &source("vesta", "hello", "Vesta hello, revised"), now)
                 .await
                 .unwrap();
-            let aegis_row = published_for_brand(&db, "aegis", now).await.unwrap();
-            assert_eq!(aegis_row.len(), 1);
-            assert_eq!(aegis_row[0].title, "Aegis hello");
+            let daybridge_row = published_for_brand(&db, "daybridge", now).await.unwrap();
+            assert_eq!(daybridge_row.len(), 1);
+            assert_eq!(daybridge_row[0].title, "Daybridge hello");
             let vesta_row = published_for_brand(&db, "vesta", now).await.unwrap();
             assert_eq!(vesta_row[0].title, "Vesta hello, revised");
         })
