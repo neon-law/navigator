@@ -3453,6 +3453,8 @@ jobs:
           formula=neon-law/navigator/navigator
           brew update
           brew tap neon-law/navigator
+          # Homebrew 7 loads no formula from a third-party tap until it is trusted.
+          brew trust neon-law/navigator
           resolved="$(brew info --json=v2 "${formula}" | jq -er '.formulae[0].versions.stable')"
           if [ "${resolved}" != "${TAG}" ]; then
               echo "::error::Homebrew resolves Navigator ${resolved}, expected ${TAG}"
@@ -3672,7 +3674,7 @@ jobs:
               exit 0
           fi
           if [ "${HOMEBREW_VERIFICATION}" = "success" ]; then
-              BREW_LINE="• Apple silicon macOS and x86_64 Linux: \`brew install neon-law/navigator/navigator\` (or \`brew upgrade navigator\` if you already have it). This is the recommended path on a supported Mac — the released binary is unsigned, and Gatekeeper blocks an unsigned Mach-O downloaded through a browser but not one brew fetched with curl."
+              BREW_LINE="• Apple silicon macOS and x86_64 Linux: \`brew trust neon-law/navigator\`, then \`brew install neon-law/navigator/navigator\` (or \`brew upgrade navigator\` if you already have it). This is the recommended path on a supported Mac — the released binary is unsigned, and Gatekeeper blocks an unsigned Mach-O downloaded through a browser but not one brew fetched with curl."
           else
               BREW_LINE="• Homebrew publication for ${TAG} is pending verification. The release archives are available below."
           fi

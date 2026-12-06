@@ -695,7 +695,8 @@ the next one. Build a weekday `hudson` from source with `cargo run -p hudson`.
 
 ### The Homebrew tap
 
-`brew install neon-law/navigator/navigator` installs the CLI, and
+`brew install neon-law/navigator/navigator` installs the CLI after `brew trust neon-law/navigator`, which Homebrew 7
+requires before it loads any formula from a third-party tap, and
 [`neon-law/homebrew-navigator`](https://github.com/neon-law/homebrew-navigator) is the tap it resolves. On a Mac it is
 the **recommended** path, not a convenience: the released binary is unsigned and unnotarized, and Gatekeeper blocks an
 unsigned Mach-O downloaded through a browser outright. Homebrew fetches with `curl`, which sets no

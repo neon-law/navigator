@@ -83,6 +83,7 @@ Each Release carries prebuilt `hudson` archives for Apple silicon macOS and x86_
 them:
 
 ```bash
+brew trust neon-law/navigator
 brew install neon-law/navigator/hudson
 ```
 

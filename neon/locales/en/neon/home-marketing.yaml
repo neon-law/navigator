@@ -98,7 +98,7 @@ bands:
           - text: neon-law/homebrew-navigator
             href: https://github.com/neon-law/homebrew-navigator
           - text: ", which is updated by every release."
-        - - text: "Install with the command below, then run "
+        - - text: "Trust the tap and install with the commands below, then run "
           - text: navigator quickstart
             code: true
           - text: >-

@@ -600,7 +600,7 @@ fn the_probe_checks_the_resolved_formula_and_upgrades_the_installed_cli() {
 set -eu
 printf '%s\n' "$*" >> "$PROBE_ROOT/calls"
 case "$1" in
-update|tap) ;;
+update|tap|trust) ;;
 info) printf '{"formulae":[{"versions":{"stable":"%s"}}]}' "$FORMULA_VERSION" ;;
 list) echo "navigator 26.1.1" ;;
 upgrade)
@@ -642,4 +642,8 @@ esac
     assert!(correct.status.success(), "{correct:?}");
     let calls = fs::read_to_string(root.join("calls")).unwrap();
     assert!(calls.contains("upgrade neon-law/navigator/navigator"));
+    assert!(
+        calls.contains("tap neon-law/navigator\ntrust neon-law/navigator\ninfo"),
+        "Homebrew 7 loads no third-party formula until its tap is trusted: {calls}"
+    );
 }

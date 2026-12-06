@@ -183,8 +183,9 @@ pub struct Download {
 pub struct PackageInstall {
     pub heading: String,
     pub body: Vec<Paragraph>,
-    /// The commands a reader copies. Homebrew is one line: `brew install`
-    /// of the tap-qualified formula also upgrades in place.
+    /// The commands a reader copies. Homebrew is two lines: `brew trust` of
+    /// the tap, then `brew install` of the tap-qualified formula, which also
+    /// upgrades in place.
     pub commands: Vec<String>,
 }
 
@@ -1508,7 +1509,9 @@ mod tests {
             package: Some(PackageInstall {
                 heading: "Install with Homebrew".to_string(),
                 body: vec![vec![Run::plain("On a Mac this is the route we recommend.")]],
-                commands: vec![crate::cli_release::HOMEBREW_INSTALL_COMMAND.to_string()],
+                commands: crate::cli_release::HOMEBREW_COMMANDS
+                    .map(str::to_string)
+                    .to_vec(),
             }),
         }
     }
@@ -1729,19 +1732,24 @@ mod tests {
         );
     }
 
-    /// The Homebrew route renders as one copy-paste command.
+    /// The Homebrew route renders the trust line and one install command,
+    /// each with its own copy button.
     #[test]
     fn the_homebrew_command_renders_once() {
         let out = downloads_html();
         assert_eq!(
             out.matches(r#"class="fm-package__command""#).count(),
-            1,
-            "one install command, because brew upgrades in place: {out}"
+            2,
+            "trust, then one install command, because brew upgrades in place: {out}"
         );
         assert_eq!(
             out.matches("data-copy-code=\"true\"").count(),
-            1,
-            "the command has one copy button: {out}"
+            2,
+            "each command has one copy button: {out}"
+        );
+        assert!(
+            out.contains(crate::cli_release::HOMEBREW_TRUST_COMMAND),
+            "the trust line comes with the install command: {out}"
         );
         assert!(
             out.contains(crate::cli_release::HOMEBREW_INSTALL_COMMAND),
