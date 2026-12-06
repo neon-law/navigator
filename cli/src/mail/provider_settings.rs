@@ -52,7 +52,7 @@ pub(super) async fn for_project(project: &super::FilingProject) -> Result<SiteMa
     Ok(settings)
 }
 
-async fn read_for(base: &str, token: &str, project: Option<Uuid>) -> Result<SiteMail> {
+pub(super) async fn read_for(base: &str, token: &str, project: Option<Uuid>) -> Result<SiteMail> {
     let query: Vec<_> = project.into_iter().map(|id| ("project", id)).collect();
     let response: ProviderResponse = crate::remote::authenticated_client_builder(base)?
         .timeout(std::time::Duration::from_secs(15))

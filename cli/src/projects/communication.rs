@@ -77,12 +77,20 @@ pub async fn meeting_command(
     }.await)
 }
 
+#[derive(Default)]
+pub struct ThreadFilter<'a> {
+    pub by_thread: bool,
+    pub unfiled: bool,
+    pub role: Option<&'a str>,
+}
+
 pub async fn list(
     host: Option<&str>,
     project: Option<&str>,
     channel: Option<&str>,
     direction: Option<&str>,
     attachments: bool,
+    threads: ThreadFilter<'_>,
 ) -> ExitCode {
     finish(
         async {
@@ -102,10 +110,62 @@ pub async fn list(
             if attachments {
                 parameters.push(("attachments", "true".to_string()));
             }
+            if threads.by_thread || threads.unfiled {
+                parameters.push(("by_thread", true.to_string()));
+            }
+            if threads.unfiled {
+                parameters.push(("unfiled", true.to_string()));
+            }
+            if let Some(role) = threads.role {
+                parameters.push(("role", role.to_string()));
+            }
             if !parameters.is_empty() {
                 request = request.query(&parameters);
             }
             call(request, "list").await
+        }
+        .await,
+    )
+}
+
+pub async fn preview_call(host: Option<&str>, project: Option<&str>, input: Value) -> ExitCode {
+    finish(
+        async {
+            let (base, token, id) = coordinates(host, project).await?;
+            call(
+                reqwest::Client::new()
+                    .post(format!(
+                        "{base}/app/api/projects/{id}/communications/call-preview"
+                    ))
+                    .bearer_auth(token)
+                    .json(&input),
+                "preview call",
+            )
+            .await
+        }
+        .await,
+    )
+}
+
+pub async fn freshness(host: Option<&str>, project: Option<&str>) -> ExitCode {
+    finish(
+        async {
+            let (base, token, id) = coordinates(host, project).await?;
+            let mut status = call(
+                reqwest::Client::new()
+                    .get(format!("{base}/app/api/projects/{id}/status"))
+                    .bearer_auth(token),
+                "read client update",
+            )
+            .await?;
+            let freshness = status
+                .as_object_mut()
+                .and_then(|fields| fields.remove("client_update"))
+                .context("the deployment did not return client update freshness")?;
+            if let Some(error) = freshness.get("error").and_then(Value::as_str) {
+                return Err(anyhow!("{error}"));
+            }
+            Ok(freshness)
         }
         .await,
     )
@@ -123,6 +183,40 @@ pub async fn retire(host: Option<&str>, project: Option<&str>, id: Uuid, reason:
                     .bearer_auth(token)
                     .json(&json!({"reason": reason})),
                 "retire",
+            )
+            .await
+        }
+        .await,
+    )
+}
+
+#[derive(serde::Serialize)]
+pub struct MailingProof {
+    pub article_number: String,
+    pub mailed_on: chrono::NaiveDate,
+    pub check_on: Option<chrono::NaiveDate>,
+    pub kind: String,
+    pub receipt_message: Uuid,
+    pub document: Uuid,
+}
+
+pub async fn record_mailing_proof(
+    host: Option<&str>,
+    project: Option<&str>,
+    packet: Uuid,
+    proof: MailingProof,
+) -> ExitCode {
+    finish(
+        async {
+            let (base, token, project) = coordinates(host, project).await?;
+            call(
+                reqwest::Client::new()
+                    .post(format!(
+                        "{base}/app/api/projects/{project}/communications/{packet}/mailing-proof"
+                    ))
+                    .bearer_auth(token)
+                    .json(&proof),
+                "record mailing proof",
             )
             .await
         }

@@ -256,11 +256,14 @@ pub(crate) struct ListCommunicationsFilter {
     channel: Option<String>,
     direction: Option<String>,
     attachments: Option<bool>,
+    by_thread: Option<bool>,
+    unfiled: Option<bool>,
+    role: Option<String>,
 }
 
 /// One attachment on a Communication, as the list surfaces it (AC10): the
 /// asset the bytes live under, its filename, and its kind.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct AttachmentView {
     pub asset_id: Uuid,
     pub filename: Option<String>,
@@ -271,7 +274,7 @@ pub(crate) struct AttachmentView {
 /// the row's own `asset_id`, and, for rows projected from the Inbox
 /// (`source_ref = "inbox:{message-id}"`), the provenance-linked set filed
 /// by the import (LAW-238 D1). A read-side join: no schema change.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct CommunicationView {
     #[serde(flatten)]
     pub communication: store::communications::Communication,
@@ -331,6 +334,126 @@ fn attachment_views(
     attachments
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CallPreviewRequest {
+    to: Option<String>,
+    person_email: Option<String>,
+    #[serde(default)]
+    record: bool,
+    #[serde(default)]
+    confirm_consent: bool,
+}
+
+fn require_recording_consent(request: &CallPreviewRequest) -> Result<(), ApiError> {
+    if request.record && !request.confirm_consent {
+        return Err(ApiError::CommunicationInvalid(
+            "confirm that every party has consented before choosing call recording".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Describe the lawyer's phone and the proposed destination for review.
+pub(crate) async fn preview_call(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path(project): Path<Uuid>,
+    Json(request): Json<CallPreviewRequest>,
+) -> Result<Response, ApiError> {
+    require_participant(&state, session.person_id, session.role, project).await?;
+    require_recording_consent(&request)?;
+    let actor = session.person_id.ok_or(ApiError::NotFound)?;
+    let db = &state.application_store;
+    let actor = store::persons::find_by_id(db, actor)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let lawyer_phone = actor
+        .phone
+        .as_deref()
+        .filter(|n| store::brand_phone_numbers::is_e164(n))
+        .ok_or_else(|| {
+            ApiError::CommunicationInvalid("add an E.164 phone to your Person record first".into())
+        })?;
+    let person_phone = if let Some(email) = request.person_email.as_deref() {
+        let recipient = store::persons::find_by_any_email(db, email)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .ok_or(ApiError::NotFound)?;
+        if store::projects::participation_for_person(db, recipient.id, project)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .is_none()
+        {
+            return Err(ApiError::NotFound);
+        }
+        Some(recipient.phone.ok_or_else(|| {
+            ApiError::CommunicationInvalid("the selected Person has no phone on file".into())
+        })?)
+    } else {
+        None
+    };
+    if request
+        .to
+        .as_ref()
+        .zip(person_phone.as_ref())
+        .is_some_and(|(entered, recorded)| entered != recorded)
+    {
+        return Err(ApiError::CommunicationInvalid(
+            "the supplied number differs from the Project participant's number".into(),
+        ));
+    }
+    let destination = request
+        .to
+        .or(person_phone)
+        .filter(|n| store::brand_phone_numbers::is_e164(n) && n != lawyer_phone)
+        .ok_or_else(|| {
+            ApiError::CommunicationInvalid(
+                "choose an E.164 destination different from your own phone".into(),
+            )
+        })?;
+    Ok(Json(serde_json::json!({
+        "bridge_to_lawyer": lawyer_phone,
+        "destination": destination,
+        "record": request.record,
+        "state": "preview",
+    }))
+    .into_response())
+}
+
+#[cfg(test)]
+mod outbound_call_preview_tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_plan_requires_confirmation_and_defaults_to_off() {
+        let mut request: CallPreviewRequest =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!request.record);
+        assert!(require_recording_consent(&request).is_ok());
+        request.record = true;
+        assert!(require_recording_consent(&request).is_err());
+        request.confirm_consent = true;
+        assert!(require_recording_consent(&request).is_ok());
+    }
+}
+
+/// Record a filed certified-mail receipt against a sent packet.
+pub(crate) async fn record_mailing_proof(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project, packet)): Path<(Uuid, Uuid)>,
+    Json(proof): Json<store::communications::mailing_proof::Proof>,
+) -> Result<Response, ApiError> {
+    require_participant(&state, session.person_id, session.role, project).await?;
+    let actor = session.person_id.ok_or(ApiError::NotFound)?;
+    let result = store::communications::mailing_proof::record(project, packet, actor, &proof)
+        .await
+        .map_err(map_communication)?;
+    Ok(Json(result).into_response())
+}
+
 /// `GET /app/api/projects/{id}/communications`
 pub(crate) async fn list_communications(
     State(state): State<ApiState>,
@@ -374,9 +497,121 @@ pub(crate) async fn list_communications(
             .as_deref()
             .is_none_or(|channel| channel_matches(&view.communication.channel, channel))
             && direction.is_none_or(|direction| view.communication.direction == direction)
+            && filter
+                .role
+                .as_deref()
+                .is_none_or(|role| view.communication.counterparty_role.as_deref() == Some(role))
             && (!attachments_only || !view.attachments.is_empty())
     });
+    if filter.by_thread == Some(true) {
+        return grouped_communications(&state, session.person_id, id, &rows, views, &filter).await;
+    }
     Ok(Json(views).into_response())
+}
+
+/// Group current Communications by the attributed provider Conversation.
+async fn grouped_communications(
+    state: &ApiState,
+    person: Option<Uuid>,
+    project: Uuid,
+    rows: &[store::communications::Communication],
+    mut views: Vec<CommunicationView>,
+    filter: &ListCommunicationsFilter,
+) -> Result<Response, ApiError> {
+    use store::communications::filing::{self, State};
+    let person = person.ok_or(ApiError::NotFound)?;
+    let db = &state.application_store;
+    let mut result = Vec::new();
+    for conversation in store::inbox::list_project(db, person, project)
+        .await
+        .map_err(attachment_inbox_error)?
+    {
+        let thread = store::inbox::project_thread(db, person, project, conversation.id)
+            .await
+            .map_err(attachment_inbox_error)?;
+        let mut messages = Vec::new();
+        for message in thread.messages {
+            let ids = filing::matches(&message, &thread.conversation.provider_account, rows);
+            let filing = filing::state(ids.len());
+            let mut matching = Vec::new();
+            views.retain(|view| {
+                if ids.contains(&view.communication.id) {
+                    matching.push(view.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            let has_attachments = if filter.attachments == Some(true) {
+                message.attachment_asset_id.is_some()
+                    || !store::inbox::message_assets(db, conversation.firm_id, message.id)
+                        .await
+                        .map_err(attachment_inbox_error)?
+                        .is_empty()
+            } else {
+                true
+            };
+            let show_unfiled = filing == State::Unfiled
+                && filter.role.is_none()
+                && filter.channel.as_deref().is_none_or(|channel| {
+                    channel_matches(&conversation.channel, channel)
+                        || (conversation.channel == "email"
+                            && channel == format!("email_{}", message.direction))
+                })
+                && filter
+                    .direction
+                    .as_ref()
+                    .is_none_or(|dir| dir == &message.direction)
+                && has_attachments;
+            let included = match filter.unfiled {
+                Some(true) => show_unfiled,
+                _ => show_unfiled || !matching.is_empty(),
+            };
+            if included {
+                messages.push(serde_json::json!({
+                    "message_id": message.id,
+                    "provider_message_id": message.provider_message_id,
+                    "occurred_at": message.occurred_at,
+                    "direction": message.direction,
+                    "filing": filing,
+                    "communications": matching,
+                }));
+            }
+        }
+        if !messages.is_empty() {
+            result.push(serde_json::json!({
+                "conversation_id": conversation.id,
+                "subject": conversation.subject,
+                "counterparty": conversation.external_name.unwrap_or(conversation.external_address),
+                "messages": messages,
+            }));
+        }
+    }
+    if filter.unfiled != Some(true) {
+        result.extend(views.into_iter().map(|view| {
+            serde_json::json!({
+                "conversation_id": null,
+                "subject": view.communication.subject,
+                "messages": [{
+                    "occurred_at": view.communication.occurred_at,
+                    "direction": view.communication.direction,
+                    "filing": State::Filed,
+                    "communications": [&view],
+                }],
+            })
+        }));
+    }
+    result.sort_by_cached_key(|thread| {
+        std::cmp::Reverse(
+            thread["messages"]
+                .as_array()
+                .and_then(|rows| rows.last())
+                .and_then(|row| row["occurred_at"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    });
+    Ok(Json(result).into_response())
 }
 
 /// `--channel` names a stored channel exactly, except `sms`: the create door

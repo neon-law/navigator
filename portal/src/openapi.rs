@@ -4701,6 +4701,57 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/communications/call-preview": {
+          "post": {
+            "summary": "Preview a lawyer's outbound call",
+            "description": "Confirm the calling lawyer, destination and recording choice without placing a call.",
+            "parameters": [
+              {"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}
+            ],
+            "requestBody": {
+              "required": true,
+              "content": {"application/json":{"schema":{"type":"object","properties":{
+                "to":{"type":"string"}, "person_email":{"type":"string"}, "record":{"type":"boolean"},
+                "confirm_consent":{"type":"boolean"}
+              }}}}
+            },
+            "responses": {
+              "200":{"description":"The verified outbound call preview"},
+              "400":{"description":"The destination or recording consent is invalid"},
+              "401":{"description":"No authenticated session"},
+              "403":{"description":"Participating lawyer required"},
+              "404":{"description":"The requested Project or Person is outside the caller's scope"}
+            }
+          }
+        },
+        "/app/api/projects/{id}/communications/{communication_id}/mailing-proof": {
+          "post": {
+            "summary": "Record proof of mailing or a return against a sent packet",
+            "parameters": [
+              {"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},
+              {"name":"communication_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}
+            ],
+            "requestBody": {
+              "required": true,
+              "content": {"application/json":{"schema":{"type":"object",
+                "required":["receipt_message","document","article_number","mailed_on","kind"],
+                "properties":{
+                  "receipt_message":{"type":"string","format":"uuid"}, "document":{"type":"string","format":"uuid"},
+                  "article_number":{"type":"string"}, "mailed_on":{"type":"string","format":"date"},
+                  "kind":{"enum":["mailing_receipt","return_receipt","unclaimed"]},
+                  "check_on":{"type":"string","format":"date","nullable":true}
+                }
+              }}}
+            },
+            "responses": {
+              "200":{"description":"The proof Communication and optional delivery check Task"},
+              "400":{"description":"The proof does not match the filed vendor reply or sent packet"},
+              "401":{"description":"No authenticated session"},
+              "403":{"description":"Participating lawyer required"},
+              "404":{"description":"The Project is outside the caller's scope"}
+            }
+          }
+        },
         "/app/api/projects/{id}/communications/{communication_id}/retire": {
           "post": {
             "summary": "Retire a mistaken Communication",

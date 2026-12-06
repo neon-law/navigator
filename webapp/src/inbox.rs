@@ -103,6 +103,8 @@ pub struct InboxMessageView {
     #[serde(default)]
     pub provider_message_id: Option<String>,
     #[serde(default)]
+    pub filing: Option<String>,
+    #[serde(default)]
     pub visibility: Option<String>,
     /// Attachments in provider order, with primary and filed document slots
     /// filling older records' gaps. Empty outside a Project-scoped thread.
@@ -877,6 +879,7 @@ fn message_view(message: &store::inbox::Message) -> InboxMessageView {
             .provider_message_id
             .clone()
             .or_else(|| message.provider_ref.clone()),
+        filing: None,
         attachments: Vec::new(),
     }
 }
@@ -1527,7 +1530,7 @@ async fn project_thread_page(
             .map_err(|error| ServerFnError::new(error.to_string()))?;
     let (logo, tokens_href, firm_name) = chrome().await;
     let trashed = thread.conversation.trashed_at.is_some();
-    let messages = thread_messages_with_attachments(
+    let mut messages = thread_messages_with_attachments(
         &application_store,
         &project_code,
         project.id,
@@ -1536,6 +1539,18 @@ async fn project_thread_page(
         &thread.messages,
     )
     .await;
+    let communications = store::communications::for_project(&application_store, project.id)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    for (message, view) in thread.messages.iter().zip(&mut messages) {
+        use store::communications::filing;
+        let linked = filing::matches(
+            message,
+            &thread.conversation.provider_account,
+            &communications,
+        );
+        view.filing = Some(filing::state(linked.len()).label().into());
+    }
     Ok(InboxThreadPage {
         shell: InboxShell::default(),
         role,
@@ -2554,6 +2569,9 @@ fn inbox_message_article(message: &InboxMessageView, page: &InboxThreadPage) -> 
                         "{page.channel} · {message.delivery}"
                         if !audience.is_empty() { " · {audience}" }
                     }
+                    if let Some(filing) = message.filing.as_deref() {
+                        span { class: "inbox-message__filing", "{filing}" }
+                    }
                 }
             }
             if message.delivery == "unknown" {
@@ -3125,6 +3143,7 @@ mod tests {
                 occurred_label: String::new(),
                 automated: false,
                 provider_message_id: Some("source-message-1".into()),
+                filing: None,
                 visibility: None,
                 attachments: Vec::new(),
             }],
@@ -3147,6 +3166,16 @@ mod tests {
             tokens_href: String::new(),
             firm_name: "Practice".into(),
         }
+    }
+
+    #[test]
+    fn project_thread_shows_filing_separately_from_delivery() {
+        let mut page = base_thread();
+        page.project_code = Some("sample-litigation".into());
+        page.messages[0].filing = Some("Not yet filed".into());
+        let html = thread(&page);
+        assert!(html.contains("Not yet filed"), "{html}");
+        assert!(html.contains("email · received"), "{html}");
     }
 
     #[test]
@@ -3372,6 +3401,7 @@ mod tests {
             occurred_label: String::new(),
             automated: true,
             provider_message_id: None,
+            filing: None,
             visibility: None,
             attachments: Vec::new(),
         });
@@ -3694,6 +3724,7 @@ mod tests {
             occurred_label: String::new(),
             automated: false,
             provider_message_id: None,
+            filing: None,
             visibility: None,
             attachments: Vec::new(),
         });
@@ -3727,6 +3758,7 @@ mod tests {
             occurred_label: String::new(),
             automated: false,
             provider_message_id: None,
+            filing: None,
             visibility: Some("private".into()),
             attachments: Vec::new(),
         });

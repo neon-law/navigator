@@ -998,7 +998,7 @@ route_allow if {
     count(input.path) == 6
     array.slice(input.path, 0, 3) == ["app", "api", "projects"]
     input.path[4] == "communications"
-    input.path[5] in {"import-meetings", "share-summary"}
+    input.path[5] in {"import-meetings", "share-summary", "call-preview"}
     input.method == "POST"
     is_lawyer(input.session)
 }
@@ -1007,7 +1007,7 @@ route_allow if {
     count(input.path) == 7
     array.slice(input.path, 0, 3) == ["app", "api", "projects"]
     input.path[4] == "communications"
-    input.path[6] == "retire"
+    input.path[6] in {"retire", "mailing-proof"}
     input.method == "POST"
     is_lawyer(input.session)
 }
@@ -1017,7 +1017,15 @@ ci_matter_content_denied if {
     count(input.path) == 7
     array.slice(input.path, 0, 3) == ["app", "api", "projects"]
     input.path[4] == "communications"
-    input.path[6] == "retire"
+    input.path[6] in {"retire", "mailing-proof"}
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    count(input.path) == 6
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "communications"
+    input.path[5] == "call-preview"
 }
 
 # Record an E-Filing Transaction status (LAW-128): POST
