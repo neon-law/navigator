@@ -960,6 +960,7 @@ async fn dbos_schedules(
             Arc::new(crate::purchases::StoreActivationSource::new(
                 pg,
                 rt.state.application_store.clone(),
+                rt.state.runtime_kms.clone(),
             )),
         ))
     } else {

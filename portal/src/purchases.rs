@@ -233,6 +233,7 @@ pub async fn activate_if_paid(
 pub struct StoreActivationSource {
     pg: PostgresDb,
     application_store: store::application_store::ApplicationStore,
+    kms: std::sync::Arc<dyn cloud::RuntimeKms>,
 }
 
 impl StoreActivationSource {
@@ -240,10 +241,12 @@ impl StoreActivationSource {
     pub fn new(
         pg: PostgresDb,
         application_store: store::application_store::ApplicationStore,
+        kms: std::sync::Arc<dyn cloud::RuntimeKms>,
     ) -> Self {
         Self {
             pg,
             application_store,
+            kms,
         }
     }
 }
@@ -263,6 +266,19 @@ impl workflows::dbos_engine::purchase_activation::ActivationSource for StoreActi
     }
 
     async fn activate(&self, purchase_id: uuid::Uuid) -> Result<bool, String> {
+        if let Some(top_up) = store::credit_top_ups::get(&self.pg, purchase_id)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return crate::credit_top_ups::refresh(
+                &self.application_store,
+                &self.pg,
+                self.kms.as_ref(),
+                &top_up,
+            )
+            .await
+            .map_err(|error| error.to_string());
+        }
         let purchase = purchases::get(&self.pg, purchase_id)
             .await
             .map_err(|error| error.to_string())?;

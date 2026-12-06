@@ -2563,12 +2563,21 @@ async fn workspace_get_on(
 }
 
 async fn workspace_post(fx: &Fixture, auth: &str, prompt: &str) -> axum::http::Response<Body> {
+    workspace_form(fx, auth, "messages", &format!("prompt={prompt}")).await
+}
+
+async fn workspace_form(
+    fx: &Fixture,
+    auth: &str,
+    action: &str,
+    fields: &str,
+) -> axum::http::Response<Body> {
     let token = auth.strip_prefix("Bearer ").unwrap();
     let session = SessionStore::new(KEY).decode(token).unwrap();
     let request = Request::builder()
         .method("POST")
         .uri(format!(
-            "/app/projects/{}/workspace/messages",
+            "/app/projects/{}/workspace/{action}",
             fx.project_code
         ))
         .header(
@@ -2577,10 +2586,7 @@ async fn workspace_post(fx: &Fixture, auth: &str, prompt: &str) -> axum::http::R
         )
         .header("host", WORKSPACE_HOST)
         .header("content-type", "application/x-www-form-urlencoded")
-        .body(Body::from(format!(
-            "_csrf={}&prompt={prompt}",
-            session.csrf_token
-        )))
+        .body(Body::from(format!("_csrf={}&{fields}", session.csrf_token)))
         .unwrap();
     fx.app.clone().oneshot(request).await.unwrap()
 }
@@ -2679,9 +2685,46 @@ async fn the_matter_workspace_admits_participants_and_bills_only_client_question
                 .unwrap();
         assert_eq!(billed, 0);
 
+        assert_only_the_client_side_adds_credit(&fx).await;
         assert_usage_posting_is_a_lawyer_command(&fx).await;
     })
     .await;
+}
+
+/// Only a client-side participant opens a Credit Top-Up, never under $10,
+/// and a matter with no trust route takes no card payment.
+async fn assert_only_the_client_side_adds_credit(fx: &Fixture) {
+    assert_eq!(
+        workspace_form(fx, &fx.lawyer, "top-up", "dollars=10")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        workspace_form(fx, &fx.outsider, "top-up", "dollars=10")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    for (dollars, refusal) in [("9", "minimum"), ("ten", "minimum"), ("10", "unavailable")] {
+        let response =
+            workspace_form(fx, &fx.client, "top-up", &format!("dollars={dollars}")).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(response.headers()["location"]
+            .to_str()
+            .unwrap()
+            .ends_with(&format!("/workspace?top_up={refusal}")));
+    }
+    let page = response_text(
+        workspace_get(
+            fx,
+            &format!("/app/projects/{}/workspace?top_up=minimum", fx.project_code),
+            &fx.client,
+        )
+        .await,
+    )
+    .await;
+    assert!(page.contains("No credit was added"));
 }
 
 /// Posting the month's usage is a lawyer's command, and only for a closed
@@ -2724,4 +2767,76 @@ async fn assert_usage_posting_is_a_lawyer_command(fx: &Fixture) {
         .unwrap();
     assert_eq!(empty.status(), StatusCode::OK);
     assert!(response_text(empty).await.contains(r#""cost":null"#));
+}
+
+/// Closing a Workspace matter settles its credit: the balance is refunded
+/// when no invoice is open, and repeating the close moves nothing.
+#[tokio::test]
+async fn closing_a_workspace_matter_settles_its_credit() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let pg = PostgresDb::application().await.unwrap();
+        let firm: Uuid = sqlx::query_scalar("SELECT firm_id FROM project WHERE id=$1")
+            .bind(fx.project_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO brand (name, brand_key) VALUES ('Synthetic daybridge', 'daybridge') \
+             ON CONFLICT (brand_key) DO NOTHING",
+        )
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO firm_brand (firm_id, brand_key) VALUES ($1, 'daybridge') ON CONFLICT DO NOTHING",
+        )
+        .bind(firm)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE project SET brand='daybridge' WHERE id=$1")
+            .bind(fx.project_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        store::workspace_credit::top_up(
+            &fx.application_store,
+            &pg,
+            firm,
+            fx.project_id,
+            12_000_000,
+            "synthetic-purchase",
+        )
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            let response = fx
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/app/api/projects/{}/lifecycle", fx.project_id))
+                        .header("host", WORKSPACE_HOST)
+                        .header("authorization", &fx.lawyer)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"transition":"close","reason":"pitch_withdrawn"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            assert_eq!(status, StatusCode::OK, "{}", response_text(response).await);
+        }
+        let credit = store::workspace_credit::balance(&pg, firm, fx.project_id)
+            .await
+            .unwrap();
+        assert_eq!(credit.settled_micros, 0);
+        let trust = store::workspace_credit::trust_position(&fx.application_store, fx.project_id)
+            .await
+            .unwrap();
+        assert_eq!((trust.deposited_cents, trust.unearned_cents()), (1_200, 0));
+    })
+    .await;
 }

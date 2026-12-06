@@ -2281,6 +2281,8 @@ erDiagram
         string offering
         string offering_name
         uuid person_id
+        int processing_fee_cents
+        uuid project_id
         datetime renewal_cancelled_at
         datetime renewal_consented_at
         string renewal_terms
@@ -2289,6 +2291,7 @@ erDiagram
         boolean stripe_cancel_at_period_end
         string stripe_checkout_session_id
         string stripe_customer_id
+        int stripe_fee_cents
         uuid stripe_firm_id
         string stripe_invoice_id
         datetime stripe_period_end
@@ -2915,6 +2918,7 @@ erDiagram
     project }o--|| project_task : references
     person }o--|| project_task_events : references
     project_task }o--|| project_task_events : references
+    project }o--|| purchase : references
     person }o--|| relationship : references
     project }o--|| relationship : references
     person }o--|| relationship_log : references

@@ -53,6 +53,9 @@ pub struct WorkspaceView {
     /// True when the last exchange failed and nothing was charged.
     #[serde(default)]
     pub completion_failed: bool,
+    /// Why the last top-up did not open, when it did not.
+    #[serde(default)]
+    pub top_up_refused: Option<String>,
 }
 
 /// Cents to dollars for display.
@@ -140,6 +143,36 @@ fn composer(view: &WorkspaceView) -> Element {
     }
 }
 
+fn top_up(view: &WorkspaceView) -> Element {
+    rsx! {
+        section { class: "portal-detail__section matter-workspace-top-up",
+            h2 { "Add credit" }
+            p { class: "nav-muted",
+                "Credit pays for answers at Google's price. It is held in your "
+                "lawyer's trust account and never expires; what is left when your "
+                "matter closes pays any open invoice and the rest is refunded. "
+                "Stripe's card fee is added at cost as its own line."
+            }
+            form { class: "legal-sandbox-composer", method: "post",
+                action: "/app/projects/{view.project_code}/workspace/top-up",
+                input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                label { r#for: "matter-workspace-top-up", "Amount in dollars (at least $10)" }
+                input {
+                    class: "nav-input",
+                    id: "matter-workspace-top-up",
+                    name: "dollars",
+                    r#type: "number",
+                    min: "10",
+                    step: "1",
+                    value: "10",
+                    required: true,
+                }
+                button { class: "nav-btn", r#type: "submit", "Add credit" }
+            }
+        }
+    }
+}
+
 /// The page as server-rendered HTML.
 #[cfg(feature = "server")]
 #[must_use]
@@ -174,9 +207,16 @@ pub fn workspace_body(view: &WorkspaceView) -> Element {
                 }
             })}
 
+            {view.top_up_refused.as_deref().map(|reason| rsx! {
+                p { class: "status-chip status-chip--due matter-workspace-error",
+                    "No credit was added: {reason}."
+                }
+            })}
+
             {transcript(&view.turns)}
             {usage(&view.usage)}
             {view.can_ask.then(|| composer(view))}
+            {view.can_ask.then(|| top_up(view))}
         }
     }
 }
@@ -227,6 +267,7 @@ mod tests {
         assert!(html.contains("$0.04"));
         assert!(html.contains("not legal advice"));
         assert!(html.contains("/app/projects/synthetic-matter/workspace/messages"));
+        assert!(html.contains("/app/projects/synthetic-matter/workspace/top-up"));
     }
 
     #[test]
@@ -234,6 +275,10 @@ mod tests {
         let html = page_html(&view(false));
         assert!(html.contains("When is my hearing?"));
         assert!(!html.contains("workspace/messages"));
+        assert!(
+            !html.contains("workspace/top-up"),
+            "only the client adds credit"
+        );
     }
 
     #[test]

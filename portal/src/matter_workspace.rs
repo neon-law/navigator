@@ -44,6 +44,8 @@ use crate::{gated, AppState, SessionData};
 pub const WORKSPACE_PATH: &str = "/app/projects/{project_code}/workspace";
 /// The composer's POST route.
 pub const MESSAGES_PATH: &str = "/app/projects/{project_code}/workspace/messages";
+/// The Credit Top-Up POST route: opens Stripe Checkout for the client.
+pub const TOP_UP_PATH: &str = "/app/projects/{project_code}/workspace/top-up";
 
 /// The bounded number of model passes one question may spend on tool calls
 /// before the loop stops and says so.
@@ -67,6 +69,7 @@ person protected by a court order. Write plainly and briefly.";
 pub struct WorkspaceState {
     application_store: ApplicationStore,
     storage: Arc<dyn cloud::StorageService>,
+    kms: Arc<dyn cloud::RuntimeKms>,
     /// The transcript's database; `None` resolves the environment's per
     /// request.
     pg: Option<PostgresDb>,
@@ -88,6 +91,7 @@ pub fn routes_with(
     let workspace = WorkspaceState {
         application_store: state.application_store.clone(),
         storage: state.storage.clone(),
+        kms: state.runtime_kms.clone(),
         pg,
         model,
     };
@@ -96,6 +100,7 @@ pub fn routes_with(
         Router::new()
             .route(WORKSPACE_PATH, get(page))
             .route(MESSAGES_PATH, post(message))
+            .route(TOP_UP_PATH, post(top_up))
             .layer(axum::middleware::from_fn_with_state(
                 (state.sessions.clone(), crate::csrf::CsrfMode::Form),
                 crate::csrf::require_csrf,
@@ -201,6 +206,23 @@ async fn page(
     let Some(pg) = database(&state).await else {
         return internal_error();
     };
+    // A client back from Checkout sees the credit without waiting for the
+    // schedule's next slot.
+    for pending in store::credit_top_ups::pending_for_project(&pg, admitted.project.id)
+        .await
+        .unwrap_or_default()
+    {
+        if let Err(error) = crate::credit_top_ups::refresh(
+            &state.application_store,
+            &pg,
+            state.kms.as_ref(),
+            &pending,
+        )
+        .await
+        {
+            tracing::warn!(purchase = %pending.id, %error, "workspace: top-up unconfirmed");
+        }
+    }
     let period = current_period();
     let (turns, statement) = match (
         ledger::history(&pg, admitted.project.id).await,
@@ -234,6 +256,7 @@ async fn page(
             .0
             .as_deref()
             .is_some_and(|q| q.contains("error=completion")),
+        top_up_refused: query.0.as_deref().and_then(top_up_refusal),
     };
     Html(webapp::matter_workspace::page_html(&view)).into_response()
 }
@@ -286,6 +309,80 @@ async fn message(
         Err(error) => {
             tracing::warn!(project = %admitted.project.id, %error, "workspace: exchange failed");
             Redirect::to(&format!("{home}?error=completion")).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct TopUpForm {
+    dollars: String,
+}
+
+/// The page's reason for a refused top-up, from its redirect's query.
+fn top_up_refusal(query: &str) -> Option<String> {
+    let code = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("top_up="))?;
+    Some(
+        match code {
+            "minimum" => "a top-up is at least $10",
+            "open" => "finish the top-up you already started, or wait for it to expire",
+            _ => "card payment is not available for this matter right now",
+        }
+        .to_owned(),
+    )
+}
+
+/// `POST /app/projects/{code}/workspace/top-up`: a client-side participant
+/// opens Stripe Checkout for a Credit Top-Up.
+async fn top_up(
+    State(state): State<WorkspaceState>,
+    Path(code): Path<String>,
+    session: Option<Extension<SessionData>>,
+    Form(form): Form<TopUpForm>,
+) -> Response {
+    let admitted = match admit(&state, session.as_deref(), &code).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
+    if !admitted.can_ask() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let home = ledger::path(&admitted.project.code);
+    let refused = |code: &str| Redirect::to(&format!("{home}?top_up={code}")).into_response();
+    let Some(cents) = form
+        .dollars
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .and_then(|dollars| dollars.checked_mul(100))
+    else {
+        return refused("minimum");
+    };
+    let (Some(pg), Ok(Some(person))) = (
+        database(&state).await,
+        store::persons::find_by_id(&state.application_store, admitted.person_id).await,
+    ) else {
+        return internal_error();
+    };
+    let return_url = format!("{}{home}", views::brand::base_url().trim_end_matches('/'));
+    match crate::credit_top_ups::open(
+        &state.application_store,
+        &pg,
+        state.kms.as_ref(),
+        &admitted.project,
+        (person.id, &person.email),
+        cents,
+        &return_url,
+    )
+    .await
+    {
+        Ok(checkout) => Redirect::to(&checkout).into_response(),
+        Err(crate::credit_top_ups::TopUpRefusal::BelowMinimum) => refused("minimum"),
+        Err(crate::credit_top_ups::TopUpRefusal::OpenTopUp) => refused("open"),
+        Err(error) => {
+            tracing::warn!(project = %admitted.project.id, %error, "workspace: top-up refused");
+            refused("unavailable")
         }
     }
 }

@@ -51,7 +51,10 @@ async fn settling_below_the_reservation_releases_the_difference_to_the_micro() {
             .await
             .unwrap();
         assert_eq!(
-            balance(&pg, firm, project).await.unwrap().available_micros(),
+            balance(&pg, firm, project)
+                .await
+                .unwrap()
+                .available_micros(),
             8 * DOLLAR
         );
         settle(&db, &pg, firm, &hold, 7_095).await.unwrap();
@@ -114,7 +117,10 @@ async fn an_expired_reservation_is_released_by_the_sweep() {
         assert_eq!(sweep_expired(&pg, later).await.unwrap(), 1);
         assert_eq!(sweep_expired(&pg, later).await.unwrap(), 0);
         assert_eq!(
-            balance(&pg, firm, project).await.unwrap().available_micros(),
+            balance(&pg, firm, project)
+                .await
+                .unwrap()
+                .available_micros(),
             10 * DOLLAR
         );
         assert!(matches!(
@@ -180,6 +186,61 @@ async fn the_credit_balance_equals_the_unearned_workspace_funds_in_trust() {
         assert_eq!(credit.settled_micros, 20 * DOLLAR - 22_390);
         assert_eq!(trust.unearned_cents(), credit.display_cents());
         assert_eq!(trust.unearned_cents(), 1_997);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn closing_pays_the_outstanding_invoice_first_and_refunds_the_rest_once() {
+    use crate::matter_invoices::{self, NewRecord, Source, Status};
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        top_up(&db, &pg, firm, project, 4 * DOLLAR, "purchase-1")
+            .await
+            .unwrap();
+        let invoice = matter_invoices::record(
+            project,
+            None,
+            &NewRecord {
+                source: Source::Other,
+                external_id: "synthetic-invoice-1".into(),
+                amount_cents: 300,
+                currency: "USD".into(),
+                status: Status::Sent,
+                reference: None,
+                issued_on: None,
+                due_on: None,
+                payer: None,
+                memo: None,
+                client_visible: true,
+                receipt_document_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let today = Utc::now().date_naive();
+        let closed = close_out(&db, &pg, firm, project, today).await.unwrap();
+        assert_eq!(
+            closed,
+            CloseOut {
+                applied_cents: 300,
+                refunded_cents: 100
+            }
+        );
+        let paid = matter_invoices::find(project, invoice.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(paid.balance_due_cents(), 0);
+        assert_eq!(balance(&pg, firm, project).await.unwrap().settled_micros, 0);
+        let trust = trust_position(&db, project).await.unwrap();
+        assert_eq!(trust.unearned_cents(), 0);
+        let again = close_out(&db, &pg, firm, project, today).await.unwrap();
+        assert_eq!(again.refunded_cents, 0);
+        assert_eq!(
+            matter_invoices::payments(invoice.id).await.unwrap().len(),
+            1
+        );
     })
     .await;
 }

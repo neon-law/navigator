@@ -24,6 +24,9 @@ use crate::application_store::ApplicationStore;
 use crate::postgres::PostgresDb;
 use crate::trust::{self, Movement};
 
+mod close_out;
+pub use close_out::{close_out, CloseOut};
+
 /// The trust phase every Workspace Credit movement carries, so the
 /// workspace's funds are told apart from a retainer's.
 pub const TRUST_PHASE: &str = "matter_workspace";
@@ -131,10 +134,12 @@ async fn locked(
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, CreditError> {
     let mut tx = pg.0.begin().await?;
     on_firm(&mut *tx, firm_id, project_id).await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('workspace_credit:' || $1::TEXT, 0))")
-        .bind(project_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('workspace_credit:' || $1::TEXT, 0))",
+    )
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await?;
     Ok(tx)
 }
 
@@ -291,7 +296,9 @@ pub async fn top_up(
     key: &str,
 ) -> Result<bool, CreditError> {
     if amount_micros <= 0 || amount_micros % MICROS_PER_CENT != 0 {
-        return Err(CreditError::Invalid("a top-up is a positive amount of whole cents"));
+        return Err(CreditError::Invalid(
+            "a top-up is a positive amount of whole cents",
+        ));
     }
     settle_movement(store, pg, firm_id, project_id, "top_up", amount_micros, key).await
 }
@@ -461,12 +468,11 @@ pub async fn settle(
     let project_id = reservation.project_id;
     let key = reservation.id.to_string();
     let mut tx = locked(pg, firm_id, project_id).await?;
-    let closed_by: Option<String> = sqlx::query_scalar(
-        "SELECT kind FROM workspace_credit_movement WHERE reservation_id = $1",
-    )
-    .bind(reservation.id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let closed_by: Option<String> =
+        sqlx::query_scalar("SELECT kind FROM workspace_credit_movement WHERE reservation_id = $1")
+            .bind(reservation.id)
+            .fetch_optional(&mut *tx)
+            .await?;
     let settled = match closed_by.as_deref() {
         Some("debit") => write_settled(&mut tx, project_id, "debit", 0, &key, None).await?,
         Some(_) => return Err(CreditError::ReservationClosed),
