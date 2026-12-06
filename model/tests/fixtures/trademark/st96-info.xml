@@ -13,6 +13,25 @@
             <ns1:RegistrationNumber>9000001</ns1:RegistrationNumber>
             <ns2:RegistrationDate>2026-02-10-05:00</ns2:RegistrationDate>
             <ns2:MarkCurrentStatusExternalDescriptionText>Registered.</ns2:MarkCurrentStatusExternalDescriptionText>
+            <ns2:PublicationBag>
+              <ns2:Publication>
+                <ns2:PublicationDate>2025-09-16-04:00</ns2:PublicationDate>
+              </ns2:Publication>
+            </ns2:PublicationBag>
+            <ns2:MarkEventBag>
+              <ns2:MarkEvent>
+                <ns2:MarkEventDescriptionText>NON-FINAL ACTION E-MAILED</ns2:MarkEventDescriptionText>
+                <ns2:MarkEventDate>2025-06-10-04:00</ns2:MarkEventDate>
+              </ns2:MarkEvent>
+              <ns2:MarkEvent>
+                <ns2:MarkEventDescriptionText>NON-FINAL ACTION E-MAILED</ns2:MarkEventDescriptionText>
+                <ns2:MarkEventDate>2025-07-08-04:00</ns2:MarkEventDate>
+              </ns2:MarkEvent>
+              <ns2:MarkEvent>
+                <ns2:MarkEventDescriptionText>TEAS RESPONSE TO OFFICE ACTION RECEIVED</ns2:MarkEventDescriptionText>
+                <ns2:MarkEventDate>2025-08-01-04:00</ns2:MarkEventDate>
+              </ns2:MarkEvent>
+            </ns2:MarkEventBag>
             <ns2:MarkRepresentation>
               <ns2:MarkFeatureCategory>Standard character mark</ns2:MarkFeatureCategory>
               <ns2:MarkReproduction>

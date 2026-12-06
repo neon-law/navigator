@@ -178,38 +178,30 @@ fn a_wrong_cached_release_blocks_instead_of_running_current_rules() {
 }
 
 #[test]
-fn an_unrecognized_cached_binary_stops_after_one_delegation() {
-    // Local builds reproduce the same-version Cargo fallback. A release-tagged
-    // test build needs a different pin to exercise delegation instead.
-    let pin = if option_env!("NAVIGATOR_CLI_VERSION_IS_RELEASE").is_some() {
-        "0.0.1"
-    } else {
-        env!("CARGO_PKG_VERSION")
-    };
-    let fixture = Fixture::new(pin, 0);
-    // Bound the reproduction even when the delegation guard is absent.
-    fs::write(
-        &fixture.binary,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'navigator {pin}\\n'; exit 0; fi\nif [ -f \"$TEST_GATE_RECORD\" ]; then exit 92; fi\ntouch \"$TEST_GATE_RECORD\"\nexec \"$TEST_NAVIGATOR\" \"$@\"\n"
-        ),
-    )
-    .unwrap();
+fn a_local_build_runs_the_gate_itself_instead_of_the_cached_release() {
+    // A release-tagged test build names its release and keeps delegating;
+    // only a local build is under test here.
+    if option_env!("NAVIGATOR_CLI_VERSION_IS_RELEASE").is_some() {
+        return;
+    }
+    let fixture = Fixture::new(env!("CARGO_PKG_VERSION"), 0);
     let output = fixture
         .command()
         .env_remove("NAVIGATOR_RELEASE_TAG")
-        .env("TEST_NAVIGATOR", assert_cmd::cargo::cargo_bin("navigator"))
         .env("CI", "true")
-        .timeout(std::time::Duration::from_secs(15))
         .args(["project", "gate", "--ci"])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("refusing to delegate again"));
-    assert!(fixture.record.exists());
-    assert_eq!(
-        fs::read(fixture.repository.join("README.md")).unwrap(),
-        b"# Synthetic Project  \n"
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(&format!(
+            "local build {}-dev runs the gate in place of pinned release",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{output:?}"
+    );
+    assert!(
+        !fixture.record.exists(),
+        "the cached release must not run: {output:?}"
     );
 }
 

@@ -39,6 +39,27 @@ pub struct IdMatch {
     pub entry_id: Option<String>,
 }
 
+/// An ID Manual copy and the date the USPTO published it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manual {
+    /// The USPTO version date, or `None` for the compiled-in extract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_date: Option<chrono::NaiveDate>,
+    pub entries: Vec<Entry>,
+}
+
+impl Manual {
+    /// How the copy names itself on a report.
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.version_date.map_or_else(
+            || "compiled-in extract".to_string(),
+            |date| date.to_string(),
+        )
+    }
+}
+
 static EXTRACT: LazyLock<Vec<Entry>> = LazyLock::new(|| {
     serde_yaml::from_str(include_str!("id_manual.yaml"))
         .expect("invariant: the compiled-in ID Manual extract parses; a unit test reads it")
@@ -48,6 +69,65 @@ static EXTRACT: LazyLock<Vec<Entry>> = LazyLock::new(|| {
 #[must_use]
 pub fn extract() -> &'static [Entry] {
     &EXTRACT
+}
+
+/// Read the USPTO ID Manual export (CSV) into entries.
+///
+/// Columns are found by header name, case ignored: the entry id (`Term ID`
+/// or `ID`), `Class`, and `Description`. An optional `Status` column keeps
+/// only active (`A`) entries.
+///
+/// # Errors
+/// A needed column is missing, or a row's class is not a Nice class.
+pub fn parse_export(raw: &str) -> Result<Vec<Entry>, String> {
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .from_reader(raw.as_bytes());
+    let headers: Vec<String> = reader
+        .headers()
+        .map_err(|error| format!("read the export header: {error}"))?
+        .iter()
+        .map(|header| header.trim().to_lowercase())
+        .collect();
+    let column = |wanted: &[&str], name: &str| {
+        headers
+            .iter()
+            .position(|header| wanted.contains(&header.as_str()))
+            .ok_or_else(|| format!("the export has no `{name}` column"))
+    };
+    let id = column(&["term id", "id", "record id"], "term id")?;
+    let class = column(&["class", "class number"], "class")?;
+    let text = column(&["description", "term", "identification"], "description")?;
+    let status = headers.iter().position(|header| header == "status");
+    let mut entries = Vec::new();
+    for (index, record) in reader.records().enumerate() {
+        let record = record.map_err(|error| format!("read export row {}: {error}", index + 2))?;
+        let field = |at: usize| record.get(at).map_or("", str::trim);
+        if status.is_some_and(|at| !field(at).to_ascii_uppercase().starts_with('A')) {
+            continue;
+        }
+        let number = field(class)
+            .trim_start_matches('0')
+            .parse::<u8>()
+            .ok()
+            .filter(|number| (1..=45).contains(number))
+            .ok_or_else(|| {
+                format!(
+                    "export row {}: class `{}` is not a Nice class",
+                    index + 2,
+                    field(class)
+                )
+            })?;
+        if field(id).is_empty() || field(text).is_empty() {
+            continue;
+        }
+        entries.push(Entry {
+            id: field(id).to_string(),
+            class: number,
+            text: field(text).to_string(),
+        });
+    }
+    Ok(entries)
 }
 
 /// Lowercase, collapse whitespace, and drop a trailing period.
@@ -243,6 +323,31 @@ mod tests {
             classify("Kits of  for home use", 1, &manual).kind,
             IdMatchKind::FreeForm
         );
+    }
+
+    #[test]
+    fn a_uspto_export_reads_active_entries_by_header_name() {
+        let export = "Term ID,Class,Description,Type,Status,Effective Date\n\
+                      009-0001,009,\"Downloadable mobile applications for {specify the function}\",G,A,2024-01-01\n\
+                      045-0002,45,Rental of clothing,S,A,2023-05-01\n\
+                      045-0003,45,Retired wording,S,D,2020-01-01\n";
+        let entries = super::parse_export(export).unwrap();
+        let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(ids, ["009-0001", "045-0002"]);
+        assert_eq!(entries[0].class, 9);
+        assert_eq!(
+            classify("Rental of clothing", 45, &entries)
+                .entry_id
+                .as_deref(),
+            Some("045-0002")
+        );
+    }
+
+    #[test]
+    fn an_export_without_the_needed_columns_is_refused() {
+        let error = super::parse_export("Name,Value\na,b\n").unwrap_err();
+        assert!(error.contains("no `term id` column"), "{error}");
+        assert!(super::parse_export("Term ID,Class,Description\nx,99,y\n").is_err());
     }
 
     #[test]

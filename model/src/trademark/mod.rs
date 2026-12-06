@@ -5,7 +5,9 @@
 //! Every rule here is pure: the caller supplies the date the check runs as
 //! of, so a finding never depends on the clock it was run under.
 
+pub mod deadlines;
 pub mod id_manual;
+pub mod sheet;
 pub mod st96;
 
 use std::collections::BTreeSet;
@@ -24,6 +26,9 @@ pub const CLASSES: std::ops::RangeInclusive<u8> = 1..=45;
 
 /// USPTO base application fee per class, in cents (37 CFR 2.6(a)(1)(ii)).
 pub const BASE_FEE_PER_CLASS: u64 = 35_000;
+/// Surcharge per class when the application lacks an element the base
+/// application requires (37 CFR 2.6(a)(1)(iv)).
+pub const INSUFFICIENT_INFORMATION_SURCHARGE: u64 = 10_000;
 /// Surcharge per class whose identification is free-form text rather than an
 /// ID Manual entry (37 CFR 2.6(a)(1)(v)).
 pub const FREE_FORM_SURCHARGE: u64 = 20_000;
@@ -48,6 +53,74 @@ pub struct TrademarkApplication {
     /// The USPTO record of an application already filed, as TSDR reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filed: Option<FiledRecord>,
+    /// The state of `navigator project trademark file`, step by step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filing: Option<FilingRun>,
+}
+
+/// One step of `navigator project trademark file`, in run order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilingStep {
+    /// `check` passed with no error finding.
+    Check,
+    /// The input sheet was staged and every specimen's bytes were found.
+    Sheet,
+    /// Trademark Center was filled up to the signature screen.
+    Entry,
+    /// The lawyer submitted; the serial number and receipt are recorded.
+    Submission,
+    /// The TSDR record was imported and its Deadlines queued for review.
+    Import,
+    /// A Task to check the USPTO status was opened.
+    Task,
+    /// The drafted invoice was offered.
+    Invoice,
+}
+
+impl FilingStep {
+    /// Every step, in run order.
+    pub const ALL: [Self; 7] = [
+        Self::Check,
+        Self::Sheet,
+        Self::Entry,
+        Self::Submission,
+        Self::Import,
+        Self::Task,
+        Self::Invoice,
+    ];
+}
+
+/// What a filing run has done so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilingRun {
+    /// The steps completed, in run order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed: Vec<FilingStep>,
+    /// The Firm fee per class, in cents, the invoice offer quotes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firm_fee_per_class: Option<u64>,
+    /// The staged input sheet, as the Pointer `project sync` writes for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+}
+
+impl FilingRun {
+    /// The next step to run, or `None` once every step is done.
+    #[must_use]
+    pub fn next(&self) -> Option<FilingStep> {
+        FilingStep::ALL
+            .into_iter()
+            .find(|step| !self.completed.contains(step))
+    }
+
+    /// Record `step` as done.
+    pub fn complete(&mut self, step: FilingStep) {
+        if !self.completed.contains(&step) {
+            self.completed.push(step);
+        }
+    }
 }
 
 /// The mark as applied for.
@@ -182,6 +255,24 @@ pub struct FiledRecord {
     pub registration_date: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// The date the mark was published for opposition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication_date: Option<NaiveDate>,
+    /// The date the Notice of Allowance issued (Section 1(b)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance_date: Option<NaiveDate>,
+    /// The date the latest office action was e-mailed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub office_action_date: Option<NaiveDate>,
+    /// The Pointer to the imported TSDR record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tsdr_record: Option<String>,
+    /// The Pointer to the Trademark Center filing receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    /// The replay keys of the Deadline proposals already queued for review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposed_deadlines: Vec<String>,
 }
 
 /// Whether a finding blocks filing.
@@ -215,6 +306,8 @@ pub enum Rule {
     SellerNotOwner,
     /// A 1(b) class carries use dates or specimens.
     IntentToUseCarriesUse,
+    /// A specimen path is not a Pointer under `blobs/`.
+    SpecimenNotPointer,
     /// A class's identification is free-form text.
     FreeFormIdentification,
     /// The `id_manual` reference does not match the identification.
@@ -222,6 +315,38 @@ pub enum Rule {
 }
 
 impl Rule {
+    /// Whether filing with this finding unresolved leaves out an element the
+    /// base application requires, so the insufficient-information surcharge
+    /// applies.
+    #[must_use]
+    pub const fn is_missing_base_element(self) -> bool {
+        matches!(
+            self,
+            Self::MissingField
+                | Self::UseDatesRequired
+                | Self::SpecimenRequired
+                | Self::SpecimenSourceRequired
+        )
+    }
+
+    /// Whether `navigator project gate` applies the rule. The gate holds the
+    /// rules that read only the file: never the clock, and never the ID
+    /// Manual copy, which differs from machine to machine.
+    #[must_use]
+    pub const fn in_gate(self) -> bool {
+        matches!(
+            self,
+            Self::MissingField
+                | Self::ClassOutOfRange
+                | Self::DuplicateClass
+                | Self::SpecimenRequired
+                | Self::SpecimenSourceRequired
+                | Self::SellerNotOwner
+                | Self::IntentToUseCarriesUse
+                | Self::SpecimenNotPointer
+        )
+    }
+
     /// The stable code a finding prints.
     #[must_use]
     pub const fn code(self) -> &'static str {
@@ -236,6 +361,7 @@ impl Rule {
             Self::SpecimenSourceRequired => "TM008",
             Self::SellerNotOwner => "TM009",
             Self::IntentToUseCarriesUse => "TM010",
+            Self::SpecimenNotPointer => "TM011",
             Self::FreeFormIdentification => "TM101",
             Self::IdManualMismatch => "TM102",
         }
@@ -305,10 +431,81 @@ impl CheckReport {
     }
 }
 
+/// Fold an imported TSDR record into the Project's application.
+///
+/// The USPTO record wins for what it reports: the filed record, and each
+/// class's identification, basis, and use dates. The Project keeps what TSDR
+/// does not carry: the owner's Entity details when present, specimens, ID
+/// Manual references, the license, the signer, the receipt, and the queued
+/// proposals. A class TSDR reports that the file lacks is added.
+#[must_use]
+pub fn merge_tsdr(
+    existing: Option<TrademarkApplication>,
+    imported: TrademarkApplication,
+    tsdr_record: &str,
+) -> TrademarkApplication {
+    let mut merged = existing.unwrap_or_else(|| TrademarkApplication {
+        filed: None,
+        filing: None,
+        ..imported.clone()
+    });
+    if merged.mark.text.trim().is_empty() {
+        merged.mark = imported.mark.clone();
+    }
+    for (field, value) in [
+        (&mut merged.owner.name, &imported.owner.name),
+        (&mut merged.owner.entity_type, &imported.owner.entity_type),
+        (&mut merged.owner.jurisdiction, &imported.owner.jurisdiction),
+    ] {
+        if field.trim().is_empty() {
+            field.clone_from(value);
+        }
+    }
+    for class in imported.classes {
+        match merged
+            .classes
+            .iter_mut()
+            .find(|kept| kept.number == class.number)
+        {
+            Some(kept) => {
+                kept.identification = class.identification;
+                kept.basis = class.basis;
+                kept.first_use = class.first_use;
+                kept.first_use_in_commerce = class.first_use_in_commerce;
+            }
+            None => merged.classes.push(class),
+        }
+    }
+    let kept = merged.filed.take().unwrap_or_default();
+    let reported = imported.filed.unwrap_or_default();
+    merged.filed = Some(FiledRecord {
+        tsdr_record: Some(tsdr_record.to_string()),
+        receipt: kept.receipt,
+        proposed_deadlines: kept.proposed_deadlines,
+        serial_number: reported.serial_number.or(kept.serial_number),
+        ..reported
+    });
+    merged
+}
+
 /// Parse a Trademark Application from YAML.
 pub fn parse_yaml(raw: &str) -> Result<TrademarkApplication, serde_yaml::Error> {
     serde_yaml::from_str(raw)
 }
+
+/// The findings `navigator project gate` reports for `application`.
+#[must_use]
+pub fn gate_findings(application: &TrademarkApplication) -> Vec<Finding> {
+    check(application, &[], NaiveDate::MAX)
+        .findings
+        .into_iter()
+        .filter(|finding| finding.rule.in_gate())
+        .collect()
+}
+
+/// The stable code for a trademark file the gate cannot read as an
+/// application.
+pub const UNREADABLE_CODE: &str = "TM000";
 
 /// Check `application` as of `today` against `manual`.
 #[must_use]
@@ -463,6 +660,17 @@ fn check_specimen_sources(
 ) {
     for (index, specimen) in class.specimens.iter().enumerate() {
         let at = format!("{at}.specimens[{index}]");
+        if !is_pointer_path(&specimen.path) {
+            findings.push(Finding::new(
+                Rule::SpecimenNotPointer,
+                format!("{at}.path"),
+                format!(
+                    "`{}` is not a Pointer; stage the specimen under `documents/`, run `navigator \
+                     project sync`, and name its `blobs/<slug>.yaml` Pointer",
+                    specimen.path.trim()
+                ),
+            ));
+        }
         if specimen.kind != SpecimenKind::Physical {
             let url_missing = specimen
                 .url
@@ -481,6 +689,17 @@ fn check_specimen_sources(
             future(accessed_on, &format!("{at}.accessed_on"), today, findings);
         }
     }
+}
+
+/// Whether `path` names a Pointer: a `.yaml` or `.yml` file under `blobs/`.
+#[must_use]
+pub fn is_pointer_path(path: &str) -> bool {
+    let path = path.trim();
+    path.strip_prefix("blobs/")
+        .is_some_and(|rest| !rest.is_empty() && !rest.split('/').any(|part| part == ".."))
+        && std::path::Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
 }
 
 fn future(date: NaiveDate, at: &str, today: NaiveDate, findings: &mut Vec<Finding>) {
@@ -601,6 +820,29 @@ pub struct FeeQuote {
     pub total_cents: u64,
 }
 
+impl FeeQuote {
+    /// Each line as a `navigator project invoice create --line` value,
+    /// `<description>=<dollars>`, in quote order.
+    #[must_use]
+    pub fn invoice_lines(&self) -> Vec<String> {
+        self.lines
+            .iter()
+            .map(|line| {
+                let class = line
+                    .class
+                    .map(|class| format!("Class {class} "))
+                    .unwrap_or_default();
+                format!(
+                    "{class}{}={}.{:02}",
+                    line.description,
+                    line.cents / 100,
+                    line.cents % 100
+                )
+            })
+            .collect()
+    }
+}
+
 /// The long-text surcharge blocks one identification carries.
 #[must_use]
 pub fn long_identification_blocks(identification: &str) -> u64 {
@@ -609,18 +851,23 @@ pub fn long_identification_blocks(identification: &str) -> u64 {
     u64::try_from(extra.div_ceil(IDENTIFICATION_BLOCK_CHARS)).unwrap_or(u64::MAX)
 }
 
-/// Quote the USPTO fees for `application`, adding `firm_fee_per_class` cents
-/// per class as separate Firm lines when given.
+/// Quote the USPTO fees for `application` as filed in its present state,
+/// adding `firm_fee_per_class` cents per class as separate Firm lines when
+/// given.
 #[must_use]
 pub fn quote(
     application: &TrademarkApplication,
-    identifications: &[ClassIdentification],
+    report: &CheckReport,
     firm_fee_per_class: Option<u64>,
 ) -> FeeQuote {
     let mut lines = Vec::new();
     let mut uspto_cents = 0;
     let mut firm_cents = 0;
-    for (class, identification) in application.classes.iter().zip(identifications) {
+    let insufficient = report
+        .findings
+        .iter()
+        .any(|finding| finding.rule.is_missing_base_element());
+    for (class, identification) in application.classes.iter().zip(&report.identifications) {
         let mut push = |description: String, cents: u64| {
             uspto_cents += cents;
             lines.push(FeeLine {
@@ -630,6 +877,12 @@ pub fn quote(
             });
         };
         push("USPTO base application fee".into(), BASE_FEE_PER_CLASS);
+        if insufficient {
+            push(
+                "USPTO insufficient information surcharge".into(),
+                INSUFFICIENT_INFORMATION_SURCHARGE,
+            );
+        }
         if identification.kind == IdMatchKind::FreeForm {
             push(
                 "USPTO free-form identification surcharge".into(),

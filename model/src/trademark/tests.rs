@@ -2,8 +2,8 @@ use chrono::NaiveDate;
 
 use super::id_manual::{extract, IdMatchKind};
 use super::{
-    check, dollars, long_identification_blocks, parse_dollars, parse_yaml, quote, Rule, Severity,
-    TrademarkApplication,
+    check, dollars, long_identification_blocks, parse_dollars, parse_yaml, quote, sheet, Rule,
+    Severity, TrademarkApplication,
 };
 
 const TODAY: &str = "2026-12-01";
@@ -25,7 +25,7 @@ classes:
     first_use: 2025-01-15
     first_use_in_commerce: 2025-02-01
     specimens:
-      - path: documents/specimens/app-listing.png
+      - path: blobs/specimens/2026.11.30_app-listing.png.yaml
         kind: app_store
         url: https://apps.example.com/examplemark
         accessed_on: 2026-11-30
@@ -201,7 +201,7 @@ fn an_id_manual_reference_that_does_not_match_warns() {
 fn the_quote_is_the_base_fee_per_class_for_manual_wording() {
     let application = application();
     let report = check(&application, extract(), today());
-    let quote = quote(&application, &report.identifications, None);
+    let quote = quote(&application, &report, None);
     assert_eq!(quote.uspto_cents, 35_000);
     assert_eq!(quote.firm_cents, 0);
     assert_eq!(quote.total_cents, 35_000);
@@ -222,7 +222,7 @@ fn free_form_and_long_wording_add_surcharges_per_class_and_the_firm_fee_is_separ
     application.classes.push(rental);
 
     let report = check(&application, extract(), today());
-    let quote = quote(&application, &report.identifications, Some(50_000));
+    let quote = quote(&application, &report, Some(50_000));
     // Class 9: $350 base + $200 free-form + 2 × $200 over 1,000 characters.
     // Class 45: $350 base, exact ID Manual wording.
     assert_eq!(quote.uspto_cents, 35_000 + 20_000 + 40_000 + 35_000);
@@ -257,4 +257,166 @@ fn dollar_amounts_parse_and_format_in_cents() {
     assert_eq!(dollars(125_050), "$1,250.50");
     assert_eq!(dollars(35_000), "$350.00");
     assert_eq!(dollars(123_456_700), "$1,234,567.00");
+}
+
+#[test]
+fn a_specimen_is_a_pointer_under_blobs() {
+    let mut application = application();
+    application.classes[0].specimens[0].path = "documents/specimens/app-listing.png".into();
+    assert_eq!(codes(&application), [Rule::SpecimenNotPointer.code()]);
+
+    application.classes[0].specimens[0].path = "blobs/specimens/app-listing.png.yml".into();
+    assert!(codes(&application).is_empty());
+}
+
+#[test]
+fn a_one_class_quote_with_a_firm_fee_drafts_two_invoice_lines() {
+    let application = application();
+    let report = check(&application, extract(), today());
+    let quote = quote(&application, &report, Some(50_000));
+    assert_eq!(
+        quote.invoice_lines(),
+        [
+            "Class 9 USPTO base application fee=350.00",
+            "Class 9 Firm fee=500.00",
+        ]
+    );
+}
+
+#[test]
+fn the_input_sheet_lists_every_screen_in_trademark_center_order() {
+    let application = application();
+    let report = check(&application, extract(), today());
+    let quote = quote(&application, &report, None);
+    let fields = sheet::fields(&application, &report, &quote);
+    let screens: Vec<_> = fields.iter().map(|field| field.screen).collect();
+    let mut order = screens.clone();
+    order.dedup();
+    assert_eq!(
+        order,
+        [
+            sheet::Screen::Applicant,
+            sheet::Screen::Mark,
+            sheet::Screen::GoodsAndServices,
+            sheet::Screen::Basis,
+            sheet::Screen::AdditionalStatements,
+            sheet::Screen::Fees,
+            sheet::Screen::Signature,
+        ],
+        "every screen appears once, in entry order"
+    );
+    let value = |label: &str| {
+        fields
+            .iter()
+            .find(|field| field.label == label)
+            .map_or_else(
+                || panic!("no `{label}` field"),
+                |field| field.value.as_str(),
+            )
+    };
+    assert_eq!(value("Owner name"), "Example Holdings LLC");
+    assert_eq!(value("Mark type"), "Standard characters");
+    assert_eq!(value("Class 9 basis"), "Section 1(a), use in commerce");
+    assert_eq!(value("Class 9 date of first use anywhere"), "01/15/2025");
+    assert_eq!(
+        value("Class 9 specimen 1 URL"),
+        "https://apps.example.com/examplemark"
+    );
+    assert_eq!(value("Signatory"), "Pat Example, Managing Member");
+    assert!(value("Stop").contains("never signs, pays, or submits"));
+
+    let markdown = sheet::render(&application, &report, &quote);
+    assert!(markdown.starts_with("# Trademark Center input sheet: EXAMPLEMARK\n"));
+    let applicant = markdown.find("## 1. Applicant").unwrap();
+    let signature = markdown.find("## 7. Signature").unwrap();
+    assert!(applicant < signature);
+}
+
+#[test]
+fn a_missing_required_element_adds_the_insufficient_information_surcharge_per_class() {
+    let mut application = application();
+    application.classes[0].specimens.clear();
+    let report = check(&application, extract(), today());
+    let quote = quote(&application, &report, None);
+    // $350 base + $100 insufficient information (37 CFR 2.6(a)(1)(iv)).
+    assert_eq!(quote.uspto_cents, 35_000 + 10_000);
+    assert!(quote
+        .lines
+        .iter()
+        .any(|line| line.description == "USPTO insufficient information surcharge"));
+}
+
+#[test]
+fn changing_one_word_of_manual_wording_reports_free_form_and_adds_the_surcharge() {
+    let mut application = application();
+    application.classes[0].id_manual = None;
+    let exact = check(&application, extract(), today());
+    assert_eq!(quote(&application, &exact, None).uspto_cents, 35_000);
+
+    application.classes[0].identification =
+        "Downloadable mobile software for booking wardrobe styling appointments".into();
+    let changed = check(&application, extract(), today());
+    assert_eq!(changed.identifications[0].kind, IdMatchKind::FreeForm);
+    assert_eq!(
+        quote(&application, &changed, None).uspto_cents,
+        35_000 + 20_000
+    );
+}
+
+#[test]
+fn a_tsdr_import_fills_the_class_rows_and_keeps_project_fields() {
+    let imported = super::st96::parse(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/trademark/st96-info.xml"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let pointer = "blobs/Work Product/Trademarks/2026.12.05_tsdr-sn99000001.xml.yaml";
+    let merged = super::merge_tsdr(Some(application()), imported.clone(), pointer);
+    assert_eq!(
+        merged.owner.jurisdiction, "Nevada",
+        "the Entity record wins"
+    );
+    assert_eq!(merged.classes.len(), 2, "class 45 is added");
+    assert_eq!(merged.classes[0].specimens.len(), 1, "specimens are kept");
+    assert_eq!(
+        merged.classes[0].first_use_in_commerce,
+        Some("2024-02-01".parse().unwrap())
+    );
+    let filed = merged.filed.as_ref().unwrap();
+    assert_eq!(filed.serial_number.as_deref(), Some("99000001"));
+    assert_eq!(filed.tsdr_record.as_deref(), Some(pointer));
+    assert_eq!(merged.signer, application().signer);
+
+    let again = super::merge_tsdr(Some(merged.clone()), imported, pointer);
+    assert_eq!(
+        again, merged,
+        "importing the same record twice changes nothing"
+    );
+}
+
+#[test]
+fn the_gate_applies_the_clock_independent_rules_and_leaves_dates_and_wording_to_check() {
+    let mut application = application();
+    application.classes[0].first_use_in_commerce = Some("2999-01-01".parse().unwrap());
+    application.classes[0].identification = "Free-form wording".into();
+    application.classes[0].id_manual = None;
+    assert!(super::gate_findings(&application).is_empty());
+
+    application.classes[0].specimens[0].platform_seller = Some("Pat Example".into());
+    application.classes.push(application.classes[0].clone());
+    let codes: Vec<_> = super::gate_findings(&application)
+        .iter()
+        .map(|finding| finding.code)
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            Rule::DuplicateClass.code(),
+            Rule::SellerNotOwner.code(),
+            Rule::SellerNotOwner.code()
+        ]
+    );
 }
