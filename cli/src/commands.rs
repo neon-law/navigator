@@ -2333,6 +2333,15 @@ pub enum CommunicationCmd {
         /// Only Communications with a filed attachment.
         #[arg(long)]
         attachments: bool,
+        /// Group by the attributed provider Conversation and show filing evidence.
+        #[arg(long)]
+        by_thread: bool,
+        /// List provider Messages on the Project that have no filed Communication.
+        #[arg(long)]
+        unfiled: bool,
+        /// Filter by the recorded counterparty role.
+        #[arg(long)]
+        role: Option<String>,
         /// Project code. Defaults to project.name in navigator.yaml.
         #[arg(long)]
         project: Option<String>,
@@ -3485,6 +3494,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 channel,
                 direction,
                 attachments,
+                by_thread,
+                unfiled,
+                role,
                 host,
                 project,
             } => {
@@ -3494,6 +3506,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     channel.as_deref(),
                     direction.as_deref(),
                     attachments,
+                    projects::communication::ThreadFilter {
+                        by_thread,
+                        unfiled,
+                        role: role.as_deref(),
+                    },
                 )
                 .await
             }
