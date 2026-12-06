@@ -112,7 +112,11 @@ pub fn parse_export(raw: &str) -> Result<Vec<Entry>, String> {
             .ok()
             .filter(|number| (1..=45).contains(number))
             .ok_or_else(|| {
-                format!("export row {}: class `{}` is not a Nice class", index + 2, field(class))
+                format!(
+                    "export row {}: class `{}` is not a Nice class",
+                    index + 2,
+                    field(class)
+                )
             })?;
         if field(id).is_empty() || field(text).is_empty() {
             continue;
@@ -332,7 +336,9 @@ mod tests {
         assert_eq!(ids, ["009-0001", "045-0002"]);
         assert_eq!(entries[0].class, 9);
         assert_eq!(
-            classify("Rental of clothing", 45, &entries).entry_id.as_deref(),
+            classify("Rental of clothing", 45, &entries)
+                .entry_id
+                .as_deref(),
             Some("045-0002")
         );
     }

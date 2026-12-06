@@ -13,6 +13,7 @@ use model::trademark::{
     self, id_manual, sheet, CheckReport, FeeQuote, Severity, TrademarkApplication,
 };
 
+use super::trademark_filing;
 use crate::commands::diagnostic_line;
 
 /// `navigator project trademark` verbs.
@@ -54,6 +55,46 @@ pub enum TrademarkCmd {
         /// The saved TSDR case-status XML file.
         path: PathBuf,
     },
+    /// Import a filed application's TSDR record into the Project.
+    ///
+    /// Stages the record as an internal document under `documents/`, folds
+    /// its owner, classes, and filed record into the application file, and
+    /// queues each Deadline it calls for on the court-date review queue.
+    /// Importing the same record again changes nothing.
+    Import {
+        /// The application file, such as `trademarks/examplemark.yaml`. It
+        /// is created when absent.
+        path: PathBuf,
+        /// Read the record from TSDR with the key in `USPTO_TSDR_API_KEY`.
+        #[arg(long, required_unless_present = "xml", conflicts_with = "xml")]
+        serial: Option<String>,
+        /// Read a TSDR `info.xml` saved earlier.
+        #[arg(long)]
+        xml: Option<PathBuf>,
+        /// A directory standing in for TSDR and the Navigator site.
+        #[arg(long, hide = true)]
+        sandbox: Option<PathBuf>,
+        /// The date the import runs as of (default: today, local time).
+        #[arg(long, hide = true)]
+        as_of: Option<NaiveDate>,
+        /// The Navigator site (default: `navigator.yaml`'s host).
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// List the identification wording of registered applications under a
+    /// directory, such as a Firm workspace, to reuse in a new application.
+    Wording {
+        /// The directory to search for `trademarks/*.yaml`.
+        dir: PathBuf,
+        /// Only wording containing every one of these words.
+        words: Vec<String>,
+        /// Only wording in this Nice class.
+        #[arg(long = "class")]
+        class: Option<u8>,
+        /// Print the wording as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Load the USPTO ID Manual export the lawyer downloaded, as this
     /// machine's ID Manual copy.
     ///
@@ -86,9 +127,31 @@ fn parse_firm_fee(raw: &str) -> Result<u64, String> {
 }
 
 /// Run one `navigator project trademark` verb.
-#[must_use]
-pub fn run(action: TrademarkCmd) -> ExitCode {
+pub async fn run(action: TrademarkCmd) -> ExitCode {
     match action {
+        TrademarkCmd::Import {
+            path,
+            serial,
+            xml,
+            sandbox,
+            as_of,
+            host,
+        } => {
+            run_import(
+                &path,
+                serial.as_deref(),
+                xml.as_deref(),
+                &trademark_filing::Desk::new(sandbox, host),
+                as_of.unwrap_or_else(|| chrono::Local::now().date_naive()),
+            )
+            .await
+        }
+        TrademarkCmd::Wording {
+            dir,
+            words,
+            class,
+            json,
+        } => run_wording(&dir, &words, class, json),
         TrademarkCmd::Check {
             path,
             firm_fee_per_class,
@@ -126,6 +189,64 @@ pub(crate) fn load(path: &Path) -> Result<TrademarkApplication, ExitCode> {
         );
         ExitCode::from(2)
     })
+}
+
+async fn run_import(
+    path: &Path,
+    serial: Option<&str>,
+    xml: Option<&Path>,
+    desk: &trademark_filing::Desk,
+    today: NaiveDate,
+) -> ExitCode {
+    let outcome = async {
+        let record = match (xml, serial) {
+            (Some(xml), _) => std::fs::read_to_string(xml)
+                .map_err(|error| anyhow::anyhow!("read {}: {error}", xml.display()))?,
+            (None, Some(serial)) => desk.tsdr(serial.trim()).await?,
+            (None, None) => anyhow::bail!("pass --serial or --xml"),
+        };
+        let root = std::env::current_dir()?;
+        trademark_filing::import(&root, path, &record, desk, today).await
+    }
+    .await;
+    match outcome {
+        Ok(imported) => {
+            trademark_filing::report(&imported, path);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("navigator: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_wording(dir: &Path, words: &[String], class: Option<u8>, json: bool) -> ExitCode {
+    let words: Vec<_> = words.iter().map(|word| word.to_lowercase()).collect();
+    let found: Vec<_> = trademark_filing::accepted_wording(dir)
+        .into_iter()
+        .filter(|wording| class.is_none_or(|class| wording.class == class))
+        .filter(|wording| {
+            let text = wording.identification.to_lowercase();
+            words.iter().all(|word| text.contains(word.as_str()))
+        })
+        .collect();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&found).unwrap_or_else(|_| "[]".into())
+        );
+    } else if found.is_empty() {
+        println!("No registered wording matches.");
+    } else {
+        for wording in found {
+            println!(
+                "Class {}\t{}\tSN {}\t{}",
+                wording.class, wording.identification, wording.serial_number, wording.source
+            );
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// Where `id-refresh` keeps this machine's ID Manual copy.
@@ -234,7 +355,13 @@ fn run_check(path: &Path, firm_fee: Option<u64>, today: NaiveDate, json: bool) -
     } else {
         print!(
             "{}",
-            human_report(path, &application.mark.text, &manual.label(), &report, &quote)
+            human_report(
+                path,
+                &application.mark.text,
+                &manual.label(),
+                &report,
+                &quote
+            )
         );
     }
     if report.has_errors() {

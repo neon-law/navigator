@@ -106,8 +106,26 @@ pub fn parse(xml: &str) -> Result<TrademarkApplication, St96Error> {
             filing_date: date(trademark, "ApplicationDate"),
             registration_date: date(trademark, "RegistrationDate"),
             status,
+            publication_date: date(trademark, "PublicationDate"),
+            allowance_date: date(trademark, "AllowanceNoticeDate"),
+            office_action_date: latest_office_action(trademark),
+            ..FiledRecord::default()
         }),
     })
+}
+
+/// The date of the latest prosecution event that e-mailed an office action
+/// (a non-final action or a final refusal).
+fn latest_office_action(trademark: Node<'_, '_>) -> Option<NaiveDate> {
+    all_named(trademark, "MarkEvent")
+        .filter(|event| {
+            text(*event, "MarkEventDescriptionText").is_some_and(|description| {
+                let description = description.to_uppercase();
+                description.contains("NON-FINAL ACTION") || description.contains("FINAL REFUSAL")
+            })
+        })
+        .filter_map(|event| date(event, "MarkEventDate"))
+        .max()
 }
 
 /// One `GoodsServices` element as a class. The Nice classification is read;
@@ -175,6 +193,9 @@ mod tests {
         assert_eq!(filed.filing_date, Some(day("2025-03-04")));
         assert_eq!(filed.registration_date, Some(day("2026-02-10")));
         assert_eq!(filed.status.as_deref(), Some("Registered."));
+        assert_eq!(filed.publication_date, Some(day("2025-09-16")));
+        assert_eq!(filed.allowance_date, None);
+        assert_eq!(filed.office_action_date, Some(day("2025-07-08")));
 
         let [software, styling] = application.classes.as_slice() else {
             panic!("two classes: {:?}", application.classes);

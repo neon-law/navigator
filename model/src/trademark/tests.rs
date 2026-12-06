@@ -318,7 +318,10 @@ fn the_input_sheet_lists_every_screen_in_trademark_center_order() {
     assert_eq!(value("Mark type"), "Standard characters");
     assert_eq!(value("Class 9 basis"), "Section 1(a), use in commerce");
     assert_eq!(value("Class 9 date of first use anywhere"), "01/15/2025");
-    assert_eq!(value("Class 9 specimen 1 URL"), "https://apps.example.com/examplemark");
+    assert_eq!(
+        value("Class 9 specimen 1 URL"),
+        "https://apps.example.com/examplemark"
+    );
     assert_eq!(value("Signatory"), "Pat Example, Managing Member");
     assert!(value("Stop").contains("never signs, pays, or submits"));
 
@@ -354,5 +357,42 @@ fn changing_one_word_of_manual_wording_reports_free_form_and_adds_the_surcharge(
         "Downloadable mobile software for booking wardrobe styling appointments".into();
     let changed = check(&application, extract(), today());
     assert_eq!(changed.identifications[0].kind, IdMatchKind::FreeForm);
-    assert_eq!(quote(&application, &changed, None).uspto_cents, 35_000 + 20_000);
+    assert_eq!(
+        quote(&application, &changed, None).uspto_cents,
+        35_000 + 20_000
+    );
+}
+
+#[test]
+fn a_tsdr_import_fills_the_class_rows_and_keeps_project_fields() {
+    let imported = super::st96::parse(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/trademark/st96-info.xml"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let pointer = "blobs/Work Product/Trademarks/2026.12.05_tsdr-sn99000001.xml.yaml";
+    let merged = super::merge_tsdr(Some(application()), imported.clone(), pointer);
+    assert_eq!(
+        merged.owner.jurisdiction, "Nevada",
+        "the Entity record wins"
+    );
+    assert_eq!(merged.classes.len(), 2, "class 45 is added");
+    assert_eq!(merged.classes[0].specimens.len(), 1, "specimens are kept");
+    assert_eq!(
+        merged.classes[0].first_use_in_commerce,
+        Some("2024-02-01".parse().unwrap())
+    );
+    let filed = merged.filed.as_ref().unwrap();
+    assert_eq!(filed.serial_number.as_deref(), Some("99000001"));
+    assert_eq!(filed.tsdr_record.as_deref(), Some(pointer));
+    assert_eq!(merged.signer, application().signer);
+
+    let again = super::merge_tsdr(Some(merged.clone()), imported, pointer);
+    assert_eq!(
+        again, merged,
+        "importing the same record twice changes nothing"
+    );
 }

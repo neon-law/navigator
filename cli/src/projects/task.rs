@@ -222,7 +222,11 @@ pub async fn run(host: Option<&str>, project: Option<&str>, action: TaskCmd) -> 
     }
 }
 
-async fn execute(host: Option<&str>, project: Option<&str>, action: TaskCmd) -> Result<Value> {
+pub(super) async fn execute(
+    host: Option<&str>,
+    project: Option<&str>,
+    action: TaskCmd,
+) -> Result<Value> {
     let (route, token, _) = legal_plans::project_route(host, project).await?;
     let (method, path, body) = action.request();
     let url = format!("{route}/{path}");

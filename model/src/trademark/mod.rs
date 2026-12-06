@@ -5,6 +5,7 @@
 //! Every rule here is pure: the caller supplies the date the check runs as
 //! of, so a finding never depends on the clock it was run under.
 
+pub mod deadlines;
 pub mod id_manual;
 pub mod sheet;
 pub mod st96;
@@ -186,6 +187,24 @@ pub struct FiledRecord {
     pub registration_date: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// The date the mark was published for opposition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication_date: Option<NaiveDate>,
+    /// The date the Notice of Allowance issued (Section 1(b)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance_date: Option<NaiveDate>,
+    /// The date the latest office action was e-mailed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub office_action_date: Option<NaiveDate>,
+    /// The Pointer to the imported TSDR record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tsdr_record: Option<String>,
+    /// The Pointer to the Trademark Center filing receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    /// The replay keys of the Deadline proposals already queued for review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposed_deadlines: Vec<String>,
 }
 
 /// Whether a finding blocks filing.
@@ -324,6 +343,62 @@ impl CheckReport {
             .iter()
             .any(|finding| finding.severity == Severity::Error)
     }
+}
+
+/// Fold an imported TSDR record into the Project's application.
+///
+/// The USPTO record wins for what it reports: the filed record, and each
+/// class's identification, basis, and use dates. The Project keeps what TSDR
+/// does not carry: the owner's Entity details when present, specimens, ID
+/// Manual references, the license, the signer, the receipt, and the queued
+/// proposals. A class TSDR reports that the file lacks is added.
+#[must_use]
+pub fn merge_tsdr(
+    existing: Option<TrademarkApplication>,
+    imported: TrademarkApplication,
+    tsdr_record: &str,
+) -> TrademarkApplication {
+    let mut merged = existing.unwrap_or_else(|| TrademarkApplication {
+        filed: None,
+        ..imported.clone()
+    });
+    if merged.mark.text.trim().is_empty() {
+        merged.mark = imported.mark.clone();
+    }
+    for (field, value) in [
+        (&mut merged.owner.name, &imported.owner.name),
+        (&mut merged.owner.entity_type, &imported.owner.entity_type),
+        (&mut merged.owner.jurisdiction, &imported.owner.jurisdiction),
+    ] {
+        if field.trim().is_empty() {
+            field.clone_from(value);
+        }
+    }
+    for class in imported.classes {
+        match merged
+            .classes
+            .iter_mut()
+            .find(|kept| kept.number == class.number)
+        {
+            Some(kept) => {
+                kept.identification = class.identification;
+                kept.basis = class.basis;
+                kept.first_use = class.first_use;
+                kept.first_use_in_commerce = class.first_use_in_commerce;
+            }
+            None => merged.classes.push(class),
+        }
+    }
+    let kept = merged.filed.take().unwrap_or_default();
+    let reported = imported.filed.unwrap_or_default();
+    merged.filed = Some(FiledRecord {
+        tsdr_record: Some(tsdr_record.to_string()),
+        receipt: kept.receipt,
+        proposed_deadlines: kept.proposed_deadlines,
+        serial_number: reported.serial_number.or(kept.serial_number),
+        ..reported
+    });
+    merged
 }
 
 /// Parse a Trademark Application from YAML.

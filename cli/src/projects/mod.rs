@@ -80,6 +80,7 @@ pub mod surfaces_reconcile;
 pub mod task;
 pub mod time;
 pub mod trademark;
+pub mod trademark_filing;
 pub mod watch;
 mod workspace;
 pub mod workspace_root;

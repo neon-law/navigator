@@ -147,7 +147,9 @@ fn sheet_renders_trademark_center_fields_in_screen_order() {
         .clone();
     let sheet = String::from_utf8(output).unwrap();
     let applicant = sheet.find("## 1. Applicant").unwrap();
-    let basis = sheet.find("| Class 9 date of first use anywhere | 01/15/2025 |").unwrap();
+    let basis = sheet
+        .find("| Class 9 date of first use anywhere | 01/15/2025 |")
+        .unwrap();
     let stop = sheet.find("never signs, pays, or submits").unwrap();
     assert!(applicant < basis && basis < stop, "{sheet}");
 
@@ -177,11 +179,17 @@ fn id_refresh_loads_an_export_that_check_then_matches_with_its_version_date() {
         "id-manual.csv",
         "Term ID,Class,Description,Status\n009-9001,9,Downloadable game software,A\n",
     );
-    trademark(&["id-refresh", "--from", &export, "--version-date", "2026-11-28"])
-        .env("XDG_CACHE_HOME", &cache)
-        .assert()
-        .success()
-        .stdout(str::contains("1 entries").and(str::contains("2026-11-28")));
+    trademark(&[
+        "id-refresh",
+        "--from",
+        &export,
+        "--version-date",
+        "2026-11-28",
+    ])
+    .env("XDG_CACHE_HOME", &cache)
+    .assert()
+    .success()
+    .stdout(str::contains("1 entries").and(str::contains("2026-11-28")));
 
     let application = LICENSED.replace(
         "Downloadable mobile applications for booking wardrobe styling appointments",
@@ -192,8 +200,81 @@ fn id_refresh_loads_an_export_that_check_then_matches_with_its_version_date() {
         .env("XDG_CACHE_HOME", &cache)
         .assert()
         .success()
-        .stdout(
-            str::contains("ID Manual 2026-11-28")
-                .and(str::contains("exact (009-9001)")),
-        );
+        .stdout(str::contains("ID Manual 2026-11-28").and(str::contains("exact (009-9001)")));
+}
+
+const ST96: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../model/tests/fixtures/trademark/st96-info.xml"
+);
+
+#[test]
+fn import_stores_one_record_fills_classes_and_proposes_section_8_once() {
+    let project = TempDir::new().unwrap();
+    let sandbox = project.path().join(".sandbox");
+    std::fs::create_dir_all(sandbox.join("tsdr")).unwrap();
+    std::fs::copy(ST96, sandbox.join("tsdr/sn99000001.xml")).unwrap();
+    let import = |as_of: &str| {
+        let mut command = trademark(&[
+            "import",
+            "trademarks/examplemark.yaml",
+            "--serial",
+            "99000001",
+            "--as-of",
+            as_of,
+        ]);
+        command
+            .arg("--sandbox")
+            .arg(&sandbox)
+            .current_dir(project.path());
+        command
+    };
+    import("2026-12-05")
+        .assert()
+        .success()
+        .stdout(str::contains("queued 2 Deadline proposal(s)").and(str::contains("2032-02-10")));
+
+    let record = project
+        .path()
+        .join("documents/Work Product/Trademarks/2026.12.05_tsdr-sn99000001.xml");
+    assert!(record.is_file());
+    let application =
+        std::fs::read_to_string(project.path().join("trademarks/examplemark.yaml")).unwrap();
+    assert!(application.contains("number: 45"), "{application}");
+    assert!(application.contains(
+        "tsdr_record: blobs/Work Product/Trademarks/2026.12.05_tsdr-sn99000001.xml.yaml"
+    ));
+    assert!(application.contains("trademark:sn99000001:section-8"));
+    let queued = std::fs::read_to_string(sandbox.join("deadline-review.jsonl")).unwrap();
+    assert_eq!(queued.lines().count(), 2);
+    assert!(queued.contains("\"due_on\":\"2032-02-10\""));
+
+    import("2026-12-09")
+        .assert()
+        .success()
+        .stdout(str::contains("no new Deadline proposals").and(str::contains("unchanged")));
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("trademarks/examplemark.yaml")).unwrap(),
+        application
+    );
+    assert_eq!(
+        std::fs::read_to_string(sandbox.join("deadline-review.jsonl")).unwrap(),
+        queued
+    );
+    assert_eq!(
+        std::fs::read_dir(record.parent().unwrap()).unwrap().count(),
+        1,
+        "the same record is stored once"
+    );
+
+    trademark(&[
+        "wording",
+        project.path().to_str().unwrap(),
+        "wardrobe",
+        "--class",
+        "45",
+    ])
+    .assert()
+    .success()
+    .stdout(str::contains("Personal wardrobe styling services").and(str::contains("SN 99000001")));
 }

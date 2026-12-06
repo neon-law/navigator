@@ -4355,7 +4355,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             host,
         } => projects::invite::run(host.host.as_deref(), &project_code, draft_id).await,
         ProjectsCmd::Skill { action } => run_project_skill(action).await,
-        ProjectsCmd::Trademark { action } => projects::trademark::run(action),
+        ProjectsCmd::Trademark { action } => projects::trademark::run(action).await,
         ProjectsCmd::Jj { action } => projects::jj_commands::run(action).await,
         ProjectsCmd::Repository { action } => match action {
             ProjectRepositoryCmd::Archive {

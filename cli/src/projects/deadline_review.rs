@@ -59,6 +59,47 @@ fn suggest_trial_prep(submission: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// Queue `submissions` on the Project's court-date review queue. Each needs a
+/// stable UUID `request_id`, so queuing it again recovers the same proposal.
+pub(super) async fn queue(
+    host: Option<&str>,
+    project: Option<&str>,
+    submissions: Vec<Value>,
+) -> Result<Value> {
+    let (base, token, project_id) = deadline::coordinates(host, project).await?;
+    let url = format!("{base}/app/api/projects/{project_id}/court-date-proposals");
+    queue_at(&reqwest::Client::new(), &url, &token, submissions).await
+}
+
+async fn queue_at(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    submissions: Vec<Value>,
+) -> Result<Value> {
+    ensure!(!submissions.is_empty(), "supply at least one proposal");
+    let mut ids = std::collections::HashSet::new();
+    for row in &submissions {
+        let id = row["request_id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .context("each submission needs a stable UUID request_id")?;
+        ensure!(ids.insert(id), "request_id appears twice in the batch");
+        ensure!(row["draft"].is_object(), "each submission needs a draft");
+    }
+    let mut rows = Vec::with_capacity(submissions.len());
+    for row in submissions {
+        rows.push(
+            deadline::call(
+                client.post(url).bearer_auth(token).json(&row),
+                "queue proposal",
+            )
+            .await?,
+        );
+    }
+    Ok(json!({"proposals":rows}))
+}
+
 async fn execute(host: Option<&str>, project: Option<&str>, action: Action) -> Result<Value> {
     if let Action::Queue {
         file,
@@ -87,27 +128,7 @@ async fn execute(host: Option<&str>, project: Option<&str>, action: Action) -> R
                 Value::Array(rows) => rows,
                 row => vec![row],
             };
-            ensure!(!submissions.is_empty(), "supply at least one proposal");
-            let mut ids = std::collections::HashSet::new();
-            for row in &submissions {
-                let id = row["request_id"]
-                    .as_str()
-                    .and_then(|id| Uuid::parse_str(id).ok())
-                    .context("each submission needs a stable UUID request_id")?;
-                ensure!(ids.insert(id), "request_id appears twice in the batch");
-                ensure!(row["draft"].is_object(), "each submission needs a draft");
-            }
-            let mut rows = Vec::with_capacity(submissions.len());
-            for row in submissions {
-                rows.push(
-                    deadline::call(
-                        client.post(&url).bearer_auth(&token).json(&row),
-                        "queue proposal",
-                    )
-                    .await?,
-                );
-            }
-            Ok(json!({"proposals":rows}))
+            queue_at(&client, &url, &token, submissions).await
         }
         Action::Correct { id, revision, file } => {
             let draft = read(file)?;

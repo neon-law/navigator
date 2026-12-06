@@ -33,3 +33,13 @@ The quote prices the application as it would be filed now: the base fee per clas
 required element is missing. Free-form wording is a warning, not an error. The ID Manual copy is the compiled-in extract
 until `navigator project trademark id-refresh --from <export.csv> --version-date <date>` loads the CSV export downloaded
 from the USPTO ID Manual into the user cache; reports then name that version date.
+
+`navigator project trademark import <path> --serial <n>` reads the filed application's TSDR record with the Firm's TSDR
+API key from `USPTO_TSDR_API_KEY`; `--xml <file>` reads a record saved earlier. It stages the record as an internal
+document under `documents/Work Product/Trademarks/`, for `navigator project sync` to upload and point to, and folds the
+owner, classes, and filed record into the application: TSDR wins for what it reports, and the file keeps specimens, ID
+Manual references, the license, and the signer. It queues each Deadline the record calls for on the Project's court-date
+review queue as a calendar-day proposal: the first-examination check, the office action response, the opposition period,
+the Statement of Use, and the Section 8 and Section 8 and 9 windows. The `filed` block records each queued replay key,
+so importing the same record again changes nothing. `navigator project trademark wording <dir>` lists the identification
+wording of every registered application under a directory, such as a Firm Workspace, for a new application to reuse.
