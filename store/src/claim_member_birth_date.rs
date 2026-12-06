@@ -1,7 +1,7 @@
 //! The encrypted date used by a Firm's Legal Plan Claim workflow.
 use chrono::NaiveDate;
 use cloud::kms::{self, KmsContext, KmsError, RuntimeKms, WrappedDataKey};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{postgres::PgRow, FromRow, PgConnection, Row as _};
 use uuid::Uuid;
 
 use crate::postgres::PostgresDb;
@@ -20,10 +20,19 @@ pub enum Error {
 
 /// Re-resolve the current client DRI and the caller's Firm participation.
 /// Never accept an independent Person identifier from a claim caller.
-#[derive(Copy, Clone, FromRow)]
+#[derive(Copy, Clone)]
 pub(crate) struct Member {
     pub(crate) firm_id: Uuid,
     pub(crate) person_id: Uuid,
+}
+
+impl<'r> FromRow<'r, PgRow> for Member {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            firm_id: row.try_get("firm_id")?,
+            person_id: row.try_get("person_id")?,
+        })
+    }
 }
 
 pub(crate) async fn member(
@@ -53,11 +62,20 @@ pub(crate) async fn member(
     .ok_or(Error::NotFound)
 }
 
-#[derive(FromRow)]
 struct SealedDate {
     ciphertext: Vec<u8>,
     wrapped_key: Vec<u8>,
     key_version: String,
+}
+
+impl<'r> FromRow<'r, PgRow> for SealedDate {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            ciphertext: row.try_get("ciphertext")?,
+            wrapped_key: row.try_get("wrapped_key")?,
+            key_version: row.try_get("key_version")?,
+        })
+    }
 }
 
 impl Member {

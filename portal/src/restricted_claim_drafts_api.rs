@@ -33,7 +33,7 @@ fn refusal(status: StatusCode, code: &'static str) -> Response {
     (status, Json(serde_json::json!({"error":code}))).into_response()
 }
 
-fn store_error(error: birth_date::Error) -> Response {
+fn store_error(error: &birth_date::Error) -> Response {
     match error {
         birth_date::Error::NotFound => StatusCode::NOT_FOUND.into_response(),
         birth_date::Error::Invalid => refusal(StatusCode::CONFLICT, "draft_version_mismatch"),
@@ -41,7 +41,7 @@ fn store_error(error: birth_date::Error) -> Response {
     }
 }
 
-fn metadata(project: Uuid, claim: Uuid, draft: Draft) -> Response {
+fn metadata(project: Uuid, claim: Uuid, draft: &Draft) -> Response {
     let id = draft.id;
     Json(serde_json::json!({
         "status":"draft",
@@ -72,19 +72,19 @@ pub(super) async fn prepare(
         request: input.request_id,
     };
     match drafts::existing(&db, actor, request).await {
-        Ok(Some(draft)) => return Ok(metadata(project, claim, draft)),
+        Ok(Some(draft)) => return Ok(metadata(project, claim, &draft)),
         Ok(None) => {}
-        Err(error) => return Ok(store_error(error)),
+        Err(error) => return Ok(store_error(&error)),
     }
     let (blank, mapping) = match forms::for_claim(&db, firm, project, claim, request.form).await {
-        Ok(form) => form,
+        Ok(blank_and_mapping) => blank_and_mapping,
         Err(forms::Error::NotFound) => {
             return Ok(refusal(StatusCode::CONFLICT, "draft_version_mismatch"));
         }
         Err(_) => return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response()),
     };
     let packet = match claim_packets::read(&db, project, firm, claim).await {
-        Ok(packet) if packet.service == "Advice only" => packet,
+        Ok(packet) if packet.service_kind == store::plan_claims::Service::AragAdviceOnly => packet,
         Ok(_) => {
             return Ok(refusal(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -96,7 +96,7 @@ pub(super) async fn prepare(
     };
     let (member, date) = match birth_date::open(&db, kms.as_ref(), project, actor).await {
         Ok(result) => result,
-        Err(error) => return Ok(store_error(error)),
+        Err(error) => return Ok(store_error(&error)),
     };
     if packet.member_person_id != Some(member) {
         return Err(ApiError::NotFound);
@@ -117,8 +117,8 @@ pub(super) async fn prepare(
     };
     Ok(
         match drafts::file(&db, kms.as_ref(), actor, request, member, &pdf, &missing).await {
-            Ok(draft) => metadata(project, claim, draft),
-            Err(error) => store_error(error),
+            Ok(draft) => metadata(project, claim, &draft),
+            Err(error) => store_error(&error),
         },
     )
 }
@@ -149,7 +149,7 @@ pub(super) async fn download(
                 pdf,
             )
                 .into_response(),
-            Err(error) => store_error(error),
+            Err(error) => store_error(&error),
         },
     )
 }
@@ -160,8 +160,8 @@ fn amount(cents: i64) -> String {
 
 fn mapped_fields(
     mapping: &[Mapping],
-    data: &ClaimPacket,
-    date: Option<NaiveDate>,
+    packet: &ClaimPacket,
+    member_date: Option<NaiveDate>,
 ) -> Result<(BTreeMap<String, String>, Vec<String>), &'static str> {
     let mut fields = BTreeMap::new();
     let mut missing = Vec::new();
@@ -170,27 +170,30 @@ fn mapped_fields(
         let value = match row.source.as_str() {
             "signature" => continue,
             "consultation" => {
-                if !matches!(row.kind, MappingKind::Button) || row.values.len() != 1 {
+                if has_consultation
+                    || !matches!(row.kind, MappingKind::Button)
+                    || row.values.len() != 1
+                {
                     return Err("claim_consultation_mapping_invalid");
                 }
                 has_consultation = true;
                 row.values.first().cloned()
             }
-            "member_name" => data.member_name.clone(),
-            "member_id" => data.member_id.clone(),
-            "date_of_birth" => date.map(|date| date.to_string()),
-            "firm_name" => Some(data.firm_name.clone()),
-            "attorney_name" => data.responsible_lawyer.clone(),
-            "case_number" => Some(data.plan_case_number.clone()),
-            "benefit_code" => data.plan_type.clone(),
-            "first_service_date" => Some(data.first_service_on.to_string()),
-            "last_service_date" => Some(data.last_service_on.to_string()),
-            "attorney_minutes" => data.attorney_minutes.map(|minutes| minutes.to_string()),
-            "rate" => data.rate_cents_per_hour.map(i64::from).map(amount),
-            "claim_amount" => data
+            "member_name" => packet.member_name.clone(),
+            "member_id" => packet.member_id.clone(),
+            "date_of_birth" => member_date.map(|date| date.to_string()),
+            "firm_name" => Some(packet.firm_name.clone()),
+            "attorney_name" => packet.responsible_lawyer.clone(),
+            "case_number" => Some(packet.plan_case_number.clone()),
+            "benefit_code" => packet.plan_type.clone(),
+            "first_service_date" => Some(packet.first_service_on.to_string()),
+            "last_service_date" => Some(packet.last_service_on.to_string()),
+            "attorney_minutes" => packet.attorney_minutes.map(|minutes| minutes.to_string()),
+            "rate" => packet.rate_cents_per_hour.map(i64::from).map(amount),
+            "claim_amount" => packet
                 .claimed_cents
                 .map(i64::from)
-                .or(data.covered_cents)
+                .or(packet.covered_cents)
                 .map(amount),
             _ => return Err("claim_mapping_invalid"),
         };
@@ -237,6 +240,7 @@ mod tests {
             member_person_id: Some(Uuid::new_v4()),
             plan_type: None,
             responsible_lawyer: Some("Synthetic Lawyer".into()),
+            service_kind: store::plan_claims::Service::AragAdviceOnly,
             service: "Advice only",
             benefit: "advice".into(),
             first_service_on: day,

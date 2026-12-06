@@ -29,6 +29,12 @@ mod claim_forms;
 pub enum LegalPlansCmd {
     /// The Firm's plans: portal, contact, and service levels.
     List,
+    /// Report the last 12 months of Firm practice activity, receipts, and plan economics.
+    PracticeEconomics {
+        /// Print machine-readable totals and evidence coverage.
+        #[arg(long)]
+        json: bool,
+    },
     /// Review completed work and unpaid claims, grouped by Legal Plan.
     Collections {
         /// Read Firm-wide totals without Project details (requires Firm plan-metrics access).
@@ -233,6 +239,7 @@ fn finish(command: &str, result: Result<Value>) -> ExitCode {
 }
 
 pub async fn run(firm: String, host: Option<String>, action: LegalPlansCmd) -> ExitCode {
+    let print_practice = matches!(action, LegalPlansCmd::PracticeEconomics { json: false });
     let filing_review = matches!(
         action,
         LegalPlansCmd::Collections {
@@ -258,7 +265,91 @@ pub async fn run(firm: String, host: Option<String>, action: LegalPlansCmd) -> E
             result.and_then(|value| render_filing_review(&value, counts_only)),
         );
     }
+    if print_practice {
+        return crate::billing::finish(
+            "legal-plans",
+            result.map(|value| render_practice_economics(&value)),
+        );
+    }
     finish("legal-plans", result)
+}
+
+fn render_practice_economics(report: &Value) -> String {
+    use comfy_table::Table;
+    use std::fmt::Write as _;
+
+    fn table(report: &Value, section: &str, columns: &[(&str, &str)]) -> Table {
+        let mut table = Table::new();
+        table.set_header(columns.iter().map(|(_, title)| *title));
+        for row in report[section].as_array().into_iter().flatten() {
+            table.add_row(columns.iter().map(|(field, _)| {
+                row[field]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        row[field].as_i64().map(|number| {
+                            if field.contains("cents") {
+                                crate::billing::money(Some(number))
+                            } else {
+                                number.to_string()
+                            }
+                        })
+                    })
+                    .unwrap_or_else(|| "Unrecorded".to_owned())
+            }));
+        }
+        table
+    }
+
+    let activity = table(
+        report,
+        "activity",
+        &[
+            ("practice", "Practice"),
+            ("source", "Source"),
+            ("opened", "Opened"),
+            ("closed", "Closed"),
+            ("inquiries", "Inquiries"),
+        ],
+    );
+    let revenue = table(
+        report,
+        "revenue",
+        &[
+            ("practice", "Practice"),
+            ("source", "Source"),
+            ("recorded_as", "Record"),
+            ("currency", "Currency"),
+            ("billed_cents", "Billed"),
+            ("collected_cents", "Collected"),
+            ("unpriced_filings", "Unpriced filings"),
+        ],
+    );
+    let plan_work = table(
+        report,
+        "plan_work",
+        &[
+            ("matter_type", "Matter type"),
+            ("minutes", "Lawyer minutes"),
+            ("plan_collections_cents", "Plan collections"),
+            ("cents_per_hour", "Collected per hour"),
+            ("contribution_cents_per_hour", "Contribution per hour"),
+        ],
+    );
+    let mut text = format!(
+        "Practice economics, {} through {}\n\n{activity}\n\n{revenue}\n\n{plan_work}\n",
+        report["from"].as_str().unwrap_or_default(),
+        report["through"].as_str().unwrap_or_default(),
+    );
+    for note in report["evidence"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let _ = writeln!(text, "\n{note}");
+    }
+    text
 }
 
 fn render_filing_review(report: &Value, counts_only: bool) -> Result<String> {
@@ -303,6 +394,30 @@ fn read_configuration(file: &Path) -> Result<PlanBillingConfiguration> {
         .map_err(|_| anyhow!("invalid private Legal Plan configuration; check the YAML schema"))
 }
 
+async fn configure_plan(
+    client: &reqwest::Client,
+    route: &str,
+    token: &str,
+    file: &Path,
+    dry_run: bool,
+) -> Result<Value> {
+    let configuration = read_configuration(file)?;
+    let response = client
+        .put(format!("{route}/configuration"))
+        .query(&[("dry_run", dry_run)])
+        .bearer_auth(token)
+        .json(&configuration)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .context("request private Legal Plan configuration")?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(anyhow!("Legal Plan configuration refused ({status})"));
+    }
+    Ok(json!({ "configuration": if dry_run { "validated" } else { "saved" } }))
+}
+
 async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd) -> Result<Value> {
     let firm = match Uuid::parse_str(firm) {
         Ok(id) => id,
@@ -314,6 +429,15 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
     let client = reqwest::Client::new();
     match action {
         LegalPlansCmd::List => call(client.get(route).bearer_auth(token), "list").await,
+        LegalPlansCmd::PracticeEconomics { .. } => {
+            call(
+                client
+                    .get(format!("{base}/app/api/firms/{firm}/practice-economics"))
+                    .bearer_auth(token),
+                "practice economics",
+            )
+            .await
+        }
         LegalPlansCmd::Collections { totals_only, .. } => {
             let route = format!("{base}/app/api/firms/{firm}/legal-plan-collections");
             call(
@@ -327,21 +451,7 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
         }
 
         LegalPlansCmd::Configure { file, dry_run } => {
-            let configuration = read_configuration(&file)?;
-            let response = client
-                .put(format!("{route}/configuration"))
-                .query(&[("dry_run", dry_run)])
-                .bearer_auth(token)
-                .json(&configuration)
-                .timeout(Duration::from_secs(30))
-                .send()
-                .await
-                .context("request private Legal Plan configuration")?;
-            let status = response.status();
-            if !status.is_success() {
-                return Err(anyhow!("Legal Plan configuration refused ({status})"));
-            }
-            Ok(json!({ "configuration": if dry_run { "validated" } else { "saved" } }))
+            configure_plan(&client, &route, token, &file, dry_run).await
         }
         LegalPlansCmd::ClaimForms { plan, action } => {
             claim_forms::run(base, token, &route, plan, action).await
@@ -475,6 +585,20 @@ pub async fn set(host: Option<&str>, project: Option<&str>, fields: &PlanFields)
 pub enum ClaimCmd {
     /// Read the Project's claim status.
     Status,
+    /// Read whether the claim member's date of birth is on file and print the browser form link.
+    MemberBirthDate,
+    /// Prepare an editable initial-consultation claim from the approved blank and get its browser link.
+    ConsultationDraft {
+        /// Claim UUID printed by `claim work` or `claim status`.
+        #[arg(long)]
+        claim: Uuid,
+        /// The current approved Claim Form version UUID.
+        #[arg(long)]
+        form: Uuid,
+        /// Stable ID for this preparation request. Reuse it when retrying.
+        #[arg(long)]
+        request: Uuid,
+    },
     /// Record completed work and its verified fee terms, if available.
     Work(ClaimWork),
     /// Record verified or updated coverage terms.
@@ -713,7 +837,10 @@ impl ClaimAmountEvidence {
 impl ClaimCmd {
     fn into_body(self, project: Uuid) -> Result<Option<Value>> {
         let body = match self {
-            Self::Status | Self::Packet { .. } => return Ok(None),
+            Self::Status
+            | Self::Packet { .. }
+            | Self::MemberBirthDate
+            | Self::ConsultationDraft { .. } => return Ok(None),
             Self::Work(work) => {
                 let claim = claim_key(&json!([
                     "navigator-plan-claim",
@@ -806,6 +933,33 @@ pub(crate) async fn claim_command(
     if let ClaimCmd::Packet { claim, out } = &action {
         return packet(&client, &route, token, *claim, out).await;
     }
+    if let ClaimCmd::ConsultationDraft {
+        claim,
+        form,
+        request,
+    } = &action
+    {
+        let result = call_within(
+            client
+                .post(format!("{route}/{claim}/drafts"))
+                .bearer_auth(token)
+                .json(&json!({"form_id":form,"request_id":request})),
+            "consultation draft",
+            Duration::from_secs(120),
+        )
+        .await?;
+        return browser_link(result, "review", project_route);
+    }
+    if let ClaimCmd::MemberBirthDate = &action {
+        let result = call(
+            client
+                .get(format!("{project_route}/claim-member-birth-date"))
+                .bearer_auth(token),
+            "claim member date status",
+        )
+        .await?;
+        return browser_link(result, "form", project_route);
+    }
     match action.into_body(project)? {
         None => call(client.get(route).bearer_auth(token), "claim status").await,
         Some(body) => {
@@ -816,6 +970,21 @@ pub(crate) async fn claim_command(
             .await
         }
     }
+}
+
+fn browser_link(mut result: Value, key: &str, project_route: &str) -> Result<Value> {
+    let path = result[key]
+        .as_str()
+        .context("claim response omitted the browser link")?;
+    anyhow::ensure!(
+        path.starts_with("/app/api/projects/"),
+        "claim response returned an invalid browser path"
+    );
+    result[key] = reqwest::Url::parse(project_route)?
+        .join(path)?
+        .to_string()
+        .into();
+    Ok(result)
 }
 
 /// File the claim packet and write its PDF to `out`.

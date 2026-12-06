@@ -30,7 +30,7 @@ pub(super) fn browser_actor(session: &SessionData, headers: &HeaderMap) -> Resul
     actor(session)
 }
 
-fn unavailable(error: birth_date::Error) -> StatusCode {
+fn unavailable(error: &birth_date::Error) -> StatusCode {
     match error {
         birth_date::Error::NotFound => StatusCode::NOT_FOUND,
         _ => StatusCode::SERVICE_UNAVAILABLE,
@@ -48,7 +48,7 @@ async fn database(state: &ApiState) -> Result<store::postgres::PostgresDb, Statu
 async fn present(state: &ApiState, project: Uuid, actor: Uuid) -> Result<bool, StatusCode> {
     birth_date::present(&database(state).await?, project, actor)
         .await
-        .map_err(unavailable)
+        .map_err(|error| unavailable(&error))
 }
 
 pub(super) async fn status(
@@ -132,7 +132,7 @@ pub(super) async fn save(
             "/app/api/projects/{project}/claim-member-birth-date/form"
         ))
         .into_response(),
-        Err(error) => unavailable(error).into_response(),
+        Err(error) => unavailable(&error).into_response(),
     }
 }
 

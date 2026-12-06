@@ -1884,6 +1884,52 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/claim-member-birth-date": {
+          "get": {
+            "summary": "Read whether the Legal Plan Claim Member Birth Date is on file",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": {
+              "200": { "description": "Presence and the authenticated browser form link", "content": { "application/json": { "schema": { "type": "object", "required": ["present", "form"], "properties": { "present": { "type": "boolean" }, "form": { "type": "string" } } } } } },
+              "401": { "description": "Authenticated session required" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "Project or claim member outside the caller's Firm or participation" },
+              "503": { "description": "Claim member records unavailable" }
+            }
+          }
+        },
+        "/app/api/projects/{id}/claim-member-birth-date/form": {
+          "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+          "get": {
+            "summary": "Open the signed-in browser form for a Claim Member Birth Date",
+            "responses": { "200": { "description": "Date entry form without the saved value" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer browser session required" }, "404": { "description": "Matter outside the caller's Firm or participation" } }
+          },
+          "post": {
+            "summary": "Save the verified birth date from the signed-in browser form",
+            "responses": { "303": { "description": "Date saved and form status updated" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer browser session and valid CSRF token required" }, "404": { "description": "Matter outside the caller's Firm or participation" }, "422": { "description": "Invalid date" }, "503": { "description": "Claim member records or encryption unavailable" } }
+          }
+        },
+        "/app/api/projects/{id}/legal-plan-claims/{claim_id}/drafts": {
+          "post": {
+            "summary": "Prepare an encrypted initial consultation claim using the approved blank",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "claim_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["form_id", "request_id"], "properties": { "form_id": { "type": "string", "format": "uuid" }, "request_id": { "type": "string", "format": "uuid" } } } } } },
+            "responses": { "200": { "description": "Draft status, form version, browser link and missing field labels" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Claim outside the caller's Firm or participation" }, "409": { "description": "The approved form version does not match the request" }, "422": { "description": "Consultation claim or field mapping refused" }, "503": { "description": "Claim draft store or encryption unavailable" } }
+          }
+        },
+        "/app/api/projects/{id}/legal-plan-claims/{claim_id}/drafts/{draft}": {
+          "get": {
+            "summary": "Download an editable claim draft using a signed-in browser",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "claim_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "draft", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Editable PDF", "content": { "application/pdf": { "schema": { "type": "string", "format": "binary" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer browser session required" }, "404": { "description": "Matter outside the caller's Firm or participation" }, "503": { "description": "Claim draft store or encryption unavailable" } }
+          }
+        },
+        "/app/api/firms/{id}/practice-economics": {
+          "get": {
+            "summary": "Read the Firm's recorded practice economics for the past 12 months",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "responses": { "200": { "description": "Firm-scoped activity, receipts, and plan time and collections totals" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Firm outside the caller's plan-metrics capability" }, "503": { "description": "Practice reporting unavailable" } }
+          }
+        },
         "/app/api/firms/{id}/legal-plan-collections": {
           "get": {
             "summary": "Review plan claims and confirmed net collections",

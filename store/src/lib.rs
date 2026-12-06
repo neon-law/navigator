@@ -120,6 +120,7 @@ pub mod person_birth_details;
 pub use model::correspondence;
 pub use model::mail_attachments;
 pub use model::nef;
+pub mod claim_member_birth_date;
 pub mod claim_packets;
 pub mod contact_preferences;
 pub mod court_date_forgejo;
@@ -165,6 +166,7 @@ pub mod postgres_graph_views;
 /// PostgreSQL schema history and deterministic parity artifacts.
 pub mod postgres_schema;
 pub mod posts;
+pub mod practice_economics;
 /// The private-terms record checks the Pre-Filing PII Check refuses on, run
 /// in report mode for the admin-tier reconciliation door.
 pub mod private_terms;
@@ -188,6 +190,7 @@ pub mod project_surfaces;
 pub mod projected_cash;
 pub mod projects;
 pub mod purchases;
+pub mod restricted_claim_drafts;
 pub use model::question_registry;
 pub mod questions;
 pub mod reask;
