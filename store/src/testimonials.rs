@@ -297,7 +297,7 @@ pub async fn published_for_home(
     limit: u64,
 ) -> Result<Vec<PublishedTestimonial>, TestimonialError> {
     let pg = matter::authority_for("testimonial").await?;
-    matter::published_testimonials(&pg, None, Some(limit))
+    matter::published_testimonials(&pg, None, None, Some(limit))
         .await
         .map_err(TestimonialError::from)
 }
@@ -311,9 +311,17 @@ pub async fn published_for_brand(
     limit: Option<u64>,
 ) -> Result<Vec<PublishedTestimonial>, TestimonialError> {
     let pg = matter::authority_for("testimonial").await?;
-    matter::published_testimonials(&pg, Some(brand), limit)
+    matter::published_testimonials(&pg, Some(brand), None, limit)
         .await
         .map_err(TestimonialError::from)
+}
+
+/// All approved, consented testimonials on Projects belonging to the Firm that wears this brand.
+pub async fn published_for_brand_owner(
+    brand: &str,
+) -> Result<Vec<PublishedTestimonial>, TestimonialError> {
+    let pg = matter::authority_for("testimonial").await?;
+    Ok(matter::published_testimonials(&pg, None, Some(brand), None).await?)
 }
 
 #[cfg(test)]

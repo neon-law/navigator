@@ -98,7 +98,7 @@ pub(super) fn EstateHome(
                 }
             }
             crate::components::TestimonialSection {
-                heading: estate.testimonials_label.clone(), lead: String::new(), cards: testimonials,
+                heading: estate.testimonials_label.clone(), heading_href: "/testimonials", lead: String::new(), cards: testimonials,
             }
             section { id: "estate-plan", class: "vesta-plan", "aria-labelledby": "vesta-plan-title",
                 h2 { id: "vesta-plan-title", "{estate.plan_label}" }

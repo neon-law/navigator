@@ -1567,13 +1567,13 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
             brand_key: resolved.brand_key.as_str().to_string(),
         }
     });
-    routers.push(with_branded(
+    routers.push(with_guieb_shook(with_branded(
         dioxus_app::testimonials_router(
             dioxus_app::TESTIMONIALS_PATH,
             state.application_store.clone(),
         ),
         testimonials_copy,
-    ));
+    )));
     // The practice pages the home page's cards lead into. Static copy like the
     // home page's, resolved here so the `<title>` names the mounted brand.
     routers.push(dioxus_app::litigation_router(
@@ -1667,31 +1667,36 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         VESTA_RETIRED_PROBATE_PATH,
         views::brand::GUIEB_SHOOK_PROBATE_URL,
     ));
-    let source_key = BrandKey::Aegis;
-    for (path, stem) in source_key.explainer_pages() {
-        let copies = BrandKey::ALL
-            .iter()
-            .copied()
-            .filter(|key| key.explainer_pages().contains(&(*path, *stem)))
-            .map(|key| {
-                (
-                    key,
-                    webapp::marketing_page::InjectedMarketingPage {
-                        path: path.to_string(),
-                        content: firm_copy::explainer(key.resolve_branding(branding), stem),
-                    },
-                )
-            })
-            .collect();
-        routers.push(with_branded(
-            dioxus_app::marketing_page_router(
-                path,
-                firm_copy::explainer(source_key.resolve_branding(branding), stem),
-                state.sessions.clone(),
-                portal::secure_cookies(state),
-            ),
-            copies,
-        ));
+    let mut explainer_paths = std::collections::HashSet::new();
+    for &source_key in BrandKey::ALL {
+        for (path, stem) in source_key.explainer_pages() {
+            if !explainer_paths.insert(*path) {
+                continue;
+            }
+            let copies = BrandKey::ALL
+                .iter()
+                .copied()
+                .filter(|key| key.explainer_pages().contains(&(*path, *stem)))
+                .map(|key| {
+                    (
+                        key,
+                        webapp::marketing_page::InjectedMarketingPage {
+                            path: path.to_string(),
+                            content: firm_copy::explainer(key.resolve_branding(branding), stem),
+                        },
+                    )
+                })
+                .collect();
+            routers.push(with_branded(
+                dioxus_app::marketing_page_router(
+                    path,
+                    firm_copy::explainer(source_key.resolve_branding(branding), stem),
+                    state.sessions.clone(),
+                    portal::secure_cookies(state),
+                ),
+                copies,
+            ));
+        }
     }
     routers.push(with_branded(
         dioxus_app::marketing_page_router(

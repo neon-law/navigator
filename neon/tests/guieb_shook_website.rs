@@ -34,6 +34,7 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
     for (path, marker) in [
         ("/", "Modern tools."),
         ("/our-story", "Built in New York,"),
+        ("/testimonials", "Client testimonials"),
         ("/practice/business-litigation", "Business Litigation"),
         ("/attorneys/nicholas-shook", "Nicholas Shook"),
         ("/legal/privacy-policy", "Information you send us"),
@@ -87,6 +88,17 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
         }
     }
     let booking = get(host, "/consultation").await.unwrap();
+    for domain in ["www.daybridgedivorce.com", "www.vestaestateplanning.com"] {
+        let response = get(domain, "/ppp").await.unwrap();
+        assert_eq!(response.status(), 200, "{domain}");
+        let body = axum::body::to_bytes(response.into_body(), 300_000)
+            .await
+            .unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(body.contains(" | PPP</title>"), "{domain}");
+        assert!(body.contains("Purchasing power parity (PPP)"), "{domain}");
+    }
+    assert_eq!(get(host, "/ppp").await.unwrap().status(), 404);
     assert_eq!(booking.status(), 307);
     assert_eq!(
         booking.headers()["location"],

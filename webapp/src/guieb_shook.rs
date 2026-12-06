@@ -26,6 +26,7 @@ pub struct Website {
     pub attorneys: Vec<AttorneyCopy>,
     pub legal: Vec<LegalCopy>,
     pub contact_booking_label: String,
+    pub testimonials_heading: String,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -123,12 +124,14 @@ pub enum Page {
     Legal(usize),
     Contact,
     ContactSent,
+    Testimonials,
 }
 
 impl Website {
     fn heading(&self, page: Page) -> (&str, &str) {
         match page {
             Page::Home => ("", &self.home.description),
+            Page::Testimonials => (&self.testimonials_heading, &self.testimonials_heading),
             Page::Story => ("Our Story", &self.story.description),
             Page::Practice(index) => {
                 let copy = &self.practice[index];
@@ -186,6 +189,7 @@ pub fn WebsitePage(
     let path = match page {
         Page::Home => "/",
         Page::Story => STORY,
+        Page::Testimonials => "/testimonials",
         Page::Practice(index) => &site.practice[index].path,
         Page::Attorney(index) => &site.attorneys[index].path,
         Page::Legal(index) => &site.legal[index].path,
@@ -215,6 +219,12 @@ pub fn WebsitePage(
                 match page {
                     Page::Home => rsx! { Home { site: site.clone() } },
                     Page::Story => rsx! { Story { site: site.clone() } },
+                    Page::Testimonials => rsx! {
+                        section { class: "wrap legal-head firm-testimonials",
+                            h1 { "{site.testimonials_heading}" }
+                            FirmTestimonials {}
+                        }
+                    },
                     Page::Practice(index) => rsx! { Practice { site: site.clone(), index, phone: phone.clone() } },
                     Page::Attorney(index) => rsx! { Attorney { site: site.clone(), index } },
                     Page::Legal(index) => rsx! { Legal { site: site.clone(), index } },
@@ -235,9 +245,38 @@ pub fn WebsitePage(
     }
 }
 
+#[server]
+async fn firm_testimonials() -> Result<Vec<crate::components::TestimonialCard>, ServerFnError> {
+    crate::server_store::with_request_store(async {
+        store::testimonials::published_for_brand_owner(views::brand::BrandKey::GuiebShook.as_str())
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(crate::testimonials_page::public_testimonial_card)
+                    .collect()
+            })
+            .map_err(|error| ServerFnError::new(error.to_string()))
+    })
+    .await
+}
+
+#[component]
+fn FirmTestimonials() -> Element {
+    let resource = use_server_future(firm_testimonials)?;
+    let cards = resource.read();
+    let Some(Ok(cards)) = cards.as_ref() else {
+        return rsx! {};
+    };
+    rsx! { crate::components::TestimonialCards { cards: cards.clone() } }
+}
+
 #[component]
 fn Header(site: Arc<Website>, home: bool, utility: Vec<ChromeNavLink>) -> Element {
-    let about = vec![(STORY, "Our Story"), ("/our-story#name", "Our Name")];
+    let about = vec![
+        (STORY, "Our Story"),
+        ("/our-story#name", "Our Name"),
+        ("/testimonials", site.testimonials_heading.as_str()),
+    ];
     let practice = site
         .practice
         .iter()

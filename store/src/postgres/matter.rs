@@ -246,11 +246,12 @@ pub(crate) async fn consume_oauth(
 pub(crate) async fn published_testimonials(
     pg: &PostgresDb,
     brand: Option<&str>,
+    firm_brand: Option<&str>,
     limit: Option<u64>,
 ) -> Result<Vec<crate::testimonials::PublishedTestimonial>, MatterAuthorityError> {
     let limit = limit.map(|limit| i64::try_from(limit).unwrap_or(i64::MAX));
-    let rows = sqlx::query("SELECT t.id, t.quote, t.attribution_label FROM testimonial t JOIN project p ON p.id = t.project_id WHERE t.consented_at IS NOT NULL AND t.published_at IS NOT NULL AND ($1::text IS NULL OR p.brand = $1) ORDER BY t.display_order, t.published_at DESC LIMIT $2")
-        .bind(brand).bind(limit).fetch_all(pg.pool()).await?;
+    let rows = sqlx::query("SELECT t.id, t.quote, t.attribution_label FROM testimonial t JOIN project p ON p.id = t.project_id WHERE t.consented_at IS NOT NULL AND t.published_at IS NOT NULL AND ($1::text IS NULL OR p.brand = $1) AND ($3::text IS NULL OR p.firm_id = (SELECT firm_id FROM firm_brand WHERE brand_key = $3)) ORDER BY t.display_order, t.published_at DESC, t.id LIMIT $2")
+        .bind(brand).bind(limit).bind(firm_brand).fetch_all(pg.pool()).await?;
     rows.into_iter()
         .map(|row| {
             Ok(crate::testimonials::PublishedTestimonial {
