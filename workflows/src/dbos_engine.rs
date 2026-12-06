@@ -46,6 +46,7 @@ pub mod relationship_graph;
 pub mod release_maintenance;
 pub mod retention_purge;
 pub mod source_imports;
+pub mod workspace_credit_reconciliation;
 
 /// The variable carrying the deployed release, used as the DBOS application
 /// version.
@@ -216,6 +217,7 @@ pub struct Schedules {
     pub notation_reset: Option<notation_reset::Context>,
     pub profit_digest: Option<profit_digest::Context>,
     pub ceo_digest: Option<ceo_digest::Context>,
+    pub workspace_credit_reconciliation: Option<workspace_credit_reconciliation::Context>,
 }
 
 impl Schedules {
@@ -244,6 +246,7 @@ impl Schedules {
             relationship_graph: application.relationship_graph,
             stripe_invoice_reconciliation: application.stripe_invoice_reconciliation,
             ceo_digest: application.ceo_digest,
+            workspace_credit_reconciliation: application.workspace_credit_reconciliation,
         }
     }
 }
@@ -577,6 +580,11 @@ impl Executor {
             schedules.relationship_graph,
             relationship_graph::register,
         )?;
+        let workspace_credit = register_optional(
+            &dbos,
+            schedules.workspace_credit_reconciliation,
+            workspace_credit_reconciliation::register,
+        )?;
         let stripe_invoices = register_optional(
             &dbos,
             schedules.stripe_invoice_reconciliation,
@@ -612,6 +620,12 @@ impl Executor {
         if let Some(stripe_invoices) = stripe_invoices {
             loops.push(tokio::spawn(invoice_reconciliation::schedule(
                 stripe_invoices,
+                stop.clone(),
+            )));
+        }
+        if let Some(workspace_credit) = workspace_credit {
+            loops.push(tokio::spawn(workspace_credit_reconciliation::schedule(
+                workspace_credit,
                 stop.clone(),
             )));
         }

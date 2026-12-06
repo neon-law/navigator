@@ -8,14 +8,12 @@
 //! The caller decides who may read it (`store::access::matter_viewer`); this
 //! module only scopes every read and write to one Project.
 //!
-//! Usage is one row per completion, carrying the rates the provider charged.
-//! [`statement`] prices a month's summed usage and rounds to the whole cent
-//! once, so the client pays the provider's price for the month rather than a
-//! rounded-up cent on every answer.
+//! Usage is one row per completion, carrying its token counts, the rates the
+//! provider charged in USD micros per million tokens, and its cost rounded up
+//! once to the whole micro.
 
 use chrono::{DateTime, Utc};
 use sqlx::{postgres::PgRow, Row};
-use std::fmt::Write as _;
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -29,6 +27,11 @@ pub const HISTORY_LIMIT: i64 = 200;
 /// term of the Brand's engagement letter, so it is on for every matter of an
 /// offering Brand and off for every other.
 pub const WORKSPACE_BRANDS: [&str; 1] = ["daybridge"];
+
+/// The skills each offering Brand's workspace loads, by id in the
+/// `sandbox-skills` workspace catalog. The model reads them as context; they
+/// add no tools. A declared id the catalog does not hold stops every answer.
+pub const WORKSPACE_SKILLS: [(&str, &[&str]); 1] = [("daybridge", &["divorce-client-questions"])];
 
 /// Whether a Project of `brand` offers the workspace.
 #[must_use]
@@ -76,6 +79,16 @@ pub struct NewWorkspaceTurn {
     pub tool_name: Option<String>,
 }
 
+/// The rates one completion was charged at, in USD micros per million tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsageRates {
+    pub input: u64,
+    pub output: u64,
+    pub cache_write_5m: u64,
+    pub cache_write_1h: u64,
+    pub cache_read: u64,
+}
+
 /// One completion's usage, at the rates the provider charged for it.
 #[derive(Clone, Debug)]
 pub struct NewWorkspaceUsage {
@@ -86,8 +99,12 @@ pub struct NewWorkspaceUsage {
     pub model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    pub input_rate_cents_per_mtok: u64,
-    pub output_rate_cents_per_mtok: u64,
+    pub cache_write_5m_tokens: u64,
+    pub cache_write_1h_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub rates: UsageRates,
+    /// The completion's cost in USD micros, rounded up once.
+    pub cost_micros: u64,
 }
 
 /// A Project's model usage for one billing month.
@@ -96,8 +113,8 @@ pub struct UsageStatement {
     pub completions: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
-    /// The month's pass-through cost: summed usage at each completion's
-    /// rates, rounded up to the whole cent once.
+    /// The month's pass-through cost: each completion's cost in micros,
+    /// summed, rounded up to the whole cent once.
     pub cents: i64,
 }
 
@@ -182,8 +199,11 @@ pub async fn record_usage(
     let big = |value: u64| i64::try_from(value).map_err(|_| MatterWorkspaceError::UsageOverflow);
     sqlx::query(
         "INSERT INTO matter_workspace_usage (id, project_id, person_id, period, model, \
-         input_tokens, output_tokens, input_rate_cents_per_mtok, output_rate_cents_per_mtok) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+         input_tokens, output_tokens, cache_write_5m_tokens, cache_write_1h_tokens, \
+         cache_read_tokens, input_rate_micros_per_mtok, output_rate_micros_per_mtok, \
+         cache_write_5m_rate_micros_per_mtok, cache_write_1h_rate_micros_per_mtok, \
+         cache_read_rate_micros_per_mtok, cost_micros) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     )
     .bind(Uuid::now_v7())
     .bind(usage.project_id)
@@ -192,8 +212,15 @@ pub async fn record_usage(
     .bind(&usage.model)
     .bind(big(usage.input_tokens)?)
     .bind(big(usage.output_tokens)?)
-    .bind(big(usage.input_rate_cents_per_mtok)?)
-    .bind(big(usage.output_rate_cents_per_mtok)?)
+    .bind(big(usage.cache_write_5m_tokens)?)
+    .bind(big(usage.cache_write_1h_tokens)?)
+    .bind(big(usage.cache_read_tokens)?)
+    .bind(big(usage.rates.input)?)
+    .bind(big(usage.rates.output)?)
+    .bind(big(usage.rates.cache_write_5m)?)
+    .bind(big(usage.rates.cache_write_1h)?)
+    .bind(big(usage.rates.cache_read)?)
+    .bind(big(usage.cost_micros)?)
     .execute(&pg.0)
     .await?;
     Ok(())
@@ -209,15 +236,12 @@ pub async fn statement(
     project_id: Uuid,
     period: &str,
 ) -> Result<UsageStatement, MatterWorkspaceError> {
-    // NUMERIC keeps the token-times-rate products exact before the one
-    // rounding; a million micro-cents is one cent.
+    // Ten thousand micros is one cent.
     let row = sqlx::query(
         "SELECT count(*) AS completions, \
                 coalesce(sum(input_tokens), 0)::BIGINT AS input_tokens, \
                 coalesce(sum(output_tokens), 0)::BIGINT AS output_tokens, \
-                ceil(coalesce(sum(input_tokens::NUMERIC * input_rate_cents_per_mtok \
-                                + output_tokens::NUMERIC * output_rate_cents_per_mtok), 0) \
-                     / 1000000)::BIGINT AS cents \
+                ceil(coalesce(sum(cost_micros), 0) / 10000.0)::BIGINT AS cents \
          FROM matter_workspace_usage WHERE project_id = $1 AND period = $2",
     )
     .bind(project_id)
@@ -232,225 +256,49 @@ pub async fn statement(
     })
 }
 
-/// One group of a month's usage: one model at one pair of rates.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsageLine {
-    pub model: String,
-    pub completions: i64,
-    pub input_tokens: i64,
-    pub output_tokens: i64,
-    pub input_rate_cents_per_mtok: i64,
-    pub output_rate_cents_per_mtok: i64,
-}
-
-/// A month's usage grouped by model and rates, for the statement's lines.
+/// The cost of the Project's latest completion, in micros, if any.
 ///
 /// # Errors
 ///
 /// [`MatterWorkspaceError::Sql`] when the read fails.
-pub async fn usage_lines(
+pub async fn last_cost_micros(
     pg: &PostgresDb,
     project_id: Uuid,
-    period: &str,
-) -> Result<Vec<UsageLine>, MatterWorkspaceError> {
-    let rows = sqlx::query(
-        "SELECT model, count(*) AS completions, sum(input_tokens)::BIGINT AS input_tokens, \
-                sum(output_tokens)::BIGINT AS output_tokens, input_rate_cents_per_mtok, \
-                output_rate_cents_per_mtok \
-         FROM matter_workspace_usage WHERE project_id = $1 AND period = $2 \
-         GROUP BY model, input_rate_cents_per_mtok, output_rate_cents_per_mtok \
-         ORDER BY model, input_rate_cents_per_mtok, output_rate_cents_per_mtok",
+) -> Result<Option<i64>, MatterWorkspaceError> {
+    Ok(sqlx::query_scalar(
+        "SELECT cost_micros FROM matter_workspace_usage WHERE project_id = $1 \
+         ORDER BY inserted_at DESC, id DESC LIMIT 1",
     )
     .bind(project_id)
-    .bind(period)
-    .fetch_all(&pg.0)
-    .await?;
-    rows.iter()
-        .map(|row| {
-            Ok(UsageLine {
-                model: row.try_get("model")?,
-                completions: row.try_get("completions")?,
-                input_tokens: row.try_get("input_tokens")?,
-                output_tokens: row.try_get("output_tokens")?,
-                input_rate_cents_per_mtok: row.try_get("input_rate_cents_per_mtok")?,
-                output_rate_cents_per_mtok: row.try_get("output_rate_cents_per_mtok")?,
-            })
-        })
-        .collect::<Result<_, sqlx::Error>>()
-        .map_err(Into::into)
+    .fetch_optional(&pg.0)
+    .await?)
 }
 
-/// The payee a usage statement names: the provider the Firm pays.
-pub const USAGE_PAYEE: &str = "Google Cloud Vertex AI";
+/// How long a Matter Workspace turn is kept after it is written.
+pub const TRANSCRIPT_RETENTION: chrono::TimeDelta = chrono::TimeDelta::days(30);
 
-/// Errors posting a month's usage as a Project Cost.
-#[derive(Debug, thiserror::Error)]
-pub enum PostUsageError {
-    /// The month is still open, or the period is malformed.
-    #[error("{0}")]
-    Invalid(&'static str),
-    #[error(transparent)]
-    Usage(#[from] MatterWorkspaceError),
-    #[error(transparent)]
-    Statement(#[from] crate::assets::RevisionError),
-    #[error(transparent)]
-    Cost(#[from] crate::project_costs::ProjectCostError),
-}
-
-/// What posting a month did.
-#[derive(Debug)]
-pub enum PostedUsage {
-    /// The month had no billable usage; nothing was filed or posted.
-    NothingToPost,
-    /// The statement is filed and the cost posted. `created` is false when
-    /// an earlier run already posted it.
-    Posted {
-        cost: Box<crate::project_costs::ProjectCost>,
-        statement_document_id: Uuid,
-        created: bool,
-    },
-}
-
-/// Post one closed month's Matter Workspace usage on a Project as a
-/// confirmed, unbilled Project Cost.
-///
-/// Files a client-visible usage statement as the cost's Receipt Document,
-/// named by the `vertex-usage::<project>::<period>` Cost Source Reference,
-/// then posts the cost from it. A rerun files nothing new and returns the
-/// cost the first run posted.
+/// Delete every turn written [`TRANSCRIPT_RETENTION`] or more before `now`,
+/// except on a Project under a Legal Hold (any Document on it held). Usage
+/// rows and Workspace Credit movements carry no prompt text and are kept.
+/// Returns how many turns this call deleted; concurrent calls delete each
+/// row once.
 ///
 /// # Errors
 ///
-/// [`PostUsageError::Invalid`] for a malformed period or one that is not
-/// before `current_period`; otherwise the store's own errors.
-pub async fn post_month(
-    application_store: &crate::application_store::ApplicationStore,
-    storage: &std::sync::Arc<dyn cloud::StorageService>,
+/// [`MatterWorkspaceError::Sql`] when the delete fails.
+pub async fn purge_expired_turns(
     pg: &PostgresDb,
-    project_id: Uuid,
-    actor_id: Uuid,
-    period: &str,
-    current_period: &str,
-) -> Result<PostedUsage, PostUsageError> {
-    use crate::assets::Filed;
-    use crate::documents::{DocumentIdentity, IngestArgs};
-
-    if !crate::sandbox_usage::is_billing_period(period) {
-        return Err(PostUsageError::Invalid("period must be YYYY-MM"));
-    }
-    // `YYYY-MM` strings order as months do.
-    if period >= current_period {
-        return Err(PostUsageError::Invalid("only a closed month can be posted"));
-    }
-    let total = statement(pg, project_id, period).await?;
-    if total.cents <= 0 {
-        return Ok(PostedUsage::NothingToPost);
-    }
-    let lines = usage_lines(pg, project_id, period).await?;
-    let source = crate::project_costs::vertex_usage_source_reference(project_id, period);
-    let text = render_statement(period, &lines, total, &source);
-    let slug = format!("workspace-usage-{period}");
-    let filename = format!("{slug}.txt");
-    let description = format!("Matter workspace AI model usage, {period}");
-    let identity = DocumentIdentity {
-        slug: Some(&slug),
-        metadata: Some(serde_json::json!({
-            "receipt": model::documents::ReceiptMetadata {
-                amount_cents: total.cents,
-                currency: "USD".into(),
-                payee: USAGE_PAYEE.into(),
-                category: model::documents::ExpenseCategory::AiModelUsage,
-                journal_entry_id: None,
-                transaction_id: Some(source),
-            }
-        })),
-        ..DocumentIdentity::default()
-    };
-    let args = IngestArgs {
-        project_id,
-        source: crate::documents::source::GENERATED,
-        filename: &filename,
-        kind: "receipt",
-        content_type: "text/plain",
-        description: Some(&description),
-        visibility: crate::documents::visibility::CLIENT,
-        secondary_storage_key: None,
-    };
-    let statement_document_id = match crate::assets::file_revision(
-        application_store,
-        storage,
-        &args,
-        &identity,
-        text.as_bytes(),
+    now: DateTime<Utc>,
+) -> Result<u64, MatterWorkspaceError> {
+    Ok(sqlx::query(
+        "DELETE FROM matter_workspace_turn t WHERE t.inserted_at <= $1 \
+         AND NOT EXISTS (SELECT 1 FROM asset a \
+                         WHERE a.project_id = t.project_id AND a.legal_hold_at IS NOT NULL)",
     )
+    .bind(now - TRANSCRIPT_RETENTION)
+    .execute(&pg.0)
     .await?
-    {
-        Filed::Revision(document) => document.asset_id,
-        Filed::Unchanged { asset_id } => asset_id,
-    };
-    let (cost, created) = crate::project_costs::create_from_receipt(
-        application_store,
-        pg,
-        project_id,
-        actor_id,
-        statement_document_id,
-        last_day(period),
-    )
-    .await?;
-    Ok(PostedUsage::Posted {
-        cost: Box::new(cost),
-        statement_document_id,
-        created,
-    })
-}
-
-fn last_day(period: &str) -> chrono::NaiveDate {
-    let (year, month) = period.split_once('-').expect("a validated period");
-    let (year, month): (i32, u32) = (year.parse().expect("year"), month.parse().expect("month"));
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    chrono::NaiveDate::from_ymd_opt(next_year, next_month, 1)
-        .and_then(|first| first.pred_opt())
-        .expect("a calendar month")
-}
-
-fn dollars(cents: i64) -> String {
-    format!("${}.{:02}", cents / 100, cents % 100)
-}
-
-/// The statement's text: one line per model and rate pair, and the total.
-#[must_use]
-pub fn render_statement(
-    period: &str,
-    lines: &[UsageLine],
-    total: UsageStatement,
-    source: &str,
-) -> String {
-    let mut out =
-        format!("AI model usage statement\n\nBilling month: {period}\nProvider: {USAGE_PAYEE}\n\n");
-    for line in lines {
-        let _ = writeln!(
-            out,
-            "{model}: {completions} answers; {input} tokens read at {in_rate} per million; \
-             {output} tokens written at {out_rate} per million",
-            model = line.model,
-            completions = line.completions,
-            input = line.input_tokens,
-            in_rate = dollars(line.input_rate_cents_per_mtok),
-            output = line.output_tokens,
-            out_rate = dollars(line.output_rate_cents_per_mtok),
-        );
-    }
-    let _ = writeln!(
-        out,
-        "\nCharge: {} (the provider's price with no markup; the month's usage is \
-         rounded up to the whole cent once)\nReference: {source}",
-        dollars(total.cents)
-    );
-    out
+    .rows_affected())
 }
 
 #[cfg(test)]
@@ -515,8 +363,16 @@ mod tests {
             model: "stub-model".into(),
             input_tokens: input,
             output_tokens: output,
-            input_rate_cents_per_mtok: 200,
-            output_rate_cents_per_mtok: 1_000,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            cache_read_tokens: 0,
+            rates: UsageRates {
+                input: 2_000_000,
+                output: 10_000_000,
+                ..UsageRates::default()
+            },
+            // Whole micros at $2 / $10 per million tokens.
+            cost_micros: (input * 2_000_000 + output * 10_000_000).div_ceil(1_000_000),
         }
     }
 
@@ -574,8 +430,8 @@ mod tests {
         let Some(pg) = database().await else { return };
         let client = person(&pg).await;
         let matter = project(&pg).await;
-        // Each completion alone costs 0.4¢ and would round up to 1¢;
-        // three of them cost 1.2¢ and round up to 2¢, not 3¢.
+        // Each completion alone costs 4,000 micros (0.4¢) and would round
+        // up to 1¢; three of them cost 1.2¢ and round up to 2¢, not 3¢.
         for _ in 0..3 {
             record_usage(&pg, &usage(matter, client, 2_000, 0))
                 .await
@@ -612,103 +468,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_closed_month_posts_once_as_a_receipt_backed_cost() {
-        crate::test_support::with_native_application_fixture(|db, pg| async move {
-            let lawyer = person(&pg).await;
-            let matter = project(&pg).await;
-            let storage: std::sync::Arc<dyn cloud::StorageService> =
-                std::sync::Arc::new(crate::test_support::MemoryStorage::default());
-            let mut november = usage(matter, lawyer, 2_000_000, 100_000);
-            november.period = "2026-11".into();
-            record_usage(&pg, &november).await.unwrap();
+    async fn the_purge_deletes_turns_past_thirty_days_except_under_a_legal_hold() {
+        let Some(pg) = database().await else { return };
+        let client = person(&pg).await;
+        let (matter, held) = (project(&pg).await, project(&pg).await);
+        let say = |project_id: Uuid, content: &'static str| NewWorkspaceTurn {
+            project_id,
+            person_id: client,
+            kind: TurnKind::Prompt,
+            content: content.into(),
+            tool_name: None,
+        };
+        for (project_id, content) in [(matter, "old"), (matter, "new"), (held, "held")] {
+            append(&pg, &say(project_id, content)).await.unwrap();
+        }
+        sqlx::query(
+            "UPDATE matter_workspace_turn SET inserted_at = now() - interval '31 days' \
+             WHERE content IN ('old', 'held')",
+        )
+        .execute(&pg.0)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset (storage_key, content_type, byte_size, sha256_hex, project_id, legal_hold_at) \
+             VALUES ('synthetic/held', 'text/plain', 1, '00', $1, now())",
+        )
+        .bind(held)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+        record_usage(&pg, &usage(matter, client, 2_000, 0))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_credit_movement (id, project_id, kind, amount_micros, idempotency_key) \
+             VALUES ($1, $2, 'top_up', 10000000, 'synthetic')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(matter)
+        .execute(&pg.0)
+        .await
+        .unwrap();
 
-            assert!(matches!(
-                post_month(&db, &storage, &pg, matter, lawyer, "2026-12", "2026-12").await,
-                Err(PostUsageError::Invalid(_))
-            ));
-            assert!(matches!(
-                post_month(&db, &storage, &pg, matter, lawyer, "2026-10", "2026-12").await,
-                Ok(PostedUsage::NothingToPost)
-            ));
-
-            let PostedUsage::Posted {
-                cost,
-                statement_document_id,
-                created,
-            } = post_month(&db, &storage, &pg, matter, lawyer, "2026-11", "2026-12")
-                .await
-                .unwrap()
-            else {
-                panic!("November has usage to post");
-            };
-            assert!(created);
-            // 2M tokens at $2 plus 100k at $10 per million: $4.00 + $1.00.
-            assert_eq!(cost.amount_cents, 500);
-            assert_eq!(cost.payee, USAGE_PAYEE);
+        let now = Utc::now();
+        let (first, second) =
+            tokio::join!(purge_expired_turns(&pg, now), purge_expired_turns(&pg, now));
+        assert_eq!(first.unwrap() + second.unwrap(), 1);
+        for (project_id, expected) in [(matter, "new"), (held, "held")] {
+            let turns = history(&pg, project_id).await.unwrap();
             assert_eq!(
-                cost.occurred_on,
-                chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()
+                turns
+                    .iter()
+                    .map(|turn| turn.content.as_str())
+                    .collect::<Vec<_>>(),
+                [expected]
             );
-            assert_eq!(
-                cost.source_reference.as_deref(),
-                Some(
-                    crate::project_costs::vertex_usage_source_reference(matter, "2026-11").as_str()
-                )
-            );
-            let receipt = crate::assets::find_by_id(&db, statement_document_id)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(receipt.visibility, crate::documents::visibility::CLIENT);
-            assert_eq!(receipt.kind.as_deref(), Some("receipt"));
-
-            let PostedUsage::Posted {
-                cost: again,
-                created,
-                ..
-            } = post_month(&db, &storage, &pg, matter, lawyer, "2026-11", "2026-12")
-                .await
-                .unwrap()
-            else {
-                panic!("the rerun finds the posted cost");
-            };
-            assert!(!created);
-            assert_eq!(again.id, cost.id);
-        })
-        .await;
-    }
-
-    #[test]
-    fn the_statement_names_each_rate_and_the_total() {
-        let text = render_statement(
-            "2026-11",
-            &[UsageLine {
-                model: "claude-sonnet-5-5".into(),
-                completions: 3,
-                input_tokens: 2_000_000,
-                output_tokens: 100_000,
-                input_rate_cents_per_mtok: 200,
-                output_rate_cents_per_mtok: 1_000,
-            }],
-            UsageStatement {
-                completions: 3,
-                input_tokens: 2_000_000,
-                output_tokens: 100_000,
-                cents: 500,
-            },
-            "vertex-usage::x::2026-11",
-        );
-        assert!(
-            text.contains("claude-sonnet-5-5: 3 answers; 2000000 tokens read at $2.00 per million")
-        );
-        assert!(text.contains("Charge: $5.00"));
-        assert_eq!(
-            last_day("2026-12"),
-            chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()
-        );
-        assert_eq!(
-            last_day("2028-02"),
-            chrono::NaiveDate::from_ymd_opt(2028, 2, 29).unwrap()
-        );
+        }
+        let survivors: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM matter_workspace_usage WHERE project_id = $1), \
+                    (SELECT count(*) FROM workspace_credit_movement WHERE project_id = $1)",
+        )
+        .bind(matter)
+        .fetch_one(&pg.0)
+        .await
+        .unwrap();
+        assert_eq!(survivors, (1, 1));
     }
 }

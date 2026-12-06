@@ -1393,12 +1393,19 @@ erDiagram
         string tool_name
     }
     matter_workspace_usage {
+        int cache_read_rate_micros_per_mtok
+        int cache_read_tokens
+        int cache_write_1h_rate_micros_per_mtok
+        int cache_write_1h_tokens
+        int cache_write_5m_rate_micros_per_mtok
+        int cache_write_5m_tokens
+        int cost_micros
         uuid id
-        int input_rate_cents_per_mtok
+        int input_rate_micros_per_mtok
         int input_tokens
         datetime inserted_at
         string model
-        int output_rate_cents_per_mtok
+        int output_rate_micros_per_mtok
         int output_tokens
         string period
         uuid person_id
@@ -2274,6 +2281,8 @@ erDiagram
         string offering
         string offering_name
         uuid person_id
+        int processing_fee_cents
+        uuid project_id
         datetime renewal_cancelled_at
         datetime renewal_consented_at
         string renewal_terms
@@ -2282,6 +2291,7 @@ erDiagram
         boolean stripe_cancel_at_period_end
         string stripe_checkout_session_id
         string stripe_customer_id
+        int stripe_fee_cents
         uuid stripe_firm_id
         string stripe_invoice_id
         datetime stripe_period_end
@@ -2637,6 +2647,17 @@ erDiagram
         datetime updated_at
         int visits
     }
+    workspace_credit_movement {
+        int amount_micros
+        datetime expires_at
+        uuid id
+        string idempotency_key
+        datetime inserted_at
+        string kind
+        uuid project_id
+        uuid reservation_id
+        int trust_cents
+    }
     entity }o--|| address : references
     person }o--|| address : references
     notation }o--|| answer : references
@@ -2897,6 +2918,7 @@ erDiagram
     project }o--|| project_task : references
     person }o--|| project_task_events : references
     project_task }o--|| project_task_events : references
+    project }o--|| purchase : references
     person }o--|| relationship : references
     project }o--|| relationship : references
     person }o--|| relationship_log : references
@@ -2943,3 +2965,5 @@ erDiagram
     time_entry }o--|| time_entry_proposal : references
     person }o--|| timer : references
     project }o--|| timer : references
+    project }o--|| workspace_credit_movement : references
+    workspace_credit_movement }o--|| workspace_credit_movement : references

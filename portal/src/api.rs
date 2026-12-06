@@ -786,11 +786,6 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
-            "/app/api/projects/{id}/costs/workspace-usage",
-            post(crate::project_costs_api::post_workspace_usage),
-        ),
-        (
-            "POST",
             "/app/api/projects/{id}/costs/{cost_id}/confirm",
             post(crate::project_costs_api::confirm),
         ),
@@ -5546,6 +5541,9 @@ async fn transition_matter(
     } else {
         close_project_calendar(&state, updated).await
     };
+    if updated.status == "closed" {
+        settle_workspace_credit(&state, &updated).await?;
+    }
     // The private Slack channel follows the matter's status right away; the
     // Nightly Project Update is the backstop. A provider fault is logged,
     // never a failed lifecycle move.
@@ -5566,6 +5564,41 @@ async fn transition_matter(
         .await
         .redact(&mut updated);
     Ok(Json(updated).into_response())
+}
+
+/// Closing a Workspace matter settles its Workspace Credit: the balance pays
+/// any outstanding invoice, then the rest is refunded. Each step is keyed, so
+/// repeating the close retries only what did not finish.
+async fn settle_workspace_credit(
+    state: &ApiState,
+    project: &store::projects::Project,
+) -> Result<(), ApiError> {
+    let (true, Some(firm)) = (
+        store::matter_workspace::offered_for_brand(&project.brand),
+        project.firm_id,
+    ) else {
+        return Ok(());
+    };
+    let pg = store::postgres::PostgresDb::from_env()
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    let settled = store::workspace_credit::close_out(
+        &state.application_store,
+        &pg,
+        firm,
+        project.id,
+        chrono::Utc::now().date_naive(),
+    )
+    .await
+    .map_err(|error| ApiError::Db(error.to_string()))?;
+    tracing::info!(
+        target: "audit",
+        project_id = %project.id,
+        applied_cents = settled.applied_cents,
+        refunded_cents = settled.refunded_cents,
+        "workspace credit settled at close"
+    );
+    Ok(())
 }
 
 async fn prepare_pitch_close(

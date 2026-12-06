@@ -1182,6 +1182,7 @@ The web application hosts DBOS and its authenticated ingress. These switches ena
 | `NAVIGATOR_DBOS_RETENTION_PURGE_ENABLED` | Registers the retention purge in web. Requires Firm authority config. |
 | `NAVIGATOR_DBOS_SENT_EMAIL_EXPORT_ENABLED` | Registers the sent email export in web. |
 | `NAVIGATOR_DBOS_SOURCE_IMPORT_ENABLED` | Registers source import in web. |
+| `NAVIGATOR_DBOS_WORKSPACE_CREDIT_RECONCILIATION_ENABLED` | Registers the monthly Workspace Credit reconciliation. |
 
 Project Calendar membership runs for Firms with a Google Workspace calendar owner in Firm Settings. See the [DBOS
 runbook](../../../../docs/dbos-durability.md) for schedule ownership and recovery.

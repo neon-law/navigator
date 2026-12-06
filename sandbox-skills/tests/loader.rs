@@ -68,3 +68,22 @@ fn repeated_ids_render_once() {
 fn empty_selection_renders_nothing() {
     assert!(render_system_context(&[]).is_empty());
 }
+
+#[test]
+fn a_workspace_skill_renders_and_an_unknown_one_fails_closed() {
+    use sandbox_skills::{resolve_workspace, workspace_catalog};
+    let id = SkillId::new("divorce-client-questions");
+    assert_eq!(
+        resolve_workspace(std::slice::from_ref(&id)).unwrap().len(),
+        1
+    );
+    assert_eq!(workspace_catalog()[0].name, "divorce-client-questions");
+    let context = render_system_context(std::slice::from_ref(&id));
+    assert!(context.starts_with("# Matter Workspace skill: divorce-client-questions"));
+    assert!(context.contains("Answering a divorce client's questions"));
+    let unknown = SkillId::new("no-such-skill");
+    assert_eq!(
+        resolve_workspace(&[id, unknown.clone()]).unwrap_err(),
+        unknown
+    );
+}

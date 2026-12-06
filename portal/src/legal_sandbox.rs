@@ -626,25 +626,32 @@ async fn model_backend(
         .ok_or(SandboxExchangeError::NoModelBackend)
 }
 
-/// The production Vertex provider, minted once per process from the
-/// environment and memoized. `None` when the deployment names no GCP project
-/// or has no Application Default Credentials. The Matter Workspace completes
-/// against the same provider.
+/// The production Vertex provider on the global endpoint, minted once per
+/// process from the environment and memoized. `None` when the deployment
+/// names no GCP project or has no Application Default Credentials.
 pub(crate) async fn production_model() -> Option<Arc<dyn ModelProvider>> {
-    // A failed mint is not cached: the next exchange tries again.
     static VERTEX: tokio::sync::OnceCell<Arc<dyn ModelProvider>> =
         tokio::sync::OnceCell::const_new();
-    VERTEX
-        .get_or_try_init(|| async {
-            let project = std::env::var("GOOGLE_CLOUD_PROJECT").map_err(|_| ())?;
-            let token = gateway::adc_token_provider().await.map_err(|_| ())?;
-            Ok::<_, ()>(
-                Arc::new(gateway::VertexProvider::new(project, token)) as Arc<dyn ModelProvider>
-            )
-        })
-        .await
-        .ok()
-        .cloned()
+    vertex_model(&VERTEX, "global").await
+}
+
+/// The Sonnet provider at `location`, memoized in `cell`. A failed mint is
+/// not cached: the next exchange tries again.
+pub(crate) async fn vertex_model(
+    cell: &tokio::sync::OnceCell<Arc<dyn ModelProvider>>,
+    location: &str,
+) -> Option<Arc<dyn ModelProvider>> {
+    cell.get_or_try_init(|| async {
+        let project = std::env::var("GOOGLE_CLOUD_PROJECT").map_err(|_| ())?;
+        let token = gateway::adc_token_provider().await.map_err(|_| ())?;
+        let provider =
+            gateway::VertexProvider::new(project, gateway::rates::SONNET_5_5, location, token)
+                .map_err(|error| tracing::error!(%error, "vertex provider refused"))?;
+        Ok::<_, ()>(Arc::new(provider) as Arc<dyn ModelProvider>)
+    })
+    .await
+    .ok()
+    .cloned()
 }
 
 /// The completion request's messages, built from the stored transcript:

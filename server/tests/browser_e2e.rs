@@ -7752,3 +7752,57 @@ async fn a_lawyer_changes_the_sample_project_calendar_invitation_setting() {
     }
     browser.close().await.unwrap();
 }
+
+/// The firm side of a Workspace matter sees its credit balance in the page a
+/// real browser renders. Firm-side participants never see the add-credit
+/// link; a client's view lives on the Brand's own host, where the server and
+/// rendering tests cover the link at zero.
+#[tokio::test]
+async fn matter_workspace_shows_the_firm_the_credit_balance() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    let db = postgres_browser_store().await.unwrap();
+    let pg = store::postgres::PostgresDb::application().await.unwrap();
+    let lawyer = store::persons::find_by_email_ci(&db, "lawyer@neonlaw.com")
+        .await
+        .unwrap()
+        .unwrap();
+    let project = store::test_support::seed_project(&db, "Synthetic workspace credit").await;
+    store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO brand (name, brand_key) VALUES ('Daybridge', 'daybridge') \
+         ON CONFLICT (brand_key) DO NOTHING",
+    )
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE project SET brand = 'daybridge' WHERE id = $1")
+        .bind(project.id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+
+    login_as_lawyer(&browser).await;
+    browser
+        .goto(&format!(
+            "{}/app/projects/{}/workspace",
+            base_url(),
+            project.code
+        ))
+        .await
+        .unwrap();
+    wait_for_text(&browser, "Workspace credit", Duration::from_secs(20)).await;
+    let balance = browser
+        .find(Locator::Id("matter-workspace-balance"))
+        .await
+        .unwrap();
+    assert_eq!(balance.text().await.unwrap(), "$0.00");
+    assert!(browser
+        .find(Locator::Id("matter-workspace-top-up-link"))
+        .await
+        .is_err());
+    browser.close().await.unwrap();
+}

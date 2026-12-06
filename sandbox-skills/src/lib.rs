@@ -59,6 +59,35 @@ pub fn catalog() -> &'static [SandboxSkill] {
     })
 }
 
+const DIVORCE_CLIENT_QUESTIONS: &str =
+    include_str!("../workspace/divorce-client-questions/SKILL.md");
+
+/// First-party skills a Brand's Matter Workspace may load, under
+/// `../workspace/<id>/SKILL.md`. A Brand declares which of these its workspace
+/// loads; see `store::matter_workspace::WORKSPACE_SKILLS`.
+pub fn workspace_catalog() -> &'static [SandboxSkill] {
+    static CATALOG: std::sync::OnceLock<[SandboxSkill; 1]> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| [skill("divorce-client-questions", DIVORCE_CLIENT_QUESTIONS)])
+}
+
+/// Resolve every id against the [`workspace_catalog`]. Unlike the Legal
+/// Sandbox, a Matter Workspace fails closed: the first unknown id is
+/// returned as the error.
+///
+/// # Errors
+///
+/// The first id the catalog does not hold.
+pub fn resolve_workspace(ids: &[SkillId]) -> Result<Vec<&'static SandboxSkill>, SkillId> {
+    ids.iter()
+        .map(|id| {
+            workspace_catalog()
+                .iter()
+                .find(|skill| skill.id == *id)
+                .ok_or_else(|| id.clone())
+        })
+        .collect()
+}
+
 fn skill(id: &str, markdown: &'static str) -> SandboxSkill {
     let (name, description) = parse_frontmatter(markdown);
     SandboxSkill {
@@ -102,15 +131,21 @@ pub fn get(id: &SkillId) -> Option<&'static SandboxSkill> {
 #[must_use]
 pub fn render_system_context(skill_ids: &[SkillId]) -> String {
     let requested: HashSet<&SkillId> = skill_ids.iter().collect();
+    let headed = |heading: &'static str| {
+        move |skill: &SandboxSkill| {
+            format!("# {heading} skill: {}\n\n{}", skill.name, skill.markdown)
+        }
+    };
     let sections: Vec<String> = catalog()
         .iter()
         .filter(|skill| requested.contains(&skill.id))
-        .map(|skill| {
-            format!(
-                "# Legal Sandbox skill: {}\n\n{}",
-                skill.name, skill.markdown
-            )
-        })
+        .map(headed("Legal Sandbox"))
+        .chain(
+            workspace_catalog()
+                .iter()
+                .filter(|skill| requested.contains(&skill.id))
+                .map(headed("Matter Workspace")),
+        )
         .collect();
     sections.join("\n\n---\n\n")
 }

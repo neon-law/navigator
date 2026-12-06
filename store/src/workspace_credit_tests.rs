@@ -1,0 +1,289 @@
+use super::*;
+use crate::test_support::{
+    project_brand_for_firm, seed_firm_with_new_brand, seed_project_notation, seed_project_on_firm,
+    with_native_application_fixture,
+};
+
+const DOLLAR: i64 = 1_000_000;
+
+/// A Project on a fresh Firm with an engagement notation, and its Firm.
+async fn matter(db: &ApplicationStore) -> (Uuid, Uuid) {
+    let tag = Uuid::new_v4().simple().to_string();
+    let (firm, admin) = seed_firm_with_new_brand(db, &format!("synthetic{}", &tag[..10])).await;
+    assert!(!project_brand_for_firm(db, firm).await.is_empty());
+    let project = seed_project_on_firm(db, Some(firm), "Workspace credit matter").await;
+    seed_project_notation(db, project.id, admin, Some("onboarding")).await;
+    (firm, project.id)
+}
+
+#[tokio::test]
+async fn two_parallel_reservations_cannot_both_pass_on_a_balance_that_covers_one() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-1")
+            .await
+            .unwrap();
+        let (a, b) = tokio::join!(
+            reserve(&pg, firm, project, 6 * DOLLAR, "completion-a"),
+            reserve(&pg, firm, project, 6 * DOLLAR, "completion-b"),
+        );
+        let outcomes = [a.is_ok(), b.is_ok()];
+        assert_eq!(outcomes.iter().filter(|ok| **ok).count(), 1, "{outcomes:?}");
+        let refused = if a.is_ok() { b } else { a };
+        assert!(matches!(
+            refused,
+            Err(CreditError::Insufficient {
+                available_micros: 4_000_000
+            })
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn settling_below_the_reservation_releases_the_difference_to_the_micro() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-1")
+            .await
+            .unwrap();
+        let hold = reserve(&pg, firm, project, 2 * DOLLAR, "completion-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            balance(&pg, firm, project)
+                .await
+                .unwrap()
+                .available_micros(),
+            8 * DOLLAR
+        );
+        settle(&db, &pg, firm, &hold, 7_095).await.unwrap();
+        let after = balance(&pg, firm, project).await.unwrap();
+        assert_eq!(after.settled_micros, 10 * DOLLAR - 7_095);
+        assert_eq!(after.available_micros(), 10 * DOLLAR - 7_095);
+        assert_eq!(after.display_cents(), 999);
+        // A replayed settlement changes nothing; a release after it neither.
+        settle(&db, &pg, firm, &hold, 7_095).await.unwrap();
+        release(&pg, firm, &hold).await.unwrap();
+        assert_eq!(balance(&pg, firm, project).await.unwrap(), after);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn replaying_a_top_up_or_debit_with_the_same_key_changes_nothing() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        assert!(top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-1")
+            .await
+            .unwrap());
+        assert!(!top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-1")
+            .await
+            .unwrap());
+        assert!(debit(&db, &pg, firm, project, DOLLAR, "invoice-1")
+            .await
+            .unwrap());
+        assert!(!debit(&db, &pg, firm, project, DOLLAR, "invoice-1")
+            .await
+            .unwrap());
+        assert_eq!(
+            balance(&pg, firm, project).await.unwrap().settled_micros,
+            9 * DOLLAR
+        );
+        assert_eq!(
+            trust_position(&db, project).await.unwrap().unearned_cents(),
+            900
+        );
+        assert!(matches!(
+            top_up(&db, &pg, firm, project, 10 * DOLLAR + 1, "purchase-2").await,
+            Err(CreditError::Invalid(_))
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_expired_reservation_is_released_by_the_sweep() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-1")
+            .await
+            .unwrap();
+        let hold = reserve(&pg, firm, project, 3 * DOLLAR, "completion-1")
+            .await
+            .unwrap();
+        assert_eq!(sweep_expired(&pg, Utc::now()).await.unwrap(), 0);
+        let later = hold.expires_at + Duration::seconds(1);
+        assert_eq!(sweep_expired(&pg, later).await.unwrap(), 1);
+        assert_eq!(sweep_expired(&pg, later).await.unwrap(), 0);
+        assert_eq!(
+            balance(&pg, firm, project)
+                .await
+                .unwrap()
+                .available_micros(),
+            10 * DOLLAR
+        );
+        assert!(matches!(
+            settle(&db, &pg, firm, &hold, 1).await,
+            Err(CreditError::ReservationClosed)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_project_on_another_firm_cannot_read_or_move_the_balance() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        let (other_firm, _) = matter(&db).await;
+        top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-1")
+            .await
+            .unwrap();
+        assert!(matches!(
+            balance(&pg, other_firm, project).await,
+            Err(CreditError::NotFound)
+        ));
+        assert!(matches!(
+            reserve(&pg, other_firm, project, 1, "completion-1").await,
+            Err(CreditError::NotFound)
+        ));
+        assert!(matches!(
+            top_up(&db, &pg, other_firm, project, DOLLAR, "purchase-2").await,
+            Err(CreditError::NotFound)
+        ));
+        assert_eq!(
+            balance(&pg, firm, project).await.unwrap().settled_micros,
+            10 * DOLLAR
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_credit_balance_equals_the_unearned_workspace_funds_in_trust() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-1")
+            .await
+            .unwrap();
+        // Sub-cent debits: trust draws a cent only as the rounded-down
+        // balance falls past one.
+        for (n, cost) in [7_095_i64, 2_000, 950, 12_345].into_iter().enumerate() {
+            let hold = reserve(&pg, firm, project, DOLLAR, &format!("completion-{n}"))
+                .await
+                .unwrap();
+            settle(&db, &pg, firm, &hold, cost).await.unwrap();
+            let credit = balance(&pg, firm, project).await.unwrap();
+            let trust = trust_position(&db, project).await.unwrap();
+            assert_eq!(trust.unearned_cents(), credit.display_cents());
+        }
+        top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-2")
+            .await
+            .unwrap();
+        let credit = balance(&pg, firm, project).await.unwrap();
+        let trust = trust_position(&db, project).await.unwrap();
+        assert_eq!(trust.deposited_cents, 2_000);
+        assert_eq!(credit.settled_micros, 20 * DOLLAR - 22_390);
+        assert_eq!(trust.unearned_cents(), credit.display_cents());
+        assert_eq!(trust.unearned_cents(), 1_997);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn closing_pays_the_outstanding_invoice_first_and_refunds_the_rest_once() {
+    use crate::matter_invoices::{self, NewRecord, Source, Status};
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        top_up(&db, &pg, firm, project, 4 * DOLLAR, "purchase-1")
+            .await
+            .unwrap();
+        let invoice = matter_invoices::record(
+            project,
+            None,
+            &NewRecord {
+                source: Source::Other,
+                external_id: "synthetic-invoice-1".into(),
+                amount_cents: 300,
+                currency: "USD".into(),
+                status: Status::Sent,
+                reference: None,
+                issued_on: None,
+                due_on: None,
+                payer: None,
+                memo: None,
+                client_visible: true,
+                receipt_document_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let today = Utc::now().date_naive();
+        let closed = close_out(&db, &pg, firm, project, today).await.unwrap();
+        assert_eq!(
+            closed,
+            CloseOut {
+                applied_cents: 300,
+                refunded_cents: 100
+            }
+        );
+        let paid = matter_invoices::find(project, invoice.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(paid.balance_due_cents(), 0);
+        assert_eq!(balance(&pg, firm, project).await.unwrap().settled_micros, 0);
+        let trust = trust_position(&db, project).await.unwrap();
+        assert_eq!(trust.unearned_cents(), 0);
+        let again = close_out(&db, &pg, firm, project, today).await.unwrap();
+        assert_eq!(again.refunded_cents, 0);
+        assert_eq!(
+            matter_invoices::payments(invoice.id).await.unwrap().len(),
+            1
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_month_book_reports_a_one_cent_difference_between_credit_and_trust() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        let (quiet_firm, quiet) = matter(&db).await;
+        let from = Utc::now() - Duration::minutes(1);
+        for (firm, project) in [(firm, project), (quiet_firm, quiet)] {
+            top_up(&db, &pg, firm, project, 10 * DOLLAR, "purchase-1")
+                .await
+                .unwrap();
+            let hold = reserve(&pg, firm, project, DOLLAR, "completion-1")
+                .await
+                .unwrap();
+            settle(&db, &pg, firm, &hold, 25_000).await.unwrap();
+        }
+        // A credit movement with no trust posting: the ledgers now differ by a cent.
+        sqlx::query(
+            "INSERT INTO workspace_credit_movement (id, project_id, kind, amount_micros, idempotency_key) \
+             VALUES ($1, $2, 'adjustment', 10000, 'unposted')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(project)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+        let to = Utc::now() + Duration::minutes(1);
+        let period = Utc::now().format("%Y-%m").to_string();
+        let book = month_book(&db, &pg, &period, (from, to)).await.unwrap();
+        assert_eq!(
+            book.mismatches,
+            vec![Mismatch {
+                project_id: project,
+                credit_cents: 998,
+                trust_unearned_cents: 997,
+            }]
+        );
+        assert_eq!(book.completion_debit_micros, 50_000);
+        assert_eq!(book.debit_trust_cents, 6);
+        assert_eq!(book.trust_draw_cents, book.debit_trust_cents);
+    })
+    .await;
+}

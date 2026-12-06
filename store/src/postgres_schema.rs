@@ -1588,6 +1588,9 @@ mod tests {
             ("20261205083000_firm_mail_provider.sql", include_str!("../postgres/migrations/20261205083000_firm_mail_provider.sql")),
             ("20261205084000_create_assistant_chat.sql", include_str!("../postgres/migrations/20261205084000_create_assistant_chat.sql")),
             ("20261206010000_project_calendar_invitations.sql", include_str!("../postgres/migrations/20261206010000_project_calendar_invitations.sql")),
+            ("20261206020000_matter_workspace_usage_micros.sql", include_str!("../postgres/migrations/20261206020000_matter_workspace_usage_micros.sql")),
+            ("20261206020100_workspace_credit.sql", include_str!("../postgres/migrations/20261206020100_workspace_credit.sql")),
+            ("20261206020200_credit_top_up.sql", include_str!("../postgres/migrations/20261206020200_credit_top_up.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

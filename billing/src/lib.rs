@@ -2,6 +2,7 @@
 
 pub mod gcp_cost;
 pub mod gcp_cost_daily;
+pub mod partner_model;
 pub mod stripe;
 
 pub use gcp_cost::{

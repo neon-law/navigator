@@ -19,6 +19,8 @@ path = "src/lib.rs"
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
+# The rate table is dated; a completion is priced at the row in effect today.
+chrono.workspace = true
 # ADC token minting for the Vertex REST API, mirroring `billing`'s
 # `gcp_cost` BigQuery client. Isolated to the Vertex module — the stub
 # needs neither.
@@ -41,7 +43,6 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-chrono.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # Exercise conditional ledger debits using the PostgreSQL test fixture.
 store = { workspace = true, features = ["test-support"] }

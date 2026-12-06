@@ -7584,3 +7584,70 @@ CREATE TABLE project_calendar_guest_override (
     person_ids UUID[] NOT NULL,
     PRIMARY KEY (project_id, calendar_id, event_id)
 );
+
+-- Migration: 20261206020000_matter_workspace_usage_micros.sql
+-- Matter Workspace usage is priced in integer USD micros per million tokens
+-- from the gateway's dated rate table, so sub-cent list prices are exact.
+-- Each row also carries the cache-write and cache-read tokens Vertex reports
+-- and the completion's cost, rounded up once to the whole micro. Rows written
+-- in cents per million tokens convert exactly (one cent is 10,000 micros).
+ALTER TABLE matter_workspace_usage ADD COLUMN cache_write_5m_tokens BIGINT NOT NULL DEFAULT 0 CHECK (cache_write_5m_tokens >= 0);
+ALTER TABLE matter_workspace_usage ADD COLUMN cache_write_1h_tokens BIGINT NOT NULL DEFAULT 0 CHECK (cache_write_1h_tokens >= 0);
+ALTER TABLE matter_workspace_usage ADD COLUMN cache_read_tokens BIGINT NOT NULL DEFAULT 0 CHECK (cache_read_tokens >= 0);
+ALTER TABLE matter_workspace_usage ADD COLUMN input_rate_micros_per_mtok BIGINT CHECK (input_rate_micros_per_mtok >= 0);
+ALTER TABLE matter_workspace_usage ADD COLUMN output_rate_micros_per_mtok BIGINT CHECK (output_rate_micros_per_mtok >= 0);
+ALTER TABLE matter_workspace_usage ADD COLUMN cache_write_5m_rate_micros_per_mtok BIGINT NOT NULL DEFAULT 0 CHECK (cache_write_5m_rate_micros_per_mtok >= 0);
+ALTER TABLE matter_workspace_usage ADD COLUMN cache_write_1h_rate_micros_per_mtok BIGINT NOT NULL DEFAULT 0 CHECK (cache_write_1h_rate_micros_per_mtok >= 0);
+ALTER TABLE matter_workspace_usage ADD COLUMN cache_read_rate_micros_per_mtok BIGINT NOT NULL DEFAULT 0 CHECK (cache_read_rate_micros_per_mtok >= 0);
+ALTER TABLE matter_workspace_usage ADD COLUMN cost_micros BIGINT CHECK (cost_micros >= 0);
+
+DO $$
+BEGIN
+    UPDATE matter_workspace_usage
+    SET input_rate_micros_per_mtok = input_rate_cents_per_mtok * 10000,
+        output_rate_micros_per_mtok = output_rate_cents_per_mtok * 10000,
+        cost_micros = ceil((input_tokens::NUMERIC * input_rate_cents_per_mtok
+                            + output_tokens::NUMERIC * output_rate_cents_per_mtok) / 100)::BIGINT;
+END $$;
+
+ALTER TABLE matter_workspace_usage ALTER COLUMN input_rate_micros_per_mtok SET NOT NULL;
+ALTER TABLE matter_workspace_usage ALTER COLUMN output_rate_micros_per_mtok SET NOT NULL;
+ALTER TABLE matter_workspace_usage ALTER COLUMN cost_micros SET NOT NULL;
+ALTER TABLE matter_workspace_usage DROP COLUMN input_rate_cents_per_mtok;
+ALTER TABLE matter_workspace_usage DROP COLUMN output_rate_cents_per_mtok;
+
+-- Migration: 20261206020100_workspace_credit.sql
+-- Workspace Credit: a Project's prepaid balance for Matter Workspace usage, in
+-- integer USD micros. Movements are append-only; the balance is their sum.
+-- A top-up, debit, or refund also moves client money in trust (store::trust);
+-- a reservation and its release only hold available balance and never do.
+CREATE TABLE workspace_credit_movement (
+    id UUID PRIMARY KEY,
+    project_id UUID NOT NULL REFERENCES project (id),
+    kind TEXT NOT NULL CHECK (kind IN ('top_up', 'reservation', 'release', 'debit', 'refund', 'adjustment')),
+    amount_micros BIGINT NOT NULL CHECK (amount_micros >= 0 OR kind = 'adjustment'),
+    idempotency_key TEXT NOT NULL,
+    reservation_id UUID REFERENCES workspace_credit_movement (id),
+    expires_at TIMESTAMPTZ,
+    trust_cents BIGINT NOT NULL DEFAULT 0,
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, kind, idempotency_key),
+    CHECK ((kind = 'reservation') = (expires_at IS NOT NULL))
+);
+CREATE INDEX workspace_credit_movement_project ON workspace_credit_movement (project_id, id);
+CREATE UNIQUE INDEX workspace_credit_movement_settles_once ON workspace_credit_movement (reservation_id) WHERE reservation_id IS NOT NULL;
+
+-- Migration: 20261206020200_credit_top_up.sql
+-- A Credit Top-Up is a one-time Purchase that adds Workspace Credit to one
+-- Project. It is paid through hosted Checkout on the Stripe account of the
+-- matter state's trust route, so the top-up reaches trust in full. The client
+-- also pays Stripe's processing fee at cost as a separate line, recorded here
+-- beside the fee Stripe actually charged once payment is verified.
+ALTER TABLE purchase ADD COLUMN project_id UUID REFERENCES project (id);
+ALTER TABLE purchase ADD COLUMN processing_fee_cents BIGINT CHECK (processing_fee_cents >= 0);
+ALTER TABLE purchase ADD COLUMN stripe_fee_cents BIGINT CHECK (stripe_fee_cents >= 0);
+ALTER TABLE purchase ADD CONSTRAINT purchase_credit_top_up CHECK ((project_id IS NULL AND processing_fee_cents IS NULL AND stripe_fee_cents IS NULL) OR (project_id IS NOT NULL AND processing_fee_cents IS NOT NULL AND cadence = 'once' AND amount_cents >= 1000 AND stripe_account_id IS NOT NULL AND stripe_invoice_id IS NULL));
+ALTER TABLE purchase DROP CONSTRAINT purchase_stripe_admission;
+ALTER TABLE purchase ADD CONSTRAINT purchase_stripe_admission CHECK ((stripe_account_id IS NULL AND stripe_firm_id IS NULL AND stripe_invoice_id IS NULL) OR (stripe_account_id IS NOT NULL AND stripe_firm_id IS NOT NULL AND external_invoice_id IS NULL AND ((cadence = 'once' AND renewal_terms IS NULL AND (stripe_checkout_session_id IS NULL OR project_id IS NOT NULL)) OR (cadence <> 'once' AND renewal_terms IS NOT NULL AND btrim(renewal_terms) <> '' AND renewal_consented_at IS NOT NULL AND stripe_invoice_id IS NULL))));
+ALTER TABLE purchase DROP CONSTRAINT purchase_stripe_activation;
+ALTER TABLE purchase ADD CONSTRAINT purchase_stripe_activation CHECK (stripe_account_id IS NULL OR state <> 'active' OR (cadence = 'once' AND (stripe_invoice_id IS NOT NULL OR (project_id IS NOT NULL AND stripe_checkout_session_id IS NOT NULL AND stripe_fee_cents IS NOT NULL))) OR (cadence <> 'once' AND stripe_customer_id IS NOT NULL AND stripe_subscription_id IS NOT NULL AND stripe_period_end IS NOT NULL));
