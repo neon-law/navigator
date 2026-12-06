@@ -60,6 +60,9 @@ impl Plan {
             }
         }
         Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "confidential_forms": statewide.iter().copied().filter(|code| {
+                matches!(*code, forms::washington::CONFIDENTIAL_INFORMATION | "wa__po_003")
+            }).collect::<Vec<_>>(),
             "statewide_forms": statewide,
             "local_filing": {
                 "county": self.county,
@@ -70,7 +73,12 @@ impl Plan {
     }
 }
 
-pub(super) fn check(code: &str, answers_file: &Path, pdf_file: &Path) -> Result<String> {
+pub(super) fn check(
+    code: &str,
+    answers_file: &Path,
+    pdf_file: &Path,
+    new_case: bool,
+) -> Result<String> {
     ensure!(
         forms::washington::is_family_form(code),
         "supply a Washington family-law form code"
@@ -78,7 +86,11 @@ pub(super) fn check(code: &str, answers_file: &Path, pdf_file: &Path) -> Result<
     let mut expected_names = forms::manifest(code).context("form has no field manifest")?;
     let answers =
         crate::answers_file::pdf_fields(crate::answers_file::load_answers_file(answers_file)?)?;
-    let missing = forms::washington::review_questions(code, &answers)?;
+    let missing = if new_case {
+        forms::washington::review_opening_questions(code, &answers)?
+    } else {
+        forms::washington::review_questions(code, &answers)?
+    };
     ensure!(
         missing.is_empty(),
         "confirm these form answers: {}",
@@ -111,6 +123,14 @@ pub(super) fn check(code: &str, answers_file: &Path, pdf_file: &Path) -> Result<
         "the review PDF does not match the official field manifest"
     );
     let fields = forms::fill_values(code, &answers)?.context("form has no answer mapping")?;
+    let case_number = forms::washington::CASE_NUMBER_FIELD;
+    if new_case && !fields.contains_key(case_number) {
+        ensure!(
+            pdf::acroform::read_field_value(&actual, case_number)
+                .is_none_or(|value| value.trim().is_empty()),
+            "review PDF contains a case number absent from the supplied Answers"
+        );
+    }
     for (name, value) in fields {
         let actual_value = pdf::acroform::read_field_value(&actual, &name);
         ensure!(
@@ -121,4 +141,41 @@ pub(super) fn check(code: &str, answers_file: &Path, pdf_file: &Path) -> Result<
     Ok(format!(
         "Verified {pages} Washington review page(s) and their confirmed Answers."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn immediate_order_plan_flags_confidential_forms_for_separate_review() {
+        let plan = Plan {
+            children: false,
+            immediate_order: true,
+            temporary_order: false,
+            fee_waiver: false,
+            hearing_notice: false,
+            county: Some("Example County".into()),
+            filing_provider: None,
+            filing_fee_cents: None,
+        };
+        let output: serde_json::Value = serde_json::from_str(&plan.render().unwrap()).unwrap();
+        assert_eq!(
+            output["confidential_forms"],
+            serde_json::json!(["wa__fl_all_family_001", "wa__po_003"])
+        );
+        assert_eq!(
+            output["statewide_forms"],
+            serde_json::json!([
+                "wa__domestic_case_cover_sheet",
+                "wa__fl_divorce_200",
+                "wa__fl_divorce_201",
+                "wa__fl_all_family_001",
+                "wa__fl_divorce_221",
+                "wa__fl_divorce_222",
+                "wa__po_003"
+            ])
+        );
+        assert!(output["local_filing"]["fee_cents"].is_null());
+    }
 }

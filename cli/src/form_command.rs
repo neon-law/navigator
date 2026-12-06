@@ -36,6 +36,9 @@ pub(crate) enum FormCmd {
         answers_file: PathBuf,
         #[arg(long)]
         pdf: PathBuf,
+        /// Review an opening packet before the clerk assigns a case number.
+        #[arg(long)]
+        new_case: bool,
     },
 }
 
@@ -47,7 +50,8 @@ pub(crate) async fn run(action: FormCmd) -> ExitCode {
             form,
             answers_file,
             pdf,
-        } => crate::form_washington::check(&form, &answers_file, &pdf),
+            new_case,
+        } => crate::form_washington::check(&form, &answers_file, &pdf, new_case),
     };
     crate::billing::finish("form", result)
 }

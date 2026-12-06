@@ -249,13 +249,8 @@ fn reauthor_source(root: &Path, code: &str, source: &Path) -> anyhow::Result<()>
     let states = questionnaire_states(root, form.object_path)?;
     let layout_path = local_blank.with_extension("layout.toml");
     let reauthored = if layout_path.is_file() {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Layout {
-            form_code: String,
-            field: Vec<pdf::acroform::PositionedField>,
-        }
-        let layout: Layout = toml::from_str(&std::fs::read_to_string(layout_path)?)?;
+        let layout: forms::reauthor::PositionedLayout<pdf::acroform::PositionedField> =
+            toml::from_str(&std::fs::read_to_string(layout_path)?)?;
         anyhow::ensure!(
             layout.form_code == code,
             "the layout declares a different form code"

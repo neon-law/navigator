@@ -15,7 +15,7 @@
 //! unflattened, so a reviewer can open the fields in a PDF reader before
 //! the walk's lawyer-review step freezes the approved values.
 //!
-//! Blank bytes come from one of two pinned sources, verified against the
+//! Blank bytes come from pinned sources, verified against the
 //! form's sha-256 pin either way (LAW-19 — never a silent fresh download
 //! that changes bytes between runs):
 //!
@@ -25,7 +25,9 @@
 //!    `forms re-author` follow so a re-vendor verifies without a rebuild;
 //! 2. the local blank cache, keyed on the template's `origin_url` plus
 //!    the effective content hash, populated by a pin-verified download
-//!    when no working copy exists.
+//!    when no working copy exists. If assets are unavailable for a
+//!    Washington pattern form, the reviewed layout can reproduce the
+//!    canonical blank from its pinned public source.
 //!
 //! Under `--ci` only cached or vendored bytes are read: a miss refuses
 //! rather than reaching the network.
@@ -274,10 +276,80 @@ fn resolve_blank(
         ));
     }
 
-    let bytes = fetch_from_assets(form.code)?;
-    verify_pin(&pin, &bytes, form)?;
+    let bytes = match fetch_from_assets(form.code) {
+        Ok(bytes) => {
+            verify_pin(&pin, &bytes, form)?;
+            bytes
+        }
+        Err(error) => {
+            let Some((source_pin, layout)) = forms::washington::source_layout(form.code) else {
+                return Err(error);
+            };
+            let official = fetch_official_blank(form.origin_url)
+                .map_err(|source_error| format!("assets unavailable ({error}); {source_error}"))?;
+            author_pinned_source(form.code, &official, source_pin, layout, &pin)?
+        }
+    };
     cache_put(origin_url, &pin, &bytes)?;
     Ok(bytes)
+}
+
+fn author_pinned_source(
+    code: &str,
+    official: &[u8],
+    source_pin: &str,
+    layout: &str,
+    canonical_pin: &str,
+) -> Result<Vec<u8>, String> {
+    forms::verify_sha256(source_pin, official).map_err(|error| {
+        format!(
+            "the official source changed for `{code}` ({error}); review and re-vendor the blank"
+        )
+    })?;
+    let layout: forms::reauthor::PositionedLayout<pdf::acroform::PositionedField> =
+        toml::from_str(layout)
+            .map_err(|error| format!("read the reviewed `{code}` layout: {error}"))?;
+    if layout.form_code != code {
+        return Err(format!("the reviewed layout does not name form `{code}`"));
+    }
+    let blank = pdf::acroform::with_positioned_fields(official, &layout.field)
+        .map_err(|error| format!("author the reviewed `{code}` layout: {error}"))?;
+    forms::verify_sha256(canonical_pin, &blank).map_err(|error| {
+        format!("the reviewed layout does not reproduce the `{code}` canonical blank ({error})")
+    })?;
+    Ok(blank)
+}
+
+fn fetch_official_blank(url: &str) -> Result<Vec<u8>, String> {
+    const MAX_OFFICIAL_BYTES: usize = 32 * 1024 * 1024;
+    let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
+    runtime.block_on(async {
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|error| error.to_string())?;
+        let mut response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|error| format!("fetch the official blank: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "official blank download returned {}",
+                response.status()
+            ));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+            if bytes.len() + chunk.len() > MAX_OFFICIAL_BYTES {
+                return Err("official blank exceeds the 32 MiB limit".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    })
 }
 
 /// Verify `bytes` against the effective pin — the content hash the
@@ -362,6 +434,55 @@ pub(crate) async fn fetch_from_site(
 #[cfg(test)]
 mod tests {
     use super::render;
+
+    #[test]
+    fn a_public_source_must_match_both_pins_before_becoming_a_review_blank() {
+        let source = pdf::blank_acroform(&[]);
+        let layout = r#"
+form_code = "example__official"
+
+[[field]]
+name = "custom_text__name"
+page = 1
+rect = [40.0, 550.0, 200.0, 560.0]
+"#;
+        let positioned = [pdf::acroform::PositionedField {
+            name: "custom_text__name".into(),
+            page: 1,
+            rect: [40.0, 550.0, 200.0, 560.0],
+            checkbox: false,
+        }];
+        let expected = pdf::acroform::with_positioned_fields(&source, &positioned).unwrap();
+        let source_pin = forms::sha256_hex(&source);
+        let canonical_pin = forms::sha256_hex(&expected);
+        let result = super::author_pinned_source(
+            "example__official",
+            &source,
+            &source_pin,
+            layout,
+            &canonical_pin,
+        )
+        .unwrap();
+        assert_eq!(result, expected);
+        assert!(super::author_pinned_source(
+            "example__official",
+            b"changed",
+            &source_pin,
+            layout,
+            &canonical_pin
+        )
+        .unwrap_err()
+        .contains("official source changed"));
+        assert!(super::author_pinned_source(
+            "example__official",
+            &source,
+            &source_pin,
+            layout,
+            &source_pin
+        )
+        .unwrap_err()
+        .contains("canonical blank"));
+    }
 
     #[test]
     fn uncatalogued_forms_require_a_project_pin_and_declared_fields() {

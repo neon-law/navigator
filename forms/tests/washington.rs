@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use forms::washington::{review_questions, CONFIDENTIAL_INFORMATION, FINANCIAL_STATEMENT};
+use forms::washington::{
+    review_opening_questions, review_questions, CONFIDENTIAL_INFORMATION, FINANCIAL_STATEMENT,
+};
 
 fn answers(fields: &[(&str, &str)]) -> BTreeMap<String, String> {
     fields
@@ -86,6 +88,35 @@ fn cif_lists_missing_facts_and_accepts_a_confirmed_unavailability_explanation() 
         .is_empty());
     fixture.insert("custom_yes_no__item_2_order_yes".into(), "yes".into());
     assert!(review_questions(CONFIDENTIAL_INFORMATION, &fixture).is_err());
+}
+
+#[test]
+fn an_opening_summons_can_leave_the_case_number_blank() {
+    let fixture = answers(&[
+        ("custom_text__county", "Example County"),
+        ("person__petitioner.name", "Example Petitioner"),
+        ("person__respondent.name", "Example Respondent"),
+        (
+            "address__item_service_mailing.formatted",
+            "Example Service Mailbox",
+        ),
+        (
+            "address__item_filing_mailing.formatted",
+            "Example Filing Mailbox",
+        ),
+    ]);
+    let code = "wa__fl_divorce_200";
+    assert!(review_questions(code, &fixture)
+        .unwrap()
+        .contains(&"custom_text__case_number"));
+    assert!(review_opening_questions(code, &fixture).unwrap().is_empty());
+
+    let mut incomplete = fixture;
+    incomplete.remove("person__petitioner.name");
+    assert_eq!(
+        review_opening_questions(code, &incomplete).unwrap(),
+        ["person__petitioner.name"]
+    );
 }
 
 #[test]

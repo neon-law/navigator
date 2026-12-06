@@ -9,6 +9,35 @@ pub const FINANCIAL_STATEMENT: &str = "wa__gr34_financial_statement";
 
 type Answers = BTreeMap<String, String>;
 
+/// The published source pin and the reviewed layout of a catalogued flat blank.
+#[must_use]
+pub fn source_layout(code: &str) -> Option<(&'static str, &'static str)> {
+    macro_rules! reviewed {
+        ($($code:literal),+ $(,)?) => {
+            match code {
+                $($code => Some((
+                    include_str!(concat!("../../templates/notations/forms/united_states/washington/family/", $code, ".source.sha256")),
+                    include_str!(concat!("../../templates/notations/forms/united_states/washington/family/", $code, ".layout.toml")),
+                )),)+
+                _ => None,
+            }
+        };
+    }
+    reviewed!(
+        "wa__domestic_case_cover_sheet",
+        "wa__fl_all_family_001",
+        "wa__fl_all_family_140",
+        "wa__fl_all_family_185",
+        "wa__fl_divorce_200",
+        "wa__fl_divorce_201",
+        "wa__fl_divorce_221",
+        "wa__fl_divorce_222",
+        "wa__fl_divorce_223",
+        "wa__gr34_financial_statement",
+        "wa__po_003",
+    )
+}
+
 /// Whether the code names one of the Washington family-law pattern forms.
 #[must_use]
 pub fn is_family_form(code: &str) -> bool {
@@ -50,7 +79,8 @@ struct HomeFields {
     approved: &'static str,
 }
 
-const CASE: &str = "custom_text__case_number";
+/// The form field reserved for the clerk-assigned case number.
+pub const CASE_NUMBER_FIELD: &str = "custom_text__case_number";
 const PRIVATE_REASON: &str = "custom_text__item_3_privacy_reason";
 const OTHER_PARTY_REASON: &str = "custom_text__item_5_unavailable_explanation";
 const FUND_ACCESS: &str = "schedule__item_5_fund_access";
@@ -296,8 +326,8 @@ pub fn review_questions(code: &str, answers: &Answers) -> Result<Vec<&'static st
             missing.push(field);
         }
     };
-    if names.contains(&CASE) {
-        need(CASE);
+    if names.contains(&CASE_NUMBER_FIELD) {
+        need(CASE_NUMBER_FIELD);
     }
     for key in [
         "custom_text__county",
@@ -382,5 +412,18 @@ pub fn review_questions(code: &str, answers: &Answers) -> Result<Vec<&'static st
         }
         _ => {}
     }
+    Ok(missing)
+}
+
+/// Review a new filing before the clerk assigns its case number.
+///
+/// # Errors
+/// Inconsistent or malformed Answers return a field error.
+pub fn review_opening_questions(
+    code: &str,
+    answers: &Answers,
+) -> Result<Vec<&'static str>, FieldMapError> {
+    let mut missing = review_questions(code, answers)?;
+    missing.retain(|field| *field != CASE_NUMBER_FIELD);
     Ok(missing)
 }
