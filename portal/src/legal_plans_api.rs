@@ -68,6 +68,9 @@ fn plan_error(error: &LegalPlanError) -> Response {
         LegalPlanError::FilingRuleConflict => {
             (StatusCode::CONFLICT, "legal_plan_filing_rule_conflict")
         }
+        LegalPlanError::FeeScheduleConflict => {
+            (StatusCode::CONFLICT, "legal_plan_fee_schedule_conflict")
+        }
         LegalPlanError::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "legal_plan_refused"),
     };
     (status, Json(serde_json::json!({ "error": code }))).into_response()

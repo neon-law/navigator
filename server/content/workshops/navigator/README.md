@@ -171,6 +171,23 @@ reflect their roles. Opening a bookmarked matter still requires the appropriate 
 Compare the Lawyer's sidebar with the Client's. In the Lawyer view, open Billing and return to the matter from Projects.
 Point out the separate links on the Project page.
 
+### The Firm Library
+
+Every matter of a Firm starts from that Firm's private `library` repository, beside its Project repositories:
+
+| In the library | What it sets |
+| --- | --- |
+| `drafts/*.md` | The Drafts every new matter of the Firm can open on. |
+| `library.yaml` | The `retainer` a new matter starts from. |
+| Legal Plan files | Each plan's filing rules and negotiated rates. |
+
+---
+
+The library is private, like a Project repository. A Project's own `drafts/` still override it code by code. Plan rates
+live only in the library and the Firm's database; the lawyer sees them on a plan matter's Finances tab, under Fee
+structure. Clients, Project repositories, and public pages never carry them. A matter with no Legal Plan says so in the
+same place.
+
 ### Navigate a single matter
 
 **Overview** shows the Project's status and open work. Its Open tasks card shows the earliest due date among open dated

@@ -40,7 +40,28 @@ pub struct FilingRule {
     pub filer: String,
 }
 
-/// Plan metadata and explicitly verified benefit rules to apply at the Firm.
+/// What a plan pays for one covered benefit in one state from `effective_on`: one
+/// [Plan Fee Schedule](../../docs/glossary/plan-fee-schedule.md) row. Amounts are integer cents.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FeeScheduleEntry {
+    /// A Plan Matter Type, for example `letter` or `school_proceedings`.
+    pub matter_type: String,
+    /// Lowercase jurisdiction code, for example `ny`.
+    pub state: String,
+    pub covered_benefit: String,
+    pub effective_on: NaiveDate,
+    /// What the plan pays for the covered benefit.
+    pub plan_fee_cents: i32,
+    /// The hourly amount billed beyond the benefit.
+    #[serde(default)]
+    pub supplemental_hourly_cents: Option<i32>,
+    /// A flat amount billed beyond the benefit.
+    #[serde(default)]
+    pub supplemental_flat_cents: Option<i32>,
+}
+
+/// Plan metadata, explicitly verified benefit rules, and the plan's fee schedule to apply at the Firm.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PlanBillingConfiguration {
@@ -52,6 +73,8 @@ pub struct PlanBillingConfiguration {
     pub reporting_requirements: Option<String>,
     #[serde(default)]
     pub filing_rules: Vec<FilingRule>,
+    #[serde(default)]
+    pub fee_schedule: Vec<FeeScheduleEntry>,
 }
 
 impl PlanBillingConfiguration {
@@ -97,6 +120,38 @@ impl PlanBillingConfiguration {
                 return Err("filer");
             }
         }
+
+        let mut rows = BTreeSet::new();
+        for row in &self.fee_schedule {
+            if !label(&row.matter_type, 64) {
+                return Err("matter_type");
+            }
+            if !(2..=16).contains(&row.state.len())
+                || !row.state.bytes().all(|b| b.is_ascii_lowercase())
+            {
+                return Err("state");
+            }
+            if !label(&row.covered_benefit, 500) {
+                return Err("covered_benefit");
+            }
+            if row.plan_fee_cents < 0 {
+                return Err("plan_fee_cents");
+            }
+            if row.supplemental_hourly_cents.is_some_and(|cents| cents < 0) {
+                return Err("supplemental_hourly_cents");
+            }
+            if row.supplemental_flat_cents.is_some_and(|cents| cents < 0) {
+                return Err("supplemental_flat_cents");
+            }
+            if !rows.insert((
+                &row.matter_type,
+                &row.state,
+                &row.covered_benefit,
+                row.effective_on,
+            )) {
+                return Err("duplicate fee_schedule row");
+            }
+        }
         Ok(())
     }
 }
@@ -139,5 +194,42 @@ filing_rules:
         config.filing_rules.pop();
         config.filing_rules[0].filing_window_days = Some(0);
         assert_eq!(config.validate(), Err("filing_window_days"));
+    }
+
+    #[test]
+    fn fee_schedule_rows_are_dated_non_negative_and_unique() {
+        let yaml = r"
+name: Sample Plan
+fee_schedule:
+  - matter_type: letter
+    state: ny
+    covered_benefit: Demand letter
+    effective_on: 2026-01-01
+    plan_fee_cents: 15000
+    supplemental_hourly_cents: 20000
+";
+        let mut config: PlanBillingConfiguration = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.validate(), Ok(()));
+        assert_eq!(config.fee_schedule[0].supplemental_flat_cents, None);
+        let unknown = yaml.replace(
+            "    plan_fee_cents:",
+            "    member_id: x\n    plan_fee_cents:",
+        );
+        assert!(serde_yaml::from_str::<PlanBillingConfiguration>(&unknown).is_err());
+
+        config.fee_schedule.push(config.fee_schedule[0].clone());
+        assert_eq!(config.validate(), Err("duplicate fee_schedule row"));
+        config.fee_schedule.pop();
+        config.fee_schedule[0].state = "NY".into();
+        assert_eq!(config.validate(), Err("state"));
+        config.fee_schedule[0].state = "ny".into();
+        config.fee_schedule[0].plan_fee_cents = -1;
+        assert_eq!(config.validate(), Err("plan_fee_cents"));
+        config.fee_schedule[0].plan_fee_cents = 0;
+        config.fee_schedule[0].supplemental_hourly_cents = Some(-1);
+        assert_eq!(config.validate(), Err("supplemental_hourly_cents"));
+        config.fee_schedule[0].supplemental_hourly_cents = None;
+        config.fee_schedule[0].covered_benefit = " padded".into();
+        assert_eq!(config.validate(), Err("covered_benefit"));
     }
 }

@@ -364,7 +364,7 @@ pub struct LawyerDetailView {
     #[serde(default)]
     pub billing_claims: Vec<crate::project_billing::PlanClaimRow>,
     #[serde(default)]
-    pub billing_legal_plan: Option<String>,
+    pub billing_legal_plan: Option<crate::project_billing::LegalPlanView>,
     #[serde(default)]
     pub billing_annotations: Vec<crate::project_billing::AnnotationRow>,
     /// The Billing tab's resolved fee structure — the reader's hourly rate

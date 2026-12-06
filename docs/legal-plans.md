@@ -55,10 +55,12 @@ directory. A Firm member without directory access can run `list` with the UUID.
 
 `create` needs the `manage_legal_plans` capability, which only Owner and an Admin of the Firm hold.
 
-## Configure filing rules from a private checkout
+## Configure filing rules and rates from a private checkout
 
-An Owner or Firm Admin can keep one YAML file per plan in a private Firm Library checkout, or in another approved
-private repository. Supply its path explicitly. The import updates only the selected Firm and can validate the entire
+An Owner or Firm Admin keeps one YAML file per plan in the Firm's private [Firm Library](glossary/firm-library.md)
+checkout, `<firm-slug>/library`, or in another approved private repository. Plan rates are negotiated terms: they live
+only in that private file and in the Firm's database rows, never in this public repository, a Project repository, or a
+public page. Supply the file's path explicitly. The import updates only the selected Firm and can validate the entire
 document without saving it.
 
 ```yaml
@@ -70,6 +72,13 @@ filing_rules:
     filing_window_days: 30
     filing_destination: https://claims.example/
     filer: Handling lawyer
+fee_schedule:
+  - matter_type: letter
+    state: ny
+    covered_benefit: Demand letter
+    effective_on: 2026-01-01
+    plan_fee_cents: 10000
+    supplemental_hourly_cents: 15000
 ```
 
 ```bash
@@ -83,6 +92,15 @@ claim first records its rule. A version accepts identical retries. For revised t
 milestones. Omit `filing_window_days` if the agreement supplies no verified calendar-day window. The billing views show
 the filer, destination and any due date for unfiled claims. The claim packet uses the same recorded rule. Store member
 identifiers, claim evidence and credentials in approved matter and provider systems. Keep negotiated terms private.
+
+Each `fee_schedule` row is a [Plan Fee Schedule](glossary/plan-fee-schedule.md): what the plan pays for one covered
+benefit of one [matter type](glossary/plan-matter-type.md) in one state, in integer cents, with any hourly or flat
+amount billed beyond the benefit. Rows follow the filing-rule versioning: an identical retry adds nothing, different
+amounts on the same date are refused, and a rate change is a new `effective_on`. The example amounts are synthetic.
+
+A plan matter's Finances tab shows the lawyer, under **Fee structure**, the plan and Plan Case Number, the verified
+terms recorded for that matter, and the plan's fees in effect today for the matter's matter type and state. A matter
+with no Legal Plan says so. Clients never see these rates.
 
 ## Version an ARAG claim blank
 
