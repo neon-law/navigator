@@ -134,13 +134,28 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
         return Err(anyhow!("--firm and --brand must be supplied together"));
     }
     let [lawyer_dri, client_dri, private_slack_channel, private_notion_page] = supplied;
+    let clear_slack = private_slack_channel.is_some_and(clear_collaboration_coordinate);
+    let clear_notion = private_notion_page.is_some_and(clear_collaboration_coordinate);
+    let clear_providers = [(clear_slack, "slack"), (clear_notion, "notion")];
+
     let drive_folder = drive_folder_id(live_fields.drive_folder_id)?;
     let live_fields = live_fields.with_drive_folder(drive_folder.as_deref());
-    let live_patch = live_patch(live_fields, private_slack_channel)?;
+    let live_patch = live_patch(live_fields, private_slack_channel.filter(|_| !clear_slack))?;
     let path = dir.join(manifest::FILE);
     let contents = std::fs::read_to_string(&path).context("read navigator.yaml")?;
     let parsed = manifest::parse(&contents).map_err(|error| anyhow!(error))?;
     let (host, project) = manifest_target(&parsed, host_override, project_override)?;
+    if clear_slack || clear_notion {
+        anyhow::ensure!(
+            parsed.project.as_deref() == Some(project),
+            "clear private coordinates on the Project named in navigator.yaml"
+        );
+        anyhow::ensure!(
+            firm.is_none(),
+            "clear private coordinates separately from ownership changes"
+        );
+    }
+
     if apply_legal_plan {
         anyhow::ensure!(
             !from_live
@@ -155,8 +170,8 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
     let mut values: [Option<String>; 6] = [
         lawyer_dri,
         client_dri,
-        private_slack_channel,
-        private_notion_page,
+        private_slack_channel.filter(|_| !clear_slack),
+        private_notion_page.filter(|_| !clear_notion),
         live_fields.calendar_id,
         live_fields.drive_folder_id,
     ]
@@ -172,6 +187,12 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
         verify_requested_notion_page(host, project, &parsed, values[3].as_deref()).await?;
         None
     };
+    if clear_slack {
+        values[2] = Some(manifest::NOT_PROVISIONED.into());
+    }
+    if clear_notion {
+        values[3] = Some(manifest::NOT_PROVISIONED.into());
+    }
     if clear_calendar {
         values[4] = None;
     }
@@ -198,6 +219,15 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
         changed.push("legal_plan".into());
     }
     validate_manifest_update(&path, &updated)?;
+    for (clear, provider) in clear_providers {
+        if clear {
+            if !dry_run {
+                clear_private_collaboration(host, project, provider).await?;
+            }
+            changed.push(format!("live Project private {provider} reference"));
+        }
+    }
+
     if dry_run {
         // Everything past this point is a write: the manifest file, the live
         // row patch, the Firm reassignment. The plan names all of them and
@@ -213,7 +243,7 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
         changed.push("live Project Firm and brand".into());
     }
     if !changed.is_empty() && updated != contents {
-        std::fs::write(path, updated).context("write navigator.yaml")?;
+        write_manifest(&path, &updated)?;
     }
     if changed.is_empty() {
         changed.push("coordinates already current".to_string());
@@ -223,8 +253,6 @@ async fn set_coordinates(dir: &Path, request: SetRequest<'_>) -> Result<Vec<Stri
 
 /// Copy the site's plan name into the enclosing Project manifest.
 pub(crate) fn declare_legal_plan(dir: &Path, code: &str, name: Option<&str>) -> Result<()> {
-    use std::io::Write;
-
     for root in dir.ancestors() {
         let path = root.join(manifest::FILE);
         if path.is_file() {
@@ -240,12 +268,7 @@ pub(crate) fn declare_legal_plan(dir: &Path, code: &str, name: Option<&str>) -> 
             };
             if updated != contents {
                 validate_manifest_update(&path, &updated)?;
-                let mut staged = tempfile::NamedTempFile::new_in(root)?;
-                staged
-                    .as_file()
-                    .set_permissions(std::fs::metadata(&path)?.permissions())?;
-                staged.write_all(updated.as_bytes())?;
-                staged.persist(path).context("write navigator.yaml")?;
+                write_manifest(&path, &updated)?;
             }
             return Ok(());
         }
@@ -254,6 +277,19 @@ pub(crate) fn declare_legal_plan(dir: &Path, code: &str, name: Option<&str>) -> 
         }
     }
     Err(anyhow!("this directory has no navigator.yaml"))
+}
+
+fn write_manifest(path: &Path, contents: &str) -> Result<()> {
+    use std::io::Write;
+
+    let dir = path.parent().context("find the manifest directory")?;
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    staged
+        .as_file()
+        .set_permissions(std::fs::metadata(path)?.permissions())?;
+    staged.write_all(contents.as_bytes())?;
+    staged.persist(path).context("write navigator.yaml")?;
+    Ok(())
 }
 
 /// Write the Firm and brand into the manifest text, and with `--from-live`
@@ -635,6 +671,40 @@ fn drive_folder_check_note(check: Option<&str>) -> &'static str {
     }
 }
 
+fn clear_collaboration_coordinate(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case("none") || manifest::is_not_provisioned(value)
+}
+
+async fn clear_private_collaboration(host: &str, project: &str, provider: &str) -> Result<()> {
+    let (base, token) = remote::resolve(Some(host))?;
+    let result = remote::authenticated_client_builder(&base)?
+        .build()?
+        .post(format!(
+            "{base}/app/api/integrations/project-resources/quarantine"
+        ))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "project_code": project, "provider": provider, "private_only": true
+        }))
+        .send()
+        .await?;
+    if !result.status().is_success() {
+        anyhow::bail!(
+            "clear private {provider} reference refused ({})",
+            result.status()
+        );
+    }
+    let report: serde_json::Value = result.json().await?;
+    anyhow::ensure!(
+        matches!(
+            report["results"][0]["outcome"].as_str(),
+            Some("quarantined" | "no_references")
+        ),
+        "clear private {provider} reference returned an unrecognized outcome"
+    );
+    Ok(())
+}
+
 /// Build the live-row patch before any file or network write.
 /// Empty `LiveFields` values clear their corresponding fields. The private
 /// Slack channel takes a resource URL; its not-provisioned sentinel is manifest-only.
@@ -946,6 +1016,17 @@ mod tests {
     /// keys, each live-row field, the Firm reassignment — and reports a
     /// no-op run as already current rather than an empty success.
     #[test]
+    fn private_resource_clear_accepts_none_and_manifest_sentinel() {
+        for value in ["none", " not provisioned ", "NONE"] {
+            assert!(super::clear_collaboration_coordinate(value));
+        }
+        assert!(!super::clear_collaboration_coordinate(
+            "https://slack.example.test/private"
+        ));
+        assert!(!super::clear_collaboration_coordinate(""));
+    }
+
+    #[test]
     fn the_dry_run_plan_names_every_write_the_real_run_would_make() {
         let mut patch = serde_json::Map::new();
         patch.insert(
@@ -1020,6 +1101,42 @@ mod tests {
             .await
             .map(|changed| changed.join(", "))
             .map_err(|error| format!("{error:#}"))
+    }
+
+    #[tokio::test]
+    async fn clearing_private_collaboration_detaches_each_live_reference_before_writing() {
+        let (server, _login) = site(json!([])).await;
+        let base = server.uri();
+        for provider in ["slack", "notion"] {
+            Mock::given(method("POST"))
+                .and(path("/app/api/integrations/project-resources/quarantine"))
+                .and(body_json(json!({
+                    "project_code": CODE, "provider": provider, "private_only": true
+                })))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"results":[{"outcome":"quarantined"}]})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let original = manifest_on("site.example.test");
+        let (dir, path) = checkout(&original);
+        let command = |dry_run| SetRequest {
+            supplied: [None, None, Some("none"), Some("none")],
+            dry_run,
+            ..request(&base)
+        };
+        let plan = outcome(dir.path(), command(true)).await.unwrap();
+        assert!(plan.contains("live Project private slack reference"));
+        assert!(plan.contains("live Project private notion reference"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        outcome(dir.path(), command(false)).await.unwrap();
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert!(updated.contains("private_slack_channel: not provisioned"));
+        assert!(updated.contains("private_notion_page: not provisioned"));
+        server.verify().await;
     }
 
     #[tokio::test]
